@@ -1112,3 +1112,46 @@ fn linalg3_matches_reference() {
     );
     assert_eq!(passed + known, TOTAL);
 }
+
+#[test]
+fn eigs_sigma_words_and_empty_b() {
+    let mut e = Engine::default();
+    e.execute(
+        "A = diag([-5, -1, 2, 4, 8]); \
+         d_la = eigs(A, 2, 'largestabs'); \
+         d_sa = eigs(A, 2, 'smallestabs'); \
+         d_lr = eigs(A, 2, 'largestreal'); \
+         d_sr = eigs(A, 2, 'smallestreal'); \
+         d_be = eigs(A, 2, 'bothendsreal'); \
+         d_eb = eigs(A, [], 2, 'largestreal'); \
+         d_eb_def = eigs(A, [], 2);",
+    )
+    .unwrap();
+    let approx = |a: &[f64], b: &[f64]| {
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b) {
+            assert!((x - y).abs() < 1e-10, "got {a:?}, expected {b:?}");
+        }
+    };
+    approx(e.variables["d_la"].data(), &[8., -5.]);
+    approx(e.variables["d_sa"].data(), &[2., -1.]);
+    approx(e.variables["d_lr"].data(), &[8., 4.]);
+    approx(e.variables["d_sr"].data(), &[-5., -1.]);
+    approx(e.variables["d_be"].data(), &[-5., 8.]);
+    approx(e.variables["d_eb"].data(), &[8., 4.]);
+    approx(e.variables["d_eb_def"].data(), &[8., -5.]);
+
+    e.execute(
+        "B = [0 -3 0 0; 3 0 0 0; 0 0 0 -1; 0 0 1 0]; \
+         d_li = eigs(B, 2, 'largestimag'); \
+         d_si = eigs(B, 2, 'smallestimag');",
+    )
+    .unwrap();
+    assert_eq!(e.complex_variables["d_li"].len(), 2);
+    assert_eq!(e.complex_variables["d_si"].len(), 2);
+    assert!((e.complex_variables["d_li"].data()[0].im.abs() - 3.).abs() < 1e-10);
+    assert!((e.complex_variables["d_si"].data()[0].im.abs() - 1.).abs() < 1e-10);
+
+    assert!(e.execute("eigs(A, [], 2, 'not_a_sigma');").is_err());
+    assert!(e.execute("eigs(A, [], 99);").is_err());
+}

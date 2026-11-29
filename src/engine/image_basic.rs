@@ -23,7 +23,9 @@ pub(super) mod codecs;
 mod filters;
 mod fuse;
 mod geometry;
+pub(super) mod gif;
 pub(super) mod registration_config;
+pub(super) mod rgb2ind;
 
 const NAMES: &[&str] = &[
     "im2double",

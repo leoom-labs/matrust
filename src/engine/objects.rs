@@ -316,12 +316,16 @@ enum ObjState {
     PdeGeometry(Arc<super::pde_model::AnalyticGeometry>),
     /// 2-D FEMesh (pde_mesh.rs): value semantics.
     PdeMesh(Arc<super::pde_mesh::FeMesh>),
+    /// 2-D legacy pdeInterpolant (pde_legacy.rs): value semantics.
+    PdeInterpolant(Arc<super::pde_legacy::PdeInterpolant>),
     /// 2-D StationaryResults (pde_solve.rs): value semantics.
     PdeStationaryResults(Arc<super::pde_solve::StationaryResults>),
     /// 2-D EigenResults (pde_solve/eigen.rs): value semantics.
     PdeEigenResults(Arc<super::pde_solve::EigenResults>),
     /// 2-D TimeDependentResults (pde_solve/time.rs): value semantics.
     PdeTimeDependentResults(Arc<super::pde_solve::time::TimeDependentResults>),
+    /// java.security.MessageDigest (java_digest.rs): mutable handle semantics.
+    Digest(super::java_digest::Hasher),
 }
 pub(super) fn triangulation_value(
     e: &Engine,
@@ -347,8 +351,49 @@ struct GriddedState {
     extrapolation: String,
 }
 #[derive(Clone)]
+enum ScatteredPoints {
+    D2(Vec<[f64; 2]>),
+    D3 {
+        points: Vec<[f64; 3]>,
+        mesh: Option<Arc<super::sci_more::delaunay3::Delaunay3>>,
+        kdtree: Arc<std::sync::OnceLock<super::sci_more::delaunay3::KdTree3>>,
+    },
+}
+
+impl ScatteredPoints {
+    fn len(&self) -> usize {
+        match self {
+            Self::D2(p) => p.len(),
+            Self::D3 { points, .. } => points.len(),
+        }
+    }
+
+    fn dim(&self) -> usize {
+        match self {
+            Self::D2(_) => 2,
+            Self::D3 { .. } => 3,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::D2(p) => p.len() * std::mem::size_of::<[f64; 2]>(),
+            Self::D3 {
+                points,
+                mesh,
+                kdtree,
+            } => {
+                points.len() * std::mem::size_of::<[f64; 3]>()
+                    + mesh.as_ref().map_or(0, |m| m.bytes())
+                    + kdtree.get().map_or(0, |k| k.bytes())
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 struct ScatteredState {
-    points: Vec<(f64, f64)>,
+    points: ScatteredPoints,
     values: Arc<Array>,
     method: String,
     extrapolation: String,
@@ -853,6 +898,30 @@ pub(super) fn pde_mesh_value(e: &Engine, v: &Value) -> Option<Arc<super::pde_mes
     }
 }
 
+/// A new `pdeInterpolant` value object.
+pub(super) fn pde_interpolant_new(
+    e: &mut Engine,
+    f: Arc<super::pde_legacy::PdeInterpolant>,
+) -> Result<Value> {
+    e.obj_new(ObjState::PdeInterpolant(f))
+}
+
+/// The `pdeInterpolant` an argument holds, if any.
+pub(super) fn pde_interpolant_value(
+    e: &Engine,
+    v: &Value,
+) -> Option<Arc<super::pde_legacy::PdeInterpolant>> {
+    let id = e.obj_value_id(v)?;
+    let entry = e.objects.entries.get(&id)?;
+    if entry.deleted {
+        return None;
+    }
+    match &entry.state {
+        ObjState::PdeInterpolant(f) => Some(f.clone()),
+        _ => None,
+    }
+}
+
 /// A new `pde.StationaryResults` value object.
 pub(super) fn pde_stationary_results_new(
     e: &mut Engine,
@@ -1018,7 +1087,7 @@ impl Engine {
     }
     fn obj_class_name(&self, id: u64) -> &'static str {
         match &self.objects.entries[&id].state {
-            ObjState::Triangulation(_) => super::sci_more::triangulation::CLASS,
+            ObjState::Triangulation(dt) => dt.class(),
             ObjState::Video(_) => "VideoReader",
             ObjState::VideoWriter(_) => "VideoWriter",
             #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
@@ -1048,9 +1117,11 @@ impl Engine {
             ObjState::PdeModel(_) => super::pde_model::MODEL_CLASS,
             ObjState::PdeGeometry(_) => super::pde_model::GEOMETRY_CLASS,
             ObjState::PdeMesh(_) => super::pde_mesh::MESH_CLASS,
+            ObjState::PdeInterpolant(_) => super::pde_legacy::INTERPOLANT_CLASS,
             ObjState::PdeStationaryResults(_) => super::pde_solve::RESULTS_CLASS,
             ObjState::PdeEigenResults(_) => super::pde_solve::EIGEN_RESULTS_CLASS,
             ObjState::PdeTimeDependentResults(_) => super::pde_solve::time::TIME_RESULTS_CLASS,
+            ObjState::Digest(_) => super::java_digest::CLASS,
         }
     }
     pub(super) fn lmo_new(&mut self, model: super::linear_models::Model) -> Result<Value> {
@@ -1400,7 +1471,9 @@ impl Engine {
             | ObjState::Triangulation(_)
             | ObjState::Camera(_)
             | ObjState::PdeGeometry(_)
-            | ObjState::PdeMesh(_) => {}
+            | ObjState::PdeMesh(_)
+            | ObjState::PdeInterpolant(_)
+            | ObjState::Digest(_) => {}
             ObjState::PdeModel(m) => m.push_children(pending),
             ObjState::PdeStationaryResults(r) => r.push_children(pending),
             ObjState::PdeEigenResults(r) => r.push_children(pending),
@@ -1573,9 +1646,11 @@ impl Engine {
             ObjState::PdeModel(m) => m.bytes(),
             ObjState::PdeGeometry(g) => g.bytes(),
             ObjState::PdeMesh(m) => m.bytes(),
+            ObjState::PdeInterpolant(f) => f.bytes(),
             ObjState::PdeStationaryResults(r) => r.bytes(),
             ObjState::PdeEigenResults(r) => r.bytes(),
             ObjState::PdeTimeDependentResults(r) => r.bytes(),
+            ObjState::Digest(h) => h.bytes(),
             ObjState::Map(m) => m
                 .entries
                 .iter()
@@ -1602,7 +1677,7 @@ impl Engine {
                     + g.extrapolation.len()
             }
             ObjState::Interpolant(InterpolantState::Scattered(s)) => {
-                s.points.len() * std::mem::size_of::<(f64, f64)>()
+                s.points.bytes()
                     + s.values.retained_bytes()
                     + s.method.len()
                     + s.extrapolation.len()
@@ -1784,8 +1859,14 @@ impl Engine {
             super::string_class::guard(name, args)?;
         }
         match name {
+            "triangulation" => {
+                let tr = super::sci_more::triangulation::Triangulation::explicit(self, args)?;
+                return self
+                    .obj_new(ObjState::Triangulation(Arc::new(tr)))
+                    .map(Some);
+            }
             super::sci_more::triangulation::CLASS => {
-                let dt = super::sci_more::triangulation::Triangulation::new(self, args)?;
+                let dt = super::sci_more::triangulation::Triangulation::new(self, args, out)?;
                 return self
                     .obj_new(ObjState::Triangulation(Arc::new(dt)))
                     .map(Some);
@@ -1856,7 +1937,7 @@ impl Engine {
     ) -> Result<Option<Value>> {
         self.check_cancel()?;
         if let ObjState::Triangulation(dt) = &self.objects.entries[&id].state {
-            use super::sci_more::triangulation::{CLASS, METHODS, PROPERTIES};
+            use super::sci_more::triangulation::{METHODS, PROPERTIES};
             match name {
                 name if METHODS.contains(&name) => {
                     let dt = dt.clone();
@@ -1873,7 +1954,7 @@ impl Engine {
                     let found = if name == "isprop" {
                         PROPERTIES.contains(&kind.as_str())
                     } else {
-                        matches!(kind.as_str(), CLASS | "triangulation")
+                        kind == "triangulation" || kind == dt.class()
                     };
                     return Ok(Some(Value::Logical(LogicalMatrix::scalar(found))));
                 }
@@ -2056,6 +2137,39 @@ impl Engine {
                     all.push(this.clone());
                     all.extend_from_slice(rest);
                     let mut vals = super::pde_model::call(self, name, &all, 1, out)?;
+                    return Ok(Some(vals.pop().unwrap_or(Value::Void)));
+                }
+                _ => {}
+            }
+        }
+        if let ObjState::PdeInterpolant(f) = &self.objects.entries[&id].state {
+            let f = f.clone();
+            match name {
+                "isa" => {
+                    let [kind] = rest else {
+                        return Err(if rest.is_empty() { FEW } else { MANY }.into());
+                    };
+                    let kind = kind.clone().array(&self.cancel)?;
+                    let ok =
+                        obj_text(&kind).is_some_and(|k| k == super::pde_legacy::INTERPOLANT_CLASS);
+                    return Ok(Some(Value::Logical(LogicalMatrix::scalar(ok))));
+                }
+                "get" => return f.get_method(self, rest).map(Some),
+                "properties" | "fieldnames" => {
+                    if !rest.is_empty() {
+                        return Err(MANY.into());
+                    }
+                    let names: Vec<String> = super::pde_legacy::INTERPOLANT_PROPERTIES
+                        .iter()
+                        .map(|s| (*s).to_owned())
+                        .collect();
+                    return Ok(Some(self.obj_names(&names)?.into()));
+                }
+                "evaluate" => {
+                    let mut all = Vec::with_capacity(rest.len() + 1);
+                    all.push(this.clone());
+                    all.extend_from_slice(rest);
+                    let mut vals = super::pde_legacy::call(self, name, &all, 1)?;
                     return Ok(Some(vals.pop().unwrap_or(Value::Void)));
                 }
                 _ => {}
@@ -2804,6 +2918,12 @@ impl Engine {
         ) {
             return Ok(a == b);
         }
+        if let (ObjState::PdeInterpolant(a), ObjState::PdeInterpolant(b)) = (
+            &self.objects.entries[&id].state,
+            &self.objects.entries[&other].state,
+        ) {
+            return Ok(a == b);
+        }
         if let (ObjState::PdeStationaryResults(a), ObjState::PdeStationaryResults(b)) = (
             &self.objects.entries[&id].state,
             &self.objects.entries[&other].state,
@@ -2888,9 +3008,11 @@ impl Engine {
             | ObjState::PdeModel(_)
             | ObjState::PdeGeometry(_)
             | ObjState::PdeMesh(_)
+            | ObjState::PdeInterpolant(_)
             | ObjState::PdeStationaryResults(_)
             | ObjState::PdeEigenResults(_)
-            | ObjState::PdeTimeDependentResults(_) => 1.,
+            | ObjState::PdeTimeDependentResults(_)
+            | ObjState::Digest(_) => 1.,
         }
     }
     fn obj_count(&self, id: u64) -> Result<f64> {
@@ -3299,7 +3421,9 @@ impl Engine {
     }
     fn obj_size_value(&self, id: u64, rest: &[Array]) -> Result<Value> {
         let (rows, cols) = match &self.objects.entries[&id].state {
-            ObjState::Triangulation(dt) => (dt.connectivity.rows() as f64, 3.),
+            ObjState::Triangulation(dt) => {
+                (dt.connectivity.rows() as f64, dt.connectivity.cols() as f64)
+            }
             _ => (self.obj_size(id), 1.),
         };
         match rest {
@@ -3583,9 +3707,9 @@ impl Engine {
         )))
     }
     fn obj_scattered_new(&mut self, args: &[Value]) -> Result<Value> {
-        if !(3..=5).contains(&args.len()) {
+        if !(2..=6).contains(&args.len()) {
             return Err(
-                "scatteredInterpolant: expected x, y, values, and optional method/extrapolation"
+                "scatteredInterpolant: expected (P, values), (x, y, values), or (x, y, z, values), and optional method/extrapolation"
                     .into(),
             );
         }
@@ -3593,40 +3717,125 @@ impl Engine {
             .iter()
             .map(|v| v.clone().array(&self.cancel))
             .collect::<Result<Vec<_>>>()?;
-        let x = Self::obj_real_vector(&arrays[0], SCATTERED)?;
-        let y = Self::obj_real_vector(&arrays[1], SCATTERED)?;
-        let values = Arc::new(arrays[2].clone());
+        let is_text = |a: &Array| matches!(a, Array::Character(_));
+        let num_args = arrays.iter().take_while(|a| !is_text(a)).count();
+        let text_args = &arrays[num_args..];
+        if text_args.len() > 2 {
+            return Err("Too many input arguments.".into());
+        }
+        let (points, val_idx) = match num_args {
+            2 => {
+                let Array::Numeric(p) = &arrays[0] else {
+                    return Err("scatteredInterpolant: Points must be a real double matrix".into());
+                };
+                if !matches!(p.cols(), 2 | 3) {
+                    return Err(
+                        "scatteredInterpolant: Points must have two or three columns".into(),
+                    );
+                }
+                let n = p.rows();
+                if n > MAX_SCATTERED_POINTS {
+                    return Err(format!(
+                        "scatteredInterpolant supports up to {} points",
+                        MAX_SCATTERED_POINTS
+                    ));
+                }
+                if p.cols() == 2 {
+                    if n < 3 {
+                        return Err("scatteredInterpolant: at least three points are required for 2-D interpolation".into());
+                    }
+                    let pts: Vec<[f64; 2]> = (0..n).map(|i| [p.get(i, 0), p.get(i, 1)]).collect();
+                    (ScatteredPoints::D2(pts), 1)
+                } else {
+                    if n < 4 {
+                        return Err("scatteredInterpolant: at least four points are required for 3-D interpolation".into());
+                    }
+                    let pts: Vec<[f64; 3]> = (0..n)
+                        .map(|i| [p.get(i, 0), p.get(i, 1), p.get(i, 2)])
+                        .collect();
+                    let mesh = self.sc2_triangulate3(&pts)?.map(Arc::new);
+                    (
+                        ScatteredPoints::D3 {
+                            points: pts,
+                            mesh,
+                            kdtree: Arc::new(std::sync::OnceLock::new()),
+                        },
+                        1,
+                    )
+                }
+            }
+            3 => {
+                let x = Self::obj_real_vector(&arrays[0], SCATTERED)?;
+                let y = Self::obj_real_vector(&arrays[1], SCATTERED)?;
+                if x.len() != y.len() || x.len() < 3 {
+                    return Err("scatteredInterpolant: x, y, and values must be equal-length vectors with at least three points".into());
+                }
+                if x.len() > MAX_SCATTERED_POINTS {
+                    return Err(format!(
+                        "scatteredInterpolant supports up to {} points",
+                        MAX_SCATTERED_POINTS
+                    ));
+                }
+                let pts: Vec<[f64; 2]> = x.into_iter().zip(y).map(|(a, b)| [a, b]).collect();
+                (ScatteredPoints::D2(pts), 2)
+            }
+            4 => {
+                let x = Self::obj_real_vector(&arrays[0], SCATTERED)?;
+                let y = Self::obj_real_vector(&arrays[1], SCATTERED)?;
+                let z = Self::obj_real_vector(&arrays[2], SCATTERED)?;
+                if x.len() != y.len() || x.len() != z.len() || x.len() < 4 {
+                    return Err("scatteredInterpolant: x, y, z, and values must be equal-length vectors with at least four points".into());
+                }
+                if x.len() > MAX_SCATTERED_POINTS {
+                    return Err(format!(
+                        "scatteredInterpolant supports up to {} points",
+                        MAX_SCATTERED_POINTS
+                    ));
+                }
+                let pts: Vec<[f64; 3]> = (0..x.len()).map(|i| [x[i], y[i], z[i]]).collect();
+                let mesh = self.sc2_triangulate3(&pts)?.map(Arc::new);
+                (
+                    ScatteredPoints::D3 {
+                        points: pts,
+                        mesh,
+                        kdtree: Arc::new(std::sync::OnceLock::new()),
+                    },
+                    3,
+                )
+            }
+            _ => {
+                return Err(
+                    "scatteredInterpolant: expected (P, values), (x, y, values), or (x, y, z, values), and optional method/extrapolation"
+                        .into(),
+                );
+            }
+        };
+        let values = Arc::new(arrays[val_idx].clone());
         let Array::Numeric(v) = values.as_ref() else {
             return Err("scatteredInterpolant: Values must be a real double vector".into());
         };
-        if x.len() != y.len() || x.len() != v.len() || x.len() < 3 {
-            return Err("scatteredInterpolant: x, y, and values must be equal-length vectors with at least three points".into());
+        if v.len() != points.len() {
+            return Err(match points.dim() {
+                2 => "scatteredInterpolant: x, y, and values must be equal-length vectors with at least three points".into(),
+                _ => "scatteredInterpolant: Values must have one value per point".into(),
+            });
         }
-        if x.len() > MAX_SCATTERED_POINTS {
-            return Err(format!(
-                "scatteredInterpolant supports up to {} points",
-                MAX_SCATTERED_POINTS
-            ));
-        }
-        if arrays.len() > 5 {
-            return Err("Too many input arguments.".into());
-        }
-        let method = arrays
-            .get(3)
+        let method = text_args
+            .first()
             .map(|a| Self::obj_method_name(a, SCATTERED, &["linear", "nearest", "natural"]))
             .transpose()?
             .unwrap_or_else(|| "linear".into());
         if method == "natural" {
             return Err("scatteredInterpolant: the 'natural' method is not supported yet".into());
         }
-        let extrapolation = arrays
-            .get(4)
+        let extrapolation = text_args
+            .get(1)
             .map(|a| Self::obj_method_name(a, SCATTERED, &["linear", "nearest", "none"]))
             .transpose()?
             .unwrap_or_else(|| "linear".into());
         self.obj_new(ObjState::Interpolant(InterpolantState::Scattered(
             ScatteredState {
-                points: x.into_iter().zip(y).collect(),
+                points,
                 values,
                 method,
                 extrapolation,
@@ -3834,104 +4043,283 @@ impl Engine {
         )?))
     }
     fn obj_scattered_eval(&self, s: &ScatteredState, args: &[Value]) -> Result<Value> {
-        let [xq, yq] = args else {
-            return Err("scatteredInterpolant: expected xq and yq".into());
-        };
-        let (Value::Matrix(xq), Value::Matrix(yq)) = (xq, yq) else {
-            return Err("scatteredInterpolant: query points must be real double arrays".into());
-        };
-        if xq.rows() != yq.rows() || xq.cols() != yq.cols() {
-            return Err("scatteredInterpolant: xq and yq must have the same size".into());
-        }
         let Array::Numeric(values) = s.values.as_ref() else {
             unreachable!()
         };
-        let points: Vec<[f64; 2]> = s.points.iter().map(|&(x, y)| [x, y]).collect();
-        let Some((delaunay, _)) = self.sc2_triangulate(&points)? else {
-            return Err("scatteredInterpolant: data points must not be collinear".into());
-        };
-        let mut out = Vec::with_capacity(xq.len());
-        for i in 0..xq.len() {
-            let q = [xq.data()[i], yq.data()[i]];
-            let value = if !q[0].is_finite() || !q[1].is_finite() {
-                f64::NAN
-            } else {
-                let triangle = delaunay.locate(q);
-                if !delaunay.is_ghost(triangle) {
-                    let [a, b, c] = delaunay.tris[triangle].v;
-                    if s.method == "nearest" {
-                        let k = points
-                            .iter()
-                            .enumerate()
-                            .min_by(|(_, a), (_, b)| {
-                                let da = (a[0] - q[0]).powi(2) + (a[1] - q[1]).powi(2);
-                                let db = (b[0] - q[0]).powi(2) + (b[1] - q[1]).powi(2);
-                                da.total_cmp(&db)
-                            })
-                            .map(|(k, _)| k)
-                            .expect("at least three points");
-                        values.data()[k]
-                    } else {
-                        let w = obj_barycentric(q, points[a], points[b], points[c]);
-                        w[0] * values.data()[a] + w[1] * values.data()[b] + w[2] * values.data()[c]
-                    }
-                } else {
-                    match s.extrapolation.as_str() {
-                        "linear" => {
-                            let distance_to_segment = |a: [f64; 2], b: [f64; 2]| {
-                                let dx = b[0] - a[0];
-                                let dy = b[1] - a[1];
-                                let length2 = dx * dx + dy * dy;
-                                let u = if length2 == 0. {
-                                    0.
-                                } else {
-                                    ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / length2
-                                }
-                                .clamp(0., 1.);
-                                let ex = q[0] - (a[0] + u * dx);
-                                let ey = q[1] - (a[1] + u * dy);
-                                ex * ex + ey * ey
-                            };
-                            let edge = (0..delaunay.tris.len())
-                                .filter(|&i| delaunay.alive[i] && delaunay.is_ghost(i))
-                                .min_by(|&i, &j| {
-                                    let [ai, bi, _] = delaunay.tris[i].v;
-                                    let [aj, bj, _] = delaunay.tris[j].v;
-                                    distance_to_segment(points[ai], points[bi])
-                                        .total_cmp(&distance_to_segment(points[aj], points[bj]))
-                                });
-                            let Some(edge) = edge else {
-                                return Err("scatteredInterpolant: no hull edge found".into());
-                            };
-                            let real = delaunay.tris[edge].n[2];
-                            let [a, b, c] = delaunay.tris[real].v;
-                            let w = obj_barycentric(q, points[a], points[b], points[c]);
-                            w[0] * values.data()[a]
-                                + w[1] * values.data()[b]
-                                + w[2] * values.data()[c]
+        match &s.points {
+            ScatteredPoints::D2(points) => {
+                let (queries, out_rows, out_cols): (Vec<[f64; 2]>, usize, usize) = match args {
+                    [pq] => {
+                        let Value::Matrix(pq) = pq else {
+                            return Err(
+                                "scatteredInterpolant: query points must be real double arrays"
+                                    .into(),
+                            );
+                        };
+                        if pq.cols() != 2 && !(pq.rows() == 0 && pq.cols() == 0) {
+                            return Err(
+                                "scatteredInterpolant: expected an M-by-2 query matrix".into()
+                            );
                         }
-                        "nearest" => points
-                            .iter()
-                            .enumerate()
-                            .min_by(|(_, a), (_, b)| {
-                                let da = (a[0] - q[0]).powi(2) + (a[1] - q[1]).powi(2);
-                                let db = (b[0] - q[0]).powi(2) + (b[1] - q[1]).powi(2);
-                                da.total_cmp(&db)
-                            })
-                            .map(|(k, _)| values.data()[k])
-                            .expect("at least three points"),
-                        "none" => f64::NAN,
-                        _ => unreachable!(),
+                        let q = (0..pq.rows())
+                            .map(|i| [pq.get(i, 0), pq.get(i, 1)])
+                            .collect();
+                        (q, pq.rows(), 1)
                     }
+                    [xq, yq] => {
+                        let (Value::Matrix(xq), Value::Matrix(yq)) = (xq, yq) else {
+                            return Err(
+                                "scatteredInterpolant: query points must be real double arrays"
+                                    .into(),
+                            );
+                        };
+                        if xq.rows() != yq.rows() || xq.cols() != yq.cols() {
+                            return Err(
+                                "scatteredInterpolant: xq and yq must have the same size".into()
+                            );
+                        }
+                        let q = (0..xq.len())
+                            .map(|i| [xq.data()[i], yq.data()[i]])
+                            .collect();
+                        (q, xq.rows(), xq.cols())
+                    }
+                    _ => {
+                        return Err(
+                            "scatteredInterpolant: expected xq and yq, or an M-by-2 query matrix"
+                                .into(),
+                        );
+                    }
+                };
+                let Some((delaunay, _)) = self.sc2_triangulate(points)? else {
+                    return Err("scatteredInterpolant: data points must not be collinear".into());
+                };
+                let mut out = Vec::with_capacity(queries.len());
+                for q in queries {
+                    let value = if !q[0].is_finite() || !q[1].is_finite() {
+                        f64::NAN
+                    } else {
+                        let triangle = delaunay.locate(q);
+                        if !delaunay.is_ghost(triangle) {
+                            let [a, b, c] = delaunay.tris[triangle].v;
+                            if s.method == "nearest" {
+                                let k = points
+                                    .iter()
+                                    .enumerate()
+                                    .min_by(|(_, a), (_, b)| {
+                                        let da = (a[0] - q[0]).powi(2) + (a[1] - q[1]).powi(2);
+                                        let db = (b[0] - q[0]).powi(2) + (b[1] - q[1]).powi(2);
+                                        da.total_cmp(&db)
+                                    })
+                                    .map(|(k, _)| k)
+                                    .expect("at least three points");
+                                values.data()[k]
+                            } else {
+                                let w = obj_barycentric(q, points[a], points[b], points[c]);
+                                w[0] * values.data()[a]
+                                    + w[1] * values.data()[b]
+                                    + w[2] * values.data()[c]
+                            }
+                        } else {
+                            match s.extrapolation.as_str() {
+                                "linear" => {
+                                    let distance_to_segment = |a: [f64; 2], b: [f64; 2]| {
+                                        let dx = b[0] - a[0];
+                                        let dy = b[1] - a[1];
+                                        let length2 = dx * dx + dy * dy;
+                                        let u = if length2 == 0. {
+                                            0.
+                                        } else {
+                                            ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / length2
+                                        }
+                                        .clamp(0., 1.);
+                                        let ex = q[0] - (a[0] + u * dx);
+                                        let ey = q[1] - (a[1] + u * dy);
+                                        ex * ex + ey * ey
+                                    };
+                                    let edge = (0..delaunay.tris.len())
+                                        .filter(|&i| delaunay.alive[i] && delaunay.is_ghost(i))
+                                        .min_by(|&i, &j| {
+                                            let [ai, bi, _] = delaunay.tris[i].v;
+                                            let [aj, bj, _] = delaunay.tris[j].v;
+                                            distance_to_segment(points[ai], points[bi]).total_cmp(
+                                                &distance_to_segment(points[aj], points[bj]),
+                                            )
+                                        });
+                                    let Some(edge) = edge else {
+                                        return Err(
+                                            "scatteredInterpolant: no hull edge found".into()
+                                        );
+                                    };
+                                    let real = delaunay.tris[edge].n[2];
+                                    let [a, b, c] = delaunay.tris[real].v;
+                                    let w = obj_barycentric(q, points[a], points[b], points[c]);
+                                    w[0] * values.data()[a]
+                                        + w[1] * values.data()[b]
+                                        + w[2] * values.data()[c]
+                                }
+                                "nearest" => points
+                                    .iter()
+                                    .enumerate()
+                                    .min_by(|(_, a), (_, b)| {
+                                        let da = (a[0] - q[0]).powi(2) + (a[1] - q[1]).powi(2);
+                                        let db = (b[0] - q[0]).powi(2) + (b[1] - q[1]).powi(2);
+                                        da.total_cmp(&db)
+                                    })
+                                    .map(|(k, _)| values.data()[k])
+                                    .expect("at least three points"),
+                                "none" => f64::NAN,
+                                _ => unreachable!(),
+                            }
+                        }
+                    };
+                    out.push(value);
                 }
-            };
-            out.push(value);
+                Ok(Value::Matrix(Matrix::from_column_vec(
+                    out_rows, out_cols, out,
+                )?))
+            }
+            ScatteredPoints::D3 {
+                points,
+                mesh,
+                kdtree,
+            } => {
+                let (queries, out_rows, out_cols): (Vec<[f64; 3]>, usize, usize) = match args {
+                    [pq] => {
+                        let Value::Matrix(pq) = pq else {
+                            return Err(
+                                "scatteredInterpolant: query points must be real double arrays"
+                                    .into(),
+                            );
+                        };
+                        if pq.cols() != 3 && !(pq.rows() == 0 && pq.cols() == 0) {
+                            return Err(
+                                "scatteredInterpolant: expected an M-by-3 query matrix".into()
+                            );
+                        }
+                        let q = (0..pq.rows())
+                            .map(|i| [pq.get(i, 0), pq.get(i, 1), pq.get(i, 2)])
+                            .collect();
+                        (q, pq.rows(), 1)
+                    }
+                    [xq, yq, zq] => {
+                        let (Value::Matrix(xq), Value::Matrix(yq), Value::Matrix(zq)) =
+                            (xq, yq, zq)
+                        else {
+                            return Err(
+                                "scatteredInterpolant: query points must be real double arrays"
+                                    .into(),
+                            );
+                        };
+                        if xq.rows() != yq.rows()
+                            || xq.cols() != yq.cols()
+                            || xq.rows() != zq.rows()
+                            || xq.cols() != zq.cols()
+                        {
+                            return Err(
+                                "scatteredInterpolant: xq, yq, and zq must have the same size"
+                                    .into(),
+                            );
+                        }
+                        let q = (0..xq.len())
+                            .map(|i| [xq.data()[i], yq.data()[i], zq.data()[i]])
+                            .collect();
+                        (q, xq.rows(), xq.cols())
+                    }
+                    _ => return Err(
+                        "scatteredInterpolant: expected xq, yq, and zq, or an M-by-3 query matrix"
+                            .into(),
+                    ),
+                };
+                let nearest_val = |q: [f64; 3]| -> f64 {
+                    let tree =
+                        kdtree.get_or_init(|| super::sci_more::delaunay3::KdTree3::build(points));
+                    tree.nearest(q)
+                        .map_or(f64::NAN, |(idx, _)| values.data()[idx])
+                };
+                if s.method == "nearest" && s.extrapolation == "nearest" {
+                    let mut out = Vec::with_capacity(queries.len());
+                    for (i, q) in queries.into_iter().enumerate() {
+                        if i & 1023 == 0 {
+                            self.check_cancel()?;
+                        }
+                        out.push(if q.iter().any(|x| !x.is_finite()) {
+                            f64::NAN
+                        } else {
+                            nearest_val(q)
+                        });
+                    }
+                    return Ok(Value::Matrix(Matrix::from_column_vec(
+                        out_rows, out_cols, out,
+                    )?));
+                }
+                let Some(d) = mesh.as_deref() else {
+                    return Err("scatteredInterpolant: data points must not be coplanar".into());
+                };
+                let mut out = Vec::with_capacity(queries.len());
+                for (i, q) in queries.into_iter().enumerate() {
+                    if i & 1023 == 0 {
+                        self.check_cancel()?;
+                    }
+                    let value = if q.iter().any(|x| !x.is_finite()) {
+                        f64::NAN
+                    } else {
+                        let tet = d.locate(q);
+                        if !d.is_ghost(tet) && d.contains(tet, q) {
+                            if s.method == "nearest" {
+                                nearest_val(q)
+                            } else {
+                                let [a, b, c, dd] = d.tets[tet].v;
+                                let w = d.barycentric(tet, q);
+                                w[0] * values.data()[a as usize]
+                                    + w[1] * values.data()[b as usize]
+                                    + w[2] * values.data()[c as usize]
+                                    + w[3] * values.data()[dd as usize]
+                            }
+                        } else {
+                            match s.extrapolation.as_str() {
+                                "linear" => {
+                                    let ghosts = d.ghost_tets();
+                                    let best_ghost = ghosts.iter().min_by(|g1, g2| {
+                                        let d1 = super::sci_more::delaunay3::point_triangle_dist2(
+                                            q,
+                                            d.pts[g1.v[0] as usize],
+                                            d.pts[g1.v[1] as usize],
+                                            d.pts[g1.v[2] as usize],
+                                        );
+                                        let d2 = super::sci_more::delaunay3::point_triangle_dist2(
+                                            q,
+                                            d.pts[g2.v[0] as usize],
+                                            d.pts[g2.v[1] as usize],
+                                            d.pts[g2.v[2] as usize],
+                                        );
+                                        d1.total_cmp(&d2)
+                                    });
+                                    let Some(ghost) = best_ghost else {
+                                        return Err(
+                                            "scatteredInterpolant: no hull face found".into()
+                                        );
+                                    };
+                                    let real = ghost.n[3] as usize;
+                                    let [a, b, c, dd] = d.tets[real].v;
+                                    let w = d.barycentric(real, q);
+                                    w[0] * values.data()[a as usize]
+                                        + w[1] * values.data()[b as usize]
+                                        + w[2] * values.data()[c as usize]
+                                        + w[3] * values.data()[dd as usize]
+                                }
+                                "nearest" => nearest_val(q),
+                                "none" => f64::NAN,
+                                _ => unreachable!(),
+                            }
+                        }
+                    };
+                    out.push(value);
+                }
+                Ok(Value::Matrix(Matrix::from_column_vec(
+                    out_rows, out_cols, out,
+                )?))
+            }
         }
-        Ok(Value::Matrix(Matrix::from_column_vec(
-            xq.rows(),
-            xq.cols(),
-            out,
-        )?))
     }
     fn obj_set_interpolant_property(&mut self, id: u64, name: &str, value: Array) -> Result<()> {
         match &mut self.objects.entries.get_mut(&id).unwrap().state {
@@ -3977,7 +4365,7 @@ impl Engine {
                 }
             },
             ObjState::Interpolant(InterpolantState::Scattered(s)) => match name {
-                "Values" => {
+                "Values" | "V" => {
                     let Array::Numeric(v) = &value else {
                         return Err(
                             "scatteredInterpolant: Values must be a real double vector".into()
@@ -4283,39 +4671,14 @@ impl Engine {
                 && matches!(value, Array::Struct(_))
                 && self.obj_id(value).is_none()
             {
-                // One call. Explicit false (or no validator) still expands.
-                // A thrown error is reported; cancellation propagates.
-                // Neither is sent on into field expansion. No return value accepts.
-                let arg_name = p.args[i].name.clone();
-                let expand = match &p.args[i].validator {
-                    None => true,
-                    Some(validator) => {
-                        match self.call_handle(
-                            validator,
-                            vec![Value::from(value.clone())],
-                            1,
-                            None,
-                            out,
-                        ) {
-                            Ok(values) => matches!(values.first(), Some(v) if !obj_truthy(v)),
-                            Err(error) => {
-                                if !self.is_catchable(&error) {
-                                    return Err(error);
-                                }
-                                let (message, _) = self.failure_text(&error);
-                                self.raised = None;
-                                self.functions.lng.thrown_stack = None;
-                                self.functions.lng.thrown_object = None;
-                                return Err(self.obj_parse_fail(
-                                    header,
-                                    format!("The value of '{arg_name}' is invalid. {message}"),
-                                    "ArgumentFailedValidation",
-                                ));
-                            }
-                        }
-                    }
+                // A struct goes to the optional argument only if its validator
+                // accepts it; otherwise (no validator, false, or catchable error)
+                // it expands into name-value pairs.
+                let accepted = match &p.args[i].validator {
+                    Some(validator) => self.obj_validator(validator, value, out)?.is_none(),
+                    None => false,
                 };
-                if expand {
+                if !accepted {
                     break;
                 }
             } else {
@@ -4480,9 +4843,14 @@ impl Engine {
             ObjState::PdeModel(m) => m.property(name),
             ObjState::PdeGeometry(g) => g.property(name),
             ObjState::PdeMesh(m) => m.property(name),
+            ObjState::PdeInterpolant(f) => f.property(name),
             ObjState::PdeStationaryResults(r) => r.property(name),
             ObjState::PdeEigenResults(r) => r.property(name),
             ObjState::PdeTimeDependentResults(r) => r.property(name),
+            ObjState::Digest(_) => Err(format!(
+                "No appropriate method, property, or field '{name}' for class '{}'.",
+                super::java_digest::CLASS
+            )),
             ObjState::Map(m) => match name {
                 "Count" => Ok(Value::Container(
                     TypedArray::scalar_int(NumericClass::Uint64, m.entries.len() as i128).into(),
@@ -4526,17 +4894,26 @@ impl Engine {
                 )),
             },
             ObjState::Interpolant(InterpolantState::Scattered(s)) => match name {
-                "Points" => {
-                    let mut data = Vec::with_capacity(s.points.len() * 2);
-                    data.extend(s.points.iter().map(|p| p.0));
-                    data.extend(s.points.iter().map(|p| p.1));
-                    Ok(Value::Matrix(Matrix::from_column_vec(
-                        s.points.len(),
-                        2,
-                        data,
-                    )?))
-                }
-                "Values" => Ok(Value::from(s.values.as_ref().clone())),
+                "Points" => match &s.points {
+                    ScatteredPoints::D2(pts) => {
+                        let mut data = Vec::with_capacity(pts.len() * 2);
+                        data.extend(pts.iter().map(|p| p[0]));
+                        data.extend(pts.iter().map(|p| p[1]));
+                        Ok(Value::Matrix(Matrix::from_column_vec(pts.len(), 2, data)?))
+                    }
+                    ScatteredPoints::D3 { points, .. } => {
+                        let mut data = Vec::with_capacity(points.len() * 3);
+                        data.extend(points.iter().map(|p| p[0]));
+                        data.extend(points.iter().map(|p| p[1]));
+                        data.extend(points.iter().map(|p| p[2]));
+                        Ok(Value::Matrix(Matrix::from_column_vec(
+                            points.len(),
+                            3,
+                            data,
+                        )?))
+                    }
+                },
+                "Values" | "V" => Ok(Value::from(s.values.as_ref().clone())),
                 "Method" => Ok(Value::Text(s.method.clone())),
                 "ExtrapolationMethod" => Ok(Value::Text(s.extrapolation.clone())),
                 _ => Err(format!(
@@ -4580,6 +4957,9 @@ impl Engine {
         if let ObjState::Camera(c) = &self.objects.entries[&id].state {
             let c = c.clone();
             return super::camera::member(self, &c, name, args, out);
+        }
+        if matches!(&self.objects.entries[&id].state, ObjState::Digest(_)) {
+            return self.obj_digest_member(id, name, args, out);
         }
         let methods: &[&str] = if matches!(&self.objects.entries[&id].state, ObjState::Video(_)) {
             super::video::METHODS
@@ -4625,6 +5005,19 @@ impl Engine {
                 "findElements",
                 "pdemesh",
                 "pdeplot",
+            ]
+        } else if matches!(
+            &self.objects.entries[&id].state,
+            ObjState::PdeInterpolant(_)
+        ) {
+            &[
+                "get",
+                "disp",
+                "display",
+                "properties",
+                "fieldnames",
+                "isa",
+                "evaluate",
             ]
         } else if matches!(
             &self.objects.entries[&id].state,
@@ -4683,6 +5076,51 @@ impl Engine {
         match args {
             Some(args) if !args.is_empty() => self.index_value(value, args, out),
             _ => Ok(value),
+        }
+    }
+    /// `md.update(bytes)`, `md.digest`/`md.digest()`, `md.reset()`,
+    /// `md.getAlgorithm()` on a java.security.MessageDigest (java_digest.rs).
+    fn obj_digest_member(
+        &mut self,
+        id: u64,
+        name: &str,
+        args: Option<&[Expr]>,
+        out: &mut Execution,
+    ) -> Result<Value> {
+        if !super::java_digest::METHODS.contains(&name) {
+            return Err(format!(
+                "No appropriate method, property, or field '{name}' for class '{}'.",
+                super::java_digest::CLASS
+            ));
+        }
+        let values = match args {
+            Some(args) => self.function_arguments(args, None, out)?,
+            None => Vec::new(),
+        };
+        let expected = usize::from(name == "update");
+        if values.len() != expected {
+            return Err(format!(
+                "MessageDigest.{name} expects {expected} argument{}",
+                if expected == 1 { "" } else { "s" }
+            ));
+        }
+        let ObjState::Digest(hasher) = &mut self
+            .objects
+            .entries
+            .get_mut(&id)
+            .ok_or("Invalid or deleted object.")?
+            .state
+        else {
+            unreachable!("checked by obj_member")
+        };
+        match name {
+            "update" => hasher.update(&values[0]).map(|()| Value::Void),
+            "digest" => hasher.digest(),
+            "reset" => {
+                hasher.reset();
+                Ok(Value::Void)
+            }
+            _ => Ok(Value::Text(hasher.algorithm().into())),
         }
     }
     /// `object.name = value`.
@@ -4907,6 +5345,7 @@ impl Engine {
             ObjState::PdeModel(_)
                 | ObjState::PdeGeometry(_)
                 | ObjState::PdeMesh(_)
+                | ObjState::PdeInterpolant(_)
                 | ObjState::PdeStationaryResults(_)
                 | ObjState::PdeEigenResults(_)
                 | ObjState::PdeTimeDependentResults(_)
@@ -5076,9 +5515,11 @@ impl Engine {
             ObjState::PdeModel(m) => m.body(),
             ObjState::PdeGeometry(g) => g.body(),
             ObjState::PdeMesh(m) => m.body(),
+            ObjState::PdeInterpolant(f) => f.body(),
             ObjState::PdeStationaryResults(r) => r.body(),
             ObjState::PdeEigenResults(r) => r.body(),
             ObjState::PdeTimeDependentResults(r) => r.body(),
+            ObjState::Digest(h) => format!("{} Message Digest\n", h.algorithm()),
             ObjState::Map(m) => format!(
                 "  Map with properties:\n\n{:>13}: {}\n{:>13}: {}\n{:>13}: {}\n",
                 "Count",
@@ -5111,9 +5552,10 @@ impl Engine {
                 g.extrapolation
             ),
             ObjState::Interpolant(InterpolantState::Scattered(s)) => format!(
-                "  scatteredInterpolant with properties:\n\n{:>23}: {}-by-2\n{:>23}: {}\n{:>23}: {}\n",
+                "  scatteredInterpolant with properties:\n\n{:>23}: {}-by-{}\n{:>23}: {}\n{:>23}: {}\n",
                 "Points",
                 s.points.len(),
+                s.points.dim(),
                 "Method",
                 s.method,
                 "ExtrapolationMethod",
@@ -5203,9 +5645,11 @@ impl Engine {
             ObjState::PdeModel(_) => super::pde_model::MODEL_CLASS,
             ObjState::PdeGeometry(_) => super::pde_model::GEOMETRY_CLASS,
             ObjState::PdeMesh(_) => super::pde_mesh::MESH_CLASS,
+            ObjState::PdeInterpolant(_) => super::pde_legacy::INTERPOLANT_CLASS,
             ObjState::PdeStationaryResults(_) => super::pde_solve::RESULTS_CLASS,
             ObjState::PdeEigenResults(_) => super::pde_solve::EIGEN_RESULTS_CLASS,
             ObjState::PdeTimeDependentResults(_) => super::pde_solve::time::TIME_RESULTS_CLASS,
+            ObjState::Digest(_) => super::java_digest::CLASS,
             _ if self.obj_is_map(id) => MAP,
             _ if self.obj_is_interpolant(id) => {
                 return format!("[1x1 {}]", self.obj_class_name(id));
@@ -5333,6 +5777,17 @@ impl Engine {
                 {
                     let values = self.function_arguments(args, None, out)?;
                     return self.obj_map_new(values, out).map(Some);
+                }
+                if super::java_digest::is_get_instance(base) && !self.contains_array("java") {
+                    let values = self.function_arguments(args, None, out)?;
+                    let [algorithm] = values.as_slice() else {
+                        return Err("MessageDigest.getInstance expects one algorithm name".into());
+                    };
+                    let algorithm = self.text_value(algorithm.clone()).map_err(|_| {
+                        String::from("MessageDigest.getInstance: the algorithm must be text")
+                    })?;
+                    let hasher = super::java_digest::new(&algorithm)?;
+                    return self.obj_new(ObjState::Digest(hasher)).map(Some);
                 }
                 // A workspace variable named dfilt wins, as containers.Map does.
                 if member == "df1" && obj_is_dfilt(inner) && !self.contains_array("dfilt") {
@@ -5466,6 +5921,7 @@ impl Engine {
                     ObjState::PdeModel(_)
                         | ObjState::PdeGeometry(_)
                         | ObjState::PdeMesh(_)
+                        | ObjState::PdeInterpolant(_)
                         | ObjState::PdeStationaryResults(_)
                         | ObjState::PdeEigenResults(_)
                         | ObjState::PdeTimeDependentResults(_)
@@ -5502,9 +5958,10 @@ impl Engine {
         let value_class = |id: u64| match &self.objects.entries[&id].state {
             ObjState::Geo(g) => Some(g.class()),
             ObjState::Camera(c) => Some(c.class()),
-            ObjState::Triangulation(_) => Some(super::sci_more::triangulation::CLASS),
+            ObjState::Triangulation(dt) => Some(dt.class()),
             ObjState::PdeGeometry(_) => Some(super::pde_model::GEOMETRY_CLASS),
             ObjState::PdeMesh(_) => Some(super::pde_mesh::MESH_CLASS),
+            ObjState::PdeInterpolant(_) => Some(super::pde_legacy::INTERPOLANT_CLASS),
             ObjState::PdeStationaryResults(_) => Some(super::pde_solve::RESULTS_CLASS),
             ObjState::PdeEigenResults(_) => Some(super::pde_solve::EIGEN_RESULTS_CLASS),
             ObjState::PdeTimeDependentResults(_) => {

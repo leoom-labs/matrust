@@ -228,7 +228,7 @@ fn pdeplot_mesh_overlay_and_flowdata_quiver() {
          F_2xN = [ones(1, N); zeros(1, N)];\n\
          figure;\n\
          hf1 = pdeplot(mesh, 'FlowData', F_2xN);\n\
-         q1_type = double(strcmp(get(hf1(1), 'Type'), 'line'));\n\
+         q1_type = double(strcmp(get(hf1(1), 'Type'), 'quiver'));\n\
          q1_nans = sum(isnan(get(hf1(1), 'XData')));\n\
          % FlowData (N x 2) also supported\n\
          F_Nx2 = [ones(N, 1), -ones(N, 1)];\n\

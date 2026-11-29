@@ -22,10 +22,22 @@ pub struct TextBox {
     pub position: [f64; 4],
     pub text: String,
     pub horizontal: TextAlign,
+    #[serde(default = "default_textbox_valign")]
+    pub vertical: super::VerticalAlign,
     pub bold: bool,
     pub font_size: f64,
     pub color: [u8; 3],
     pub visible: bool,
+    #[serde(default = "legacy_interpreter")]
+    pub interpreter: super::text_markup::Interpreter,
+    #[serde(default)]
+    pub edge: bool,
+}
+fn default_textbox_valign() -> super::VerticalAlign {
+    super::VerticalAlign::Top
+}
+fn legacy_interpreter() -> super::text_markup::Interpreter {
+    super::text_markup::Interpreter::None
 }
 // Appearance/recovery comparisons deliberately exclude process-local identity.
 impl PartialEq for TextBox {
@@ -33,10 +45,13 @@ impl PartialEq for TextBox {
         self.position == other.position
             && self.text == other.text
             && self.horizontal == other.horizontal
+            && self.vertical == other.vertical
             && self.bold == other.bold
             && self.font_size == other.font_size
             && self.color == other.color
             && self.visible == other.visible
+            && self.interpreter == other.interpreter
+            && self.edge == other.edge
     }
 }
 impl TextBox {
@@ -46,25 +61,22 @@ impl TextBox {
             position,
             text,
             horizontal: TextAlign::Left,
+            vertical: super::VerticalAlign::Top,
             bold: false,
             font_size: 10.,
             color: [0; 3],
             visible: true,
+            interpreter: super::text_markup::Interpreter::Tex,
+            edge: true,
         };
         result.validate()?;
         Ok(result)
     }
     pub fn validate(&self) -> Result<()> {
-        let [x, y, w, h] = self.position;
-        if self
-            .position
-            .iter()
-            .any(|v| !v.is_finite() || !(0. ..=1.).contains(v))
-            || x + w > 1. + 1e-12
-            || y + h > 1. + 1e-12
-        {
+        let [_x, _y, w, h] = self.position;
+        if self.position.iter().any(|v| !v.is_finite()) || w < 0. || h < 0. {
             return Err(
-                "Textbox position must be a finite normalized rectangle inside the figure".into(),
+                "Textbox position must be a finite rectangle with non-negative size".into(),
             );
         }
         if self.text.len() > 4096 {

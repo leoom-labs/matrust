@@ -257,6 +257,7 @@ fn mixed_volume_and_styled_subplot_preserve_both_on_native_reopen() {
             font_size: Some(22.0),
             bold: Some(false),
             italic: Some(true),
+            ..Default::default()
         }
     );
     assert_eq!(
@@ -265,6 +266,7 @@ fn mixed_volume_and_styled_subplot_preserve_both_on_native_reopen() {
             font_size: Some(15.0),
             bold: Some(true),
             italic: Some(true),
+            ..Default::default()
         }
     );
     assert_eq!(
@@ -273,6 +275,7 @@ fn mixed_volume_and_styled_subplot_preserve_both_on_native_reopen() {
             font_size: Some(13.0),
             bold: Some(true),
             italic: Some(false),
+            ..Default::default()
         }
     );
 

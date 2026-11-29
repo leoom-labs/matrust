@@ -233,7 +233,7 @@ fn unsupported_forms_preserve_destinations_and_established_argument_effects() {
     let before = e.workspace();
     for call in [
         "unique()",
-        "unique(A,'legacy')",
+        "unique(A,'stable','legacy')",
         "unique(A,'sorted','stable')",
         "unique(A,'first','last')",
         "unique(A,1)",

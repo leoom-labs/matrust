@@ -104,7 +104,7 @@ fn image(j: &Json) -> (Vec<usize>, Vec<f64>) {
     (size, numbers(&j["data"]))
 }
 /// MATLAB source that assigns the fixture image to `name` with `class`
-/// (in chunks: a statement holds at most 256 expression nodes).
+/// (in chunks of 100 values).
 fn assign(name: &str, j: &Json, class: &str) -> String {
     let (size, data) = image(j);
     let dims: Vec<String> = size.iter().map(|v| v.to_string()).collect();

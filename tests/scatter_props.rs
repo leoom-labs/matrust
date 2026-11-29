@@ -426,7 +426,8 @@ fn f16_filled_sets_marker_edge_color_none() {
 #[test]
 fn round1_explicit_dot_and_filled_marker() {
     let mut e = Engine::default();
-    e.execute("scatter(1:3, 1:3, 20, [1;2;3], '.'); hold on; p = plot(1:3, 1:3, 'r.'); p.MarkerFaceAlpha = 0.5;").unwrap();
+    e.execute("scatter(1:3, 1:3, 20, [1;2;3], '.'); hold on; p = plot(1:3, 1:3, 'r.');")
+        .unwrap();
     let f = e.figure.as_ref().unwrap();
     for s in &f.series {
         assert_eq!(s.effective_marker(), matrust::plot::MarkerShape::Point);

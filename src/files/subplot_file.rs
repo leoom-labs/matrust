@@ -447,6 +447,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Figure> {
         visible: metadata.visible,
         resize: metadata.resize,
         window_state: metadata.window_state,
+        next_plot: Default::default(),
         layout: Some(Layout {
             tiled: metadata.tiled,
             title: metadata.title,

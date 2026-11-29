@@ -632,6 +632,180 @@ fn display_strings_are_pinned() {
 }
 
 #[test]
+fn sparse_block_assignment_is_bounded_by_nonzeros() {
+    let mut e = engine();
+    e.set_sparse_full_limit(1);
+    run(
+        &mut e,
+        "A = sparse([1 100 20000],[1 100 20000],[3 4 5],20000,20000); old = A;
+        B = sparse([2 19999],[3 19998],[7 8],19999,19999);
+        A(1:19999,1:19999) = B;",
+    );
+    let a = sparse(&e, "A");
+    assert_eq!(a.nnz(), 3);
+    assert_eq!(a.get(0, 0), 0.);
+    assert_eq!(a.get(99, 99), 0.);
+    assert_eq!(a.get(1, 2), 7.);
+    assert_eq!(a.get(19998, 19997), 8.);
+    assert_eq!(a.get(19999, 19999), 5.);
+    run(&mut e, "A(2:19000,3:19000) = 0;");
+    assert_eq!(sparse(&e, "A").nnz(), 2);
+    assert_eq!(sparse(&e, "A").get(1, 2), 0.);
+    run(&mut e, "A(1:20000,1:20000) = sparse(20000,20000);");
+    assert_eq!(sparse(&e, "A").nnz(), 0);
+    run(&mut e, "A(1:20000,1:20000) = old;");
+    let a = sparse(&e, "A");
+    assert_eq!((a.rows(), a.cols(), a.nnz()), (20000, 20000, 3));
+    assert_eq!(a.get(0, 0), 3.);
+    assert_eq!(a.get(99, 99), 4.);
+    assert_eq!(a.get(19999, 19999), 5.);
+    assert!(a.equals(&sparse(&e, "old"), false));
+    // Nonzero scalar expansion still requires storage for the whole block.
+    assert!(error(&mut e, "A(:,:) = 1;").contains("assignment of more than 100000000"));
+}
+
+#[test]
+fn sparse_block_assignment_matches_dense_with_repeats_and_implicit_zeros() {
+    let mut e = engine();
+    for (indices, rhs) in [
+        ("[3 1 3],[4 2 4]", "[1 2 0; 3 0 4; 0 5 0]"),
+        ("3:-1:1,4:-2:2", "[0 2; 3 0; 4 5]"),
+        ("[2 2],3", "[7;0]"),
+        ("[1 3],[2 2]", "[6 0;8 0]"),
+        ("2:4,2:5", "zeros(3,4)"),
+        ("[true false true],2:3", "[0 7;2 0]"),
+        ("[],1:4", "zeros(0,4)"),
+        ("2,[1 3 4]", "[0;7;8]"),
+    ] {
+        run(
+            &mut e,
+            &format!(
+                "F = [1 2 3 4;5 6 7 8;9 10 11 12]; S = sparse(F);
+            B = {rhs}; F({indices}) = B; S({indices}) = sparse(B);"
+            ),
+        );
+        assert_eq!(var(&e, "S"), var(&e, "F"), "{indices}: {rhs}");
+        assert_canonical(&sparse(&e, "S"));
+    }
+    run(
+        &mut e,
+        "L = logical(speye(3)); L(3:-1:1,:) = sparse([0 2 0;0 0 3;4 0 0]);
+        F = logical(eye(3)); F(3:-1:1,:) = [0 2 0;0 0 3;4 0 0];",
+    );
+    assert_eq!(var(&e, "L"), var(&e, "F"));
+    assert!(sparse(&e, "L").is_logical());
+}
+
+#[test]
+fn sparse_complex_dense_products_match_dense_in_both_directions() {
+    let mut e = engine();
+    run(
+        &mut e,
+        "F = [1 0 2;0 -3 0]; S = sparse(F);
+        Z = [1+2i 3-4i;0 5i;6-7i 8]; W = [1+2i 0;3i 4;5 6-7i;8 9i];
+        sf = F*Z; fs = W*F;",
+    );
+    e.set_sparse_full_limit(1);
+    run(
+        &mut e,
+        "sz = S*Z; zs = W*S; szf = mtimes(S,Z); zsf = mtimes(W,S);",
+    );
+    for (got, expected) in [("sz", "sf"), ("zs", "fs"), ("szf", "sf"), ("zsf", "fs")] {
+        let Some(Array::Complex(a)) = e.array(got) else {
+            panic!("{got}")
+        };
+        let Some(Array::Complex(b)) = e.array(expected) else {
+            panic!("{expected}")
+        };
+        assert_eq!((a.rows(), a.cols()), (b.rows(), b.cols()));
+        for (x, y) in a.data().iter().zip(b.data()) {
+            assert!((*x - *y).norm() < 1e-12, "{got}: {x} vs {y}");
+        }
+    }
+    run(
+        &mut e,
+        "S = speye(20000); z = (1+2i)*ones(20000,1);
+        a = S*z; b = z.'*S; r = S*ones(20000,1); t = ones(1,20000)*S;",
+    );
+    for name in ["a", "b"] {
+        let Some(Array::Complex(a)) = e.array(name) else {
+            panic!("{name}")
+        };
+        assert_eq!(a.data().len(), 20000);
+        assert!(
+            a.data()
+                .iter()
+                .all(|&z| z == matrust::Complex64::new(1., 2.))
+        );
+    }
+    for name in ["r", "t"] {
+        assert_eq!(var(&e, name).2, vec![1.; 20000]);
+    }
+    run(
+        &mut e,
+        "F = [1 0;0 2]; S = sparse(F); z = 2+3i;
+        a = S*z; b = z*S; expected = F*z; c = sparse(2)*[1+2i 3i];",
+    );
+    let Some(Array::Complex(expected)) = e.array("expected") else {
+        panic!("expected")
+    };
+    for name in ["a", "b"] {
+        let Some(Array::Complex(a)) = e.array(name) else {
+            panic!("{name}")
+        };
+        assert_eq!(a.data(), expected.data());
+    }
+    let Some(Array::Complex(c)) = e.array("c") else {
+        panic!("c")
+    };
+    assert_eq!(
+        c.data(),
+        &[
+            matrust::Complex64::new(2., 4.),
+            matrust::Complex64::new(0., 6.)
+        ]
+    );
+}
+
+#[test]
+fn sparse_complex_products_handle_empty_shapes_limits_and_cancellation() {
+    use matrust::{Complex64, ComplexMatrix};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let cancel = AtomicBool::new(false);
+    let zero = Complex64::new(0., 0.);
+    let s = SparseMatrix::zeros(3, 0, false).unwrap();
+    let f = ComplexMatrix::filled(0, 4, zero, &cancel).unwrap();
+    let out = s.matmul_complex(&f, &cancel).unwrap();
+    assert_eq!((out.rows(), out.cols()), (3, 4));
+    assert_eq!(out.data(), &[zero; 12]);
+    let s = SparseMatrix::zeros(0, 3, false).unwrap();
+    let f = ComplexMatrix::filled(4, 0, zero, &cancel).unwrap();
+    let out = SparseMatrix::complex_matmul(&f, &s, &cancel).unwrap();
+    assert_eq!((out.rows(), out.cols()), (4, 3));
+    assert_eq!(out.data(), &[zero; 12]);
+    let s = SparseMatrix::zeros(20000000, 2, false).unwrap();
+    let f = ComplexMatrix::filled(2, 1, zero, &cancel).unwrap();
+    assert!(
+        s.matmul_complex(&f, &cancel)
+            .unwrap_err()
+            .contains("128 MiB")
+    );
+    let s = SparseMatrix::zeros(2, 2, false).unwrap();
+    let f = ComplexMatrix::filled(2, 2, zero, &cancel).unwrap();
+    cancel.store(true, Ordering::Relaxed);
+    assert!(
+        s.matmul_complex(&f, &cancel)
+            .unwrap_err()
+            .contains("cancelled")
+    );
+    assert!(
+        SparseMatrix::complex_matmul(&f, &s, &cancel)
+            .unwrap_err()
+            .contains("cancelled")
+    );
+}
+
+#[test]
 fn bytes_whos_and_class_queries() {
     let mut e = engine();
     run(
@@ -1634,6 +1808,81 @@ fn multi_output_on_loaded_cell_element_in_fresh_session() {
             run(&mut e, "[i, j] = find(c{3}); disp([i j])"),
             run(&mut engine(), "disp([2 1; 1 2])"),
             "{file}"
+        );
+    }
+}
+
+#[test]
+fn sparse_empty_indices_with_scalar_value() {
+    let mut e = engine();
+    run(
+        &mut e,
+        "S1 = sparse([], [], 1, 3, 4); \
+         S2 = sparse([], [], 0, 3, 4); \
+         S3 = sparse([], [], 1); \
+         S4 = sparse([], 1, 1, 3, 4); \
+         S5 = sparse(1, [], 1, 3, 4); \
+         S6 = sparse(1, 1, [], 3, 4);",
+    );
+    for (name, dims) in [
+        ("S1", (3, 4)),
+        ("S2", (3, 4)),
+        ("S3", (0, 0)),
+        ("S4", (3, 4)),
+        ("S5", (3, 4)),
+        ("S6", (3, 4)),
+    ] {
+        assert_eq!(shape(&e, name), dims, "{name}");
+        assert!(entries(&e, name).is_empty(), "{name}");
+    }
+    assert!(e.execute("sparse([], [], [1 2], 3, 4);").is_err());
+    assert!(e.execute("sparse([1 2], [1 2], [], 3, 4);").is_err());
+}
+
+#[test]
+fn sparse_scalar_relational_ops_stay_sparse_when_zero_is_false() {
+    let mut e = engine();
+    e.set_sparse_full_limit(4);
+    run(
+        &mut e,
+        "S = sparse([1 2 3], [1 3 2], [3 -2 5], 1000, 1000); \
+         g0 = S > 0; ge1 = S >= 3; l0 = S < 0; le1 = S <= -2; eq3 = S == 3; ne0 = S ~= 0; \
+         rg0 = 0 < S; rge1 = 3 <= S; rl0 = 0 > S; rle1 = -2 >= S; req3 = 3 == S; rne0 = 0 ~= S; \
+         fg0 = gt(S, 0); fl0 = lt(0, S); gnan = S > NaN; \
+         prod_sp = (S > 0) * sparse([1; 2; 3], [1; 1; 1], [10; 20; 30], 1000, 1); \
+         scaled = 2 * (S > 0);",
+    );
+    for (name, expected) in [
+        ("g0", vec![(0, 0, 1.), (2, 1, 1.)]),
+        ("ge1", vec![(0, 0, 1.), (2, 1, 1.)]),
+        ("l0", vec![(1, 2, 1.)]),
+        ("le1", vec![(1, 2, 1.)]),
+        ("eq3", vec![(0, 0, 1.)]),
+        ("ne0", vec![(0, 0, 1.), (2, 1, 1.), (1, 2, 1.)]),
+        ("rg0", vec![(0, 0, 1.), (2, 1, 1.)]),
+        ("rge1", vec![(0, 0, 1.), (2, 1, 1.)]),
+        ("rl0", vec![(1, 2, 1.)]),
+        ("rle1", vec![(1, 2, 1.)]),
+        ("req3", vec![(0, 0, 1.)]),
+        ("rne0", vec![(0, 0, 1.), (2, 1, 1.), (1, 2, 1.)]),
+        ("fg0", vec![(0, 0, 1.), (2, 1, 1.)]),
+        ("fl0", vec![(0, 0, 1.), (2, 1, 1.)]),
+        ("gnan", vec![]),
+    ] {
+        let sp = sparse(&e, name);
+        assert!(sp.is_logical(), "{name} should be sparse logical");
+        assert_eq!(shape(&e, name), (1000, 1000), "{name}");
+        assert_eq!(entries(&e, name), expected, "{name}");
+    }
+    assert_eq!(entries(&e, "prod_sp"), vec![(0, 0, 10.), (2, 0, 20.)]);
+    assert_eq!(entries(&e, "scaled"), vec![(0, 0, 2.), (2, 1, 2.)]);
+
+    // Cases where op(0, scalar) is true keep densifying (and error past full_limit).
+    for expr in ["S >= 0", "S == 0", "S <= 0", "S ~= 1", "0 <= S", "ge(S, 0)"] {
+        let msg = error(&mut e, expr);
+        assert!(
+            msg.contains("cannot be converted to full yet"),
+            "{expr}: {msg}"
         );
     }
 }

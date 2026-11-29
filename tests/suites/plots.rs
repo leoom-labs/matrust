@@ -25,6 +25,8 @@ mod contour_plots;
 mod corpus_r2fix_b1;
 #[path = "../corpus_r2fix_b2.rs"]
 mod corpus_r2fix_b2;
+#[path = "../corpus_r3i.rs"]
+mod corpus_r3i;
 #[path = "../discrete_plots.rs"]
 mod discrete_plots;
 #[path = "../export_fontsize.rs"]

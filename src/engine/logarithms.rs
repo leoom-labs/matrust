@@ -9,6 +9,7 @@ const _: &str = include_str!("../../notices/CPYTHON-LICENSE.txt");
 const _: &str = include_str!("../../notices/FREEBSD-CLOG-LICENSE.txt");
 
 const CHUNK: usize = 4096;
+#[cfg(test)]
 const EVALUATION_UNITS: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -83,14 +84,7 @@ fn checkpoint(cancel: &AtomicBool, phase: Phase) -> Result<()> {
 
 fn preflight(engine: &Engine, elements: usize, components: usize) -> Result<()> {
     engine.check_cancel()?;
-    if elements
-        .checked_mul(components)
-        .and_then(|units| engine.evaluated_elements.checked_add(units))
-        .is_none_or(|units| units > EVALUATION_UNITS)
-    {
-        return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-    }
-    Ok(())
+    engine.preflight_elements(elements.saturating_mul(components))
 }
 
 fn reserve<T>(len: usize, cancel: &AtomicBool) -> Result<Vec<T>> {

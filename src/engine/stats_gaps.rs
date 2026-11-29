@@ -41,7 +41,6 @@ pub(super) const PROGRAM_FILES: &[&str] = &["rms"];
 /// Elements per cancellation poll.
 const POLL: usize = 4096;
 /// Output elements a statement may create (the engine's 256 MiB budget).
-const BUDGET: usize = 32 * 1024 * 1024;
 /// Multiply-adds one smoothdata call may spend on local fits.
 const FIT_WORK: u128 = 4_000_000_000;
 /// Robustness passes of rlowess and rloess after the first fit.
@@ -171,13 +170,7 @@ pub(super) fn poll(e: &Engine, i: usize) -> Result<()> {
 }
 
 pub(super) fn budget(e: &Engine, elements: usize) -> Result<()> {
-    if e.evaluated_elements
-        .checked_add(elements)
-        .is_none_or(|n| n > BUDGET)
-    {
-        return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-    }
-    Ok(())
+    e.preflight_elements(elements)
 }
 
 fn text(value: &Value) -> Option<String> {

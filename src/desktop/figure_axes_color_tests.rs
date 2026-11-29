@@ -14,6 +14,7 @@ fn explicit_colors() -> AxesColors {
         title: Some([0., 1., 0.]),
         xlabel: Some([1., 0., 1.]),
         ylabel: Some([0., 1., 1.]),
+        zlabel: None,
         grid: Some(AxesGridStyle {
             color: [0.5; 3],
             alpha: 0.5,

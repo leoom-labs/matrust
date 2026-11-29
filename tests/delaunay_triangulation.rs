@@ -51,8 +51,7 @@ fn delaunay_triangulation_properties_and_indexing() {
     for (source, expected) in [
         ("copy.Points = [1 2]", "read-only"),
         ("dt(1,1) = 2", "Indexed assignment"),
-        ("delaunayTriangulation([p, x])", "three-dimensional"),
-        ("delaunayTriangulation(x,y,x)", "3-D"),
+        ("delaunayTriangulation(zeros(4,4))", "N-by-2 or N-by-3"),
         ("delaunayTriangulation([1 Inf; 2 3])", "finite"),
         ("delaunayTriangulation([0 1], [0 1 0])", "same number"),
         ("delaunayTriangulation(zeros(200001,2))", "200000"),
@@ -189,7 +188,7 @@ fn delaunay_triangulation_voronoi_finite_edges_and_plot() {
     eval(&mut e, "voronoi(x,y);");
     let figure = e.figure.as_ref().unwrap();
     assert_eq!(figure.series.len(), 2);
-    assert_eq!(figure.series[0].kind, PlotKind::Scatter);
+    assert_eq!(figure.series[0].kind, PlotKind::Line);
     assert!(figure.series[0].markers);
     assert_eq!(figure.series[0].points.len(), 5);
     let path = &figure.series[1];
@@ -305,4 +304,237 @@ fn delaunay_triangulation_vertex_attachments_follow_connectivity_rows() {
     }
     let error = e.execute("vertexAttachments(dt, 1)").unwrap_err();
     assert!(error.contains("not supported"), "{error}");
+}
+#[test]
+fn explicit_boundary_and_circumcenters() {
+    let mut e = Engine::default();
+    // Unit square split along its diagonal; centers and radii follow directly
+    // from the perpendicular bisectors of the right triangles.
+    e.execute("tr=triangulation([1 2 3;1 3 4],[0 0;1 0;1 1;0 1]); [f,p]=freeBoundary(tr); assert(isequal(size(f),[4 2])); assert(isequal(p,[0 0;1 0;1 1;0 1])); assert(all(f(:,2)==f([2:4 1],1))); [c,r]=circumcenter(tr,1); assert(norm(c-[0.5 0.5])<1e-12); assert(abs(r-sqrt(0.5))<1e-12); dt=delaunayTriangulation([0 0;1 0;1 1;0 1]); [fd,pd]=freeBoundary(dt); assert(size(fd,1)==4 && size(pd,1)==4);").unwrap();
+    e.execute("tr3=triangulation([1 2 3 4],[0 0 0;1 0 0;0 1 0;0 0 1]); [c3,r3]=circumcenter(tr3); assert(norm(c3-[.5 .5 .5])<1e-12); assert(abs(r3-sqrt(3)/2)<1e-12); f3=freeBoundary(tr3); assert(isequal(size(f3),[4 3]));").unwrap();
+    assert!(e.execute("circumcenter(tr,99);").is_err());
+    assert!(e.execute("freeBoundary(tr,1);").is_err());
+    assert!(e.execute("circumcenter([0 0;1 0;0 1],[1 2 3]);").is_err());
+}
+
+fn orient3d_pos(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
+    let c3 = |p: [f64; 3]| robust::Coord3D {
+        x: p[0],
+        y: p[1],
+        z: p[2],
+    };
+    -robust::orient3d(c3(a), c3(b), c3(c), c3(d))
+}
+
+fn insphere_pos(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3], e: [f64; 3]) -> f64 {
+    let c3 = |p: [f64; 3]| robust::Coord3D {
+        x: p[0],
+        y: p[1],
+        z: p[2],
+    };
+    -robust::insphere(c3(a), c3(b), c3(c), c3(d), c3(e))
+}
+
+#[test]
+fn delaunay3_random_500_empty_circumsphere_and_volume() {
+    let mut e = Engine::default();
+    eval(
+        &mut e,
+        "
+        rng(42);
+        P = rand(500, 3);
+        dt = delaunayTriangulation(P);
+        T = dt.ConnectivityList;
+        [~, Vhull] = convhulln(P);
+        [K, Vdt] = convexHull(dt);
+        [F, Pf] = freeBoundary(dt);
+        assert(isequal(size(dt), [size(T, 1), 4]));
+        assert(isequal(dt.Points, P));
+        assert(size(K, 2) == 3 && size(F, 2) == 3 && size(Pf, 2) == 3);
+        assert(abs(Vdt - Vhull) <= 1e-12 * Vhull);
+        T_fn = delaunay(P);
+        T_xyz = delaunay(P(:,1), P(:,2), P(:,3));
+        T_n = delaunayn(P);
+        assert(isequal(size(T_fn), size(T)) && isequal(size(T_xyz), size(T)) && isequal(size(T_n), size(T)));
+    ",
+    );
+    let p = matrix(&e, "P");
+    let t = matrix(&e, "T");
+    let vhull = matrix(&e, "Vhull").get(0, 0);
+    let pts: Vec<[f64; 3]> = (0..p.rows())
+        .map(|i| [p.get(i, 0), p.get(i, 1), p.get(i, 2)])
+        .collect();
+    assert!(t.rows() > 500, "expected > 500 tets, got {}", t.rows());
+    let mut total_vol6 = 0.0;
+    for r in 0..t.rows() {
+        let idx = [0, 1, 2, 3].map(|c| t.get(r, c) as usize - 1);
+        let [a, b, c, d] = idx.map(|i| pts[i]);
+        let vol6 = orient3d_pos(a, b, c, d);
+        assert!(vol6 > 0.0, "tet {r} has non-positive 6*vol = {vol6}");
+        total_vol6 += vol6;
+        for (q_idx, &q) in pts.iter().enumerate() {
+            if idx.contains(&q_idx) {
+                continue;
+            }
+            let s = insphere_pos(a, b, c, d, q);
+            assert!(
+                s <= 0.0,
+                "tet {r} violates empty circumsphere for point {q_idx}: insphere = {s}"
+            );
+        }
+    }
+    let total_vol = total_vol6 / 6.0;
+    assert!(
+        (total_vol - vhull).abs() <= 1e-12 * vhull,
+        "total_vol={total_vol}, vhull={vhull}"
+    );
+}
+
+#[test]
+fn delaunay3_degenerate_grid_duplicates_and_coplanar() {
+    let mut e = Engine::default();
+    eval(
+        &mut e,
+        "
+        [X, Y, Z] = ndgrid(0:2, 0:2, 0:2);
+        P = [X(:), Y(:), Z(:)];
+        dt = delaunayTriangulation(P);
+        T = dt.ConnectivityList;
+        assert(size(P, 1) == 27 && size(T, 2) == 4 && size(T, 1) > 0);
+        [~, V] = convexHull(dt);
+        assert(abs(V - 8) < 1e-12);
+    ",
+    );
+    let p = matrix(&e, "P");
+    let t = matrix(&e, "T");
+    let pts: Vec<[f64; 3]> = (0..p.rows())
+        .map(|i| [p.get(i, 0), p.get(i, 1), p.get(i, 2)])
+        .collect();
+    let mut vol6_sum = 0.0;
+    for r in 0..t.rows() {
+        let idx = [0, 1, 2, 3].map(|c| t.get(r, c) as usize - 1);
+        let [a, b, c, d] = idx.map(|i| pts[i]);
+        let v6 = orient3d_pos(a, b, c, d);
+        assert!(v6 > 0.0, "grid tet {r} has non-positive 6*vol = {v6}");
+        vol6_sum += v6;
+        for (q_idx, &q) in pts.iter().enumerate() {
+            if !idx.contains(&q_idx) {
+                assert!(
+                    insphere_pos(a, b, c, d, q) <= 0.0,
+                    "grid tet {r} violates empty circumsphere for {q_idx}"
+                );
+            }
+        }
+    }
+    assert!(
+        (vol6_sum / 6.0 - 8.0).abs() < 1e-12,
+        "vol = {}",
+        vol6_sum / 6.0
+    );
+
+    // Duplicates -> warning + unique Points in first-occurrence order.
+    eval(
+        &mut e,
+        "
+        lastwarn('');
+        Pdup = [0 0 0; 1 0 0; 0 1 0; 0 0 1; 1 0 0; 0 0 0];
+        dt_dup = delaunayTriangulation(Pdup);
+        [wmsg, wid] = lastwarn();
+        assert(strcmp(wid, 'MATLAB:delaunayTriangulation:DupPtsWarnId'));
+        assert(strcmp(wmsg, 'Duplicate data points have been detected and removed.'));
+        assert(isequal(dt_dup.Points, Pdup(1:4, :)));
+        assert(isequal(size(dt_dup.ConnectivityList), [1 4]));
+    ",
+    );
+
+    // Coplanar input -> empty ConnectivityList and NaN pointLocation.
+    eval(
+        &mut e,
+        "
+        dt_flat = delaunayTriangulation([0 0 0; 1 0 0; 0 1 0; 1 1 0]);
+        assert(isequal(size(dt_flat.ConnectivityList), [0 4]));
+        assert(isnan(pointLocation(dt_flat, [0.25 0.25 0])));
+    ",
+    );
+}
+
+#[test]
+#[allow(clippy::needless_range_loop)]
+fn delaunay3_nearest_neighbor_and_point_location() {
+    let mut e = Engine::default();
+    eval(
+        &mut e,
+        "
+        rng(7);
+        P = rand(120, 3);
+        Q = rand(200, 3) * 1.4 - 0.2;
+        dt = delaunayTriangulation(P);
+        [nn_id, nn_d] = dt.nearestNeighbor(Q);
+        [pl_id, pl_b] = dt.pointLocation(Q);
+        T = dt.ConnectivityList;
+        [out_id, out_b] = dt.pointLocation([5 5 5; -2 -2 -2; NaN 0 0]);
+        assert(all(isnan(out_id)) && all(isnan(out_b(:))));
+    ",
+    );
+    let p = matrix(&e, "P");
+    let q = matrix(&e, "Q");
+    let t = matrix(&e, "T");
+    let nn_id = matrix(&e, "nn_id");
+    let nn_d = matrix(&e, "nn_d");
+    let pl_id = matrix(&e, "pl_id");
+    let pl_b = matrix(&e, "pl_b");
+
+    // Verify nearestNeighbor against brute force on all 200 queries.
+    for i in 0..q.rows() {
+        let qp = [q.get(i, 0), q.get(i, 1), q.get(i, 2)];
+        let mut best_idx = 0usize;
+        let mut best_d2 = f64::INFINITY;
+        for j in 0..p.rows() {
+            let dx = p.get(j, 0) - qp[0];
+            let dy = p.get(j, 1) - qp[1];
+            let dz = p.get(j, 2) - qp[2];
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_idx = j;
+            }
+        }
+        assert_eq!(nn_id.get(i, 0) as usize, best_idx + 1, "query {i}");
+        assert!(
+            (nn_d.get(i, 0) - best_d2.sqrt()).abs() < 1e-13,
+            "query {i} dist"
+        );
+    }
+
+    // Verify pointLocation barycentric reconstruction for all located points.
+    let mut inside_count = 0usize;
+    let mut outside_count = 0usize;
+    for i in 0..q.rows() {
+        let id = pl_id.get(i, 0);
+        if id.is_nan() {
+            outside_count += 1;
+            for c in 0..4 {
+                assert!(pl_b.get(i, c).is_nan());
+            }
+            continue;
+        }
+        inside_count += 1;
+        let tid = id as usize - 1;
+        let mut sum_b = 0.0;
+        let mut recon = [0.0; 3];
+        for c in 0..4 {
+            let w = pl_b.get(i, c);
+            assert!((-1e-12..=1.0 + 1e-12).contains(&w), "query {i} bary {w}");
+            sum_b += w;
+            let v = t.get(tid, c) as usize - 1;
+            for a in 0..3 {
+                recon[a] += w * p.get(v, a);
+            }
+        }
+        assert!((sum_b - 1.0).abs() < 1e-12);
+        for a in 0..3 {
+            assert!((recon[a] - q.get(i, a)).abs() < 1e-12);
+        }
+    }
+    assert!(inside_count > 30 && outside_count > 30);
 }

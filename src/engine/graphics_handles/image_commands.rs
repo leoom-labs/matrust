@@ -61,7 +61,8 @@ fn image_object(
     value: &Value,
     scaled: bool,
 ) -> Result<(ImageObject, Kind)> {
-    let img = image_basic::image(e, name, value)?;
+    let dense = crate::engine::sparse_fns::densify(e, name, value.clone())?;
+    let img = image_basic::image(e, name, &dense)?;
     let zero_based = !matches!(img.kind, Kind::Double | Kind::Typed(NumericClass::Single));
     let mapping = match (img.c, img.kind) {
         (3, kind) => ImageMapping::TrueColor {

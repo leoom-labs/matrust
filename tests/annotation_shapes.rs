@@ -162,3 +162,63 @@ fn rendered_png_arrow_and_red_rectangle() {
         "Expected red interior at rectangle center, got {center:?}"
     );
 }
+
+#[test]
+fn textbox_annotation_partly_outside_figure_clips_and_rejects_nonfinite() {
+    let mut e = Engine::default();
+    e.execute(
+        "figure(); \
+         t = annotation(gcf, 'textbox', [-0.05 0.9 0.2 0.2], 'String', 'Clipped'); \
+         p = get(t, 'Position');",
+    )
+    .unwrap();
+    assert_eq!(e.variables["p"].data(), &[-0.05, 0.9, 0.2, 0.2]);
+    let svg = e.figure.as_ref().unwrap().svg();
+    assert!(svg.contains("clipPath id=\"textbox0\""));
+    assert!(svg.contains("Clipped"));
+    // Error case: non-finite position stays an error.
+    assert!(
+        e.execute("annotation(gcf, 'textbox', [NaN 0.1 0.2 0.2], 'String', 'Bad');")
+            .is_err()
+    );
+}
+
+#[test]
+fn textbox_vertical_alignment_variants_render_and_reject_invalid() {
+    let mut e = Engine::default();
+    let mut ys = Vec::new();
+    for align in ["top", "cap", "middle", "baseline", "bottom"] {
+        e.execute(&format!(
+            "clf; plot([0 1], [0 1]); \
+             tb = annotation(gcf, 'textbox', [0.2 0.2 0.4 0.4], 'String', 'Hello', 'VerticalAlignment', '{align}'); \
+             assert(strcmp(get(tb, 'VerticalAlignment'), '{align}'));"
+        ))
+        .unwrap();
+        let svg = e.figure.as_ref().unwrap().svg();
+        let marker = "clip-path=\"url(#textbox0)\"";
+        let start = svg.find(marker).expect("textbox group in svg");
+        let after = &svg[start..];
+        let text_start = after.find("<text ").expect("text element in textbox");
+        let text_elem = &after[text_start..];
+        let y_pos = text_elem.find(" y=\"").expect("text y in textbox") + 4;
+        let y_val: f64 = text_elem[y_pos..]
+            .split('"')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        ys.push(y_val);
+    }
+    // cap == top, baseline == bottom, and top < middle < bottom.
+    assert!((ys[0] - ys[1]).abs() < 1e-6, "top vs cap: {ys:?}");
+    assert!((ys[3] - ys[4]).abs() < 1e-6, "baseline vs bottom: {ys:?}");
+    assert!(
+        ys[0] < ys[2] && ys[2] < ys[4],
+        "top < middle < bottom: {ys:?}"
+    );
+    // Error case: invalid VerticalAlignment stays an error.
+    assert!(
+        e.execute("annotation(gcf, 'textbox', [0.2 0.2 0.4 0.4], 'String', 'Bad', 'VerticalAlignment', 'center');")
+            .is_err()
+    );
+}

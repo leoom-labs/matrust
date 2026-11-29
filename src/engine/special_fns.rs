@@ -48,6 +48,7 @@ const NAMES: &[&str] = &[
 ];
 
 const CHUNK: usize = 256;
+#[cfg(test)]
 const EVALUATION_UNITS: usize = 32 * 1024 * 1024;
 const EPS: f64 = 1e-16;
 const FPMIN: f64 = 1e-300;
@@ -2654,14 +2655,7 @@ impl Engine {
     }
 
     fn spf_budget(&self, units: usize) -> Result<()> {
-        if self
-            .evaluated_elements
-            .checked_add(units)
-            .is_none_or(|n| n > EVALUATION_UNITS)
-        {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
-        Ok(())
+        self.preflight_elements(units)
     }
 
     fn spf_arg(&self, value: &Value) -> Result<Arg> {

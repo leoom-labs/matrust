@@ -39,6 +39,7 @@ fn numeric(bytes: &[u8]) -> Value<'_> {
         endian: mat::Endian::Little,
         bytes,
         count: bytes.len() / 8,
+        shape: [1, bytes.len() / 8],
     }
 }
 fn replace_selected<'a>(value: &mut Value<'a>, selected: Value<'a>) {

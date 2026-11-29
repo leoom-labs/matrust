@@ -3,14 +3,36 @@
 //! MATLAB's own parula table is not published under terms we may reproduce.
 //! The other maps are the classic closed-form ramps (gray, hot, cool, jet, hsv,
 //! bone, copper), written from their usual piecewise-linear definitions.
+//! winter, spring, summer, autumn, pink, lines, white, colorcube, prism and
+//! flag follow GNU Octave 10.3's published m-file definitions; lines repeats
+//! the default axes ColorOrder.
 use crate::Result;
 
 #[path = "colormap_viridis.rs"]
 mod viridis;
 
 pub const DEFAULT_ROWS: usize = 256;
-pub const NAMES: [&str; 10] = [
-    "viridis", "parula", "gray", "hot", "cool", "jet", "hsv", "bone", "copper", "default",
+pub const NAMES: [&str; 20] = [
+    "viridis",
+    "parula",
+    "gray",
+    "hot",
+    "cool",
+    "jet",
+    "hsv",
+    "bone",
+    "copper",
+    "winter",
+    "spring",
+    "summer",
+    "autumn",
+    "pink",
+    "lines",
+    "white",
+    "colorcube",
+    "prism",
+    "flag",
+    "default",
 ];
 
 pub fn default_map() -> Vec<[f64; 3]> {
@@ -79,6 +101,50 @@ pub fn named(name: &str, n: usize) -> Result<Option<Vec<[f64; 3]>>> {
                 [clamp(1.25 * t), clamp(0.7812 * t), clamp(0.4975 * t)]
             })
             .collect(),
+        "winter" => (0..n)
+            .map(|i| {
+                let t = ramp(i, n);
+                [0., t, 1. - t / 2.]
+            })
+            .collect(),
+        "spring" => (0..n)
+            .map(|i| {
+                let t = ramp(i, n);
+                [1., t, 1. - t]
+            })
+            .collect(),
+        "summer" => (0..n)
+            .map(|i| {
+                let t = ramp(i, n);
+                [t, 0.5 + t / 2., 0.4]
+            })
+            .collect(),
+        "autumn" => (0..n).map(|i| [1., ramp(i, n), 0.]).collect(),
+        "pink" => pink(n),
+        "lines" => (0..n)
+            .map(|i| {
+                super::PaletteVersion::MatRustModern1
+                    .color((i % 7) as u8, super::BaseTheme::Light)
+                    .map(|v| f64::from(v) / 255.)
+            })
+            .collect(),
+        "white" => vec![[1.; 3]; n],
+        "colorcube" => colorcube(n),
+        "prism" => {
+            const C: [[f64; 3]; 6] = [
+                [1., 0., 0.],
+                [1., 0.5, 0.],
+                [1., 1., 0.],
+                [0., 1., 0.],
+                [0., 0., 1.],
+                [2. / 3., 0., 1.],
+            ];
+            (0..n).map(|i| C[i % 6]).collect()
+        }
+        "flag" => {
+            const C: [[f64; 3]; 4] = [[1., 0., 0.], [1., 1., 1.], [0., 0., 1.], [0., 0., 0.]];
+            (0..n).map(|i| C[i % 4]).collect()
+        }
         _ => return Ok(None),
     };
     Ok(Some(rows))
@@ -99,6 +165,116 @@ fn hot(n: usize) -> Vec<[f64; 3]> {
             ]
         })
         .collect()
+}
+
+/// Octave 10.3 pink.m: square root of a gray/hot blend, piecewise in thirds.
+// Index loops mirror the 1-based ranges of the reference m-file.
+#[allow(clippy::needless_range_loop)]
+fn pink(n: usize) -> Vec<[f64; 3]> {
+    let s = |v: [f64; 3]| v.map(f64::sqrt);
+    match n {
+        0 => return Vec::new(),
+        1 => return vec![s([1. / 3.; 3])],
+        2 => return vec![s([1. / 3., 1. / 3., 1. / 6.]), [1.; 3]],
+        _ => {}
+    }
+    let x = |k: usize| k as f64 / (n - 1) as f64; // 0-based row k
+    let idx = (3 * n) / 8; // floor(3/8 n) >= 1 for n >= 3
+    let lin = |a: f64, b: f64, count: usize, j: usize| {
+        if count <= 1 {
+            b
+        } else {
+            a + (b - a) * j as f64 / (count - 1) as f64
+        }
+    };
+    let (mut r, mut g, mut b) = (vec![0.; n], vec![0.; n], vec![0.; n]);
+    // 1-based ranges of the m-file, written 0-based.
+    for j in 0..idx {
+        r[j] = lin(
+            1. / (3. * idx as f64),
+            2. / 3. * x(idx - 1) + 1. / 3.,
+            idx,
+            j,
+        );
+    }
+    for k in idx..n {
+        r[k] = 2. / 3. * x(k) + 1. / 3.;
+    }
+    for k in 0..idx {
+        g[k] = 2. / 3. * x(k);
+    }
+    let top = (2 * idx).min(n);
+    for (j, k) in (idx - 1..top).enumerate() {
+        g[k] = lin(
+            2. / 3. * x(idx - 1),
+            2. / 3. * x(2 * idx - 1) + 1. / 3.,
+            idx + 1,
+            j,
+        );
+    }
+    for k in 2 * idx..n {
+        g[k] = 2. / 3. * x(k) + 1. / 3.;
+    }
+    for k in 0..2 * idx {
+        b[k] = 2. / 3. * x(k);
+    }
+    let count = n - 2 * idx + 1;
+    for (j, k) in (2 * idx - 1..n).enumerate() {
+        b[k] = lin(2. / 3. * x(2 * idx - 1), 1., count, j);
+    }
+    (0..n).map(|k| s([r[k], g[k], b[k]])).collect()
+}
+
+/// Octave 10.3 colorcube.m: a cube of colours without grays or pure
+/// primaries, then red, green, blue and gray ramps (gray(n) below 9 rows).
+fn colorcube(n: usize) -> Vec<[f64; 3]> {
+    if n < 9 {
+        return (0..n).map(|i| [ramp(i, n); 3]).collect();
+    }
+    let mut side = (n as f64).cbrt().floor() as usize;
+    while (side + 1).pow(3) <= n {
+        side += 1;
+    }
+    while side.pow(3) > n {
+        side -= 1;
+    }
+    let blue = if n == side.pow(3) { side - 1 } else { side };
+    let lin = |k: usize, m: usize| {
+        if m <= 1 {
+            1.
+        } else {
+            k as f64 / (m - 1) as f64
+        }
+    };
+    let mut map = Vec::with_capacity(n);
+    // meshgrid(x, y, z)(:) runs y fastest, then x, then z.
+    for kb in 0..blue {
+        for kr in 0..side {
+            for kg in 0..side {
+                let c = [lin(kr, side), lin(kg, side), lin(kb, blue)];
+                let gray = c[0] == c[1] && c[0] == c[2];
+                let zeros = c.iter().filter(|v| **v == 0.).count();
+                if !gray && zeros != 2 {
+                    map.push(c);
+                }
+            }
+        }
+    }
+    let reserve = n - map.len() - 1;
+    let csteps = reserve / 4;
+    let gsteps = reserve - 3 * csteps;
+    for channel in 0..3 {
+        for k in 1..=csteps {
+            let mut c = [0.; 3];
+            c[channel] = k as f64 / csteps as f64;
+            map.push(c);
+        }
+    }
+    map.push([0.; 3]);
+    for k in 1..=gsteps {
+        map.push([k as f64 / gsteps as f64; 3]);
+    }
+    map
 }
 
 /// Fully saturated, full-value colour at hue `h` in [0, 1).

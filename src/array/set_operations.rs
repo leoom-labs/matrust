@@ -274,7 +274,10 @@ fn output_admission(
         }
     }
     if units > request.units {
-        return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
+        return Err(
+            "Statement exceeds its evaluation budget; split the calculation into smaller steps"
+                .into(),
+        );
     }
     Ok(size)
 }

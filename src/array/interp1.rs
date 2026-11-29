@@ -193,7 +193,9 @@ fn interpolate_impl(
     Matrix::checked_len(x.rows(), x.cols())?;
     Matrix::checked_len(v.rows(), v.cols())?;
     let m = Matrix::checked_len(xq.rows(), xq.cols())?;
-    if x.len() < 2
+    if x.is_nd()
+        || v.is_nd()
+        || x.len() < 2
         || x.len() != v.len()
         || (x.rows() != 1 && x.cols() != 1)
         || (v.rows() != 1 && v.cols() != 1)
@@ -262,13 +264,23 @@ fn interpolate_impl(
             .enumerate()
             .try_for_each(fill_chunk)?;
         checkpoint(cancel, Phase::Query)?;
-        return Matrix::from_column_vec(xq.rows(), xq.cols(), output);
+        let out = Matrix::from_column_vec(xq.rows(), xq.cols(), output)?;
+        return if xq.is_nd() {
+            out.with_dims(&xq.dims())
+        } else {
+            Ok(out)
+        };
     }
     for chunk in output.chunks_mut(CHECK_CHUNK).enumerate() {
         fill_chunk(chunk)?;
     }
     checkpoint(cancel, Phase::Query)?;
-    Matrix::from_column_vec(xq.rows(), xq.cols(), output)
+    let out = Matrix::from_column_vec(xq.rows(), xq.cols(), output)?;
+    if xq.is_nd() {
+        out.with_dims(&xq.dims())
+    } else {
+        Ok(out)
+    }
 }
 
 #[cfg(test)]

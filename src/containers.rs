@@ -5,7 +5,12 @@ use crate::{
 };
 use std::sync::{Arc, atomic::AtomicBool};
 
-const LIMIT: usize = 256 * 1024 * 1024;
+/// Logical payload cap of one cell/struct value: 512 MiB on desktop/CLI, 256 MiB in the
+/// browser (wasm32), where the whole engine budget is 256 MiB (plan 2026-11-26).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const LIMIT: usize = 512 * 1024 * 1024;
+#[cfg(target_arch = "wasm32")]
+pub(crate) const LIMIT: usize = 256 * 1024 * 1024;
 pub(crate) const MAX_DEPTH: usize = 16;
 pub(crate) const SLOT: usize = std::mem::size_of::<Arc<Array>>() + std::mem::size_of::<Array>();
 
@@ -90,7 +95,7 @@ impl std::fmt::Display for CharacterRow {
 pub struct CellArray {
     table: CellTable<Array>,
     bytes: usize,
-    // Both are checked against 256 MiB / 65,536 before narrowing. Packing
+    // Both are checked against LIMIT / 65,536 before narrowing. Packing
     // keeps the 64-bit enum-slot layout unchanged; no metadata allocation hides here.
     retained_bytes: u32,
     nodes: u32,
@@ -105,10 +110,10 @@ pub(crate) fn contribution(value: &Array) -> (usize, usize, usize) {
 }
 pub(crate) fn checked_totals(bytes: usize, nodes: usize, depth: usize) -> Result<()> {
     if bytes > LIMIT || nodes > MAX_CELL_SLOTS || depth > MAX_DEPTH {
-        return Err(
-            "Cell value exceeds 256 MiB logical payload, 65536 total slots or 16 nesting levels"
-                .into(),
-        );
+        return Err(format!(
+            "Cell value exceeds {} MiB logical payload, 65536 total slots or 16 nesting levels",
+            LIMIT >> 20
+        ));
     }
     Ok(())
 }
@@ -359,8 +364,12 @@ mod tests {
         let payload: Array = Matrix::filled(1, 65536, 7.).unwrap().into();
         let retained = payload.clone();
         let shared = Arc::new(payload);
-        let error = CellArray::from_shared(1, 513, vec![shared; 513], &cancel).unwrap_err();
-        assert!(error.contains("256 MiB"), "{error}");
+        // 512 KiB per copy: a few copies under LIMIT fit, one copy more than LIMIT does not.
+        let fits = LIMIT / (512 * 1024) - 8;
+        CellArray::from_shared(1, fits, vec![shared.clone(); fits], &cancel).unwrap();
+        let copies = LIMIT / (512 * 1024) + 1;
+        let error = CellArray::from_shared(1, copies, vec![shared; copies], &cancel).unwrap_err();
+        assert!(error.contains(&format!("{} MiB", LIMIT >> 20)), "{error}");
         assert_eq!(retained.as_numeric().unwrap().data()[65535], 7.);
     }
 }

@@ -667,3 +667,40 @@ fn round_1_indexed_close_and_delete_evaluate_once() {
     assert_eq!(result.output, ["E", "D"]);
     check(&mut e, "ishghandle(5) && ~ishghandle(6) && ~ishghandle(h)");
 }
+
+#[test]
+fn round_3_headless_waitbar_stores_position_units_and_visible() {
+    // k-Wave's progress bar, with no dialog host.
+    let mut e = Engine::default();
+    e.execute(
+        "pbar = waitbar(0,'Computing','Visible','off'); v0 = get(pbar,'Visible'); \
+         posn = get(pbar,'OuterPosition'); u = get(pbar,'Units'); \
+         set(pbar,'OuterPosition',posn + [10 0 0 0],'Visible','on'); waitbar(0.5,pbar); \
+         p2 = get(pbar,'OuterPosition'); v1 = get(pbar,'Visible'); \
+         set(pbar,'Units','norm','Position',[.1 .2 .3 .4]); u2 = get(pbar,'Units'); p3 = get(pbar,'Position'); \
+         close(pbar);",
+    )
+    .unwrap();
+    check(
+        &mut e,
+        "strcmp(v0,'off') && strcmp(v1,'on') && strcmp(u,'pixels')",
+    );
+    check(
+        &mut e,
+        "isequal(size(posn),[1 4]) && isequal(p2, posn + [10 0 0 0])",
+    );
+    check(
+        &mut e,
+        "strcmp(u2,'normalized') && isequal(p3,[.1 .2 .3 .4])",
+    );
+    e.execute("h = waitbar(0,'x');").unwrap();
+    for bad in [
+        "set(h,'Position',[1 2 3])",
+        "set(h,'Visible','maybe')",
+        "set(h,'Units','furlongs')",
+        "set(h,'NoSuchDialogProperty',1)",
+    ] {
+        assert!(e.execute(bad).is_err(), "{bad}");
+    }
+    assert!(e.execute("get(h,'WindowStyle')").is_err());
+}

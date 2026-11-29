@@ -593,7 +593,7 @@ impl GProblem {
     fn objective(&mut self, e: &mut Engine, x: &[f64], out: &mut Execution) -> Result<f64> {
         e.check_cancel()?;
         let who = self.who;
-        let v = e.call_handle(&self.fun, vec![self.x_value(x)?], 1, None, out)?;
+        let v = e.hnd_call_transient(&self.fun, vec![self.x_value(x)?], 1, out)?;
         self.evaluations += 1.;
         let value = v
             .first()
@@ -637,7 +637,7 @@ impl GProblem {
         };
         e.check_cancel()?;
         let who = self.who;
-        let v = e.call_handle(&h, vec![self.x_value(x)?], 2, None, out)?;
+        let v = e.hnd_call_transient(&h, vec![self.x_value(x)?], 2, out)?;
         if v.len() < 2 {
             return Err(format!("{who}: nonlcon must return [c, ceq]"));
         }

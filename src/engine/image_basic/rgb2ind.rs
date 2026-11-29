@@ -1,0 +1,552 @@
+//! rgb2ind: an M-by-N-by-3 truecolor image to an indexed image and colormap.
+//!
+//! Forms (public MathWorks rgb2ind page; no MathWorks code):
+//! - `rgb2ind(RGB, n)`: at most n colours (1 <= n <= 65536). An image with at
+//!   most n distinct colours is reproduced exactly: the map is its distinct
+//!   colours in ascending (R, G, B) order and X is the row of each pixel.
+//!   Otherwise the map comes from median cut (P. Heckbert, "Color image
+//!   quantization for frame buffer display", SIGGRAPH 1982): the box of
+//!   distinct colours with the longest side is split at the pixel-weighted
+//!   median of that side until there are n boxes (or no box can be split);
+//!   each map entry is the pixel-weighted mean of its box. Pixels then take
+//!   the nearest map entry in Euclidean RGB distance (mapped per distinct
+//!   colour).
+//! - `rgb2ind(RGB, map)`: the nearest map entry in Euclidean RGB distance,
+//!   the first one on ties.
+//! - `rgb2ind(RGB, tol)` (0 < tol < 1): uniform quantization to
+//!   floor(1/tol)+1 levels per channel; the map holds the levels used.
+//!
+//! 'nodither' and 'dither' are accepted; both map without dithering. X is
+//! zero-based uint8 for maps of up to 256 entries, uint16 otherwise; the map
+//! is double in [0, 1]. Work is linear in the pixels plus the distinct-colour
+//! table (hashed once per pixel), polls cancellation, and is bounded by the
+//! engine's memory limit.
+use super::{Img, Kind, admit, cancelled, image, numbers, poll, text};
+use crate::engine::{Engine, Value};
+use crate::{Array, Matrix, NumericClass, Result, TypedArray};
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
+
+const MAX_COLORS: f64 = 65536.;
+
+/// A channel triple as exact keys: integer levels, or the bits of a
+/// non-negative double in [0, 1] (bit order equals value order there).
+type Key = (u64, u64, u64);
+
+/// Multiplicative hash for the u64 triples (the default SipHash costs more
+/// than the rest of the per-pixel work).
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(26) ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+type KeyMap<V> = HashMap<Key, V, BuildHasherDefault<KeyHasher>>;
+
+enum Target {
+    Count(usize),
+    Map(Vec<[f64; 3]>),
+    Tolerance(f64),
+}
+
+/// `[X, map] = rgb2ind(...)` with `count` outputs (0 or 1 gives X only).
+pub(in crate::engine) fn rgb2ind(e: &Engine, a: &[Value], count: usize) -> Result<Vec<Value>> {
+    if a.len() < 2 {
+        return Err("rgb2ind: not enough input arguments; use rgb2ind(RGB, n), rgb2ind(RGB, map) or rgb2ind(RGB, tol)".into());
+    }
+    if a.len() > 3 {
+        return Err(
+            "rgb2ind: too many input arguments (the rgb2ind(R, G, B, ...) form is not supported)"
+                .into(),
+        );
+    }
+    if let Some(option) = a.get(2) {
+        match text(e, option).map(|t| t.to_ascii_lowercase()) {
+            Some(t) if t == "dither" || t == "nodither" => {}
+            Some(t) => {
+                return Err(format!(
+                    "rgb2ind: unknown option '{t}'; expected 'dither' or 'nodither'"
+                ));
+            }
+            None => return Err("rgb2ind: the dither option must be 'dither' or 'nodither'".into()),
+        }
+    }
+    let img = image(e, "rgb2ind", &a[0])?;
+    if img.c != 3 || a[0].ndims() != 3 {
+        return Err("rgb2ind: RGB must be an M-by-N-by-3 array".into());
+    }
+    let top = match img.kind {
+        Kind::Double | Kind::Typed(NumericClass::Single) => None,
+        Kind::Typed(NumericClass::Uint8) => Some(255.),
+        Kind::Typed(NumericClass::Uint16) => Some(65535.),
+        other => {
+            return Err(format!(
+                "rgb2ind: RGB must be double, single, uint8 or uint16, not {}",
+                other.name()
+            ));
+        }
+    };
+    let target = target(&a[1])?;
+    let (hits, keys, counts) = distinct(e, &img, top)?;
+    let d = keys.len();
+    let n = img.plane_len();
+    // Admit colour/key/index scratch (colours + counts + of_distinct + output).
+    e.preflight_elements(d.saturating_mul(5).saturating_add(n.div_ceil(4)))?;
+    let unit = |k: &Key| -> [f64; 3] {
+        [k.0, k.1, k.2].map(|v| match top {
+            Some(t) => v as f64 / t,
+            None => f64::from_bits(v),
+        })
+    };
+    let colours: Vec<[f64; 3]> = keys.iter().map(unit).collect();
+    let (map, of_distinct) = match target {
+        Target::Map(map) => {
+            let index = nearest_all(e, &colours, &map)?;
+            (map, index)
+        }
+        Target::Count(n) if keys.len() <= n => {
+            let mut order: Vec<usize> = (0..keys.len()).collect();
+            order.sort_unstable_by_key(|&d| keys[d]);
+            let mut index = vec![0u32; keys.len()];
+            for (rank, &d) in order.iter().enumerate() {
+                index[d] = rank as u32;
+            }
+            (order.iter().map(|&d| colours[d]).collect(), index)
+        }
+        Target::Count(n) => {
+            let map = median_cut(e, &colours, &counts, n)?;
+            let index = nearest_all(e, &colours, &map)?;
+            (map, index)
+        }
+        Target::Tolerance(tol) => uniform(e, &colours, tol)?,
+    };
+    let class = if map.len() <= 256 {
+        NumericClass::Uint8
+    } else {
+        NumericClass::Uint16
+    };
+    let x = TypedArray::from_reals(
+        class,
+        img.h,
+        img.w,
+        hits.iter().map(|&d| f64::from(of_distinct[d as usize])),
+    )?;
+    let mut values = vec![Value::Container(Array::Typed(x))];
+    if count >= 2 {
+        let k = map.len();
+        e.preflight_elements(k.saturating_mul(3))?;
+        let mut data = vec![0.; k * 3];
+        for (r, c) in map.iter().enumerate() {
+            for ch in 0..3 {
+                data[ch * k + r] = c[ch];
+            }
+        }
+        values.push(Value::Matrix(Matrix::from_column_vec(k, 3, data)?));
+    }
+    Ok(values)
+}
+
+fn target(v: &Value) -> Result<Target> {
+    let dims = v.dims();
+    let data = numbers(v).ok_or(
+        "rgb2ind: the second argument must be a colour count n, a c-by-3 colormap or a tolerance",
+    )?;
+    if dims.len() == 2 && dims[1] == 3 && dims[0] >= 1 {
+        let k = dims[0];
+        if k as f64 > MAX_COLORS {
+            return Err("rgb2ind: the colormap may have at most 65536 entries".into());
+        }
+        if data.iter().any(|x| !(0. ..=1.).contains(x)) {
+            return Err("rgb2ind: colormap values must be in the range [0, 1]".into());
+        }
+        return Ok(Target::Map(
+            (0..k)
+                .map(|r| [data[r], data[k + r], data[2 * k + r]])
+                .collect(),
+        ));
+    }
+    if data.len() != 1 {
+        return Err(
+            "rgb2ind: the second argument must be a scalar n or tol, or a c-by-3 colormap".into(),
+        );
+    }
+    let x = data[0];
+    if x > 0. && x < 1. {
+        Ok(Target::Tolerance(x))
+    } else if (1. ..=MAX_COLORS).contains(&x) && x.fract() == 0. {
+        Ok(Target::Count(x as usize))
+    } else {
+        Err("rgb2ind: n must be an integer from 1 to 65536 and tol must be between 0 and 1".into())
+    }
+}
+
+/// Per-pixel distinct-colour ids (column-major), the distinct keys and their
+/// pixel counts.
+fn distinct(e: &Engine, img: &Img, top: Option<f64>) -> Result<(Vec<u32>, Vec<Key>, Vec<u64>)> {
+    let n = img.plane_len();
+    admit("rgb2ind", img.h, img.w, 1)?;
+    // Upper bound before building the distinct-colour table: 24 x 8-byte units (192 B/px)
+    // covers hits (4 B) + HashMap bucket/control/2x growth peak (~128 B) + keys (24 B) +
+    // counts (8 B) + colours (24 B) when all pixels have distinct colours.
+    e.preflight_elements(n.saturating_mul(24))?;
+    let (r, g, b) = (img.plane(0), img.plane(1), img.plane(2));
+    let key = |v: f64| -> Result<u64> {
+        match top {
+            Some(_) => Ok(v as u64),
+            None if !(0. ..=1.).contains(&v) => {
+                Err("rgb2ind: double and single RGB values must be in [0, 1] without NaN".into())
+            }
+            // + 0. turns -0.0 into +0.0 so both hash identically.
+            None => Ok((v + 0.).to_bits()),
+        }
+    };
+    let mut ids: KeyMap<u32> = KeyMap::default();
+    let mut keys = Vec::new();
+    let mut counts: Vec<u64> = Vec::new();
+    let mut hits = Vec::new();
+    hits.try_reserve_exact(n)
+        .map_err(|_| "rgb2ind: unable to allocate the index image")?;
+    let mut last: Option<(Key, u32)> = None;
+    for i in 0..n {
+        poll(e, i)?;
+        let k = (key(r[i])?, key(g[i])?, key(b[i])?);
+        let id = match last {
+            Some((lk, id)) if lk == k => id,
+            _ => {
+                let id = *ids.entry(k).or_insert_with(|| {
+                    keys.push(k);
+                    counts.push(0);
+                    (keys.len() - 1) as u32
+                });
+                last = Some((k, id));
+                id
+            }
+        };
+        counts[id as usize] += 1;
+        hits.push(id);
+    }
+    Ok((hits, keys, counts))
+}
+
+/// Index of the nearest map entry (squared Euclidean distance, first on ties).
+fn nearest(c: &[f64; 3], map: &[[f64; 3]]) -> u32 {
+    let mut best = 0;
+    let mut best_d = f64::INFINITY;
+    for (j, m) in map.iter().enumerate() {
+        let d = (c[0] - m[0]).powi(2) + (c[1] - m[1]).powi(2) + (c[2] - m[2]).powi(2);
+        if d < best_d {
+            best_d = d;
+            best = j;
+        }
+    }
+    best as u32
+}
+
+fn nearest_all(e: &Engine, colours: &[[f64; 3]], map: &[[f64; 3]]) -> Result<Vec<u32>> {
+    // Poll at most every 2^16 (<= 1e6) distance evaluations.
+    let step = ((1usize << 16) / map.len().max(1)).max(1);
+    let mut out = Vec::with_capacity(colours.len());
+    for (i, c) in colours.iter().enumerate() {
+        if i.is_multiple_of(step) {
+            cancelled(&e.cancel)?;
+        }
+        out.push(nearest(c, map));
+    }
+    Ok(out)
+}
+
+/// A median-cut box: `order[start..end]` and its longest side.
+struct Cut {
+    start: usize,
+    end: usize,
+    side: f64,
+    axis: usize,
+    seq: usize,
+}
+
+impl PartialEq for Cut {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for Cut {}
+impl PartialOrd for Cut {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Cut {
+    /// Longest side first; the older box first on ties (deterministic).
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.side
+            .total_cmp(&other.side)
+            .then_with(|| other.seq.cmp(&self.seq))
+    }
+}
+
+fn make_cut(colours: &[[f64; 3]], order: &[u32], start: usize, end: usize, seq: usize) -> Cut {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for &d in &order[start..end] {
+        let c = colours[d as usize];
+        for ch in 0..3 {
+            lo[ch] = lo[ch].min(c[ch]);
+            hi[ch] = hi[ch].max(c[ch]);
+        }
+    }
+    let mut axis = 0;
+    for ch in 1..3 {
+        if hi[ch] - lo[ch] > hi[axis] - lo[axis] {
+            axis = ch;
+        }
+    }
+    Cut {
+        start,
+        end,
+        side: if end - start < 2 {
+            -1.
+        } else {
+            hi[axis] - lo[axis]
+        },
+        axis,
+        seq,
+    }
+}
+
+/// Median cut to at most `n` palette entries.
+fn median_cut(e: &Engine, colours: &[[f64; 3]], counts: &[u64], n: usize) -> Result<Vec<[f64; 3]>> {
+    let mut order: Vec<u32> = (0..colours.len() as u32).collect();
+    let mut heap = BinaryHeap::new();
+    let mut done = Vec::new();
+    let mut seq = 0;
+    heap.push(make_cut(colours, &order, 0, order.len(), seq));
+    while heap.len() + done.len() < n {
+        cancelled(&e.cancel)?;
+        let Some(cut) = heap.pop() else { break };
+        if cut.side <= 0. {
+            done.push(cut);
+            continue;
+        }
+        let axis = cut.axis;
+        let segment = &mut order[cut.start..cut.end];
+        segment.sort_unstable_by(|&p, &q| {
+            colours[p as usize][axis]
+                .total_cmp(&colours[q as usize][axis])
+                .then(p.cmp(&q))
+        });
+        let total: u64 = segment.iter().map(|&d| counts[d as usize]).sum();
+        let mut acc = 0;
+        let mut split = segment.len() - 1;
+        for (j, &d) in segment.iter().enumerate() {
+            acc += counts[d as usize];
+            if acc * 2 >= total {
+                split = j + 1;
+                break;
+            }
+        }
+        // Both halves keep at least one colour; equal values stay together
+        // when possible so the split really separates the side.
+        let split = split.clamp(1, segment.len() - 1);
+        let at = cut.start + split;
+        seq += 1;
+        heap.push(make_cut(colours, &order, cut.start, at, seq));
+        seq += 1;
+        heap.push(make_cut(colours, &order, at, cut.end, seq));
+    }
+    let mut cuts: Vec<Cut> = done.into_iter().chain(heap).collect();
+    cuts.sort_unstable_by_key(|c| c.start);
+    let mut map = Vec::with_capacity(cuts.len());
+    for (b, cut) in cuts.iter().enumerate() {
+        if b % 256 == 0 {
+            cancelled(&e.cancel)?;
+        }
+        let mut sum = [0.; 3];
+        let mut weight = 0.;
+        for &d in &order[cut.start..cut.end] {
+            let w = counts[d as usize] as f64;
+            for ch in 0..3 {
+                sum[ch] += w * colours[d as usize][ch];
+            }
+            weight += w;
+        }
+        map.push(sum.map(|s| (s / weight).clamp(0., 1.)));
+    }
+    Ok(map)
+}
+
+/// Uniform quantization to floor(1/tol)+1 levels per channel.
+fn uniform(e: &Engine, colours: &[[f64; 3]], tol: f64) -> Result<(Vec<[f64; 3]>, Vec<u32>)> {
+    let q = (1. / tol).floor();
+    let levels_count = q + 1.;
+    if !q.is_finite() || !levels_count.is_finite() || levels_count >= u64::MAX as f64 {
+        return Err("rgb2ind: tolerance level count is too large or non-finite".into());
+    }
+    let mut levels = Vec::with_capacity(colours.len());
+    for (i, c) in colours.iter().enumerate() {
+        poll(e, i)?;
+        let l = c.map(|v| (v * q).round() as u64);
+        levels.push((l[0], l[1], l[2]));
+    }
+    let mut used = levels.clone();
+    used.sort_unstable();
+    used.dedup();
+    if used.len() > MAX_COLORS as usize {
+        return Err("rgb2ind: tolerance produces more than 65536 colours".into());
+    }
+    let rank: KeyMap<u32> = used
+        .iter()
+        .enumerate()
+        .map(|(i, &k)| (k, i as u32))
+        .collect();
+    let map = used
+        .iter()
+        .map(|&(r, g, b)| [r as f64 / q, g as f64 / q, b as f64 / q])
+        .collect();
+    Ok((map, levels.iter().map(|k| rank[k]).collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::cancel_at;
+    use super::*;
+
+    #[test]
+    fn tolerance_rejects_overflow_and_over_65536_used_entries() {
+        let mut e = Engine::default();
+        // 65536 distinct colours accepted with tol = 1/65535.
+        e.execute("RGB = cat(3, (0:65535)/65535, zeros(1, 65536), zeros(1, 65536)); [X, map] = rgb2ind(RGB, 1/65535); n = size(map, 1);")
+            .unwrap();
+        assert_eq!(e.variables["n"].data(), &[65536.]);
+
+        // 65537 distinct colours rejected right after dedup.
+        let err = e
+            .execute("RGB = cat(3, (0:65536)/65536, zeros(1, 65537), zeros(1, 65537)); rgb2ind(RGB, 1/65536);")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("65536"), "{err}");
+
+        // Non-finite or u64-saturating level counts rejected.
+        for tol in ["1e-308", "1e-20"] {
+            let err = e
+                .execute(&format!("rgb2ind(zeros(2, 2, 3), {tol});"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("level count"), "{tol}: {err}");
+        }
+    }
+
+    #[test]
+    fn rgb2ind_polls_cancellation_during_pixel_scan() {
+        let mut e = Engine::default();
+        e.execute("RGB = zeros(300, 300, 3);").unwrap();
+        let _guard = cancel_at(&e.cancel, 1);
+        let err = e.execute("rgb2ind(RGB, 16);").unwrap_err().to_string();
+        assert!(err.to_ascii_lowercase().contains("cancel"), "{err}");
+    }
+
+    #[test]
+    fn rgb2ind_quantizes_over_n_colors_deterministically_and_rejects_bad_range() {
+        let mut e = Engine::default();
+        e.execute("idx = (0:999)'; R = reshape(mod(idx * 37, 256), 25, 40); G = reshape(mod(idx * 73, 256), 25, 40); B = reshape(mod(idx * 139, 256), 25, 40); RGB = uint8(cat(3, R, G, B));").unwrap();
+        e.execute("[X1, m1] = rgb2ind(RGB, 256); [X2, m2] = rgb2ind(RGB, 256);")
+            .unwrap();
+        e.execute("nrows = size(m1, 1); eqx = double(isequal(X1, X2)); eqm = double(isequal(m1, m2)); lo = min(double(X1(:))); hi = max(double(X1(:)));").unwrap();
+        let nrows = e.variables["nrows"].data()[0];
+        assert!((1. ..=256.).contains(&nrows), "nrows={nrows}");
+        assert_eq!(e.variables["eqx"].data(), &[1.]);
+        assert_eq!(e.variables["eqm"].data(), &[1.]);
+        assert!(e.variables["lo"].data()[0] >= 0.);
+        assert!(e.variables["hi"].data()[0] < nrows);
+
+        for bad in [
+            "rgb2ind(cat(3, -0.1, 0, 0), 4);",
+            "rgb2ind(cat(3, 1.1, 0, 0), 4);",
+            "rgb2ind(cat(3, NaN, 0, 0), 4);",
+            "rgb2ind(single(cat(3, 2, 0, 0)), 4);",
+        ] {
+            let err = e.execute(bad).unwrap_err().to_string();
+            assert!(err.contains("[0, 1]"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn rgb2ind_preflights_distinct_colour_table_before_allocating() {
+        let mut e = Engine::default();
+        e.execute("RGB = uint8(zeros(200, 200, 3));").unwrap();
+        // 1 MiB = 131,072 8-byte units; 40,000 pixels * 12 units/px = 480,000 > 131,072.
+        e.limits.memory_bytes = 1024 * 1024;
+        let err = e.execute("rgb2ind(RGB, 16);").unwrap_err().to_string();
+        assert!(
+            err.to_ascii_lowercase().contains("memory")
+                || err.to_ascii_lowercase().contains("limit"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn rgb2ind_nearest_mapping_always_picks_closest_palette_entry() {
+        let mut e = Engine::default();
+        e.execute(
+            "idx = (0:299)'; R = reshape(mod(idx * 41, 256), 15, 20); \
+             G = reshape(mod(idx * 89, 256), 15, 20); B = reshape(mod(idx * 151, 256), 15, 20); \
+             RGB = uint8(cat(3, R, G, B)); [X, map] = rgb2ind(RGB, 16); Xd = double(X);",
+        )
+        .unwrap();
+        // Verify every pixel's assigned index is a true nearest neighbour in `map`.
+        let r = e.variables["R"].data();
+        let g = e.variables["G"].data();
+        let b = e.variables["B"].data();
+        let xd = e.variables["Xd"].data();
+        let map_m = &e.variables["map"];
+        let k = map_m.rows();
+        let md = map_m.data();
+        let map_rgb: Vec<[f64; 3]> = (0..k)
+            .map(|row| [md[row], md[k + row], md[2 * k + row]])
+            .collect();
+        for i in 0..r.len() {
+            let c = [r[i] / 255., g[i] / 255., b[i] / 255.];
+            let got = xd[i] as usize;
+            let expected = nearest(&c, &map_rgb) as usize;
+            assert_eq!(got, expected, "pixel {i} did not get nearest palette entry");
+        }
+    }
+
+    #[test]
+    fn rgb2ind_polls_cancellation_in_map_form_and_median_cut() {
+        let mut e = Engine::default();
+        // Map form: 100 distinct colours x 2048 map entries -> nearest_all polls every 32 colours.
+        e.execute(
+            "idx = (0:99)'; RGB = uint8(cat(3, idx, mod(idx*3, 256), mod(idx*7, 256))); \
+             cmap = repmat(linspace(0, 1, 2048)', 1, 3);",
+        )
+        .unwrap();
+        {
+            let _guard = cancel_at(&e.cancel, 3);
+            let err = e.execute("rgb2ind(RGB, cmap);").unwrap_err().to_string();
+            assert!(err.to_ascii_lowercase().contains("cancel"), "{err}");
+        }
+        // Median-cut splits: 200 distinct colours -> 64 colours polls between splits.
+        let mut e2 = Engine::default();
+        e2.execute(
+            "idx2 = (0:199)'; RGB2 = uint8(cat(3, idx2, mod(idx2*5, 256), mod(idx2*11, 256)));",
+        )
+        .unwrap();
+        {
+            let _guard = cancel_at(&e2.cancel, 5);
+            let err = e2.execute("rgb2ind(RGB2, 64);").unwrap_err().to_string();
+            assert!(err.to_ascii_lowercase().contains("cancel"), "{err}");
+        }
+    }
+}

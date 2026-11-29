@@ -8,8 +8,6 @@ use nalgebra::{
     linalg::{QR, SVD},
 };
 
-const BUDGET: usize = 32 * 1024 * 1024;
-
 // ---- svd family and expm (cplx1d) ----------------------------------------
 // Mirrors svd_call/rank_call (linear_algebra.rs) and linalg2_svd, linalg2_pinv,
 // linalg2_basis, linalg2_cond, linalg2_norm and linalg2_expm (linear_algebra2.rs)
@@ -134,14 +132,11 @@ impl Engine {
 
     /// Complex result shapes (two units per element) against the statement budget.
     fn cxl_svd_reserve(&self, shapes: &[(usize, usize)]) -> Result<()> {
-        let mut total = self.evaluated_elements;
+        let mut units = 0usize;
         for &(rows, cols) in shapes {
-            total = total.saturating_add(ComplexMatrix::checked_len(rows, cols)?.saturating_mul(2));
+            units = units.saturating_add(ComplexMatrix::checked_len(rows, cols)?.saturating_mul(2));
         }
-        if total > BUDGET {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
-        Ok(())
+        self.preflight_elements(units)
     }
 
     /// linalg2_svd: finite check, work bound, singular values in descending order.

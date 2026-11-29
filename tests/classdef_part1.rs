@@ -428,11 +428,19 @@ fn unsupported_features_name_file_and_line() {
         );
     }
     output(&mut e, "a = Pt(1); b = Pt(2);");
+    output(
+        &mut e,
+        "c1 = a(1); c2 = a(:); sz = size(a(:), 2); x1 = c1.x; x2 = c2.x;",
+    );
+    assert_eq!(scalar(&e, "sz"), 1.);
+    assert_eq!(scalar(&e, "x1"), 1.);
+    assert_eq!(scalar(&e, "x2"), 1.);
     for code in [
         "c = [a b];",
         "c = [a; b];",
         "c = a(2);",
-        "c = a(1);",
+        "c = a(1, 2);",
+        "c = a([1 1]);",
         "a(2) = b;",
         "c = horzcat(a, b);",
         "c = repmat(a, 1, 2);",

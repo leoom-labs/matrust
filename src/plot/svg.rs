@@ -205,6 +205,7 @@ impl Axes {
         self.svg_positioned([width, height], None, None, None, clip_id, surface, cancel)
     }
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::needless_range_loop)]
     fn svg_positioned(
         &self,
         size: [f64; 2],
@@ -307,18 +308,26 @@ impl Axes {
         let [reserve_right, reserve_bottom] = extras::reserve(self);
         let right = (right - reserve_right).max(left + 1.);
         let bottom = (bottom - reserve_bottom).max(top + 1.);
-        let [left, top, right, bottom] = if self.extras.square_plot_box {
-            let side = (right - left).min(bottom - top);
-            let x = left + (right - left - side) / 2.;
-            let y = top + (bottom - top - side) / 2.;
-            [x, y, x + side, y + side]
+        let pba = self.extras.effective_plot_box_aspect_ratio();
+        let [left, top, right, bottom] = if let Some([px, py, _]) = pba {
+            let avail_w = right - left;
+            let avail_h = bottom - top;
+            let target_aspect = px / py;
+            let (w, h) = if avail_w / avail_h > target_aspect {
+                (avail_h * target_aspect, avail_h)
+            } else {
+                (avail_w, avail_w / target_aspect)
+            };
+            let x = left + (avail_w - w) / 2.;
+            let y = top + (avail_h - h) / 2.;
+            [x, y, x + w, y + h]
         } else {
             [left, top, right, bottom]
         };
         let relocated = position.is_some()
             || self.legend_location.is_outside()
             || self.placement.is_some()
-            || self.extras.square_plot_box;
+            || pba.is_some();
         let extra_title_glyph = if self.title.is_empty() {
             0.
         } else {
@@ -398,7 +407,10 @@ impl Axes {
         let tx = x.map(|v| axes[0].forward(v));
         let ty = y.map(|v| axes[1].forward(v));
         let flip = self.extras.y_reversed;
-        let px = |v| left + (right - left) * scale(axes[0].forward(v), tx[0], tx[1]);
+        let px = |v| {
+            let t = scale(axes[0].forward(v), tx[0], tx[1]);
+            left + (right - left) * if self.extras.x_reversed { 1. - t } else { t }
+        };
         let py = |v| {
             let t = scale(axes[1].forward(v), ty[0], ty[1]);
             if flip {
@@ -432,9 +444,15 @@ impl Axes {
         };
         let title_size = headings.title_size;
         let title_attrs = style_attrs(self.extras.title_style);
+        let title_rotation = self
+            .extras
+            .title_style
+            .rotation
+            .map(|v| format!(r#" transform="rotate({} {title_x} {title_y})""#, -v))
+            .unwrap_or_default();
         headings.title.write(
             &mut svg,
-            format_args!(r#" x="{title_x}" y="{title_y}"{title_anchor}"#),
+            format_args!(r#" x="{title_x}" y="{title_y}"{title_anchor}{title_rotation}"#),
             [title_x, title_y - f64::from(title_size) * 0.8],
             TextAlign::Center,
             format_args!(r#" font-size="{title_size}"{title_attrs}{title_fill}"#),
@@ -467,9 +485,20 @@ impl Axes {
             xlabel_style.italic.unwrap_or(false),
         );
         let xlabel_color = color_hex(colors.xlabel);
+        let xlabel_rotation = xlabel_style
+            .rotation
+            .map(|v| format!(r#" transform="rotate({} {label_x} {xlabel_y})""#, -v))
+            .unwrap_or_default();
+        let xlabel_anchor = match xlabel_style.horizontal.unwrap_or(TextAlign::Center) {
+            TextAlign::Left => "start",
+            TextAlign::Center => "middle",
+            TextAlign::Right => "end",
+        };
         xlabel.write(
             &mut svg,
-            format_args!(r#" x="{label_x}" y="{xlabel_y}" text-anchor="middle""#),
+            format_args!(
+                r#" x="{label_x}" y="{xlabel_y}" text-anchor="{xlabel_anchor}"{xlabel_rotation}"#
+            ),
             [
                 label_x,
                 xlabel_y + 4. - xlabel.height(f64::from(xlabel_size)),
@@ -498,7 +527,7 @@ impl Axes {
             format_args!(""),
             [0., -ylabel.height(f64::from(ylabel_size)) / 2.],
             TextAlign::Center,
-            format_args!(r#" transform="translate({ylabel_x},{label_y}) rotate(-90)" text-anchor="middle"{ylabel_size_attr}{ylabel_attrs}{ylabel_fill}"#),
+            format_args!(r#" transform="translate({ylabel_x},{label_y}) rotate({})" text-anchor="middle"{ylabel_size_attr}{ylabel_attrs}{ylabel_fill}"#, -ylabel_style.rotation.unwrap_or(90.)),
             &ylabel_color,
         );
         let x_rule_color = color_hex(colors.x);
@@ -912,9 +941,19 @@ impl Axes {
                 let map = scatter_style.then(|| self.extras.effective_colormap());
                 let clim = self.extras.color_limits();
                 let axes_bg = self.resolve_colors(appearance).background;
+                let marker_indices = s
+                    .marker_indices
+                    .as_ref()
+                    .map(|v| v.iter().copied().collect::<std::collections::HashSet<_>>());
                 for (point_index, [a, b]) in s.points.iter().enumerate() {
                     if svg.stopped(point_index) {
                         return String::new();
+                    }
+                    if marker_indices
+                        .as_ref()
+                        .is_some_and(|v| !v.contains(&(point_index + 1)))
+                    {
+                        continue;
                     }
                     if axes[0].accepts(a) && axes[1].accepts(b) {
                         let point = [px(a), py(b)];
@@ -945,7 +984,7 @@ impl Axes {
                     return String::new();
                 };
                 let width = patch.vertices_per_face();
-                if !matches!(width, 3 | 4) {
+                if width < 3 {
                     return String::new();
                 }
                 let flat_color = (s.face_color_mode == super::FaceColorMode::Flat)
@@ -954,104 +993,128 @@ impl Axes {
                     .map(|c| {
                         color_hex(super::colormap::scaled_rgb(
                             &self.extras.effective_colormap(),
-                            self.extras.color_limits(),
+                            self.color_limits(),
                             c,
                         ))
                     });
                 let base_color = flat_color.as_deref().unwrap_or(&color);
                 let bounds = [tx[0], tx[1], ty[0], ty[1]];
-                // FaceColor 'interp': per-vertex CData, banded by colormap row.
-                let interp = (s.face_color_mode == super::FaceColorMode::Flat && width == 3)
-                    .then_some(s.patch_vertex_cdata.as_ref())
-                    .flatten()
-                    .map(|v| {
-                        (
-                            v,
-                            self.extras.effective_colormap(),
-                            self.extras.color_limits(),
-                            super::interp_band_limit(s.points.len() / 3),
-                        )
-                    });
+                let map = self.extras.effective_colormap();
+                let clim = self.color_limits();
+                let limit = super::interp_band_limit(
+                    s.points.len().saturating_sub(2 * s.patch_face_count()),
+                );
                 for face_index in 0..s.points.len() / width {
                     let Some(face) = s.points.face(face_index, width) else {
                         continue;
                     };
-                    let face = face.as_slice();
                     if svg.stopped(0) {
                         return String::new();
                     }
-                    let mut transformed = [[0.; 2]; 4];
-                    for (p, q) in transformed.iter_mut().zip(face) {
+                    let mut small = [[0.; 2]; 4];
+                    let mut large = if width > 4 {
+                        vec![[0.; 2]; width]
+                    } else {
+                        Vec::new()
+                    };
+                    let transformed = if width > 4 {
+                        &mut large[..]
+                    } else {
+                        &mut small[..width]
+                    };
+                    for (p, q) in transformed.iter_mut().zip(face.as_slice()) {
                         *p = [axes[0].forward(q[0]), axes[1].forward(q[1])];
                     }
-                    let polygon = clip_patch_face(&transformed[..width], bounds);
+                    let mut drawn_width = transformed.len();
+                    while drawn_width > 3
+                        && (transformed[drawn_width - 1] == transformed[0]
+                            || transformed[drawn_width - 1] == transformed[drawn_width - 2])
+                    {
+                        drawn_width -= 1;
+                    }
+                    let transformed = &transformed[..drawn_width];
+                    let width = drawn_width;
                     let style = s.face_style(face_index);
                     let opacity = style.alpha.unwrap_or(1.);
-                    let interp_values = interp.as_ref().and_then(|(v, ..)| v.triangle(face_index));
-                    if let (Some((_, map, clim, limit)), Some(values)) = (&interp, interp_values)
-                        && !s.face_color_none
-                        && opacity > 0.
-                    {
-                        let corners = [transformed[0], transformed[1], transformed[2]];
-                        super::interp_triangle_bands(
-                            corners,
-                            values,
-                            bounds,
-                            map,
-                            *clim,
-                            *limit,
-                            |band, rgb| {
-                                let fill = color_hex(rgb);
-                                let _ = if style.alpha.is_some() {
-                                    write!(
-                                        svg,
-                                        "<polygon fill=\"{fill}\" fill-opacity=\"{opacity}\" stroke=\"none\" points=\""
-                                    )
-                                } else {
-                                    write!(
-                                        svg,
-                                        "<polygon fill=\"{fill}\" stroke=\"{fill}\" stroke-width=\"0.6\" stroke-linejoin=\"round\" points=\""
-                                    )
-                                };
-                                for &p in band {
-                                    let [x, y] =
-                                        patch_screen_point(p, bounds, [left, top, right, bottom]);
-                                    let _ = write!(svg, "{x:.2},{y:.2} ");
-                                }
-                                svg.push_str("\"/>");
-                            },
-                        );
-                    } else if !s.face_color_none && polygon.points().len() >= 3 && opacity > 0. {
-                        let own;
-                        let color = match s.face_fill_color(face_index) {
-                            Some(rgb) => {
-                                own = color_hex(rgb);
-                                &own
-                            }
-                            None => base_color,
-                        };
-                        // Triangles tile larger shapes (area, pie, fill): a hairline
-                        // in the face colour hides anti-aliasing seams between them.
-                        if style.alpha.is_some() {
-                            let _ = write!(
-                                svg,
-                                "<polygon fill=\"{color}\" fill-opacity=\"{opacity}\" stroke=\"none\" points=\""
-                            );
-                        } else if width == 3 || s.face_colors.is_some() {
-                            let _ = write!(
-                                svg,
-                                "<polygon fill=\"{color}\" stroke=\"{color}\" stroke-width=\"0.6\" stroke-linejoin=\"round\" points=\""
-                            );
+                    let values = s.patch_corner_values(face_index);
+                    let triangulated = width > 4 || values.is_some();
+                    let triangles = if triangulated {
+                        super::triangulate_patch_face(transformed)
+                    } else {
+                        Vec::new()
+                    };
+                    let pieces = if triangulated { triangles.len() } else { 1 };
+                    for piece in 0..pieces {
+                        if svg.stopped(piece) {
+                            return String::new();
+                        }
+                        let corners;
+                        let polygon = if triangulated {
+                            corners = triangles[piece].map(|i| transformed[i]);
+                            &corners[..]
                         } else {
-                            let _ =
-                                write!(svg, "<polygon fill=\"{color}\" stroke=\"none\" points=\"");
+                            transformed
+                        };
+                        if s.face_color_none || opacity <= 0. {
+                            continue;
                         }
-                        for &p in polygon.points() {
-                            let [x, y] = patch_screen_point(p, bounds, [left, top, right, bottom]);
-                            let _ = write!(svg, "{x:.2},{y:.2} ");
+                        let mut emit = |points: &[[f64; 2]], rgb: Option<[u8; 3]>| {
+                            if points.len() < 3 {
+                                return;
+                            }
+                            let own = rgb.or_else(|| s.face_fill_color(face_index)).map(color_hex);
+                            let color = own.as_deref().unwrap_or(base_color);
+                            if style.alpha.is_some() {
+                                let _ = write!(
+                                    svg,
+                                    "<polygon fill=\"{color}\" fill-opacity=\"{opacity}\" stroke=\"none\" points=\""
+                                );
+                            } else if width == 3 || s.face_colors.is_some() || values.is_some() {
+                                let _ = write!(
+                                    svg,
+                                    "<polygon fill=\"{color}\" stroke=\"{color}\" stroke-width=\"0.6\" stroke-linejoin=\"round\" points=\""
+                                );
+                            } else {
+                                let _ = write!(
+                                    svg,
+                                    "<polygon fill=\"{color}\" stroke=\"none\" points=\""
+                                );
+                            }
+                            for &p in points {
+                                let [x, y] =
+                                    patch_screen_point(p, bounds, [left, top, right, bottom]);
+                                let _ = write!(svg, "{x:.2},{y:.2} ");
+                            }
+                            svg.push_str("\"/>");
+                        };
+                        if let Some(values) = &values {
+                            let triangle = triangles[piece];
+                            if s.patch_gouraud(face_index) {
+                                super::gouraud_patch_tiles(
+                                    triangle.map(|i| transformed[i]),
+                                    triangle.map(|i| values[i]),
+                                    bounds,
+                                    &map,
+                                    clim,
+                                    limit,
+                                    |tile, rgb| emit(tile, Some(rgb)),
+                                );
+                            } else {
+                                super::interp_triangle_bands(
+                                    triangle.map(|i| transformed[i]),
+                                    triangle.map(|i| values[i]),
+                                    bounds,
+                                    &map,
+                                    clim,
+                                    limit,
+                                    |band, rgb| emit(band, Some(rgb)),
+                                );
+                            }
+                        } else {
+                            emit(clip_patch_face(polygon, bounds).points(), None);
                         }
-                        svg.push_str("\"/>");
                     }
+                    let corner_edges = s.patch_edge_colors(face_index);
                     face_outline(
                         &mut svg,
                         style,
@@ -1061,6 +1124,7 @@ impl Axes {
                         bounds,
                         [left, top, right, bottom],
                         [true; 4],
+                        corner_edges.as_deref(),
                     );
                 }
             }
@@ -1154,6 +1218,7 @@ impl Axes {
                                 [tx[0], tx[1], ty[0], ty[1]],
                                 [px(x[0]), py(y[1]), px(x[1]), py(y[0])],
                                 [true, axes[0].accepts(right), true, axes[0].accepts(left)],
+                                None,
                             );
                         }
                     }
@@ -1936,7 +2001,16 @@ impl Figure {
                         .min(canvas_height * (b - t) / 220.)
                 });
         if target.is_none() {
-            let title_color = color_hex(appearance.shared_title);
+            let default_title_color = color_hex(appearance.shared_title);
+            let title_color = layout.text_colors[0]
+                .map(|c| color_hex(super::AxesColors::rgb8(c)))
+                .unwrap_or_else(|| default_title_color.clone());
+            let xlabel_color = layout.text_colors[1]
+                .map(|c| color_hex(super::AxesColors::rgb8(c)))
+                .unwrap_or_else(|| default_title_color.clone());
+            let ylabel_color = layout.text_colors[2]
+                .map(|c| color_hex(super::AxesColors::rgb8(c)))
+                .unwrap_or_else(|| default_title_color.clone());
             let cx = left_margin + canvas_width / 2.;
             let extra_title_glyph = if title.is_empty() {
                 0.
@@ -1963,7 +2037,13 @@ impl Figure {
                     &title_color,
                 );
             }
-            headings.write_subtitle(&mut result, cx, title_top, &layout.subtitle, &title_color);
+            headings.write_subtitle(
+                &mut result,
+                cx,
+                title_top,
+                &layout.subtitle,
+                &default_title_color,
+            );
             if !xlabel.is_empty() {
                 let xlabel_attrs = style_attrs(xlabel_style);
                 let y = (fig_h - 10. - extra_xlabel_glyph * 0.2 - xlabel_step * xlabel_extra)
@@ -1982,9 +2062,9 @@ impl Figure {
                     [cx, y + 4. - label.height(f64::from(xlabel_size))],
                     TextAlign::Center,
                     format_args!(
-                        r#" font-family="sans-serif" font-size="{xlabel_size}"{xlabel_attrs} fill="{title_color}""#
+                        r#" font-family="sans-serif" font-size="{xlabel_size}"{xlabel_attrs} fill="{xlabel_color}""#
                     ),
-                    &title_color,
+                    &xlabel_color,
                 );
             }
             if !ylabel.is_empty() {
@@ -2004,8 +2084,8 @@ impl Figure {
                     format_args!(r#" x="{x}" y="{cy}" text-anchor="middle""#),
                     [x, cy - label.height(f64::from(ylabel_size)) / 2.],
                     TextAlign::Center,
-                    format_args!(r#" transform="rotate(-90 {x} {cy})" font-family="sans-serif" font-size="{ylabel_size}"{ylabel_attrs} fill="{title_color}""#),
-                    &title_color,
+                    format_args!(r#" transform="rotate(-90 {x} {cy})" font-family="sans-serif" font-size="{ylabel_size}"{ylabel_attrs} fill="{ylabel_color}""#),
+                    &ylabel_color,
                 );
             }
         }
@@ -2149,10 +2229,21 @@ fn draw_marker_styled(
     let cdata_hex = cdata_owned.as_deref().unwrap_or(color);
     let fill_owned;
     let fill = if legend {
-        if series.marker_is_filled() {
-            color
-        } else {
-            background.as_deref().unwrap_or("white")
+        match series.marker_face_color {
+            MarkerColor::None => background.as_deref().unwrap_or("white"),
+            MarkerColor::Flat => color,
+            MarkerColor::Auto => background.as_deref().unwrap_or("white"),
+            MarkerColor::Rgb(rgb) => {
+                fill_owned = color_hex(rgb);
+                &fill_owned
+            }
+            MarkerColor::Default => {
+                if series.marker_is_filled() {
+                    color
+                } else {
+                    background.as_deref().unwrap_or("white")
+                }
+            }
         }
     } else if series.has_scatter_style() {
         match series.marker_face_color {
@@ -2183,10 +2274,16 @@ fn draw_marker_styled(
         "none"
     };
     let stroke_owned;
-    let stroke = if !legend && series.has_scatter_style() {
+    let stroke = if series.has_scatter_style() {
         match series.marker_edge_color {
             MarkerColor::None => "none",
-            MarkerColor::Default | MarkerColor::Flat | MarkerColor::Auto => cdata_hex,
+            MarkerColor::Default | MarkerColor::Flat | MarkerColor::Auto => {
+                if legend {
+                    color
+                } else {
+                    cdata_hex
+                }
+            }
             MarkerColor::Rgb(rgb) => {
                 stroke_owned = color_hex(rgb);
                 &stroke_owned
@@ -2284,6 +2381,13 @@ fn draw_textboxes(svg: &mut SvgBuffer<'_>, figure: &Figure) {
             continue;
         }
         let [left, top, right, bottom] = textbox.rectangle([0., 0., fig_w, fig_h]);
+        let clip_l = left.max(0.);
+        let clip_t = top.max(0.);
+        let clip_r = right.min(fig_w);
+        let clip_b = bottom.min(fig_h);
+        if clip_r <= clip_l || clip_b <= clip_t {
+            continue;
+        }
         let font = textbox.font_size * (4. / 3.);
         let (x, anchor) = match textbox.horizontal {
             TextAlign::Left => (left, "start"),
@@ -2292,24 +2396,56 @@ fn draw_textboxes(svg: &mut SvgBuffer<'_>, figure: &Figure) {
         };
         let _ = write!(
             svg,
-            "<defs><clipPath id=\"textbox{index}\"><rect x=\"{left}\" y=\"{top}\" width=\"{}\" height=\"{}\"/></clipPath></defs><g clip-path=\"url(#textbox{index})\" font-family=\"sans-serif\" font-size=\"{font}\" font-weight=\"{}\" fill=\"{}\">",
-            right - left,
-            bottom - top,
+            "<defs><clipPath id=\"textbox{index}\"><rect x=\"{clip_l}\" y=\"{clip_t}\" width=\"{}\" height=\"{}\"/></clipPath></defs><g clip-path=\"url(#textbox{index})\">",
+            clip_r - clip_l,
+            clip_b - clip_t,
+        );
+        if textbox.edge {
+            let _ = write!(
+                svg,
+                r#"<rect x="{left}" y="{top}" width="{}" height="{}" fill="none" stroke="black"/>"#,
+                right - left,
+                bottom - top
+            );
+        }
+        let _ = write!(
+            svg,
+            "<g font-family=\"sans-serif\" font-size=\"{font}\" font-weight=\"{}\" fill=\"{}\">",
             if textbox.bold { "bold" } else { "normal" },
             color_hex(textbox.color)
         );
-        for (line, text) in textbox.display_lines(right - left).into_iter().enumerate() {
-            let y = top + font * (1. + line as f64 * 1.2);
+        let lines = textbox.display_lines(right - left);
+        let step = font * 1.2;
+        let block_h = if lines.is_empty() {
+            0.
+        } else {
+            font + (lines.len() - 1) as f64 * step
+        };
+        let start_top = match textbox.vertical {
+            super::VerticalAlign::Top | super::VerticalAlign::Cap => top,
+            super::VerticalAlign::Middle => top + ((bottom - top) - block_h) * 0.5,
+            super::VerticalAlign::Bottom | super::VerticalAlign::Baseline => bottom - block_h,
+        };
+        for (line, text) in lines.into_iter().enumerate() {
+            let y = start_top + font + line as f64 * step;
             if y - font > bottom {
                 break;
+            }
+            if y < top {
+                continue;
             }
             let _ = write!(
                 svg,
                 "<text x=\"{x}\" y=\"{y}\" text-anchor=\"{anchor}\" xml:space=\"preserve\">{}</text>",
-                escape(&text)
+                inline_markup(
+                    &text_markup::parse_nodes(&text, textbox.interpreter),
+                    x,
+                    textbox.bold,
+                    false
+                )
             );
         }
-        svg.push_str("</g>");
+        svg.push_str("</g></g>");
     }
 }
 
@@ -2508,6 +2644,7 @@ fn face_outline(
     bounds: [f64; 4],
     frame: [f64; 4],
     edges: [bool; 4],
+    corner_colors: Option<&[[u8; 3]]>,
 ) {
     let Some(rgb) = edge else {
         return;
@@ -2518,6 +2655,29 @@ fn face_outline(
         || face.len() < 3
         || face.iter().flatten().any(|v| !v.is_finite())
     {
+        return;
+    }
+    if let Some(colors) = corner_colors {
+        for i in 0..face.len() {
+            if !edges.get(i).copied().unwrap_or(true) {
+                continue;
+            }
+            face_outline(
+                svg,
+                style,
+                colors.get(i).copied().or(Some(rgb)),
+                edge_alpha,
+                &[
+                    face[i],
+                    face[(i + 1) % face.len()],
+                    face[(i + 1) % face.len()],
+                ],
+                bounds,
+                frame,
+                [true, false, false, false],
+                None,
+            );
+        }
         return;
     }
     let color = color_hex(rgb);
@@ -2541,7 +2701,7 @@ fn face_outline(
     let mut first = None;
     let mut continuous = true;
     for i in 0..face.len() {
-        if !edges[i] {
+        if !edges.get(i).copied().unwrap_or(true) {
             last = None;
             continuous = false;
             continue;

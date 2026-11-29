@@ -9,6 +9,9 @@ impl Engine {
             .ok_or("repmat requires an array and repetition factors")?
             .clone()
             .array(&self.cancel)?;
+        if let crate::Array::Sparse(source) = &input {
+            return sparse_repmat(self, source, &args[1..]);
+        }
         input.require_numeric_array()?;
         if input.is_nd() {
             let source_dims = input.dims();
@@ -81,6 +84,60 @@ impl Engine {
             crate::Array::Complex(a) => Value::Complex(a),
         })
     }
+}
+
+fn sparse_repmat(
+    engine: &Engine,
+    source: &crate::sparse::SparseMatrix,
+    args: &[Value],
+) -> Result<Value> {
+    let reps = shape_arguments::shape_dims(args, None)?;
+    if reps.len() > 2 {
+        return Err("repmat: Sparse arrays must be two-dimensional.".into());
+    }
+    let rows = source
+        .rows()
+        .checked_mul(reps[0])
+        .ok_or("Repetition shape overflow")?;
+    let cols = source
+        .cols()
+        .checked_mul(reps[1])
+        .ok_or("Repetition shape overflow")?;
+    let nnz = source
+        .nnz()
+        .checked_mul(reps[0])
+        .and_then(|n| n.checked_mul(reps[1]))
+        .ok_or("Repetition shape overflow")?;
+    crate::sparse::check_shape(rows, cols, nnz as u64)?;
+    // Builder temporarily holds f64 values even for logical output; account for
+    // its indices, values, column pointers, and logical conversion at finish.
+    let units = nnz
+        .checked_mul(if source.is_logical() { 3 } else { 2 })
+        .and_then(|n| n.checked_add(cols.checked_add(1)?))
+        .ok_or("Repetition shape overflow")?;
+    engine.preflight_elements(units)?;
+    let mut output = crate::sparse::Builder::new(rows, cols, source.is_logical(), nnz)?;
+    let mut work = 0usize;
+    for col in 0..cols {
+        if col.is_multiple_of(8192) {
+            engine.check_cancel()?;
+        }
+        let entries = source.column(col % source.cols());
+        if !entries.is_empty() {
+            for copy in 0..reps[0] {
+                for k in entries.clone() {
+                    if work.is_multiple_of(8192) {
+                        engine.check_cancel()?;
+                    }
+                    output.push(source.rowidx()[k] + copy * source.rows(), source.value(k))?;
+                    work += 1;
+                }
+            }
+        }
+        output.end_column();
+    }
+    engine.check_cancel()?;
+    Ok(Value::Container(crate::Array::Sparse(output.finish())))
 }
 
 #[cfg(test)]

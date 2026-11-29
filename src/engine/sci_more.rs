@@ -99,10 +99,16 @@ fn sc2_class(value: &Value) -> Option<NumericClass> {
 
 fn sc2_single(value: Value) -> Result<Value> {
     match value {
-        Value::Matrix(m) => Ok(Value::Container(Array::Typed(TypedArray::from_matrix(
-            NumericClass::Single,
-            &m,
-        )?))),
+        Value::Matrix(m) => {
+            let dims = m.dims().into_owned();
+            let t = TypedArray::from_matrix(NumericClass::Single, &m)?;
+            let t = if dims.len() > 2 {
+                t.with_dims(&dims)?
+            } else {
+                t
+            };
+            Ok(Value::Container(Array::Typed(t)))
+        }
         Value::Complex(_) => Err("Complex single values are not supported yet".into()),
         other => Ok(other),
     }
@@ -145,6 +151,190 @@ impl Grid {
     fn value(self) -> Result<Value> {
         sc2_num(self.rows, self.cols, self.data)
     }
+}
+
+// N-dimensional column-major multilinear interpolation. Matrices retain shared
+// storage; only coordinate axes and the output are allocated here.
+fn sc2_interpn_nd(e: &mut Engine, args: &[Value], numeric: usize) -> Result<Value> {
+    let (vi, n) = if args[0].dims().len() >= 3 && numeric == args[0].dims().len() + 1 {
+        (0, args[0].dims().len())
+    } else if numeric % 2 == 1 && numeric >= 7 {
+        let n = (numeric - 1) / 2;
+        (n, n)
+    } else {
+        return Err("interpn: expected V and N queries, or N grids, V and N queries".into());
+    };
+    if n > 16 {
+        return Err("interpn: at most 16 dimensions are supported".into());
+    }
+    let dims = args[vi].dims();
+    if dims.len() != n || dims.contains(&0) {
+        return Err("interpn: grid dimensions must match V and be nonempty".into());
+    }
+    let method = if numeric < args.len() {
+        sc2_text(&args[numeric])
+            .and_then(|s| sc2_method(&s))
+            .ok_or("Invalid interpolation type specified.")?
+    } else {
+        Method::Linear
+    };
+    if method != Method::Linear && method != Method::Nearest {
+        return Err("interpn: N-D supports only linear and nearest methods".into());
+    }
+    if args.len() > numeric + 2 {
+        return Err("Too many input arguments.".into());
+    }
+    let fill = if args.len() == numeric + 2 {
+        sc2_scalar(&args[numeric + 1]).ok_or("Extrapolation value must be a scalar.")?
+    } else {
+        f64::NAN
+    };
+    let matrix = |v: &Value| -> Result<Matrix> {
+        match v {
+            Value::Matrix(m) => Ok(m.clone()),
+            Value::Logical(_) | Value::Container(Array::Typed(_)) => v.clone().matrix(&e.cancel),
+            _ => Err("Interpolation data must be real numeric".into()),
+        }
+    };
+    let v = matrix(&args[vi])?;
+    let mut stride = vec![1; n];
+    for i in 1..n {
+        stride[i] = stride[i - 1] * dims[i - 1];
+    }
+    let mut axes = Vec::with_capacity(n);
+    for d in 0..n {
+        let axis = if vi == 0 {
+            (1..=dims[d]).map(|i| i as f64).collect::<Vec<_>>()
+        } else {
+            let g = matrix(&args[d])?;
+            if g.len() == dims[d] && args[d].dims().iter().filter(|&&x| x > 1).count() <= 1 {
+                g.data().to_vec()
+            } else {
+                if args[d].dims() != dims {
+                    return Err(
+                        "The grid arrays must have the same size as the values array.".into(),
+                    );
+                }
+                let a: Vec<f64> = (0..dims[d]).map(|i| g.data()[i * stride[d]]).collect();
+                for (i, &x) in g.data().iter().enumerate() {
+                    if i % 4096 == 0 {
+                        e.check_cancel()?;
+                    }
+                    if x != a[(i / stride[d]) % dims[d]] {
+                        return Err("Input grid is not a valid NDGRID.".into());
+                    }
+                }
+                a
+            }
+        };
+        if axis.iter().any(|x| !x.is_finite()) || axis.windows(2).any(|w| w[0] >= w[1]) {
+            return Err("The grid vectors must be strictly monotonic increasing.".into());
+        }
+        axes.push(axis);
+    }
+    let qstart = vi + 1;
+    let queries: Vec<Matrix> = args[qstart..qstart + n]
+        .iter()
+        .map(matrix)
+        .collect::<Result<_>>()?;
+    let shapes: Vec<_> = args[qstart..qstart + n].iter().map(Value::dims).collect();
+    let same = shapes.iter().all(|d| *d == shapes[0]);
+    let expand = !same
+        && shapes
+            .iter()
+            .all(|d| d.iter().filter(|&&x| x > 1).count() <= 1);
+    if !same && !expand {
+        return Err("Query points must be the same size, or grid vectors.".into());
+    }
+    let shape = if expand {
+        queries.iter().map(Matrix::len).collect::<Vec<_>>()
+    } else {
+        shapes[0].to_vec()
+    };
+    let points = shape
+        .iter()
+        .try_fold(1usize, |a, &b| a.checked_mul(b))
+        .ok_or("interpn: query size overflow")?;
+    Matrix::checked_len(points, 1)?;
+    let corners = if method == Method::Nearest {
+        1
+    } else {
+        1usize << n
+    };
+    let work = points.saturating_mul(corners);
+    if work > crate::matrix::MAX_ELEMENTS.saturating_mul(16) {
+        return Err("interpn: interpolation work exceeds the resource limit".into());
+    }
+    e.charge(work)?;
+    let mut result = Vec::with_capacity(points);
+    let mut qstride = vec![1; n];
+    if expand {
+        for d in 1..n {
+            qstride[d] = qstride[d - 1] * shape[d - 1];
+        }
+    }
+    let mut lo = vec![0; n];
+    let mut frac = vec![0.; n];
+    for p in 0..points {
+        if p % 1024 == 0 {
+            e.check_cancel()?;
+        }
+        let mut inside = true;
+        for d in 0..n {
+            let x = queries[d].data()[if expand {
+                (p / qstride[d]) % shape[d]
+            } else {
+                p
+            }];
+            let a = &axes[d];
+            if !x.is_finite() || x < a[0] || x > a[a.len() - 1] {
+                inside = false;
+                break;
+            }
+            if a.len() == 1 {
+                lo[d] = 0;
+                frac[d] = 0.;
+                continue;
+            }
+            lo[d] = sc2_interval(a, x);
+            frac[d] = (x - a[lo[d]]) / (a[lo[d] + 1] - a[lo[d]]);
+        }
+        if !inside {
+            result.push(fill);
+            continue;
+        }
+        if method == Method::Nearest {
+            let idx: usize = (0..n)
+                .map(|d| (lo[d] + usize::from(dims[d] > 1 && frac[d] >= 0.5)) * stride[d])
+                .sum();
+            result.push(v.data()[idx]);
+        } else {
+            let mut value = 0.;
+            for mask in 0..corners {
+                if mask % 4096 == 0 {
+                    e.check_cancel()?;
+                }
+                let mut idx = 0;
+                let mut weight = 1.;
+                for d in 0..n {
+                    let high = (mask >> d) & 1 != 0;
+                    if high && dims[d] == 1 {
+                        weight = 0.;
+                        break;
+                    }
+                    idx += (lo[d] + usize::from(high)) * stride[d];
+                    weight *= if high { frac[d] } else { 1. - frac[d] };
+                }
+                if weight != 0. {
+                    value += weight * v.data()[idx];
+                }
+            }
+            result.push(value);
+        }
+    }
+    Ok(Value::Matrix(
+        Matrix::from_column_vec(shape[0], points / shape[0].max(1), result)?.with_dims(&shape)?,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -356,6 +546,115 @@ fn sc2_resize<T: Copy>(data: &[T], rows: usize, m: usize, n: usize, zero: T) -> 
         }
     }
     out
+}
+
+fn sc2_extract_complex(value: Value) -> Vec<C> {
+    match value {
+        Value::Complex(z) => z.data().to_vec(),
+        Value::Matrix(m) => m.data().iter().map(|&v| C::new(v, 0.)).collect(),
+        _ => unreachable!("Fourier results are double or complex double"),
+    }
+}
+
+/// Pads with zeros or truncates an N-D column-major array to `out_dims`.
+fn sc2_resize_nd(
+    engine: &Engine,
+    in_data: &[C],
+    in_dims: &[usize],
+    out_dims: &[usize],
+) -> Result<Vec<C>> {
+    let out_len: usize = out_dims.iter().product();
+    let mut out = vec![C::new(0., 0.); out_len];
+    if in_data.is_empty() || out_len == 0 {
+        return Ok(out);
+    }
+    let rank = in_dims.len().max(out_dims.len());
+    let mut in_d = vec![1usize; rank];
+    let mut out_d = vec![1usize; rank];
+    in_d[..in_dims.len()].copy_from_slice(in_dims);
+    out_d[..out_dims.len()].copy_from_slice(out_dims);
+    let copy_d: Vec<usize> = in_d.iter().zip(&out_d).map(|(&a, &b)| a.min(b)).collect();
+    if copy_d.contains(&0) {
+        return Ok(out);
+    }
+    let mut in_strides = vec![1usize; rank];
+    let mut out_strides = vec![1usize; rank];
+    for k in 1..rank {
+        in_strides[k] = in_strides[k - 1] * in_d[k - 1];
+        out_strides[k] = out_strides[k - 1] * out_d[k - 1];
+    }
+    let mut coord = vec![0usize; rank];
+    let mut in_idx = 0usize;
+    let mut out_idx = 0usize;
+    let row_len = copy_d[0];
+    let mut slices = 0usize;
+    loop {
+        engine.sc2_poll(slices)?;
+        slices += 1;
+        out[out_idx..out_idx + row_len].copy_from_slice(&in_data[in_idx..in_idx + row_len]);
+        let mut axis = 1;
+        while axis < rank {
+            coord[axis] += 1;
+            in_idx += in_strides[axis];
+            out_idx += out_strides[axis];
+            if coord[axis] < copy_d[axis] {
+                break;
+            }
+            in_idx -= coord[axis] * in_strides[axis];
+            out_idx -= coord[axis] * out_strides[axis];
+            coord[axis] = 0;
+            axis += 1;
+        }
+        if axis == rank {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Rebuilds the second half along the first non-singleton axis of an N-D
+/// spectrum from the first half by Hermitian conjugate symmetry.
+fn sc2_conjugate_half_nd(engine: &Engine, data: &mut [C], dims: &[usize]) -> Result<()> {
+    let Some(pivot) = dims.iter().position(|&d| d > 1) else {
+        return Ok(());
+    };
+    let half_end = dims[pivot] / 2 + 1;
+    if half_end >= dims[pivot] {
+        return Ok(());
+    }
+    let rank = dims.len();
+    let mut strides = vec![1usize; rank];
+    for k in 1..rank {
+        strides[k] = strides[k - 1] * dims[k - 1];
+    }
+    let mut coord = vec![0usize; rank];
+    coord[pivot] = half_end;
+    let mut step = 0usize;
+    loop {
+        engine.sc2_poll(step)?;
+        step += 1;
+        let mut dst = 0usize;
+        let mut src = 0usize;
+        for k in 0..rank {
+            dst += coord[k] * strides[k];
+            let m = if coord[k] == 0 { 0 } else { dims[k] - coord[k] };
+            src += m * strides[k];
+        }
+        data[dst] = data[src].conj();
+        let mut axis = 0;
+        while axis < rank {
+            coord[axis] += 1;
+            if coord[axis] < dims[axis] {
+                break;
+            }
+            coord[axis] = if axis == pivot { half_end } else { 0 };
+            axis += 1;
+        }
+        if axis == rank {
+            break;
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -859,33 +1158,70 @@ impl Engine {
                 class.name()
             ));
         }
-        let (rows, cols, data, real) = match &args[0] {
-            Value::Complex(z) => (z.rows(), z.cols(), z.data().to_vec(), false),
+        let (in_dims, in_data, real) = match &args[0] {
+            Value::Complex(z) => (z.dims().into_owned(), z.data().to_vec(), false),
+            Value::Matrix(m) => (
+                m.dims().into_owned(),
+                m.data().iter().map(|&v| C::new(v, 0.)).collect(),
+                true,
+            ),
+            Value::Logical(l) => (
+                l.dims().into_owned(),
+                l.data().iter().map(|&v| C::new(f64::from(v), 0.)).collect(),
+                true,
+            ),
+            Value::Container(Array::Typed(t)) => {
+                let dims = t.dims().into_owned();
+                let m = t.to_matrix()?;
+                (
+                    dims,
+                    m.data().iter().map(|&v| C::new(v, 0.)).collect(),
+                    true,
+                )
+            }
             other => {
                 let g = self.sc2_grid(other, "X")?;
                 let data = g.data.iter().map(|v| C::new(*v, 0.)).collect();
-                (g.rows, g.cols, data, true)
+                (vec![g.rows, g.cols], data, true)
             }
         };
-        let (m, n) = match args.get(1) {
-            None => (rows, cols),
-            Some(size) if sc2_is_empty(size) => (rows, cols),
+        let out_dims = match args.get(1) {
+            None => in_dims.clone(),
+            Some(size) if sc2_is_empty(size) => in_dims.clone(),
             Some(size) => {
+                if size.is_nd() {
+                    return Err("SIZ must be a vector of nonnegative integers.".into());
+                }
                 let siz = self.sc2_grid(size, "SIZ")?;
-                if siz.len() < 2 {
+                if siz.rows != 1 && siz.cols != 1 {
+                    return Err("SIZ must be a vector of nonnegative integers.".into());
+                }
+                if siz.len() < in_dims.len() {
                     return Err("SIZ must have at least ndims(X) elements.".into());
                 }
-                for v in &siz.data {
-                    if !v.is_finite() || *v < 0. || v.fract() != 0. {
+                let mut dims = Vec::with_capacity(siz.len());
+                for &v in &siz.data {
+                    if !v.is_finite()
+                        || v < 0.
+                        || v.fract() != 0.
+                        || v > crate::matrix::MAX_ELEMENTS as f64
+                    {
                         return Err("SIZ must be a vector of nonnegative integers.".into());
                     }
+                    dims.push(v as usize);
                 }
-                if siz.data[2..].iter().any(|v| *v != 1.) {
-                    return Err(format!("{name} with more than two sizes: {NO_ND}"));
-                }
-                (siz.data[0] as usize, siz.data[1] as usize)
+                crate::array::normalize_dims(&dims)?
             }
         };
+        if in_dims.len() > 2 || out_dims.len() > 2 {
+            let value = self.sc2_fftn_nd(&in_dims, &in_data, &out_dims, inverse, symmetric)?;
+            if class == Some(NumericClass::Single) {
+                return sc2_single(value);
+            }
+            return Ok(value);
+        }
+        let (rows, data) = (in_dims[0], in_data);
+        let (m, n) = (out_dims[0], out_dims[1]);
         let count = Matrix::checked_len(m, n)?;
         self.charge(count.saturating_mul(2))?;
         let data = sc2_resize(&data, rows, m, n, C::new(0., 0.));
@@ -941,6 +1277,115 @@ impl Engine {
             return sc2_single(value);
         }
         Ok(value)
+    }
+
+    fn sc2_fftn_nd(
+        &mut self,
+        in_dims: &[usize],
+        in_data: &[C],
+        out_dims: &[usize],
+        inverse: bool,
+        symmetric: bool,
+    ) -> Result<Value> {
+        let cols = out_dims[1..]
+            .iter()
+            .try_fold(1usize, |a, &d| a.checked_mul(d))
+            .ok_or("Array dimensions overflow")?;
+        let count = Matrix::checked_len(out_dims[0], cols)?;
+        self.charge(count.saturating_mul(2))?;
+        if count == 0 {
+            return Ok(Value::Matrix(
+                Matrix::from_column_vec(out_dims[0], cols, Vec::new())?.with_dims(out_dims)?,
+            ));
+        }
+        let mut data = sc2_resize_nd(self, in_data, in_dims, out_dims)?;
+        if inverse && symmetric {
+            sc2_conjugate_half_nd(self, &mut data, out_dims)?;
+        }
+        let transform = if inverse { "ifft" } else { "fft" };
+        let empty = Value::Matrix(Matrix::from_column_vec(0, 0, Vec::new())?);
+        let mut inner = 1usize;
+        for &len in out_dims {
+            let outer = count / (inner * len);
+            if len > 1 {
+                self.check_cancel()?;
+                data = if inner == 1 {
+                    let cm = ComplexMatrix::from_column_vec(len, outer, data, &self.cancel)?;
+                    let res = self.fourier_with_retained(
+                        transform,
+                        &[
+                            Value::Complex(cm),
+                            empty.clone(),
+                            Value::Matrix(Matrix::scalar(1.)),
+                        ],
+                        0,
+                    )?;
+                    sc2_extract_complex(res)
+                } else if outer == 1 {
+                    let cm = ComplexMatrix::from_column_vec(inner, len, data, &self.cancel)?;
+                    let res = self.fourier_with_retained(
+                        transform,
+                        &[
+                            Value::Complex(cm),
+                            empty.clone(),
+                            Value::Matrix(Matrix::scalar(2.)),
+                        ],
+                        0,
+                    )?;
+                    sc2_extract_complex(res)
+                } else {
+                    let lanes = inner * outer;
+                    let mut packed = vec![C::new(0., 0.); count];
+                    for o in 0..outer {
+                        self.sc2_poll(o)?;
+                        let base_in = o * len * inner;
+                        let base_out = o * inner * len;
+                        for l in 0..len {
+                            let src = &data[base_in + l * inner..base_in + (l + 1) * inner];
+                            for (i, &v) in src.iter().enumerate() {
+                                packed[base_out + i * len + l] = v;
+                            }
+                        }
+                    }
+                    let cm = ComplexMatrix::from_column_vec(len, lanes, packed, &self.cancel)?;
+                    let res = self.fourier_with_retained(
+                        transform,
+                        &[
+                            Value::Complex(cm),
+                            empty.clone(),
+                            Value::Matrix(Matrix::scalar(1.)),
+                        ],
+                        // `data` and the `packed` input stay alive: 2 x count complex
+                        // values of 16 bytes = 4 x count 8-byte budget units.
+                        count.saturating_mul(4),
+                    )?;
+                    let transformed = sc2_extract_complex(res);
+                    for o in 0..outer {
+                        self.sc2_poll(o)?;
+                        let base_in = o * inner * len;
+                        let base_out = o * len * inner;
+                        for l in 0..len {
+                            let dst = &mut data[base_out + l * inner..base_out + (l + 1) * inner];
+                            for (i, slot) in dst.iter_mut().enumerate() {
+                                *slot = transformed[base_in + i * len + l];
+                            }
+                        }
+                    }
+                    data
+                };
+            }
+            inner *= len;
+        }
+        if (inverse && symmetric) || data.iter().all(|v| v.im == 0.) {
+            let re: Vec<f64> = data.into_iter().map(|v| v.re).collect();
+            return Ok(Value::Matrix(
+                Matrix::from_column_vec(out_dims[0], cols, re)?.with_dims(out_dims)?,
+            ));
+        }
+        Ok(Value::Complex(
+            ComplexMatrix::from_column_vec(out_dims[0], cols, data, &self.cancel)?
+                .with_dims(out_dims)?,
+        ))
     }
 
     /// A complex result, real when every imaginary part is zero.
@@ -1145,6 +1590,9 @@ impl Engine {
 
     fn sc2_interpn(&mut self, args: &[Value]) -> Result<Value> {
         let numeric = args.iter().take_while(|a| sc2_text(a).is_none()).count();
+        if args[..numeric].iter().any(Value::is_nd) {
+            return sc2_interpn_nd(self, args, numeric);
+        }
         if numeric == 0 {
             return Err(NOT_ENOUGH.into());
         }
@@ -1426,6 +1874,7 @@ impl Engine {
 }
 
 mod geometry;
+pub(super) use geometry::delaunay3;
 pub(super) use geometry::triangulation;
 mod integrals;
 

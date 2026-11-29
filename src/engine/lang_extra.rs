@@ -918,74 +918,66 @@ impl Engine {
         let Value::Container(Array::Handle(function)) = &args[0] else {
             return Err("First Argument must be a function handle.".into());
         };
-        let (ra, ca) = args[1].shape(&self.cancel)?;
-        let (rb, cb) = args[2].shape(&self.cancel)?;
-        let dim = |a: usize, b: usize| {
-            if a == b || b == 1 {
-                Ok(a)
-            } else if a == 1 {
-                Ok(b)
-            } else {
-                Err("Non-singleton dimensions of the two input arrays must match each other.")
-            }
-        };
-        let rows = dim(ra, rb)?;
-        let cols = dim(ca, cb)?;
-        if rows.saturating_mul(cols) > crate::script_containers::MAX_CELL_SLOTS * 4096 {
+        let dims = super::nd::expansion_dims(&args[1].dims(), &args[2].dims()).map_err(|_| {
+            "Non-singleton dimensions of the two input arrays must match each other.".to_string()
+        })?;
+        if super::nd::shape_product(&dims)? > crate::script_containers::MAX_CELL_SLOTS * 4096 {
             return Err("bsxfun result exceeds the element limit".into());
         }
-        // Builtins work on whole arrays: expand the singleton dimensions once.
-        // User functions keep the documented column contract below.
-        // Only the elementwise builtins the reference lists for bsxfun take whole
-        // expanded arrays; `@mtimes` and the rest follow the column contract.
         const ELEMENTWISE: &[&str] = &[
             "plus", "minus", "times", "rdivide", "ldivide", "power", "max", "min", "rem", "mod",
             "atan2", "atan2d", "hypot", "eq", "ne", "lt", "le", "gt", "ge", "and", "or", "xor",
             "bitand", "bitor", "bitxor",
         ];
-        let builtin = match function.name() {
-            Some(name) => {
-                function.file().is_none()
-                    && ELEMENTWISE.contains(&name)
-                    && self.resolve_function(name)?.is_none()
-            }
-            None => false,
+        let builtin = if let Some(name) = function.name() {
+            function.file().is_none()
+                && ELEMENTWISE.contains(&name)
+                && self.resolve_function(name)?.is_none()
+        } else {
+            false
         };
-        if builtin || rows == 0 || cols == 0 {
-            let mut expanded = Vec::with_capacity(2);
-            for (value, r, c) in [(&args[1], ra, ca), (&args[2], rb, cb)] {
-                let (fr, fc) = (
-                    if r == rows { 1 } else { rows },
-                    if c == cols { 1 } else { cols },
-                );
-                expanded.push(if fr == 1 && fc == 1 {
-                    value.clone()
-                } else {
-                    let repeat = vec![value.clone(), lg3_number(fr as f64), lg3_number(fc as f64)];
-                    // The builtin repmat, never a user overload of it.
-                    let depth = self.evaluation_depth;
-                    let saved = self.lg3.builtin.replace(("repmat".to_owned(), depth));
-                    let result = self.call("repmat", repeat, out);
-                    self.lg3.builtin = saved;
-                    result?
-                });
-            }
-            let mut results = self.call_handle(function, expanded, 1, None, out)?;
+        if builtin {
+            // Elementwise kernels perform N-D singleton expansion themselves.
+            let mut results = self.call_handle(function, args[1..].to_vec(), 1, None, out)?;
             if results.is_empty() {
                 return Err("Too many output arguments.".into());
             }
             return Ok(results.remove(0));
         }
-        // Other functions see one column pair at a time (a column and a
-        // scalar when one input has a single row), as the reference documents.
+        let rows = dims[0];
+        let cols = super::nd::shape_product(&dims[1..])?;
+        self.preflight_elements(Matrix::checked_len(rows, cols)?)?;
+        if cols == 0 {
+            return Ok(Value::Matrix(
+                Matrix::filled(rows, cols, 0.)?.with_dims(&dims)?,
+            ));
+        }
+        // Other handles receive matching columns, retaining a scalar when an
+        // input has one row. Two-subscript indexing folds dimensions 2..N.
+        // Map each output column to its input column without calling repmat.
         let column = self.lg3_handle("@(a,k) a(:,k)")?;
         let mut parts = Vec::with_capacity(cols);
         for j in 0..cols {
             self.check_cancel()?;
             let mut inputs = Vec::with_capacity(2);
-            for (value, c) in [(&args[1], ca), (&args[2], cb)] {
-                let k = lg3_number((if c == 1 { 0 } else { j } + 1) as f64);
-                let mut part = self.call_handle(&column, vec![value.clone(), k], 1, None, out)?;
+            for value in &args[1..] {
+                let input = value.dims();
+                let (mut q, mut k, mut stride) = (j, 0, 1);
+                for (axis, &extent) in dims.iter().enumerate().skip(1) {
+                    let d = input.get(axis).copied().unwrap_or(1);
+                    if d != 1 {
+                        k += (q % extent) * stride;
+                    }
+                    q /= extent;
+                    stride *= d;
+                }
+                let mut part = self.call_handle(
+                    &column,
+                    vec![value.clone(), lg3_number((k + 1) as f64)],
+                    1,
+                    None,
+                    out,
+                )?;
                 inputs.push(part.remove(0));
             }
             let mut result = self.call_handle(function, inputs, 1, None, out)?;
@@ -993,12 +985,17 @@ impl Engine {
                 return Err("Too many output arguments.".into());
             }
             let result = result.remove(0);
-            if result.shape(&self.cancel)? != (rows, 1) {
+            if result.dims().as_ref() != [rows, 1] {
                 return Err("Invalid output dimensions.".into());
             }
             parts.push(result);
         }
-        self.concatenate_values(vec![parts])
+        let result = self.concatenate_values(vec![parts])?;
+        if dims.len() > 2 {
+            result.with_dims(&dims)
+        } else {
+            Ok(result)
+        }
     }
 
     fn lg3_builtin(

@@ -75,7 +75,7 @@ fn w7_closed_five_row_patch_draws_one_square() {
     assert_eq!(series.color, [255, 0, 0]);
     assert_eq!(
         series.points.iter().collect::<Vec<_>>(),
-        [[0., 0.], [1., 0.], [1., 1.], [0., 1.]]
+        [[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0., 0.]]
     );
 }
 

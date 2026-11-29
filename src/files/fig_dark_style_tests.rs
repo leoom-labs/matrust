@@ -263,7 +263,6 @@ fn bounded_public_print_and_legend_properties_are_transactional_and_keep_storage
         "set(f,'InvertHardcopy','on','Unknown',1);",
         "set(f,'InvertHardcopy',1);",
         "set(lg,'TextColor',[1 0 0],'EdgeColor',[2 0 0]);",
-        "set(lg,'Color','none');",
     ] {
         assert!(engine.execute(command).is_err());
         assert!(stamp.matches(engine.figure.as_ref().unwrap()));

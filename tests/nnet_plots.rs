@@ -95,7 +95,7 @@ fn regression_numpy_fit_reference_line_multiple_pairs_and_labels() {
     let mut e = Engine::default();
     run(
         &mut e,
-        "f=plotregression([1 2 3 4],[2 3 5 4],'Training',[1 2 3],[2 4 6],'Test'); a=findobj(f,'Type','axes'); assert(numel(a)==2); title_text=get(get(a(1),'Title'),'String'); ylab=get(get(a(1),'YLabel'),'String'); h=findobj(a(1),'Type','line','DisplayName','Fit'); assert(max(abs(get(h,'YData')-[2.3 4.7]))<1e-14); assert(isequal(get(h,'XData'),[1 4])); h=findobj(a(1),'Type','line','DisplayName','Y = T'); assert(isequal(get(h,'YData'),[1 4]) && strcmp(get(h,'LineStyle'),'--')); children=get(a(1),'Children'); h=children(end); assert(strcmp(get(h,'DisplayName'),'Data'));  assert(isequal(get(h,'XData'),[1 2 3 4]) && isequal(get(h,'YData'),[2 3 5 4])); assert(strcmp(get(h,'Type'),'scatter'));  lg=legend(a(1),'show'); assert(isequal(get(lg,'String'),{'Data';'Fit';'Y = T'}));",
+        "f=plotregression([1 2 3 4],[2 3 5 4],'Training',[1 2 3],[2 4 6],'Test'); a=findobj(f,'Type','axes'); assert(numel(a)==2); title_text=get(get(a(1),'Title'),'String'); ylab=get(get(a(1),'YLabel'),'String'); h=findobj(a(1),'Type','line','DisplayName','Fit'); assert(max(abs(get(h,'YData')-[2.3 4.7]))<1e-14); assert(isequal(get(h,'XData'),[1 4])); h=findobj(a(1),'Type','line','DisplayName','Y = T'); assert(isequal(get(h,'YData'),[1 4]) && strcmp(get(h,'LineStyle'),'--')); children=get(a(1),'Children'); h=children(end); assert(strcmp(get(h,'DisplayName'),'Data'));  assert(isequal(get(h,'XData'),[1 2 3 4]) && isequal(get(h,'YData'),[2 3 5 4])); assert(strcmp(get(h,'Type'),'line'));  lg=legend(a(1),'show'); assert(isequal(get(lg,'String'),{'Data';'Fit';'Y = T'}));",
     );
     assert_eq!(string(&e, "title_text"), "Training: R=0.80000");
     assert_eq!(string(&e, "ylab"), "Output ~= 0.80000*Target + 1.50000");
@@ -150,7 +150,7 @@ fn performance_record_log_curves_best_marker_and_missing_validation() {
     );
     run(
         &mut e,
-        "tr=rmfield(tr,{'vperf','tperf'}); f=plotperform(tr); a=findobj(f,'Type','axes'); h=findobj(a,'Type','line'); assert(numel(h)==1); children=get(a,'Children'); assert(numel(children)==2); title_text=get(get(a,'Title'),'String');",
+        "tr=rmfield(tr,{'vperf','tperf'}); f=plotperform(tr); a=findobj(f,'Type','axes'); h=findobj(a,'Type','line'); assert(numel(h)==2); children=get(a,'Children'); assert(numel(children)==2); title_text=get(get(a,'Title'),'String');",
     );
     assert_eq!(
         string(&e, "title_text"),

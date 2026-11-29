@@ -9,20 +9,32 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Metadata {
+    #[serde(default)]
+    interpolate: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    positional: Option<bool>,
     vertices: [usize; 2],
     colors: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color_shape: Option<[usize; 2]>,
     normals: bool,
     face_color: IndexedColor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edge_mapped: Option<IndexedColor>,
     color_range: Option<[f64; 2]>,
 }
 
 impl From<&IndexedPatch> for Metadata {
     fn from(mesh: &IndexedPatch) -> Self {
         Self {
+            interpolate: mesh.interpolate,
+            positional: Some(mesh.positional),
             vertices: [mesh.vertices.rows(), mesh.vertices.cols()],
             colors: mesh.colors.is_some(),
+            color_shape: mesh.colors.as_ref().map(|c| [c.rows(), c.cols()]),
             normals: mesh.normals.is_some(),
             face_color: mesh.face_color,
+            edge_mapped: mesh.edge_mapped,
             color_range: mesh.color_range,
         }
     }
@@ -39,6 +51,7 @@ impl Metadata {
             || rows > 3 * MAX_PATCH_FACES
             || (faces != 0 && rows == 0)
             || series.z != (cols == 3 && faces != 0)
+            || self.edge_mapped.is_some_and(|m| !m.mapped())
             || self
                 .color_range
                 .is_some_and(|[lo, hi]| !lo.is_finite() || !hi.is_finite() || lo > hi)
@@ -46,11 +59,22 @@ impl Metadata {
             return Err("Invalid native indexed patch dimensions or attributes".into());
         }
         // Both table dimensions are bounded before the payload or render buffers are allocated.
-        let columns = cols + usize::from(self.colors) + 3 * usize::from(self.normals);
-        let table_bytes = 8 * (series.count + rows * columns);
+        let [cr, cc] = self.color_shape.unwrap_or([rows, 1]);
+        let colors = if self.colors {
+            cr.checked_mul(cc)
+                .ok_or("Patch color dimensions overflow")?
+        } else {
+            0
+        };
+        if self.colors && colors != 1 && colors != rows && colors != faces {
+            return Err("Invalid native Patch CData dimensions".into());
+        }
+        let columns = cols + 3 * usize::from(self.normals);
+        let table_bytes = 8 * (series.count + rows * columns + colors);
         let z_bytes = if series.z { 8 * series.count } else { 0 };
-        let mapped_bytes = if self.colors && self.face_color.mapped() {
+        let mapped_bytes = if self.colors {
             3 * faces
+                * (usize::from(self.face_color.mapped()) + usize::from(self.edge_mapped.is_some()))
         } else {
             0
         };
@@ -72,11 +96,20 @@ impl Metadata {
         let mut matrix =
             |r, c| Matrix::from_column_vec(r, c, take_native_f64(input, r * c).collect());
         Ok(IndexedPatch {
+            interpolate: self.interpolate,
+            positional: self.positional.unwrap_or(self.interpolate),
             faces: matrix(series.count / width, width)?,
             vertices: matrix(rows, cols)?,
-            colors: self.colors.then(|| matrix(rows, 1)).transpose()?,
+            colors: self
+                .colors
+                .then(|| {
+                    let [r, c] = self.color_shape.unwrap_or([rows, 1]);
+                    matrix(r, c)
+                })
+                .transpose()?,
             normals: self.normals.then(|| matrix(rows, 3)).transpose()?,
             face_color: self.face_color,
+            edge_mapped: self.edge_mapped,
             color_range: self.color_range,
             mapped_with: None,
         })
@@ -90,7 +123,7 @@ pub(super) fn write(bytes: &mut Vec<u8>, series: &Series, mesh: &IndexedPatch) -
         || mesh
             .colors
             .as_ref()
-            .is_some_and(|m| (m.rows(), m.cols()) != (n, 1))
+            .is_some_and(|m| m.len() != 1 && m.len() != n && m.len() != mesh.faces.rows())
         || mesh
             .normals
             .as_ref()

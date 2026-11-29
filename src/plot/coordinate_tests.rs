@@ -206,9 +206,10 @@ fn descriptors_bound_depth_sources_shapes_and_geometry() {
         [Coordinate::Constant(2.), Coordinate::Constant(0.)],
         [Coordinate::Constant(0.), Coordinate::Constant(2.)],
     ];
-    assert!(PatchCoordinates::rectangles(bad, 1, &stop).is_err());
+    // General polygons (P1a): any face with >= 3 vertices is accepted.
+    assert!(PatchCoordinates::rectangles(bad, 1, &stop).is_ok());
     assert!(PatchCoordinates::dense(Arc::new(vec![[0., 0.]; 4]), 3, &stop).is_err());
-    assert!(PatchCoordinates::dense(Arc::new(vec![[0., 0.]; 5]), 5, &stop).is_err());
+    assert!(PatchCoordinates::dense(Arc::new(vec![[0., 0.]; 4]), 2, &stop).is_err());
 }
 
 #[test]
@@ -260,7 +261,10 @@ fn two_bank_maximum_scenes_are_exact_bounded_and_add_is_atomic() {
     // Counts-only private constructor isolates ledger boundaries without large
     // allocation fixtures. Public callers cannot manufacture these costs.
     for width in [3, 4] {
-        let line_count = MAX_SOURCE_UNITS - MAX_RECTANGLES - width * MAX_GENERAL_FACES;
+        // Lines and compact rectangles fill MAX_SOURCE_UNITS; general faces
+        // fill exactly their own FACE_SOURCE_UNITS allowance.
+        let line_count = MAX_SOURCE_UNITS - MAX_RECTANGLES;
+        let face_units = FACE_SOURCE_UNITS * MAX_GENERAL_FACES;
         let line =
             GeometryCost::from_counts(line_count, line_count, 0, 0, line_count * 16).unwrap();
         let rectangles = GeometryCost::from_counts(
@@ -272,11 +276,11 @@ fn two_bank_maximum_scenes_are_exact_bounded_and_add_is_atomic() {
         )
         .unwrap();
         let dense = GeometryCost::from_counts(
-            width * MAX_GENERAL_FACES,
+            face_units,
             width * MAX_GENERAL_FACES,
             0,
             MAX_GENERAL_FACES,
-            width * MAX_GENERAL_FACES * 16,
+            face_units * 16,
         )
         .unwrap();
         let mut a = GeometryLedger::default();
@@ -288,9 +292,15 @@ fn two_bank_maximum_scenes_are_exact_bounded_and_add_is_atomic() {
             b.add(cost).unwrap();
         }
         assert_eq!(a, b);
-        assert_eq!(a.cost().source_units(), MAX_SOURCE_UNITS);
-        assert_eq!(a.cost().expanded_vertices(), MAX_EXPANDED_VERTICES);
-        assert_eq!(a.cost().retained_bytes(), MAX_RETAINED_BYTES);
+        assert_eq!(a.cost().source_units(), MAX_SOURCE_UNITS + face_units);
+        assert_eq!(
+            a.cost().expanded_vertices(),
+            MAX_EXPANDED_VERTICES - (4 - width) * MAX_GENERAL_FACES
+        );
+        assert_eq!(
+            a.cost().retained_bytes(),
+            MAX_RETAINED_BYTES + face_units * 16
+        );
         assert_eq!(
             a.cost().compact_rectangles() + a.cost().general_faces(),
             MAX_RECTANGLES + MAX_GENERAL_FACES

@@ -238,6 +238,10 @@ impl Engine {
         quiet: bool,
         out: &mut Execution,
     ) -> Result<()> {
+        // One real double element stored in place (loops such as SOR sweeps).
+        if super::scalar_loops::store(self, name, args, rhs, quiet, out)? {
+            return Ok(());
+        }
         if self.typed_assign_indexed(name, args, rhs, quiet, out)? {
             return Ok(());
         }

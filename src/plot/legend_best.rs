@@ -250,7 +250,17 @@ fn best_validated(
             if s.kind == PlotKind::Patch {
                 let width = s.patch.unwrap().vertices_per_face();
                 let start = index * width;
-                let mut face = [[0.; 2]; 4];
+                let mut small = [[0.; 2]; 4];
+                let mut large = if width > 4 {
+                    vec![[0.; 2]; width]
+                } else {
+                    Vec::new()
+                };
+                let face = if width > 4 {
+                    &mut large[..]
+                } else {
+                    &mut small[..width]
+                };
                 for (out, p) in face.iter_mut().zip(
                     s.points
                         .range(start..start + width)
@@ -262,7 +272,21 @@ fn best_validated(
                     ];
                 }
                 let clipped = super::clip_patch_face(&face[..width], view.bounds);
-                if clipped.points().len() < 3 {
+                let clipped_points = if super::patch_face_needs_triangulation(face) {
+                    std::borrow::Cow::Owned(
+                        super::triangulate_patch_face(face)
+                            .into_iter()
+                            .flat_map(|t| {
+                                super::clip_patch_face(&t.map(|i| face[i]), view.bounds)
+                                    .points()
+                                    .to_vec()
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                } else {
+                    std::borrow::Cow::Borrowed(clipped.points())
+                };
+                if clipped_points.len() < 3 {
                     continue;
                 }
                 let mut box_bounds = [
@@ -271,7 +295,7 @@ fn best_validated(
                     f64::NEG_INFINITY,
                     f64::NEG_INFINITY,
                 ];
-                for &p in clipped.points() {
+                for &p in clipped_points.iter() {
                     let p = super::patch_screen_point(
                         p,
                         view.bounds,

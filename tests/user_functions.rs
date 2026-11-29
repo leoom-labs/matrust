@@ -156,12 +156,10 @@ fn function_files_resolve_local_helpers_reload_between_runs_and_remain_private()
     assert_eq!(scalar(&e, "R"), 23.);
     e.execute("sum=[8 9];R=sum(2);").unwrap();
     assert_eq!(scalar(&e, "R"), 9.);
+    // MATLAB binds a function file by its file name, not the declared name.
     std::fs::write(folder.path().join("bad.m"), "function y=wrong;y=1;end").unwrap();
-    assert!(
-        e.execute("bad();")
-            .unwrap_err()
-            .contains("must be named 'bad'")
-    );
+    e.execute("R=bad();").unwrap();
+    assert_eq!(scalar(&e, "R"), 1.);
     std::fs::write(folder.path().join("bad.m"), "x=1;").unwrap();
     assert!(
         e.execute("bad(1);")

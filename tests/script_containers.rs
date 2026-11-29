@@ -397,3 +397,24 @@ fn container_argument_lists_expand_in_builtin_multioutputs_and_file_commands() {
         "selected.mat"
     );
 }
+
+/// A bare zero-argument builtin is its `name()` call: `struct` is a 1x1 struct with no
+/// fields, `cell` the 0x0 cell (Octave 10.3).
+#[test]
+fn corpus_r3_bare_struct_and_cell_are_zero_argument_calls() {
+    let mut e = Engine::default();
+    e.execute("s = struct; s.a = 1; x = struct; nx = numel(fieldnames(x)); c = cell;")
+        .unwrap();
+    let Array::Struct(s) = e.array("s").unwrap() else {
+        panic!("Expected struct s")
+    };
+    assert_eq!(
+        (s.rows(), s.cols(), s.field_names().to_vec()),
+        (1, 1, vec!["a".to_string()])
+    );
+    assert_eq!(e.array("x").unwrap().dims().as_ref(), &[1, 1]);
+    assert_eq!(e.variables["nx"].data(), &[0.]);
+    assert_eq!((cell(&e, "c").rows(), cell(&e, "c").cols()), (0, 0));
+    let error = e.execute("y = sin;").unwrap_err();
+    assert!(error.contains("sin"), "{error}");
+}

@@ -10,13 +10,7 @@ impl Engine {
                 "{name} requires exactly one real double input; logical, complex, character, string, cell and graphics inputs are unsupported"
             ));
         };
-        if self
-            .evaluated_elements
-            .checked_add(input.len())
-            .is_none_or(|n| n > 32 * 1024 * 1024)
-        {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+        self.preflight_elements(input.len())?;
         let output = match name {
             "log1p" => array::log1p(input, &self.cancel)?,
             "expm1" => array::expm1(input, &self.cancel)?,

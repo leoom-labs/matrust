@@ -175,3 +175,58 @@ fn cvpartition_checks_rows_before_allocating() {
     }
     ok(&mut e, "c = cvpartition(20, 'KFold', 2);");
 }
+
+#[test]
+fn slot_loop_matrix_literal_matches_general_evaluation_budget() {
+    let limits = Limits {
+        evaluation_units: Some(3),
+        ..Limits::browser()
+    };
+    let mut direct = Engine::with_limits(limits);
+    let direct_err = direct.execute("a = [1 2];").unwrap_err().to_string();
+
+    let mut looped = Engine::with_limits(limits);
+    let loop_err = looped
+        .execute("for k = 1; a = [1 2]; end")
+        .unwrap_err()
+        .to_string();
+    let direct_msg = direct_err
+        .split_once(": ")
+        .map_or(direct_err.as_str(), |(_, m)| m);
+    let loop_msg = loop_err
+        .split_once(": ")
+        .map_or(loop_err.as_str(), |(_, m)| m);
+    assert_eq!(loop_msg, direct_msg);
+}
+
+#[test]
+fn slot_loop_matrix_literal_enforces_workspace_bytes_limit() {
+    let limits = Limits {
+        evaluation_units: None,
+        memory_bytes: 32,
+        ..Limits::browser()
+    };
+    let mut direct = Engine::with_limits(limits);
+    let direct_err = direct.execute("a = [1 2 3 4 5];").unwrap_err().to_string();
+
+    let mut looped = Engine::with_limits(limits);
+    let loop_err = looped
+        .execute("for k = 1; a = [1 2 3 4 5]; end")
+        .unwrap_err()
+        .to_string();
+    let direct_msg = direct_err
+        .split_once(": ")
+        .map_or(direct_err.as_str(), |(_, m)| m);
+    let loop_msg = loop_err
+        .split_once(": ")
+        .map_or(loop_err.as_str(), |(_, m)| m);
+    assert_eq!(loop_msg, direct_msg);
+
+    let mut fits = Engine::with_limits(Limits {
+        evaluation_units: None,
+        memory_bytes: 64,
+        ..Limits::browser()
+    });
+    ok(&mut fits, "for k = 1; a = [1 2]; end");
+    assert_eq!(fits.variables["a"].data(), &[1., 2.]);
+}

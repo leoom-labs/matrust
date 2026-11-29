@@ -396,6 +396,41 @@ impl Engine {
             }
             return Ok(Some(self.cmath_value(rows, cols, data)?));
         }
+        if matches!(name, "triu" | "tril")
+            && let Some(Value::Complex(z)) = args.first()
+        {
+            Self::arity_check(name, args, &[1, 2])?;
+            let offset = if args.len() == 2 {
+                args[1].clone().matrix(&self.cancel)?.as_scalar()?
+            } else {
+                0.
+            };
+            if !offset.is_finite()
+                || offset.fract() != 0.
+                || offset.abs() > crate::matrix::MAX_ELEMENTS as f64
+            {
+                return Err("Diagonal offset must be a bounded signed integer".into());
+            }
+            let k = offset as i64;
+            let upper = name == "triu";
+            let (rows, cols) = (z.rows(), z.cols());
+            let len = z.len();
+            self.preflight_elements(len.saturating_mul(2))?;
+            let mut data = vec![C::new(0., 0.); len];
+            for c in 0..cols {
+                if c % 64 == 0 {
+                    self.check_cancel()?;
+                }
+                let col_off = c * rows;
+                for r in 0..rows {
+                    let diff = c as i64 - r as i64;
+                    if if upper { diff >= k } else { diff <= k } {
+                        data[col_off + r] = z.data()[col_off + r];
+                    }
+                }
+            }
+            return Ok(Some(self.cmath_value(rows, cols, data)?));
+        }
         if !NAMES.contains(&name) {
             return Ok(None);
         }

@@ -17,15 +17,28 @@ impl IndexedColor {
     }
 }
 
+impl IndexedPatch {
+    /// True when faces or edges take their colours from the colormap.
+    pub fn uses_colormap(&self) -> bool {
+        self.face_color.mapped() || self.edge_mapped.is_some()
+    }
+}
+
 /// Shared input matrices for a live indexed Patch. The renderer uses the
 /// expanded face stream, as it does for other 3-D patches.
 #[derive(Clone, Debug)]
 pub struct IndexedPatch {
+    /// Low-level patch requests Gouraud RGB interpolation; old saved/high-level meshes retain their shading.
+    pub interpolate: bool,
+    /// Coordinate-form patches retain their original CData shape in exchange.
+    pub positional: bool,
     pub faces: Matrix,
     pub vertices: Matrix,
     pub colors: Option<Matrix>,
     pub normals: Option<Matrix>,
     pub face_color: IndexedColor,
+    /// `Some(Flat | Interp)` when EdgeColor maps FaceVertexCData through the colormap.
+    pub edge_mapped: Option<IndexedColor>,
     pub color_range: Option<[f64; 2]>,
     pub mapped_with: Option<MappedWith>,
 }
@@ -47,8 +60,9 @@ impl IndexedPatch {
             if row.is_multiple_of(4096) {
                 checkpoint()?;
             }
+            let width = indexed_face_len(faces, row)?;
             for col in 0..faces.cols() {
-                let index = faces.get(row, col);
+                let index = faces.get(row, col.min(width - 1));
                 if !(1. ..=vertices.rows() as f64).contains(&index) || index.fract() != 0. {
                     return Err(
                         "Patch Faces must contain valid one-based indices into Vertices".into(),
@@ -71,28 +85,57 @@ impl IndexedPatch {
         }
         Ok((points, z))
     }
-    pub(crate) fn geometry_cost(
-        &self,
-        expanded: super::coordinates::GeometryCost,
-        z_len: usize,
-    ) -> Result<super::coordinates::GeometryCost> {
-        let color_count = if self.face_color.mapped() && self.colors.is_some() {
-            self.faces.rows()
+    /// Scalar at a corner, accepting scalar, per-face and per-vertex tables.
+    pub fn color_at(&self, face: usize, corner: usize) -> f64 {
+        let Some(c) = &self.colors else {
+            return f64::NAN;
+        };
+        if c.len() == 1 {
+            return c.data()[0];
+        }
+        if c.len() == self.faces.rows()
+            && ((self.face_color != IndexedColor::Interp && self.edge_mapped.is_none())
+                || c.len() != self.vertices.rows())
+        {
+            return c.data()[face];
+        }
+        let index = self.faces.get(face, corner);
+        let index = if index.is_nan() {
+            self.faces
+                .get(face, indexed_face_len(&self.faces, face).unwrap_or(3) - 1)
+        } else {
+            index
+        };
+        let vertex = index as usize - 1;
+        c.data().get(vertex).copied().unwrap_or(f64::NAN)
+    }
+    pub(crate) fn geometry_cost(&self) -> Result<super::coordinates::GeometryCost> {
+        let color_bytes = if self.colors.is_some() {
+            let mapped = |mode: IndexedColor| match mode {
+                IndexedColor::Interp => self.vertices.rows().saturating_mul(3),
+                IndexedColor::Flat => self.faces.rows().saturating_mul(3),
+                IndexedColor::Rgb(_) | IndexedColor::None => 0,
+            };
+            mapped(self.face_color).saturating_add(self.edge_mapped.map_or(0, mapped))
         } else {
             0
         };
-        let bytes = self.faces.retained_bytes()
-            + self.vertices.retained_bytes()
-            + self.colors.as_ref().map_or(0, Matrix::retained_bytes)
-            + self.normals.as_ref().map_or(0, Matrix::retained_bytes)
-            + z_len * 8
-            + color_count * 3;
-        expanded.with_additional_storage(bytes)
+        let bytes = self
+            .faces
+            .retained_bytes()
+            .saturating_add(self.vertices.retained_bytes())
+            .saturating_add(self.colors.as_ref().map_or(0, Matrix::retained_bytes))
+            .saturating_add(self.normals.as_ref().map_or(0, Matrix::retained_bytes))
+            .saturating_add(color_bytes);
+        super::coordinates::GeometryCost::indexed_faces(self.faces.rows(), self.faces.cols(), bytes)
     }
 }
 
 /// Patch faces one figure holds in total (surf/mesh quads count one each).
-pub const MAX_PATCH_FACES: usize = 100_000;
+/// A face count is not the memory guard: the figure's geometry ledger
+/// (`coordinates::MAX_SOURCE_UNITS`, 256 MiB retained) and the workspace
+/// preflight bound the stored geometry, so dense meshes stop there first.
+pub const MAX_PATCH_FACES: usize = 2_000_000;
 /// Faces of low-level `patch` objects (and their figure budget): the bound
 /// they had before surfaces raised the figure cap.
 pub const MAX_PATCH_OBJECT_FACES: usize = 10_000;
@@ -132,10 +175,37 @@ impl FaceStyle {
 pub struct FaceStyles {
     styles: Vec<FaceStyle>,
     owner: Vec<u8>,
+    interp: Option<Vec<bool>>,
+    gouraud: Option<Vec<bool>>,
+    edge_corners: Option<Vec<Option<Vec<[u8; 3]>>>>,
 }
 impl FaceStyles {
     pub fn new(styles: Vec<FaceStyle>, owner: Vec<u8>) -> Self {
-        Self { styles, owner }
+        Self {
+            styles,
+            owner,
+            interp: None,
+            gouraud: None,
+            edge_corners: None,
+        }
+    }
+    pub fn with_interpolation(mut self, mask: Vec<bool>) -> Self {
+        self.interp = Some(mask);
+        self
+    }
+    pub fn with_corner_styles(
+        mut self,
+        gouraud: Vec<bool>,
+        edges: Vec<Option<Vec<[u8; 3]>>>,
+    ) -> Self {
+        self.gouraud = Some(gouraud);
+        self.edge_corners = Some(edges);
+        self
+    }
+    pub fn interpolated(&self, face: usize) -> bool {
+        self.interp
+            .as_ref()
+            .is_none_or(|m| m.get(face).copied().unwrap_or(false))
     }
     pub fn get(&self, face: usize) -> Option<FaceStyle> {
         let k = *self.owner.get(face)?;
@@ -146,24 +216,22 @@ impl FaceStyles {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchFaces {
-    vertices_per_face: u8,
+    vertices_per_face: usize,
 }
 impl PatchFaces {
     pub fn new(vertices_per_face: usize) -> Result<Self> {
-        if !matches!(vertices_per_face, 3 | 4) {
-            return Err("Patch needs three or four vertices per face".into());
+        if vertices_per_face < 3 {
+            return Err("Patch needs at least three vertices per face".into());
         }
-        Ok(Self {
-            vertices_per_face: vertices_per_face as u8,
-        })
+        Ok(Self { vertices_per_face })
     }
     pub fn vertices_per_face(self) -> usize {
-        usize::from(self.vertices_per_face)
+        self.vertices_per_face
     }
     pub fn face_count(self, vertices: usize) -> Result<usize> {
         let width = self.vertices_per_face();
-        if !matches!(width, 3 | 4) || !vertices.is_multiple_of(width) {
-            return Err("Patch needs three or four vertices per face".into());
+        if width < 3 || !vertices.is_multiple_of(width) {
+            return Err("Patch needs at least three vertices per face".into());
         }
         let count = vertices / width;
         if count > MAX_PATCH_FACES {
@@ -183,19 +251,121 @@ impl PatchFaces {
 }
 
 pub(super) fn validate_face(face: &[[f64; 2]]) -> Result<()> {
-    // Missing faces retain their exact source coordinates. They are not filled.
-    if face.len() == 3 || face.iter().flatten().any(|v| !v.is_finite()) {
-        return Ok(());
-    }
-    let [a, b, c, d] = face else {
-        return Err("Unsupported patch face".into());
-    };
-    let vertical_first = a[0] == b[0] && b[1] == c[1] && c[0] == d[0] && d[1] == a[1];
-    let horizontal_first = a[1] == b[1] && b[0] == c[0] && c[1] == d[1] && d[0] == a[0];
-    if !vertical_first && !horizontal_first {
-        return Err("Patch currently supports triangles and axis-aligned quadrilaterals".into());
+    if face.len() < 3 {
+        return Err("Patch needs at least three vertices per face".into());
     }
     Ok(())
+}
+
+/// Number of corners before the first NaN in a MATLAB connectivity row.
+pub fn indexed_face_len(faces: &Matrix, row: usize) -> Result<usize> {
+    let width = (0..faces.cols())
+        .find(|&c| faces.get(row, c).is_nan())
+        .unwrap_or(faces.cols());
+    if width < 3 {
+        return Err("Patch Faces rows need at least three indices before NaN padding".into());
+    }
+    Ok(width)
+}
+
+/// Legacy convex triangles/quads keep their original fill path.
+pub fn patch_face_needs_triangulation(face: &[[f64; 2]]) -> bool {
+    if face.len() > 4 {
+        return true;
+    }
+    let mut sign = 0.;
+    for i in 0..face.len() {
+        let (a, b, c) = (
+            face[i],
+            face[(i + 1) % face.len()],
+            face[(i + 2) % face.len()],
+        );
+        let cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+        if cross != 0. {
+            if sign != 0. && cross.signum() != sign {
+                return true;
+            }
+            sign = cross.signum();
+        }
+    }
+    false
+}
+
+/// Ear clipping in the face's plane (call after projecting 3-D coordinates).
+/// Output indices refer to the original outline; no internal diagonal is an edge.
+/// Degenerate/self-intersecting faces fall back to a vertex-1 fan.
+pub fn triangulate_patch_face(face: &[[f64; 2]]) -> Vec<[usize; 3]> {
+    let mut n = face.len();
+    // Indexed padding and explicitly closed polygons repeat the final/first corner.
+    while n > 3 && (face[n - 1] == face[n - 2] || face[n - 1] == face[0]) {
+        n -= 1;
+    }
+    if n < 3 || face[..n].iter().flatten().any(|v| !v.is_finite()) {
+        return Vec::new();
+    }
+    let fan = || (1..n - 1).map(|i| [0, i, i + 1]).collect::<Vec<_>>();
+    if n == 3 {
+        return fan();
+    }
+    // Normalize to keep orientation arithmetic finite for very large coordinates.
+    let scale = face[..n]
+        .iter()
+        .flatten()
+        .fold(0f64, |m, v| m.max(v.abs()))
+        .max(f64::MIN_POSITIVE);
+    let points: Vec<_> = face[..n]
+        .iter()
+        .map(|p| [p[0] / scale, p[1] / scale])
+        .collect();
+    let cross = |a: usize, b: usize, c: usize| {
+        let (a, b, c) = (points[a], points[b], points[c]);
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let area: f64 = (1..n - 1).map(|i| cross(0, i, i + 1)).sum();
+    if area == 0. {
+        return fan();
+    }
+    let sign = area.signum();
+    if (0..n).all(|i| cross(i, (i + 1) % n, (i + 2) % n) * sign >= 0.) {
+        return fan();
+    }
+    let mut remaining: Vec<_> = (0..n).collect();
+    let mut triangles = Vec::with_capacity(n - 2);
+    while remaining.len() > 3 {
+        let mut ear = None;
+        for i in 0..remaining.len() {
+            let a = remaining[(i + remaining.len() - 1) % remaining.len()];
+            let b = remaining[i];
+            let c = remaining[(i + 1) % remaining.len()];
+            if cross(a, b, c) * sign <= 0. {
+                continue;
+            }
+            let mut occupied = false;
+            for &p in &remaining {
+                if p != a
+                    && p != b
+                    && p != c
+                    && cross(a, b, p) * sign >= 0.
+                    && cross(b, c, p) * sign >= 0.
+                    && cross(c, a, p) * sign >= 0.
+                {
+                    occupied = true;
+                    break;
+                }
+            }
+            if !occupied {
+                ear = Some((i, [a, b, c]));
+                break;
+            }
+        }
+        let Some((i, triangle)) = ear else {
+            return fan();
+        };
+        triangles.push(triangle);
+        remaining.remove(i);
+    }
+    triangles.push([remaining[0], remaining[1], remaining[2]]);
+    triangles
 }
 
 impl Series {
@@ -229,10 +399,8 @@ impl Series {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled".into());
         }
-        if x.rows() != y.rows() || x.cols() != y.cols() || !matches!(x.rows(), 3 | 4) {
-            return Err(
-                "Patch XData and YData must have equal three-by-N or four-by-N shape".into(),
-            );
+        if x.rows() != y.rows() || x.cols() != y.cols() || x.rows() < 3 {
+            return Err("Patch XData and YData must have equal k-by-N shape with k >= 3".into());
         }
         if x.cols() > MAX_PATCH_OBJECT_FACES {
             return Err(format!("Patch exceeds {MAX_PATCH_OBJECT_FACES} faces"));
@@ -282,6 +450,71 @@ impl Series {
         })
     }
 
+    /// RGB interpolation is selected independently of legacy scalar fill bands.
+    pub fn patch_gouraud(&self, face: usize) -> bool {
+        if let Some(styles) = &self.face_styles {
+            return styles
+                .gouraud
+                .as_ref()
+                .and_then(|m| m.get(face))
+                .copied()
+                .unwrap_or(false);
+        }
+        self.indexed_patch
+            .as_ref()
+            .is_some_and(|m| m.interpolate && m.face_color == IndexedColor::Interp)
+    }
+    /// Edge 'interp' currently draws each source edge with its start-vertex RGB.
+    pub fn patch_edge_colors(&self, face: usize) -> Option<Vec<[u8; 3]>> {
+        if let Some(styles) = &self.face_styles {
+            return styles.edge_corners.as_ref()?.get(face)?.clone();
+        }
+        let mesh = self.indexed_patch.as_ref()?;
+        mesh.edge_mapped?;
+        let (map, clim) = mesh.mapped_with.as_ref()?;
+        let width = indexed_face_len(&mesh.faces, face).ok()?;
+        Some(
+            (0..mesh.faces.cols())
+                .map(|i| {
+                    super::colormap::scaled_rgb(map, *clim, mesh.color_at(face, i.min(width - 1)))
+                })
+                .collect(),
+        )
+    }
+    /// Scalar corner colors in outline order, shared by all renderers.
+    pub fn patch_corner_values(&self, face: usize) -> Option<Vec<f64>> {
+        let width = self.patch?.vertices_per_face();
+        if self
+            .face_styles
+            .as_ref()
+            .is_some_and(|styles| !styles.interpolated(face))
+        {
+            return None;
+        }
+        if let Some(mesh) = &self.indexed_patch {
+            if mesh.face_color != IndexedColor::Interp
+                || mesh.colors.is_none()
+                || (!mesh.interpolate && width <= 4)
+            {
+                return None;
+            }
+            let count = indexed_face_len(&mesh.faces, face).ok()?;
+            return Some(
+                (0..width)
+                    .map(|i| mesh.color_at(face, i.min(count - 1)))
+                    .collect(),
+            );
+        }
+        if self.face_color_mode != super::FaceColorMode::Flat {
+            return None;
+        }
+        let c = self.patch_vertex_cdata.as_ref()?;
+        Some(
+            (0..width)
+                .map(|i| c.source[c.corners[face * width + i] as usize])
+                .collect(),
+        )
+    }
     pub fn patch_face_count(&self) -> usize {
         self.patch
             .and_then(|p| p.face_count(self.points.len()).ok())
@@ -298,7 +531,6 @@ impl Series {
         if let Some(vertex) = &self.patch_vertex_cdata
             && (self.kind != PlotKind::Patch
                 || self.patch_cdata.is_some()
-                || self.patch.map(|p| p.vertices_per_face()) != Some(3)
                 || vertex.corners.len() != self.points.len()
                 || vertex.source.iter().any(|v| !v.is_finite())
                 || vertex
@@ -350,14 +582,11 @@ impl Series {
                     return Ok(());
                 }
                 for face in 0..count {
-                    let mut corners = [[0.0; 2]; 4];
-                    for (corner, value) in corners[..width].iter_mut().enumerate() {
-                        *value = self
-                            .points
-                            .get(face * width + corner)
-                            .ok_or("Incomplete Patch face")?;
-                    }
-                    validate_face(&corners[..width])?;
+                    let corners = self
+                        .points
+                        .face(face, width)
+                        .ok_or("Incomplete Patch face")?;
+                    validate_face(corners.as_slice())?;
                 }
                 Ok(())
             }
@@ -410,6 +639,12 @@ impl Series {
         }
         if let Some(table) = &self.face_styles
             && (table.owner.len() != faces
+                || table.interp.as_ref().is_some_and(|m| m.len() != faces)
+                || table.gouraud.as_ref().is_some_and(|m| m.len() != faces)
+                || table
+                    .edge_corners
+                    .as_ref()
+                    .is_some_and(|m| m.len() != faces)
                 || table.styles.len() > usize::from(u8::MAX) + 1
                 || table
                     .owner
@@ -459,7 +694,7 @@ impl Series {
             return axes[0].accepts(p[0]) && axes[1].accepts(p[1]);
         };
         let width = patch.vertices_per_face();
-        if !matches!(width, 3 | 4) {
+        if width < 3 {
             return false;
         }
         let start = index / width * width;
@@ -476,30 +711,19 @@ fn build(
     mut checkpoint: impl FnMut() -> Result<()>,
 ) -> Result<Series> {
     checkpoint()?;
-    if x.rows() != y.rows() || x.cols() != y.cols() || !matches!(x.rows(), 3 | 4) {
-        return Err("Patch XData and YData must have equal three-by-N or four-by-N shape".into());
+    if x.rows() != y.rows() || x.cols() != y.cols() || x.rows() < 3 {
+        return Err("Patch XData and YData must have equal k-by-N shape with k >= 3".into());
     }
     let faces = PatchFaces {
-        vertices_per_face: x.rows() as u8,
+        vertices_per_face: x.rows(),
     };
     faces.face_count(x.len())?;
-    // Validate all geometry before the result allocation or publication.
-    for c in 0..x.cols() {
-        if c.is_multiple_of(256) {
-            checkpoint()?;
-        }
-        let mut face = [[0.; 2]; 4];
-        for (r, p) in face[..x.rows()].iter_mut().enumerate() {
-            *p = [x.get(r, c), y.get(r, c)];
-        }
-        validate_face(&face[..x.rows()])?;
-    }
     let mut points = Vec::new();
     points
         .try_reserve_exact(x.len())
         .map_err(|_| "Cannot allocate patch vertices")?;
     for (i, (&a, &b)) in x.data().iter().zip(y.data()).enumerate() {
-        if i.is_multiple_of(1024) {
+        if i.is_multiple_of(512) {
             checkpoint()?;
         }
         points.push([a, b]);
@@ -711,6 +935,137 @@ pub fn patch_screen_point(point: [f64; 2], bounds: [f64; 4], frame: [f64; 4]) ->
     ]
 }
 
+/// A clipped Gouraud vertex. RGB is interpolated after mapping source values
+/// through the colormap and CLim, rather than mapping intermediate scalars.
+#[derive(Clone, Copy, Debug)]
+pub struct PatchColorVertex {
+    pub point: [f64; 2],
+    pub rgb: [f64; 3],
+}
+
+/// Clip a triangle together with its RGB attributes (at most seven vertices).
+/// Desktop renderers can submit these colors directly to a Gouraud mesh.
+pub fn gouraud_patch_triangle(
+    tri: [[f64; 2]; 3],
+    values: [f64; 3],
+    bounds: [f64; 4],
+    map: &[[f64; 3]],
+    clim: [f64; 2],
+) -> Vec<PatchColorVertex> {
+    if tri
+        .iter()
+        .flatten()
+        .chain(values.iter())
+        .chain(bounds.iter())
+        .any(|v| !v.is_finite())
+        || bounds[0] >= bounds[1]
+        || bounds[2] >= bounds[3]
+    {
+        return Vec::new();
+    }
+    let mut polygon: Vec<_> = (0..3)
+        .map(|i| PatchColorVertex {
+            point: tri[i],
+            rgb: super::colormap::scaled_rgb(map, clim, values[i]).map(f64::from),
+        })
+        .collect();
+    let mut next = Vec::with_capacity(8);
+    for (axis, edge, lower) in [
+        (0, bounds[0], true),
+        (0, bounds[1], false),
+        (1, bounds[2], true),
+        (1, bounds[3], false),
+    ] {
+        next.clear();
+        for i in 0..polygon.len() {
+            let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
+            let inside = |p: PatchColorVertex| {
+                if lower {
+                    p.point[axis] >= edge
+                } else {
+                    p.point[axis] <= edge
+                }
+            };
+            if inside(a) {
+                next.push(a);
+            }
+            if inside(a) != inside(b) {
+                let point = face_boundary_intersection(a.point, b.point, axis, edge);
+                let scale = a.point[axis]
+                    .abs()
+                    .max(b.point[axis].abs())
+                    .max(edge.abs())
+                    .max(f64::MIN_POSITIVE);
+                let t = ((edge / scale - a.point[axis] / scale)
+                    / (b.point[axis] / scale - a.point[axis] / scale))
+                    .clamp(0., 1.);
+                next.push(PatchColorVertex {
+                    point,
+                    rgb: std::array::from_fn(|k| a.rgb[k] * (1. - t) + b.rgb[k] * t),
+                });
+            }
+        }
+        std::mem::swap(&mut polygon, &mut next);
+    }
+    polygon
+}
+
+/// Bounded vector-export approximation to the same Gouraud triangle. SVG/EPS
+/// have no portable per-vertex mesh primitive, so emit at most `limit` colored
+/// triangles. Desktop uses the exact vertex mesh above.
+pub fn gouraud_patch_tiles(
+    tri: [[f64; 2]; 3],
+    values: [f64; 3],
+    bounds: [f64; 4],
+    map: &[[f64; 3]],
+    clim: [f64; 2],
+    limit: usize,
+    mut emit: impl FnMut(&[[f64; 2]], [u8; 3]),
+) {
+    if values.iter().any(|v| !v.is_finite()) {
+        return;
+    }
+    let colors = values.map(|v| super::colormap::scaled_rgb(map, clim, v));
+    if colors[0] == colors[1] && colors[0] == colors[2] {
+        let clipped = clip_patch_face(&tri, bounds);
+        if clipped.points().len() >= 3 {
+            emit(clipped.points(), colors[0]);
+        }
+        return;
+    }
+    let n = (limit.max(1) as f64).sqrt().floor().clamp(1., 16.) as usize;
+    let point = |i: usize, j: usize| {
+        let (b, c) = (i as f64 / n as f64, j as f64 / n as f64);
+        let weights = [1. - b - c, b, c];
+        (
+            std::array::from_fn(|k| (0..3).map(|v| weights[v] * tri[v][k]).sum::<f64>()),
+            weights,
+        )
+    };
+    let mut tile = |corners: [([f64; 2], [f64; 3]); 3]| {
+        let clipped = clip_patch_face(&corners.map(|c| c.0), bounds);
+        if clipped.points().len() < 3 {
+            return;
+        }
+        let weights: [f64; 3] = std::array::from_fn(|k| corners.iter().map(|c| c.1[k] / 3.).sum());
+        let rgb = std::array::from_fn(|k| {
+            (0..3)
+                .map(|v| weights[v] * f64::from(colors[v][k]))
+                .sum::<f64>()
+                .round() as u8
+        });
+        emit(clipped.points(), rgb);
+    };
+    for i in 0..n {
+        for j in 0..n - i {
+            tile([point(i, j), point(i + 1, j), point(i, j + 1)]);
+            if i + j + 1 < n {
+                tile([point(i + 1, j), point(i + 1, j + 1), point(i, j + 1)]);
+            }
+        }
+    }
+}
+
 /// Per-vertex scalar CData of a positional fill/patch drawn with FaceColor
 /// 'interp'. `source` keeps the caller's values (including a closing vertex);
 /// `corners` maps each rendered triangle-stream point to its source vertex.
@@ -857,6 +1212,64 @@ fn clip_half_plane(input: &[[f64; 2]], out: &mut Vec<[f64; 2]>, side: impl Fn([f
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn patch_gouraud_maps_vertices_before_interpolating_and_clips_rgb() {
+        // Octave reference: .crew/p1a-reference.m. Palette lookup gives the
+        // identity RGB matrix; barycentric [.5 .25 .25] gives [.5 .25 .25].
+        let tri = [[0., 0.], [2., 0.], [0., 2.]];
+        let map = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let polygon = gouraud_patch_triangle(tri, [0., 1., 2.], [-1., 3., -1., 3.], &map, [0., 2.]);
+        assert_eq!(polygon.len(), 3);
+        assert_eq!(polygon[0].rgb, [255., 0., 0.]);
+        assert_eq!(polygon[1].rgb, [0., 255., 0.]);
+        assert_eq!(polygon[2].rgb, [0., 0., 255.]);
+        let weights = [0.5, 0.25, 0.25];
+        let rgb: [f64; 3] =
+            std::array::from_fn(|k| (0..3).map(|i| weights[i] * polygon[i].rgb[k]).sum());
+        assert_eq!(rgb, [127.5, 63.75, 63.75]);
+        let clipped = gouraud_patch_triangle(tri, [0., 1., 2.], [0., 1., 0., 2.], &map, [0., 2.]);
+        assert_eq!(clipped.len(), 4);
+        assert!(
+            clipped
+                .iter()
+                .any(|v| v.point == [1., 0.] && v.rgb == [127.5, 127.5, 0.])
+        );
+        assert!(
+            clipped
+                .iter()
+                .any(|v| v.point == [1., 1.] && v.rgb == [0., 127.5, 127.5])
+        );
+        for limit in [1, 4, 16, 256] {
+            let mut area = 0.;
+            let mut count = 0;
+            gouraud_patch_tiles(
+                tri,
+                [0., 1., 2.],
+                [-1., 3., -1., 3.],
+                &map,
+                [0., 2.],
+                limit,
+                |points, _| {
+                    count += 1;
+                    area += (0..points.len())
+                        .map(|i| {
+                            let (a, b) = (points[i], points[(i + 1) % points.len()]);
+                            a[0] * b[1] - a[1] * b[0]
+                        })
+                        .sum::<f64>()
+                        .abs()
+                        / 2.;
+                },
+            );
+            assert_eq!(count, limit);
+            assert!((area - 2.).abs() < 1e-12);
+        }
+        assert!(
+            gouraud_patch_triangle(tri, [f64::NAN, 1., 2.], [-1., 3., -1., 3.], &map, [0., 2.])
+                .is_empty()
+        );
+    }
+
     #[test]
     fn interp_bands_tile_the_triangle_and_respect_the_band_limit() {
         let map: Vec<[f64; 3]> = (0..256).map(|k| [k as f64 / 255., 0., 0.]).collect();
@@ -1049,5 +1462,132 @@ mod tests {
         let expected = 1. / (2. * n + 1.);
         assert_eq!(face_boundary_intersection(a, b, 0, 0.), [0., expected]);
         assert_eq!(face_boundary_intersection(b, a, 0, 0.), [0., expected]);
+    }
+}
+
+#[cfg(test)]
+mod polygon_tests {
+    use super::*;
+    fn area(face: &[[f64; 2]]) -> f64 {
+        (0..face.len())
+            .map(|i| {
+                let a = face[i];
+                let b = face[(i + 1) % face.len()];
+                a[0] * b[1] - a[1] * b[0]
+            })
+            .sum::<f64>()
+            .abs()
+            / 2.
+    }
+    #[test]
+    fn patch_polygon_triangulation_matches_shoelace() {
+        // Analytic shoelace areas: pentagon 5/2, concave L 3, rotated quad 2.
+        for (face, expected) in [
+            (vec![[0., 0.], [2., 0.], [2., 1.], [1., 1.5], [0., 1.]], 2.5),
+            (
+                vec![[0., 0.], [2., 0.], [2., 1.], [1., 1.], [1., 2.], [0., 2.]],
+                3.,
+            ),
+            (vec![[0., 1.], [1., 0.], [2., 1.], [1., 2.]], 2.),
+            (vec![[0., 0.], [2., 0.], [0.5, 0.5], [0., 2.]], 1.),
+        ] {
+            for face in [face.clone(), face.into_iter().rev().collect()] {
+                assert!((area(&face) - expected).abs() < 1e-12);
+                let triangles = triangulate_patch_face(&face);
+                assert_eq!(triangles.len(), face.len() - 2);
+                let sum: f64 = triangles.iter().map(|t| area(&t.map(|i| face[i]))).sum();
+                assert!((sum - area(&face)).abs() < 1e-12, "{triangles:?}");
+            }
+        }
+    }
+    #[test]
+    fn patch_nan_padding_and_large_face_width() {
+        let f =
+            Matrix::from_column_slice(2, 5, &[1., 1., 2., 2., 3., 3., f64::NAN, 4., f64::NAN, 5.])
+                .unwrap();
+        assert_eq!(indexed_face_len(&f, 0).unwrap(), 3);
+        assert_eq!(indexed_face_len(&f, 1).unwrap(), 5);
+        assert_eq!(PatchFaces::new(300).unwrap().vertices_per_face(), 300);
+        assert!(PatchFaces::new(2).is_err());
+        let vertices = super::super::coordinates::MAX_SOURCE_UNITS + 9;
+        assert!(
+            super::super::coordinates::GeometryCost::dense_face_allocation(vertices, vertices)
+                .unwrap_err()
+                .contains("resource budget")
+        );
+        assert!(
+            PatchFaces::new(5)
+                .unwrap()
+                .face_count(5 * (MAX_PATCH_FACES + 1))
+                .is_err()
+        );
+        assert!(triangulate_patch_face(&[[f64::NAN, 0.]; 5]).is_empty());
+        assert_eq!(triangulate_patch_face(&[[0., 0.]; 5]).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod polygon_timing {
+    #[test]
+    #[ignore = "release geometry benchmark; run with --ignored --nocapture"]
+    fn patch_polygon_release_timing() {
+        use std::{hint::black_box, time::Instant};
+        let workers: usize = std::env::var("P1A_WORKERS")
+            .unwrap_or_else(|_| "1".into())
+            .parse()
+            .unwrap();
+        crate::initialize_worker_pool(workers).unwrap();
+        eprintln!("configured_workers={workers}; polygon triangulation is serial");
+        let map = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let start = Instant::now();
+        for _ in 0..100_000 {
+            black_box(super::gouraud_patch_triangle(
+                [[0., 0.], [2., 0.], [0., 2.]],
+                [0., 1., 2.],
+                [0., 1., 0., 2.],
+                &map,
+                [0., 2.],
+            ));
+        }
+        eprintln!(
+            "gouraud_clipped repetitions=100000 us={}",
+            start.elapsed().as_micros()
+        );
+        let start = Instant::now();
+        for _ in 0..1000 {
+            super::gouraud_patch_tiles(
+                [[0., 0.], [2., 0.], [0., 2.]],
+                [0., 1., 2.],
+                [-1., 3., -1., 3.],
+                &map,
+                [0., 2.],
+                256,
+                |p, c| {
+                    black_box((p, c));
+                },
+            );
+        }
+        eprintln!(
+            "gouraud_export_256 repetitions=1000 us={}",
+            start.elapsed().as_micros()
+        );
+        for width in [3, 4, 5, 6, 64, 300, 1024] {
+            let face: Vec<_> = (0..width)
+                .map(|i| {
+                    let angle = std::f64::consts::TAU * i as f64 / width as f64;
+                    let r = if width == 6 && i == 2 { 0.4 } else { 1. };
+                    [r * angle.cos(), r * angle.sin()]
+                })
+                .collect();
+            let repetitions = 100_000 / width;
+            let start = Instant::now();
+            for _ in 0..repetitions {
+                black_box(super::triangulate_patch_face(black_box(&face)));
+            }
+            eprintln!(
+                "width={width} repetitions={repetitions} us={}",
+                start.elapsed().as_micros()
+            );
+        }
     }
 }

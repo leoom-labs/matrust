@@ -257,3 +257,57 @@ fn layout_handles_png_renders_shared_title_above_both_tiles() {
         "Expected rendered shared title pixels above both tiles, found {title_pixels}"
     );
 }
+
+#[test]
+fn figure_paper_properties_and_defaults() {
+    let mut e = Engine::default();
+    e.execute(
+        "f = figure(); \
+         pt0 = get(f, 'PaperType'); \
+         po0 = get(f, 'PaperOrientation'); \
+         pu0 = get(f, 'PaperUnits'); \
+         pm0 = get(f, 'PaperPositionMode'); \
+         set(f, 'papertype', 'a4', 'paperorientation', 'landscape', \
+                'paperunits', 'centimeters', 'paperposition', [1 2 20 15], \
+                'paperpositionmode', 'auto', 'papersize', [21 29.7]); \
+         pt = get(f, 'PaperType'); \
+         po = get(f, 'PaperOrientation'); \
+         pu = get(f, 'PaperUnits'); \
+         pp = get(f, 'PaperPosition'); \
+         pm = get(f, 'PaperPositionMode'); \
+         ps = get(f, 'PaperSize');",
+    )
+    .unwrap();
+    assert_eq!(as_text(e.array("pt0").unwrap()), "usletter");
+    assert_eq!(as_text(e.array("po0").unwrap()), "portrait");
+    assert_eq!(as_text(e.array("pu0").unwrap()), "inches");
+    assert_eq!(as_text(e.array("pm0").unwrap()), "auto");
+    assert_eq!(as_text(e.array("pt").unwrap()), "a4");
+    assert_eq!(as_text(e.array("po").unwrap()), "landscape");
+    assert_eq!(as_text(e.array("pu").unwrap()), "centimeters");
+    assert_eq!(e.variables["pp"].data(), &[1., 2., 20., 15.]);
+    assert_eq!(as_text(e.array("pm").unwrap()), "auto");
+    assert_eq!(e.variables["ps"].data(), &[21., 29.7]);
+    // Error case: unknown paper type stays an error.
+    assert!(e.execute("set(f, 'PaperType', 'notapaper');").is_err());
+}
+
+#[test]
+fn figure_default_axes_position_applies_to_new_axes() {
+    let mut e = Engine::default();
+    e.execute(
+        "f = figure(); \
+         set(f, 'DefaultAxesPosition', [0.2 0.25 0.6 0.5]); \
+         d = get(f, 'DefaultAxesPosition'); \
+         ax = axes('Parent', f); \
+         p = get(ax, 'Position');",
+    )
+    .unwrap();
+    assert_eq!(e.variables["d"].data(), &[0.2, 0.25, 0.6, 0.5]);
+    assert_eq!(e.variables["p"].data(), &[0.2, 0.25, 0.6, 0.5]);
+    // Error case: invalid axes position default stays an error.
+    assert!(
+        e.execute("set(f, 'DefaultAxesPosition', [0.2 0.2 -0.1 0.5]);")
+            .is_err()
+    );
+}

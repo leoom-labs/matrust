@@ -3,7 +3,7 @@
 //! `uilabel`, `uieditfield`, `uitextarea`, `uidropdown`, `uilistbox`,
 //! `uicheckbox`, `uibuttongroup`, `uiradiobutton`, `uislider`, `uispinner`,
 //! `uiswitch`, `uitable`, `uiwait`/`uiresume`, and test-only `mrUiFire`.
-mod callbacks;
+pub(in crate::engine) mod callbacks;
 mod classic;
 mod dialogs_ui;
 mod props;

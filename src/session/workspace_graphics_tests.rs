@@ -385,9 +385,14 @@ fn public_checkpoint_still_rejects_invalid_patch_payload_before_publication() {
             })
             .collect(),
     };
-    // Keep the admitted topology, but corrupt the actual quadrilateral payload.
+    // A nonrectangular quad is valid under the general-polygon contract.
     figures.figures[0].figure.series[0].points =
         Arc::new(vec![[0., 0.], [1., 0.], [0.5, 1.], [0., 1.]]).into();
+    assert!(figures.validate().is_ok());
+    // Keep the admitted four-corner topology, but supply an incomplete face.
+    // Validation and checkpoint publication must still reject corruption.
+    figures.figures[0].figure.series[0].points =
+        Arc::new(vec![[0., 0.], [1., 0.], [0.5, 1.]]).into();
     assert!(figures.validate().is_err());
     let state = Session {
         layout_presets: Default::default(),

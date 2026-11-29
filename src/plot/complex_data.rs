@@ -74,13 +74,20 @@ pub(crate) fn series_from_plot_data_with_budget(
     let x = if imaginary_y { Some(y) } else { x };
     let mut transpose_y = false;
     let mut transpose_x = false;
-    let (count, len) = if y.vector() {
+    let scalar_pair = x.is_some_and(|x| {
+        x.vector() && y.vector() && ((x.len() == 1 && y.len() > 1) || (y.len() == 1 && x.len() > 1))
+    });
+    let (count, len) = if scalar_pair {
+        (x.unwrap().len().max(y.len()), 1)
+    } else if y.vector() {
         (1, y.len())
     } else {
         (y.cols(), y.rows())
     };
     let (count, len) = if let Some(x) = x {
-        if x.vector() {
+        if scalar_pair {
+            (count, len)
+        } else if x.vector() {
             if x.len() == len {
                 (count, len)
             } else if !y.vector() && x.len() == y.cols() {
@@ -117,7 +124,9 @@ pub(crate) fn series_from_plot_data_with_budget(
             check(cancel)?;
             for row in first..(first + 4096).min(len) {
                 let a = x.map_or(row as f64 + 1., |m| {
-                    let index = if m.vector() {
+                    let index = if scalar_pair {
+                        if m.len() == 1 { 0 } else { column }
+                    } else if m.vector() {
                         row
                     } else if transpose_x {
                         row * m.rows() + column
@@ -126,7 +135,9 @@ pub(crate) fn series_from_plot_data_with_budget(
                     };
                     m.component(index, false)
                 });
-                let index = if y.vector() {
+                let index = if scalar_pair {
+                    if y.len() == 1 { 0 } else { column }
+                } else if y.vector() {
                     row
                 } else if transpose_y {
                     row * y.rows() + column

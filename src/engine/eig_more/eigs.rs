@@ -28,15 +28,15 @@ enum Sigma {
 fn parse_sigma(value: &Value) -> Result<Sigma> {
     if let Some(t) = text_arg(value) {
         return Ok(match t.to_ascii_lowercase().as_str() {
-            "lm" => Sigma::Lm,
-            "sm" => Sigma::Sm,
+            "lm" | "largestabs" => Sigma::Lm,
+            "sm" | "smallestabs" => Sigma::Sm,
             "la" => Sigma::La,
             "sa" => Sigma::Sa,
-            "be" => Sigma::Be,
-            "lr" => Sigma::Lr,
-            "sr" => Sigma::Sr,
-            "li" => Sigma::Li,
-            "si" => Sigma::Si,
+            "be" | "bothendsreal" => Sigma::Be,
+            "lr" | "largestreal" => Sigma::Lr,
+            "sr" | "smallestreal" => Sigma::Sr,
+            "li" | "largestimag" => Sigma::Li,
+            "si" | "smallestimag" => Sigma::Si,
             _ => return Err(SIGMA_ERROR.into()),
         });
     }
@@ -163,14 +163,15 @@ impl Engine {
         let n = a
             .as_ref()
             .map_or_else(|| from_handle.as_ref().map_or(0, |h| h.1), Num::rows);
-        if n > 1
-            && let Some(first) = rest.first()
+        if let Some(first) = rest.first()
             && let Ok(operand) = self.lx3_operand("eigs", first)
-            && operand.num.rows() == n
-            && operand.num.cols() == n
         {
-            b = Some(operand.num);
-            rest = &rest[1..];
+            if operand.num.rows() == 0 && operand.num.cols() == 0 {
+                rest = &rest[1..];
+            } else if n > 1 && operand.num.rows() == n && operand.num.cols() == n {
+                b = Some(operand.num);
+                rest = &rest[1..];
+            }
         }
         let k = match rest.first() {
             Some(v) => {
@@ -619,7 +620,7 @@ fn pick(
         };
         let mut chosen = chosen;
         chosen.sort_by(|&i, &j| re(i).total_cmp(&re(j)));
-        if !matches!(sigma, Sigma::Sa | Sigma::Be) {
+        if !matches!(sigma, Sigma::Sa | Sigma::Sr | Sigma::Be) {
             chosen.reverse();
         }
         return Ok(chosen);

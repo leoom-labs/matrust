@@ -319,3 +319,115 @@ fn complex_script_large_gather_components_and_edits_match_across_worker_counts()
         assert_eq!(bits(&source), before);
     }
 }
+
+#[test]
+fn complex_isfinite_isnan_isinf() {
+    let mut e = Engine::default();
+    e.execute(
+        "Z = [complex(1,2), complex(NaN,1), complex(1,NaN), complex(Inf,1), complex(1,-Inf), complex(Inf,NaN)]; \
+         f = isfinite(Z); n = isnan(Z); infs = isinf(Z);",
+    )
+    .unwrap();
+    assert_eq!(e.logical_variables["f"].data(), &[1, 0, 0, 0, 0, 0]);
+    assert_eq!(e.logical_variables["n"].data(), &[0, 1, 1, 0, 0, 1]);
+    assert_eq!(e.logical_variables["infs"].data(), &[0, 0, 0, 1, 1, 0]);
+    assert!(e.execute("isnan(Z, 1);").is_err());
+}
+
+#[test]
+fn complex_triu_tril_with_offset() {
+    let mut e = Engine::default();
+    e.execute(
+        "Z = complex([1 2 3; 4 5 6; 7 8 9], [10 20 30; 40 50 60; 70 80 90]); \
+         U0 = triu(Z); U1 = triu(Z, 1); Um = triu(Z, -1); \
+         L0 = tril(Z); L1 = tril(Z, 1); Lm = tril(Z, -1);",
+    )
+    .unwrap();
+    let c = |r: f64, i: f64| Complex64::new(r, i);
+    // Column-major 3x3:
+    assert_eq!(
+        e.complex_variables["U0"].data(),
+        &[
+            c(1., 10.),
+            c(0., 0.),
+            c(0., 0.),
+            c(2., 20.),
+            c(5., 50.),
+            c(0., 0.),
+            c(3., 30.),
+            c(6., 60.),
+            c(9., 90.),
+        ]
+    );
+    assert_eq!(
+        e.complex_variables["U1"].data(),
+        &[
+            c(0., 0.),
+            c(0., 0.),
+            c(0., 0.),
+            c(2., 20.),
+            c(0., 0.),
+            c(0., 0.),
+            c(3., 30.),
+            c(6., 60.),
+            c(0., 0.),
+        ]
+    );
+    assert_eq!(
+        e.complex_variables["Um"].data(),
+        &[
+            c(1., 10.),
+            c(4., 40.),
+            c(0., 0.),
+            c(2., 20.),
+            c(5., 50.),
+            c(8., 80.),
+            c(3., 30.),
+            c(6., 60.),
+            c(9., 90.),
+        ]
+    );
+    assert_eq!(
+        e.complex_variables["L0"].data(),
+        &[
+            c(1., 10.),
+            c(4., 40.),
+            c(7., 70.),
+            c(0., 0.),
+            c(5., 50.),
+            c(8., 80.),
+            c(0., 0.),
+            c(0., 0.),
+            c(9., 90.),
+        ]
+    );
+    assert_eq!(
+        e.complex_variables["L1"].data(),
+        &[
+            c(1., 10.),
+            c(4., 40.),
+            c(7., 70.),
+            c(2., 20.),
+            c(5., 50.),
+            c(8., 80.),
+            c(0., 0.),
+            c(6., 60.),
+            c(9., 90.),
+        ]
+    );
+    assert_eq!(
+        e.complex_variables["Lm"].data(),
+        &[
+            c(0., 0.),
+            c(4., 40.),
+            c(7., 70.),
+            c(0., 0.),
+            c(0., 0.),
+            c(8., 80.),
+            c(0., 0.),
+            c(0., 0.),
+            c(0., 0.),
+        ]
+    );
+    assert!(e.execute("triu(Z, 1.5);").is_err());
+}

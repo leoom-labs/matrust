@@ -3,6 +3,8 @@
 //! Expected values: exact fractions, or the dense solver on full(A) (whose
 //! values are checked against Octave elsewhere) at relative 1e-10, since the
 //! sparse factorizations order and pivot differently.
+//! The saddle and pivot fixtures are also checked with NumPy/SciPy; generation
+//! details are in docs/tasks/corpus-r4-s2-sparse-mldi-270545-notes.md.
 use matrust::{Array, Engine};
 
 fn engine() -> Engine {
@@ -62,13 +64,111 @@ fn unsymmetric_values_with_symmetric_pattern_use_lu() {
 }
 
 #[test]
+fn saddle_point_ldl_fits_below_the_colamd_budget_and_checks_the_original_system() {
+    let mut e = engine();
+    e.set_sparse_full_limit(4);
+    // SPD five-point Laplacian and independent constraint rows: [A B'; B 0].
+    // The exact manufactured solution is [ones(1600,1); -ones(400,1)].
+    // Faer 0.24.4 symbolic counts: COLAMD LU 141100, plain AMD LU 403722;
+    // block AMD LDL uses 61977 values + 2000 subdiagonal slots. The budget
+    // makes path selection observable without exposing a new debug API.
+    run(
+        &mut e,
+        &format!(
+            "k=40; {POISSON} B=sparse(1:400,1:4:1600,ones(1,400),400,1600); \
+         S=[A B';B sparse(400,400)]; expected=[ones(1600,1);-ones(400,1)]; b=S*expected;"
+        ),
+    );
+    let original = e.limits_active();
+    let mut bounded = original;
+    bounded.evaluation_units = Some(100_000);
+    e.limits_set(bounded);
+    run(&mut e, "x=S\\b;");
+    e.limits_set(original);
+    run(
+        &mut e,
+        "r=norm(S*x-b)/norm(b); y=b.'/S; rt=norm(y*S-b.')/norm(b);",
+    );
+    assert!(scalar(&e, "r") <= 1e-10);
+    assert!(scalar(&e, "rt") <= 1e-10);
+    close(&var(&e, "x"), &var(&e, "expected"), 1e-10);
+
+    // Same pattern, unequal numerical values: it must still charge COLAMD's
+    // 141100 bound and reject this budget, then solve with its usual budget.
+    run(&mut e, "S(1,2)=-0.5; b=S*expected;");
+    e.limits_set(bounded);
+    assert!(error(&mut e, "z=S\\b;").contains("evaluation budget"));
+    e.limits_set(original);
+    run(&mut e, "z=S\\b; rz=norm(S*z-b)/norm(b);");
+    assert!(scalar(&e, "rz") <= 1e-10);
+    close(&var(&e, "z"), &var(&e, "expected"), 1e-10);
+}
+
+#[test]
+fn symmetric_indefinite_two_by_two_pivots_preserve_solutions_and_warnings() {
+    let mut e = engine();
+    e.set_sparse_full_limit(1);
+    // Exact values; zero diagonal needs a 2-by-2 pivot. The latter matrix
+    // has a separate 1e-20 pivot, so it retains the LU warning identifier.
+    for (a, id) in [
+        ("[0 1;1 0]", ""),
+        ("[1 2;2 1]", ""), // positive diagonal, failed Cholesky
+        ("[0 1 0;1 0 0;0 0 1e-20]", "MATLAB:nearlySingularMatrix"),
+    ] {
+        run(
+            &mut e,
+            &format!(
+                "S=sparse({a}); expected=ones(size(S,1),1); b=S*expected; \
+             lastwarn(''); x=S\\b; [~,id]=lastwarn;"
+            ),
+        );
+        close(&var(&e, "x"), &var(&e, "expected"), 1e-14);
+        assert_eq!(run(&mut e, "disp(id)").trim(), id, "{a}");
+    }
+    run(&mut e, "S=sparse([0 2;2 0]); B=speye(2); X=S\\B; Y=B/S;");
+    assert!(is_sparse(&e, "X") && is_sparse(&e, "Y"));
+    close(&var(&e, "X"), &[0., 0.5, 0.5, 0.], 1e-15);
+    close(&var(&e, "Y"), &[0., 0.5, 0.5, 0.], 1e-15);
+}
+
+#[test]
+fn inaccurate_restricted_ldl_pivots_retry_lu_before_returning_a_solution() {
+    let mut e = engine();
+    e.set_sparse_full_limit(1);
+    // A six-cycle is nonsingular (eigenvalues +/-2, +/-1, +/-1). Tiny
+    // positive diagonals force Cholesky to fail. With AMD and fundamental
+    // supernodes, faer's restricted LDL gives finite x but relative residual
+    // 0.5; COLAMD LU recovers the exact manufactured solution of ones.
+    run(
+        &mut e,
+        "i=[1:6 1:6]; j=[2:6 1 6 1:5]; S=sparse(i,j,ones(1,12),6,6)+1e-100*speye(6); \
+         b=S*ones(6,1); lastwarn(''); x=S\\b; [~,id]=lastwarn; r=norm(S*x-b)/norm(b);",
+    );
+    assert!(scalar(&e, "r") <= 1e-10);
+    close(&var(&e, "x"), &[1.; 6], 1e-14);
+    assert_eq!(run(&mut e, "disp(id)").trim(), "");
+    // Zero columns pass the LDL residual check. The 65th column forces a
+    // retry after one complete RHS block, which must replace earlier output
+    // for both sparse and full right-hand sides.
+    run(
+        &mut e,
+        "B=sparse([zeros(6,64) b]); X=S\\B; Y=S\\[zeros(6,64) b];",
+    );
+    assert!(is_sparse(&e, "X") && !is_sparse(&e, "Y"));
+    let mut expected = vec![0.; 6 * 64];
+    expected.extend([1.; 6]);
+    close(&var(&e, "X"), &expected, 1e-14);
+    close(&var(&e, "Y"), &expected, 1e-14);
+}
+
+#[test]
 fn every_path_matches_the_full_solver() {
     let mut e = engine();
     for a in [
         "[2 0 0; 1 3 0; 0 1 4]",  // lower triangular
         "[2 1 0; 0 3 1; 0 0 4]",  // upper triangular
         "[4 1 0; 1 4 1; 0 1 4]",  // Cholesky
-        "[1 2 0; 2 1 3; 0 3 1]",  // symmetric indefinite: Cholesky fails, LU
+        "[1 2 0; 2 1 3; 0 3 1]",  // symmetric indefinite: Cholesky fails, LDL'
         "[0 2 1; 3 0 1; 1 1 0]",  // zero diagonal, unsymmetric: LU
         "[1 2 3; 4 5 6; 7 8 10]", // dense pattern
     ] {
@@ -181,20 +281,21 @@ fn singular_and_non_finite_systems_follow_the_full_limit() {
 fn rcond_warnings_use_the_dense_identifiers() {
     let mut e = engine();
     e.set_sparse_full_limit(4);
-    for a in [
-        "sparse([1 0; 0 1e-20])",
-        "sparse([1 2 0; 2 4+1e-15 0; 0 0 1])",
-        "sparse([1 1 0; 1 1+1e-15 0; 0 1 2])",
+    // The Cholesky factor diagonal estimate 8.881784197001252e-16 is above eps,
+    // so no warning; LU uses the inverse 1-norm estimate, which warns.
+    for (a, expected_id) in [
+        ("sparse([1 0; 0 1e-20])", "MATLAB:nearlySingularMatrix"),
+        ("sparse([1 2 0; 2 4+1e-15 0; 0 0 1])", ""),
+        (
+            "sparse([1 1 0; 1 1+1e-15 0; 0 1 2])",
+            "MATLAB:nearlySingularMatrix",
+        ),
     ] {
         run(
             &mut e,
             &format!("lastwarn(''); x = {a} \\ ones(size({a},1),1); [~, id] = lastwarn;"),
         );
-        assert_eq!(
-            run(&mut e, "disp(id)").trim(),
-            "MATLAB:nearlySingularMatrix",
-            "{a}"
-        );
+        assert_eq!(run(&mut e, "disp(id)").trim(), expected_id, "{a}");
     }
     let text = run(&mut e, "x = sparse([1 0; 0 1e-20]) \\ [1; 1];");
     assert!(
@@ -664,4 +765,388 @@ fn sparse_lu_fill_is_bounded_before_factoring() {
         "rng(2); A = sprand(2000, 2000, 0.002) + 5*speye(2000); x = A \\ ones(2000, 1); r = norm(A*x - 1, inf);",
     );
     assert!(var(&e, "r")[0] < 1e-10);
+}
+
+#[test]
+fn ordered_lu_reduces_laplacian_factor_nonzeros_and_preserves_solution() {
+    use faer::dyn_stack::{MemBuffer, MemStack};
+    use faer::perm::Perm;
+    use faer::sparse::linalg::lu::simplicial as lu;
+    use faer::sparse::{SparseColMatRef, SymbolicSparseColMatRef};
+
+    let mut e = engine();
+    // Unsymmetric negative Laplacian forces LU. Compare the very same simplicial
+    // kernel with natural and COLAMD columns, and the engine's ordered solve.
+    run(
+        &mut e,
+        "A = -gallery('poisson',20); A(1,2)=0.5; b = ones(400,1); x = A\\b; q = colamd(A);",
+    );
+    let Some(Array::Sparse(a)) = e.array("A") else {
+        panic!("A")
+    };
+    let n = a.cols();
+    let values: Vec<_> = (0..a.nnz()).map(|k| a.value(k)).collect();
+    let symbolic = SymbolicSparseColMatRef::new_checked(n, n, a.colptr(), None, a.rowidx());
+    let input = SparseColMatRef::new(symbolic, &values);
+    let ordered: Vec<_> = var(&e, "q").into_iter().map(|x| x as usize - 1).collect();
+    let mut counts = Vec::new();
+    for forward in [(0..n).collect::<Vec<_>>(), ordered] {
+        let mut inverse = vec![0; n];
+        for (i, &p) in forward.iter().enumerate() {
+            inverse[p] = i;
+        }
+        let columns = Perm::new_checked(forward.into_boxed_slice(), inverse.into_boxed_slice(), n);
+        let (mut rows, mut rows_inv) = (vec![0usize; n], vec![0usize; n]);
+        let mut factor = lu::SimplicialLu::new();
+        let mut mem = MemBuffer::new(lu::factorize_simplicial_numeric_lu_scratch::<usize, f64>(
+            n, n,
+        ));
+        lu::factorize_simplicial_numeric_lu(
+            &mut rows,
+            &mut rows_inv,
+            &mut factor,
+            input,
+            columns.as_ref(),
+            MemStack::new(&mut mem),
+        )
+        .unwrap();
+        counts.push(
+            factor.l_factor_unsorted().compute_nnz() + factor.u_factor_unsorted().compute_nnz(),
+        );
+        let rows = Perm::new_checked(rows.into_boxed_slice(), rows_inv.into_boxed_slice(), n);
+        let mut x = vec![1.; n];
+        let mut mem = MemBuffer::new(lu::solve_in_place_scratch::<usize, f64>(
+            n,
+            1,
+            faer::Par::Seq,
+        ));
+        factor.solve_in_place_with_conj(
+            rows.as_ref(),
+            columns.as_ref(),
+            faer::Conj::No,
+            faer::MatMut::from_column_major_slice_mut(&mut x, n, 1),
+            faer::Par::Seq,
+            MemStack::new(&mut mem),
+        );
+        close(&x, &var(&e, "x"), 1e-12);
+    }
+    assert_eq!(counts[0], 16038);
+    assert!(
+        counts[1] < counts[0] * 3 / 4,
+        "natural/COLAMD nnz: {counts:?}"
+    );
+    eprintln!("Laplacian natural/COLAMD factor nonzeros: {counts:?}");
+}
+
+#[test]
+fn sparse_diagonal_ratio_warning_and_solutions() {
+    let mut e = engine();
+    e.set_sparse_full_limit(1);
+    for (a, expected) in [
+        ("[1 0; 0 1e-17]", vec![1., 1e17]),
+        ("[1 0; 2 1e-17]", vec![1., -1e17]),
+        ("[1 2; 0 1e-17]", vec![-2e17, 1e17]),
+    ] {
+        let text = run(
+            &mut e,
+            &format!("lastwarn(''); S = sparse({a}); x = S \\ [1; 1]; [msg, id] = lastwarn;"),
+        );
+        assert!(text.contains("RCOND = 1.000000e-17"), "{text}");
+        assert_eq!(
+            run(&mut e, "disp(id)").trim(),
+            "MATLAB:nearlySingularMatrix"
+        );
+        close(&var(&e, "x"), &expected, 1e-15);
+    }
+    for a in [
+        "[1 0; 0 2]",
+        "[1 0; 2 2]",
+        "[1 2; 0 2]",
+        "[4 1; 1 4]",
+        "[2 1; 0.5 2]",
+    ] {
+        run(
+            &mut e,
+            &format!("lastwarn(''); x = sparse({a}) \\ [1; 1]; msg = lastwarn;"),
+        );
+        assert_eq!(run(&mut e, "disp(isempty(msg))").trim(), "1", "{a}");
+    }
+}
+
+#[test]
+fn sparse_lu_near_singular_warning_preserves_solution() {
+    let mut e = engine();
+    e.set_sparse_full_limit(1);
+    // LU RCOND is the inverse 1-norm estimate (faer's LU keeps U private).
+    let text = run(
+        &mut e,
+        "lastwarn(''); S = sparse([2 1 0; 4 3 0; 0 0 1e-17]); \
+         x = S \\ [3; 7; 1e-17]; [msg, id] = lastwarn;",
+    );
+    assert!(text.contains("RCOND = "), "{text}");
+    assert_eq!(
+        run(&mut e, "disp(id)").trim(),
+        "MATLAB:nearlySingularMatrix"
+    );
+    close(&var(&e, "x"), &[1., 1., 1.], 1e-15);
+}
+
+#[test]
+fn sparse_matmul_tall_sparse_avoids_rows_workspace_and_checks_budget() {
+    use matrust::engine::Limits;
+    let mut e = Engine::with_limits(Limits {
+        evaluation_units: None,
+        memory_bytes: 64 * 1024 * 1024,
+        ..Limits::browser()
+    });
+    run(
+        &mut e,
+        "A = sparse([1 5], [1 1], [1 2], 9e7, 1); \
+         B = sparse([1 1], [1 2], [3 4], 1, 2); \
+         C = A * B;",
+    );
+    assert_eq!(
+        run(&mut e, "disp(full([nnz(C) C(1,1) C(5,1) C(1,2) C(5,2)]))").trim(),
+        "4     3     6     4     8"
+    );
+    // A dense-accumulator product whose rows(A)*16 workspace exceeds 64 MiB
+    // falls back to the sorted accumulator instead of allocating it.
+    run(
+        &mut e,
+        "idx = 1:1100000; \
+         Ad = sparse(idx, ones(1, 1100000), 1, 4400000, 1); clear idx; \
+         Bd = sparse([1 1], [1 2], [2 3], 1, 2);",
+    );
+    run(&mut e, "Cd = Ad * Bd;");
+    run(
+        &mut e,
+        "assert(nnz(Cd) == 2200000 && full(Cd(1100000,1)) == 2 && full(Cd(1100000,2)) == 3);",
+    );
+}
+
+#[test]
+fn r5s1_triangular_lower_upper_unit_and_transpose() {
+    let mut e = engine();
+    e.set_sparse_full_limit(1);
+    // Lower, upper, unit-diagonal, diagonal, transpose (A'\b and b'/A), multi-RHS, sparse RHS.
+    run(
+        &mut e,
+        "L = sparse([2 0 0 0; -1 4 0 0; 3 0 -2 0; 0 2 1 5]); \
+         U = sparse([3 -1 0 2; 0 2 4 0; 0 0 -5 1; 0 0 0 4]); \
+         Lu = sparse([1 0 0 0; 2 1 0 0; -3 4 1 0; 0 -1 2 1]); \
+         Uu = sparse([1 3 -2 0; 0 1 0 4; 0 0 1 -1; 0 0 0 1]); \
+         D = sparse(diag([2 -4 8 0.5])); \
+         B = [1 -2 0.5; 3 1 -1; -2 4 2; 5 -3 1]; \
+         xl = L \\ B; xu = U \\ B; xlu = Lu \\ B; xuu = Uu \\ B; xd = D \\ B; \
+         xlt = L' \\ B; xut = U' \\ B; \
+         yl = B' / L; yu = B' / U; \
+         xls = L \\ sparse(B); xus = U \\ sparse(B);",
+    );
+    assert!(is_sparse(&e, "xls"));
+    assert!(is_sparse(&e, "xus"));
+    run(
+        &mut e,
+        "assert(norm(L*xl - B) < 1e-14); \
+         assert(norm(U*xu - B) < 1e-14); \
+         assert(norm(Lu*xlu - B) < 1e-14); \
+         assert(norm(Uu*xuu - B) < 1e-14); \
+         assert(norm(D*xd - B) < 1e-14); \
+         assert(norm(L'*xlt - B) < 1e-14); \
+         assert(norm(U'*xut - B) < 1e-14); \
+         assert(norm(yl*L - B') < 1e-14); \
+         assert(norm(yu*U - B') < 1e-14);",
+    );
+    assert_eq!(
+        var(&e, "xls")
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        var(&e, "xl")
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        var(&e, "xus")
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        var(&e, "xu")
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
+    );
+    // Bitwise check for exact power-of-two triangular solve.
+    run(
+        &mut e,
+        "Le = sparse([2 0 0; -1 4 0; 0.5 -2 8]); \
+         be = [2; 3; -5]; \
+         xe = Le \\ be;",
+    );
+    let xe = var(&e, "xe");
+    assert_eq!(xe[0].to_bits(), (1.0f64).to_bits());
+    assert_eq!(xe[1].to_bits(), (1.0f64).to_bits());
+    assert_eq!(xe[2].to_bits(), (-0.4375f64).to_bits());
+}
+
+#[test]
+fn r5s1_triangular_missing_diagonal_singular_warning() {
+    // Above full_limit: explicit error text preserved.
+    let mut e = engine();
+    e.set_sparse_full_limit(1);
+    for a in ["[1 0 0; 2 0 0; 3 4 5]", "[1 2 3; 0 0 4; 0 0 5]"] {
+        let err = error(&mut e, &format!("x = sparse({a}) \\ [1; 2; 3];"));
+        assert_eq!(
+            err,
+            "mldivide: matrix is singular to working precision (zero on the diagonal)"
+        );
+    }
+    // Within full_limit: falls back to dense and emits singularMatrix warning.
+    let mut e = engine();
+    for a in ["[1 0 0; 2 0 0; 3 4 5]", "[1 2 3; 0 0 4; 0 0 5]"] {
+        let text = run(
+            &mut e,
+            &format!("lastwarn(''); x = sparse({a}) \\ [1; 2; 3]; [msg, id] = lastwarn;"),
+        );
+        assert!(
+            text.contains("Matrix is singular to working precision"),
+            "{text}"
+        );
+        assert_eq!(run(&mut e, "disp(id)").trim(), "MATLAB:singularMatrix");
+    }
+}
+
+#[test]
+fn r5s1_nontriangular_falls_through_and_complex_triangular() {
+    let mut e = engine();
+    e.set_sparse_full_limit(1);
+    // Non-triangular SPD and general unsymmetric fall through to Cholesky / LU.
+    run(
+        &mut e,
+        "Sspd = sparse([4 1 0; 1 4 1; 0 1 4]); \
+         Sgen = sparse([2 1 0; 0.5 3 -1; 0 2 4]); \
+         b = [1; 2; 3]; \
+         x1 = Sspd \\ b; x2 = Sgen \\ b; \
+         assert(norm(Sspd*x1 - b) < 1e-14); \
+         assert(norm(Sgen*x2 - b) < 1e-14);",
+    );
+    // Complex RHS with real lower and upper triangular sparse matrices.
+    run(
+        &mut e,
+        "L = sparse([2 0 0; -1 4 0; 3 1 -2]); \
+         U = sparse([4 -2 1; 0 2 3; 0 0 -1]); \
+         bc = [1+2i; -3+1i; 4-5i]; \
+         xlc = L \\ bc; xuc = U \\ bc; \
+         assert(norm(L*xlc - bc) < 1e-14); \
+         assert(norm(U*xuc - bc) < 1e-14);",
+    );
+}
+
+#[test]
+fn r5s1_triangular_rcond_warning_matches_diagonal_ratio() {
+    let mut e = engine();
+    e.set_sparse_full_limit(1);
+    // Hand-computed diagonal ratio:
+    // L diag = [4, 1e-16, 2] => min/max = 1e-16 / 4 = 2.5e-17.
+    // U diag = [8, 2e-16, -4] => min/max = 2e-16 / 8 = 2.5e-17.
+    for a in ["[4 0 0; 3 1e-16 0; -2 5 2]", "[8 -1 2; 0 2e-16 3; 0 0 -4]"] {
+        let text = run(
+            &mut e,
+            &format!("lastwarn(''); S = sparse({a}); x = S \\ [1; 1; 1]; [msg, id] = lastwarn;"),
+        );
+        assert!(text.contains("RCOND = 2.500000e-17"), "{a}: {text}");
+        assert_eq!(
+            run(&mut e, "disp(id)").trim(),
+            "MATLAB:nearlySingularMatrix"
+        );
+    }
+}
+
+#[test]
+fn r5s1_sparse_dense_matmul_bitwise_equal_to_reference() {
+    use matrust::Matrix;
+    use matrust::sparse::SparseMatrix;
+    use std::sync::atomic::AtomicBool;
+
+    let cancel = AtomicBool::new(false);
+    // Deterministic LCG for fixed-seed random sparse & dense matrices.
+    let mut state: u64 = 0x51a7_c0de_f00d_beef;
+    let next_u64 = |s: &mut u64| {
+        *s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *s
+    };
+    let next_f64 = |s: &mut u64| {
+        let bits = (next_u64(s) >> 11) as f64 * (1.0 / ((1u64 << 53) as f64));
+        bits * 4.0 - 2.0
+    };
+
+    let (m, n, p, q) = (37, 29, 7, 5);
+    let mut entries = Vec::new();
+    for c in 0..n {
+        for r in 0..m {
+            if next_u64(&mut state) % 5 == 0 {
+                let v = next_f64(&mut state);
+                if v != 0.0 {
+                    entries.push((r, c, v));
+                }
+            }
+        }
+    }
+    let s = SparseMatrix::from_triplets(m, n, &entries, false, &cancel).unwrap();
+    let f_right =
+        Matrix::from_column_vec(n, p, (0..n * p).map(|_| next_f64(&mut state)).collect()).unwrap();
+    let f_left =
+        Matrix::from_column_vec(q, m, (0..q * m).map(|_| next_f64(&mut state)).collect()).unwrap();
+
+    // S * F bitwise identical to CSC column-order reference.
+    let sf = s.matmul_dense(&f_right, &cancel).unwrap();
+    let mut sf_ref = vec![0.0f64; m * p];
+    for j in 0..p {
+        for k in 0..n {
+            let x = f_right.data()[j * n + k];
+            for ka in s.column(k) {
+                sf_ref[j * m + s.rowidx()[ka]] += s.value(ka) * x;
+            }
+        }
+    }
+    assert_eq!(sf.data().len(), sf_ref.len());
+    for (i, (&a, &b)) in sf.data().iter().zip(&sf_ref).enumerate() {
+        assert_eq!(a.to_bits(), b.to_bits(), "S*F mismatch at {i}: {a} vs {b}");
+    }
+
+    // F * S bitwise identical to CSC column-order reference.
+    let fs = SparseMatrix::dense_matmul(&f_left, &s, &cancel).unwrap();
+    let mut fs_ref = vec![0.0f64; q * n];
+    for j in 0..n {
+        for kb in s.column(j) {
+            let (k, x) = (s.rowidx()[kb], s.value(kb));
+            for r in 0..q {
+                fs_ref[j * q + r] += f_left.data()[k * q + r] * x;
+            }
+        }
+    }
+    assert_eq!(fs.data().len(), fs_ref.len());
+    for (i, (&a, &b)) in fs.data().iter().zip(&fs_ref).enumerate() {
+        assert_eq!(a.to_bits(), b.to_bits(), "F*S mismatch at {i}: {a} vs {b}");
+    }
+
+    // Also check S*F and F*S against full(S)*F and F*full(S) via engine (exact dyadic values => bitwise equal).
+    let mut e = engine();
+    run(
+        &mut e,
+        "rng(42); \
+         S = sparse(floor(rand(20, 15) * 4) .* (rand(20, 15) < 0.35)) / 4; \
+         Fr = floor(rand(15, 6) * 8 - 4) / 2; \
+         Fl = floor(rand(5, 20) * 8 - 4) / 2; \
+         sf_s = S * Fr; sf_f = full(S) * Fr; \
+         fs_s = Fl * S; fs_f = Fl * full(S);",
+    );
+    for (a, b) in var(&e, "sf_s").iter().zip(var(&e, "sf_f")) {
+        assert_eq!(a.to_bits(), b.to_bits(), "S*F vs full(S)*F: {a} vs {b}");
+    }
+    for (a, b) in var(&e, "fs_s").iter().zip(var(&e, "fs_f")) {
+        assert_eq!(a.to_bits(), b.to_bits(), "F*S vs F*full(S): {a} vs {b}");
+    }
 }

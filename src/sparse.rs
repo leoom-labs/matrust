@@ -5,7 +5,7 @@
 //! are `f64` for double sparse arrays and `bool` for logical ones. The storage
 //! sits behind an `Arc`: assignment and workspace inspection share it, and
 //! every write builds a new storage (copy-on-write).
-use crate::{LogicalMatrix, Matrix, Result};
+use crate::{Complex64, ComplexMatrix, LogicalMatrix, Matrix, Result};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -59,6 +59,42 @@ fn cancelled(cancel: &AtomicBool) -> Result<()> {
     } else {
         Ok(())
     }
+}
+
+fn complex_scalar_product(
+    s: &SparseMatrix,
+    f: &ComplexMatrix,
+    cancel: &AtomicBool,
+) -> Option<Result<ComplexMatrix>> {
+    if f.len() != 1 && s.numel() != 1 {
+        return None;
+    }
+    Some((|| {
+        cancelled(cancel)?;
+        let (m, n) = if s.numel() == 1 {
+            (f.rows(), f.cols())
+        } else {
+            (s.rows(), s.cols())
+        };
+        let mut out = vec![Complex64::new(0., 0.); ComplexMatrix::checked_len(m, n)?];
+        if s.numel() == 1 {
+            let scale = s.get(0, 0);
+            for (k, (y, &x)) in out.iter_mut().zip(f.data()).enumerate() {
+                if k.is_multiple_of(CHUNK) {
+                    cancelled(cancel)?;
+                }
+                *y = x * scale;
+            }
+        } else {
+            for (k, (r, c, x)) in s.entries().enumerate() {
+                if k.is_multiple_of(CHUNK) {
+                    cancelled(cancel)?;
+                }
+                out[c * m + r] = f.data()[0] * x;
+            }
+        }
+        ComplexMatrix::from_column_vec(m, n, out, cancel)
+    })())
 }
 
 /// Checked size rules shared by every producer, applied before allocating.
@@ -683,6 +719,106 @@ impl SparseMatrix {
     }
     /// Sparse matrix product (column-by-column accumulation).
     pub fn matmul(&self, other: &Self, cancel: &AtomicBool) -> Result<Self> {
+        self.matmul_with_budget(other, None, cancel)
+    }
+    /// Sparse matrix product with an optional workspace memory budget in bytes.
+    pub(crate) fn matmul_with_budget(
+        &self,
+        other: &Self,
+        budget_bytes: Option<usize>,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        if self.cols() != other.rows() {
+            return Err("Inner matrix dimensions must agree".into());
+        }
+        cancelled(cancel)?;
+        let m = self.rows();
+        let colptr_bytes = other
+            .cols()
+            .saturating_add(1)
+            .saturating_mul(std::mem::size_of::<usize>());
+        if self.nnz() == 0 || other.nnz() == 0 {
+            if let Some(limit) = budget_bytes
+                && colptr_bytes > limit
+            {
+                return Err(format!(
+                    "Statement exceeds the {} MiB memory limit",
+                    limit / (1024 * 1024)
+                ));
+            }
+            let mut b = Builder::new(m, other.cols(), false, 0)?;
+            for j in 0..other.cols() {
+                if j.is_multiple_of(CHUNK) {
+                    cancelled(cancel)?;
+                }
+                b.end_column();
+            }
+            return Ok(b.finish());
+        }
+        let mut total_flops = 0u64;
+        let mut max_col_flops = 0u64;
+        for j in 0..other.cols() {
+            if j.is_multiple_of(CHUNK) {
+                cancelled(cancel)?;
+            }
+            let mut col_flops = 0u64;
+            for kb in other.column(j) {
+                let k = other.rowidx()[kb];
+                col_flops = col_flops.saturating_add(self.column(k).len() as u64);
+                if col_flops > MAX_NNZ {
+                    return Err(format!(
+                        "mtimes: sparse product needs more than {MAX_NNZ} intermediate entries"
+                    ));
+                }
+            }
+            total_flops = total_flops.saturating_add(col_flops);
+            max_col_flops = max_col_flops.max(col_flops);
+        }
+        let mut use_dense =
+            total_flops > 0 && m as u64 <= MAX_NNZ && m as u64 <= total_flops.saturating_mul(4);
+        if let Some(limit) = budget_bytes {
+            // values, marker and the touched-row list, one slot each per row of A.
+            let dense_bytes =
+                m.saturating_mul(std::mem::size_of::<f64>() + 2 * std::mem::size_of::<usize>());
+            let sorted_bytes =
+                (max_col_flops as usize).saturating_mul(std::mem::size_of::<(usize, f64)>());
+            // A dense workspace over the budget falls back to the sorted accumulator.
+            if use_dense && colptr_bytes.saturating_add(dense_bytes) > limit {
+                use_dense = false;
+            }
+            let workspace_bytes = if total_flops == 0 {
+                0
+            } else if use_dense {
+                dense_bytes
+            } else {
+                sorted_bytes
+            };
+            if colptr_bytes.saturating_add(workspace_bytes) > limit {
+                return Err(format!(
+                    "Statement exceeds the {} MiB memory limit",
+                    limit / (1024 * 1024)
+                ));
+            }
+        }
+        if total_flops == 0 {
+            let mut b = Builder::new(m, other.cols(), false, 0)?;
+            for j in 0..other.cols() {
+                if j.is_multiple_of(CHUNK) {
+                    cancelled(cancel)?;
+                }
+                b.end_column();
+            }
+            return Ok(b.finish());
+        }
+        if use_dense {
+            sparse_matmul_accumulate(self, other, cancel)
+        } else {
+            sparse_matmul_sorted(self, other, cancel, max_col_flops as usize)
+        }
+    }
+    // Original stable-sort algorithm, retained only for bitwise regression tests.
+    #[cfg(test)]
+    fn matmul_sort_reference(&self, other: &Self, cancel: &AtomicBool) -> Result<Self> {
         if self.cols() != other.rows() {
             return Err("Inner matrix dimensions must agree".into());
         }
@@ -723,15 +859,36 @@ impl SparseMatrix {
         if self.cols() != f.rows() {
             return Err("Inner matrix dimensions must agree".into());
         }
-        let (m, p) = (self.rows(), f.cols());
+        let (m, n, p) = (self.rows(), self.cols(), f.cols());
         let mut out = vec![0.; Matrix::checked_len(m, p)?];
-        for j in 0..p {
-            cancelled(cancel)?;
-            let y = &mut out[j * m..(j + 1) * m];
-            for k in 0..self.cols() {
-                let x = f.data()[j * f.rows() + k];
-                for ka in self.column(k) {
-                    y[self.rowidx()[ka]] += self.value(ka) * x;
+        let colptr = self.colptr();
+        let rowidx = self.rowidx();
+        let fdata = f.data();
+        match self.values() {
+            SparseValues::Double(vals) => {
+                for j in 0..p {
+                    cancelled(cancel)?;
+                    let y = &mut out[j * m..(j + 1) * m];
+                    let fcol = &fdata[j * n..(j + 1) * n];
+                    for (&x, w) in fcol.iter().zip(colptr.windows(2)) {
+                        let range = w[0]..w[1];
+                        for (&r, &a) in rowidx[range.clone()].iter().zip(&vals[range]) {
+                            y[r] += a * x;
+                        }
+                    }
+                }
+            }
+            SparseValues::Logical(vals) => {
+                for j in 0..p {
+                    cancelled(cancel)?;
+                    let y = &mut out[j * m..(j + 1) * m];
+                    let fcol = &fdata[j * n..(j + 1) * n];
+                    for (&x, w) in fcol.iter().zip(colptr.windows(2)) {
+                        let range = w[0]..w[1];
+                        for (&r, &b) in rowidx[range.clone()].iter().zip(&vals[range]) {
+                            y[r] += f64::from(u8::from(b)) * x;
+                        }
+                    }
                 }
             }
         }
@@ -744,18 +901,155 @@ impl SparseMatrix {
         }
         let (m, n) = (f.rows(), s.cols());
         let mut out = vec![0.; Matrix::checked_len(m, n)?];
-        for j in 0..n {
-            cancelled(cancel)?;
-            let y = &mut out[j * m..(j + 1) * m];
-            for kb in s.column(j) {
-                let (k, x) = (s.rowidx()[kb], s.value(kb));
-                let column = &f.data()[k * m..(k + 1) * m];
-                for (yi, &a) in y.iter_mut().zip(column) {
-                    *yi += a * x;
+        let colptr = s.colptr();
+        let rowidx = s.rowidx();
+        let fdata = f.data();
+        match s.values() {
+            SparseValues::Double(vals) => {
+                for j in 0..n {
+                    cancelled(cancel)?;
+                    let y = &mut out[j * m..(j + 1) * m];
+                    let range = colptr[j]..colptr[j + 1];
+                    for (&k, &x) in rowidx[range.clone()].iter().zip(&vals[range]) {
+                        let column = &fdata[k * m..(k + 1) * m];
+                        for (yi, &a) in y.iter_mut().zip(column) {
+                            *yi += a * x;
+                        }
+                    }
+                }
+            }
+            SparseValues::Logical(vals) => {
+                for j in 0..n {
+                    cancelled(cancel)?;
+                    let y = &mut out[j * m..(j + 1) * m];
+                    let range = colptr[j]..colptr[j + 1];
+                    for (&k, &b) in rowidx[range.clone()].iter().zip(&vals[range]) {
+                        let x = f64::from(u8::from(b));
+                        let column = &fdata[k * m..(k + 1) * m];
+                        for (yi, &a) in y.iter_mut().zip(column) {
+                            *yi += a * x;
+                        }
+                    }
                 }
             }
         }
         Matrix::from_column_vec(m, n, out)
+    }
+    /// Real CSC times complex full storage. Only stored entries participate;
+    /// the sparse operand is never expanded, including for vector products.
+    pub fn matmul_complex(&self, f: &ComplexMatrix, cancel: &AtomicBool) -> Result<ComplexMatrix> {
+        if let Some(result) = complex_scalar_product(self, f, cancel) {
+            return result;
+        }
+        if self.cols() != f.rows() {
+            return Err("Inner matrix dimensions must agree".into());
+        }
+        cancelled(cancel)?;
+        let (m, n, p) = (self.rows(), self.cols(), f.cols());
+        let mut out = vec![Complex64::new(0., 0.); ComplexMatrix::checked_len(m, p)?];
+        let colptr = self.colptr();
+        let rowidx = self.rowidx();
+        let fdata = f.data();
+        match self.values() {
+            SparseValues::Double(vals) => {
+                for j in 0..p {
+                    let y = &mut out[j * m..(j + 1) * m];
+                    let fcol = &fdata[j * n..(j + 1) * n];
+                    for (c, (&x, w)) in fcol.iter().zip(colptr.windows(2)).enumerate() {
+                        if c.is_multiple_of(256) {
+                            cancelled(cancel)?;
+                        }
+                        let (start, end) = (w[0], w[1]);
+                        for (offset, (&r, &a)) in
+                            rowidx[start..end].iter().zip(&vals[start..end]).enumerate()
+                        {
+                            if (start + offset).is_multiple_of(CHUNK) {
+                                cancelled(cancel)?;
+                            }
+                            y[r] += x * a;
+                        }
+                    }
+                }
+            }
+            SparseValues::Logical(vals) => {
+                for j in 0..p {
+                    let y = &mut out[j * m..(j + 1) * m];
+                    let fcol = &fdata[j * n..(j + 1) * n];
+                    for (c, (&x, w)) in fcol.iter().zip(colptr.windows(2)).enumerate() {
+                        if c.is_multiple_of(256) {
+                            cancelled(cancel)?;
+                        }
+                        let (start, end) = (w[0], w[1]);
+                        for (offset, (&r, &b)) in
+                            rowidx[start..end].iter().zip(&vals[start..end]).enumerate()
+                        {
+                            if (start + offset).is_multiple_of(CHUNK) {
+                                cancelled(cancel)?;
+                            }
+                            y[r] += x * f64::from(u8::from(b));
+                        }
+                    }
+                }
+            }
+        }
+        ComplexMatrix::from_column_vec(m, p, out, cancel)
+    }
+    /// Complex full storage times real CSC, with dense complex output.
+    pub fn complex_matmul(
+        f: &ComplexMatrix,
+        s: &Self,
+        cancel: &AtomicBool,
+    ) -> Result<ComplexMatrix> {
+        if let Some(result) = complex_scalar_product(s, f, cancel) {
+            return result;
+        }
+        if f.cols() != s.rows() {
+            return Err("Inner matrix dimensions must agree".into());
+        }
+        cancelled(cancel)?;
+        let (m, n) = (f.rows(), s.cols());
+        let mut out = vec![Complex64::new(0., 0.); ComplexMatrix::checked_len(m, n)?];
+        let colptr = s.colptr();
+        let rowidx = s.rowidx();
+        let fdata = f.data();
+        match s.values() {
+            SparseValues::Double(vals) => {
+                for j in 0..n {
+                    cancelled(cancel)?;
+                    let y = &mut out[j * m..(j + 1) * m];
+                    let range = colptr[j]..colptr[j + 1];
+                    for (&c, &x) in rowidx[range.clone()].iter().zip(&vals[range]) {
+                        for (r, (yi, &a)) in
+                            y.iter_mut().zip(&fdata[c * m..(c + 1) * m]).enumerate()
+                        {
+                            if r.is_multiple_of(CHUNK) {
+                                cancelled(cancel)?;
+                            }
+                            *yi += a * x;
+                        }
+                    }
+                }
+            }
+            SparseValues::Logical(vals) => {
+                for j in 0..n {
+                    cancelled(cancel)?;
+                    let y = &mut out[j * m..(j + 1) * m];
+                    let range = colptr[j]..colptr[j + 1];
+                    for (&c, &b) in rowidx[range.clone()].iter().zip(&vals[range]) {
+                        let x = f64::from(u8::from(b));
+                        for (r, (yi, &a)) in
+                            y.iter_mut().zip(&fdata[c * m..(c + 1) * m]).enumerate()
+                        {
+                            if r.is_multiple_of(CHUNK) {
+                                cancelled(cancel)?;
+                            }
+                            *yi += a * x;
+                        }
+                    }
+                }
+            }
+        }
+        ComplexMatrix::from_column_vec(m, n, out, cancel)
     }
     /// Logical AND with another array value given by `at(r,c)`; `pattern`
     /// limits the candidates to this array's stored entries.
@@ -870,11 +1164,26 @@ impl SparseMatrix {
         writes: &mut [(usize, usize, f64)],
         cancel: &AtomicBool,
     ) -> Result<Self> {
+        self.with_filtered_writes(rows, cols, writes, |_, _| true, cancel)
+    }
+    /// Merge writes while retaining only selected old entries. This lets a
+    /// block assignment erase implicit RHS zeros without enumerating the block.
+    pub(crate) fn with_filtered_writes(
+        &self,
+        rows: usize,
+        cols: usize,
+        writes: &mut [(usize, usize, f64)],
+        keep: impl Fn(usize, usize) -> bool,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        check_shape(rows, cols, 0)?;
+        cancelled(cancel)?;
         // Stable sort: equal positions keep their order, the last one wins.
         writes.sort_by_key(|w| (w.1, w.0));
         cancelled(cancel)?;
         let mut b = Builder::new(rows, cols, self.is_logical(), 0)?;
         let mut w = 0;
+        let mut visited = 0usize;
         for c in 0..cols {
             if c % 256 == 0 {
                 cancelled(cancel)?;
@@ -886,6 +1195,10 @@ impl SparseMatrix {
             };
             let mut k = range.start;
             loop {
+                if visited.is_multiple_of(CHUNK) {
+                    cancelled(cancel)?;
+                }
+                visited += 1;
                 let rk = if k < range.end {
                     self.rowidx()[k]
                 } else {
@@ -900,7 +1213,9 @@ impl SparseMatrix {
                     break;
                 }
                 if rk < rw {
-                    b.push(rk, self.value(k))?;
+                    if keep(rk, c) {
+                        b.push(rk, self.value(k))?;
+                    }
                     k += 1;
                 } else {
                     let mut v = writes[w].2;
@@ -1027,6 +1342,95 @@ impl SparseMatrix {
         }
         Ok(out.finish())
     }
+    /// `diag(S,k)` from the stored entries. A vector (one row or one column,
+    /// empty ones included) becomes a square matrix holding it on diagonal
+    /// `k`; any other matrix gives its k-th diagonal as a column. Class
+    /// (double or logical) is kept. `k` is bounded by the caller.
+    pub fn diagonal(&self, k: i64, cancel: &AtomicBool) -> Result<Self> {
+        let (m, n) = (self.rows(), self.cols());
+        let shift =
+            usize::try_from(k.unsigned_abs()).map_err(|_| "Diagonal dimensions overflow")?;
+        let logical = self.is_logical();
+        if m == 0 && n == 0 {
+            if k != 0 {
+                return Err("diag of a 0-by-0 input currently supports only offset zero".into());
+            }
+            return Ok(self.clone());
+        }
+        let (row0, col0) = if k >= 0 { (0, shift) } else { (shift, 0) };
+        if m == 1 || n == 1 {
+            let len = if m == 1 { n } else { m };
+            let side = len
+                .checked_add(shift)
+                .ok_or("Diagonal dimensions overflow")?;
+            let mut b = Builder::new(side, side, logical, self.nnz())?;
+            let mut column = 0;
+            for (step, (r, c, v)) in self.entries().enumerate() {
+                if step % CHUNK == 0 {
+                    cancelled(cancel)?;
+                }
+                // Position along the vector; stored order is vector order.
+                let i = if m == 1 { c } else { r };
+                while column < col0 + i {
+                    b.end_column();
+                    column += 1;
+                }
+                b.push(row0 + i, v)?;
+            }
+            cancelled(cancel)?;
+            return Ok(b.finish());
+        }
+        let count = m.saturating_sub(row0).min(n.saturating_sub(col0));
+        let mut b = Builder::new(count, 1, logical, 0)?;
+        for step in 0..count {
+            if step % CHUNK == 0 {
+                cancelled(cancel)?;
+            }
+            b.push(step, self.get(row0 + step, col0 + step))?;
+        }
+        b.end_column();
+        Ok(b.finish())
+    }
+    /// `tril(S,k)` (`upper == false`: keep entries with col - row <= k) or
+    /// `triu(S,k)` (keep col - row >= k). Rows are sorted inside a column, so
+    /// each column keeps one contiguous run of its stored entries.
+    pub fn triangular(&self, k: i64, upper: bool, cancel: &AtomicBool) -> Result<Self> {
+        let k = i128::from(k);
+        let kept = |c: usize| {
+            let range = self.column(c);
+            let rows = &self.data.rowidx[range.clone()];
+            // Boundary row: col - row <= k  <=>  row >= col - k.
+            let bound = c as i128 - k;
+            let split = if upper {
+                rows.partition_point(|&r| (r as i128) <= bound)
+            } else {
+                rows.partition_point(|&r| (r as i128) < bound)
+            };
+            if upper {
+                range.start..range.start + split
+            } else {
+                range.start + split..range.end
+            }
+        };
+        let mut total = 0usize;
+        for c in 0..self.cols() {
+            if c % CHUNK == 0 {
+                cancelled(cancel)?;
+            }
+            total += kept(c).len();
+        }
+        let mut b = Builder::new(self.rows(), self.cols(), self.is_logical(), total)?;
+        for c in 0..self.cols() {
+            if c % CHUNK == 0 {
+                cancelled(cancel)?;
+            }
+            for i in kept(c) {
+                b.push(self.data.rowidx[i], self.value(i))?;
+            }
+            b.end_column();
+        }
+        Ok(b.finish())
+    }
     /// Structure and values equal (NaN equal to NaN when `nan_equal`).
     pub fn equals(&self, other: &Self, nan_equal: bool) -> bool {
         (self.rows(), self.cols()) == (other.rows(), other.cols())
@@ -1061,5 +1465,308 @@ impl SparseMatrix {
     }
 }
 
+// Gustavson column-by-column dense accumulator for products whose work is
+// commensurate with rows(A). Only touched entries are reset between columns.
+fn sparse_matmul_accumulate(
+    a: &SparseMatrix,
+    other: &SparseMatrix,
+    cancel: &AtomicBool,
+) -> Result<SparseMatrix> {
+    let m = a.rows();
+    let mut b = Builder::new(m, other.cols(), false, 0)?;
+    cancelled(cancel)?;
+    let mut values = Vec::new();
+    let mut marker = Vec::new();
+    values
+        .try_reserve_exact(m)
+        .map_err(|_| "mtimes: out of memory for the sparse accumulator")?;
+    marker
+        .try_reserve_exact(m)
+        .map_err(|_| "mtimes: out of memory for the sparse accumulator markers")?;
+    values.resize(m, 0.);
+    marker.resize(m, usize::MAX);
+    let mut touched = Vec::new();
+    touched
+        .try_reserve_exact(m)
+        .map_err(|_| "mtimes: out of memory for the sparse accumulator rows")?;
+    for j in 0..other.cols() {
+        cancelled(cancel)?;
+        touched.clear();
+        let mut products = 0u64;
+        for kb in other.column(j) {
+            let (k, x) = (other.rowidx()[kb], other.value(kb));
+            for ka in a.column(k) {
+                products += 1;
+                if products > MAX_NNZ {
+                    return Err(format!(
+                        "mtimes: sparse product needs more than {MAX_NNZ} intermediate entries"
+                    ));
+                }
+                let r = a.rowidx()[ka];
+                if marker[r] != j {
+                    marker[r] = j;
+                    values[r] = 0.;
+                    touched.push(r);
+                }
+                // The stable sort previously kept this B-then-A product
+                // order for each row. Start at +0 as that sum did, too.
+                values[r] += a.value(ka) * x;
+            }
+        }
+        touched.sort_unstable();
+        for &r in &touched {
+            b.push(r, values[r])?;
+        }
+        b.end_column();
+    }
+    Ok(b.finish())
+}
+
+// Column-wise stable-sort accumulator for tall/hypersparse products where
+// rows(A) >> flop count, avoiding a rows(A)-sized workspace.
+fn sparse_matmul_sorted(
+    a: &SparseMatrix,
+    other: &SparseMatrix,
+    cancel: &AtomicBool,
+    max_col_flops: usize,
+) -> Result<SparseMatrix> {
+    let m = a.rows();
+    let mut b = Builder::new(m, other.cols(), false, 0)?;
+    cancelled(cancel)?;
+    let mut pairs: Vec<(usize, f64)> = Vec::new();
+    pairs
+        .try_reserve_exact(max_col_flops)
+        .map_err(|_| "mtimes: out of memory for the sparse accumulator")?;
+    for j in 0..other.cols() {
+        if j.is_multiple_of(CHUNK) {
+            cancelled(cancel)?;
+        }
+        pairs.clear();
+        for kb in other.column(j) {
+            let (k, x) = (other.rowidx()[kb], other.value(kb));
+            for ka in a.column(k) {
+                pairs.push((a.rowidx()[ka], a.value(ka) * x));
+                if pairs.len() as u64 > MAX_NNZ {
+                    return Err(format!(
+                        "mtimes: sparse product needs more than {MAX_NNZ} intermediate entries"
+                    ));
+                }
+            }
+        }
+        pairs.sort_by_key(|p| p.0);
+        let mut i = 0;
+        while i < pairs.len() {
+            let r = pairs[i].0;
+            let mut sum = 0.;
+            while i < pairs.len() && pairs[i].0 == r {
+                sum += pairs[i].1;
+                i += 1;
+            }
+            b.push(r, sum)?;
+        }
+        b.end_column();
+    }
+    Ok(b.finish())
+}
+
 /// Dense logical conversion message for NaN (same as the dense path).
 pub const NAN_TO_LOGICAL: &str = "NaN cannot be converted to logical";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dense_accumulator_budget_counts_the_touched_rows() {
+        // A (m x 2, both columns full) * ones(2,1): dense path needs 24 B/row (values,
+        // marker, touched), sorted path 32 B/row. A 20 B/row budget must reject both.
+        let m = 1000;
+        let ones = |rows: usize, cols: usize| {
+            let mut b = Builder::new(rows, cols, false, 0).unwrap();
+            for _ in 0..cols {
+                for r in 0..rows {
+                    b.push(r, 1.0).unwrap();
+                }
+                b.end_column();
+            }
+            b.finish()
+        };
+        let (a, b) = (ones(m, 2), ones(2, 1));
+        let cancel = AtomicBool::new(false);
+        let limit = 2 * std::mem::size_of::<usize>() + 20 * m;
+        let err = a.matmul_with_budget(&b, Some(limit), &cancel).unwrap_err();
+        assert!(err.to_string().contains("memory limit"), "{err}");
+        let roomy = 2 * std::mem::size_of::<usize>() + 24 * m;
+        assert_eq!(
+            a.matmul_with_budget(&b, Some(roomy), &cancel)
+                .unwrap()
+                .nnz(),
+            m
+        );
+    }
+
+    fn assert_product_bits(a: &SparseMatrix, b: &SparseMatrix) -> SparseMatrix {
+        let cancel = AtomicBool::new(false);
+        let actual = a.matmul(b, &cancel).unwrap();
+        let expected = a.matmul_sort_reference(b, &cancel).unwrap();
+        assert_eq!(
+            (actual.rows(), actual.cols()),
+            (expected.rows(), expected.cols())
+        );
+        assert_eq!(actual.colptr(), expected.colptr());
+        assert_eq!(actual.rowidx(), expected.rowidx());
+        for k in 0..actual.nnz() {
+            assert_eq!(
+                actual.value(k).to_bits(),
+                expected.value(k).to_bits(),
+                "entry {k}"
+            );
+        }
+        actual
+    }
+
+    // Fixed seed, duplicate triplets, empty columns and a wide exponent range.
+    fn random_sparse(rows: usize, cols: usize, seed: &mut u64) -> SparseMatrix {
+        let mut entries = Vec::new();
+        for c in 0..cols {
+            if c % 13 == 0 && cols > 1 {
+                continue;
+            }
+            for r in 0..rows {
+                *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                if !(*seed).is_multiple_of(17) {
+                    continue;
+                }
+                let scale = 2f64.powi([-53, -17, 0, 17, 53][(*seed >> 32) as usize % 5]);
+                let value = ((*seed >> 16) % 15) as f64 - 7.;
+                entries.push((r, c, value * scale));
+                if (*seed).is_multiple_of(3) {
+                    entries.push((r, c, scale));
+                    entries.push((r, c, -scale));
+                }
+            }
+        }
+        SparseMatrix::from_triplets(rows, cols, &entries, false, &AtomicBool::new(false)).unwrap()
+    }
+
+    #[test]
+    fn sparse_matmul_random_is_bit_identical_to_stable_sort() {
+        for mut seed in [1, 7, 12345, u64::MAX] {
+            let a = random_sparse(200, 150, &mut seed);
+            let b = random_sparse(150, 180, &mut seed);
+            assert_product_bits(&a, &b);
+        }
+    }
+
+    #[test]
+    fn sparse_matmul_cancellation_and_empty_columns_match_stable_sort() {
+        let cancel = AtomicBool::new(false);
+        let a = SparseMatrix::from_triplets(
+            200,
+            150,
+            &[
+                (0, 0, 1e16),
+                (0, 1, 1.),
+                (0, 2, -1e16),
+                (1, 0, 2.),
+                (1, 0, -1.),
+                (1, 1, -1.),
+                (2, 3, 4.),
+                (2, 3, -4.),
+                (199, 149, 2.),
+            ],
+            false,
+            &cancel,
+        )
+        .unwrap();
+        let b = SparseMatrix::from_triplets(
+            150,
+            180,
+            &[
+                (0, 0, 1.),
+                (1, 0, 1.),
+                (2, 0, 1.),
+                (0, 2, 1.),
+                (1, 2, 1.),
+                (149, 179, 3.),
+            ],
+            false,
+            &cancel,
+        )
+        .unwrap();
+        let product = assert_product_bits(&a, &b);
+        // Addition order is (1e16 + 1) - 1e16 == 0, and 1 - 1 == 0.
+        assert!(product.column(0).is_empty());
+        assert!(product.column(1).is_empty());
+        assert_eq!(product.get(199, 179), 6.);
+        assert_eq!(product.get(1, 2), 0.);
+    }
+
+    #[test]
+    fn sparse_matmul_vectors_empty_shapes_and_logical_match_stable_sort() {
+        let mut seed = 987;
+        for (m, k, n) in [
+            (1, 150, 180),
+            (200, 150, 1),
+            (1, 150, 1),
+            (200, 1, 180),
+            (0, 3, 4),
+            (3, 0, 4),
+            (3, 4, 0),
+        ] {
+            assert_product_bits(
+                &random_sparse(m, k, &mut seed),
+                &random_sparse(k, n, &mut seed),
+            );
+        }
+        let cancel = AtomicBool::new(false);
+        let a =
+            SparseMatrix::from_triplets(2, 2, &[(0, 0, 1.), (0, 0, 1.), (1, 1, 1.)], true, &cancel)
+                .unwrap();
+        assert_product_bits(&a, &a);
+    }
+
+    #[test]
+    fn sparse_matmul_nonfinite_products_match_stable_sort() {
+        let cancel = AtomicBool::new(false);
+        let a = SparseMatrix::from_triplets(
+            3,
+            3,
+            &[
+                (0, 0, f64::INFINITY),
+                (0, 1, f64::NEG_INFINITY),
+                (1, 0, f64::NAN),
+                (2, 2, -f64::MIN_POSITIVE),
+            ],
+            false,
+            &cancel,
+        )
+        .unwrap();
+        let b = SparseMatrix::from_triplets(
+            3,
+            3,
+            &[(0, 0, 1.), (1, 0, 1.), (2, 2, f64::MIN_POSITIVE)],
+            false,
+            &cancel,
+        )
+        .unwrap();
+        assert_product_bits(&a, &b);
+    }
+
+    #[test]
+    fn sparse_matmul_huge_shapes_are_bounded_and_cancellable() {
+        let cancel = AtomicBool::new(false);
+        let huge = MAX_NNZ as usize + 1;
+        let empty = SparseMatrix::zeros(huge, 1, false).unwrap();
+        let one = SparseMatrix::identity(1, 1).unwrap();
+        assert_eq!(empty.matmul(&one, &cancel).unwrap().nnz(), 0);
+        let a = SparseMatrix::from_triplets(huge, 1, &[(huge - 1, 0, 1.)], false, &cancel).unwrap();
+        let product = assert_product_bits(&a, &one);
+        assert_eq!(product.rowidx(), &[huge - 1]);
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            one.matmul(&one, &cancel).unwrap_err(),
+            "Execution cancelled"
+        );
+    }
+}

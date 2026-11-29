@@ -53,7 +53,7 @@ fn unsupported_faces_and_cancellation_reject_before_publication() {
     let mut f = figure();
     let before = f.clone();
     let x = Matrix::from_column_slice(4, 1, &[0., 2., 1., -1.]).unwrap();
-    let y = Matrix::from_column_slice(4, 1, &[0., 0., 1., 1.]).unwrap();
+    let y = Matrix::from_column_slice(3, 1, &[0., 0., 1.]).unwrap();
     assert!(Series::patch_from_matrices(&x, &y, [0; 3], &AtomicBool::new(false)).is_err());
     assert!(
         Series::patch_from_matrices(&x, &y, [0; 3], &AtomicBool::new(true))
@@ -116,7 +116,7 @@ fn textbox_metadata_is_bounded_atomic_and_changes_snapshot() {
     let mut f = figure();
     let before = f.clone();
     assert!(TextBox::new([0., 0., f64::NAN, 1.], "x".into()).is_err());
-    assert!(TextBox::new([0.8, 0., 0.4, 1.], "x".into()).is_err());
+    assert!(TextBox::new([0.8, 0., -0.4, 1.], "x".into()).is_err());
     assert!(TextBox::new([0., 0., 1., 1.], "x".repeat(4097)).is_err());
     f.textboxes[0].text.push('!');
     assert!(!f.same_snapshot(&before));
@@ -261,7 +261,7 @@ fn malformed_native_face_descriptors_and_textbox_properties_are_rejected() {
             1 => metadata["series"][0]["patch"]["vertices_per_face"] = serde_json::json!(5),
             2 => metadata["series"][0]["kind"] = serde_json::json!("Line"),
             3 => metadata["textboxes"][0]["font_size"] = serde_json::json!(201.),
-            _ => metadata["textboxes"][0]["position"] = serde_json::json!([0.9, 0., 0.9, 1.]),
+            _ => metadata["textboxes"][0]["position"] = serde_json::json!([0.1, 0., -0.5, 1.]),
         }
         let json = serde_json::to_vec(&metadata).unwrap();
         let mut bad = b"MATRFIGJ".to_vec();

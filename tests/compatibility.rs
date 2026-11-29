@@ -108,10 +108,17 @@ fn cancellation_is_reported() {
 }
 #[test]
 fn expression_complexity_is_bounded() {
+    // Long generated sums evaluate; the tree height stays bounded.
+    let mut e = Engine::default();
+    e.execute(&format!("s = {};", vec!["1"; 2000].join("+")))
+        .unwrap();
+    e.execute("assert(s == 2000);").unwrap();
+    let tall = vec!["1"; matrust::syntax::MAX_EXPRESSION_HEIGHT + 1].join("+");
     assert!(
         Engine::default()
-            .execute(&vec!["1"; 2000].join("+"))
-            .is_err()
+            .execute(&tall)
+            .unwrap_err()
+            .contains("Expression tree exceeds")
     );
     assert!(
         Engine::default()

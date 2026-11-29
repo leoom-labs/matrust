@@ -48,6 +48,7 @@ pub(super) enum Value<'a> {
         endian: Endian,
         bytes: &'a [u8],
         count: usize,
+        shape: [usize; 2],
     },
     Text(String),
     Struct(Vec<BTreeMap<String, Value<'a>>>),
@@ -84,6 +85,7 @@ impl Value<'_> {
             endian,
             bytes,
             count,
+            ..
         } = self
         else {
             return None;
@@ -284,10 +286,19 @@ fn parse<'a>(
             endian,
             bytes: &[],
             count: 0,
+            shape: [0, 0],
         });
     }
     let mut pos = 0;
-    let (flags, count, _, _) = header(bytes, &mut pos, endian)?;
+    let (flags, count, _, dimensions) = header(bytes, &mut pos, endian)?;
+    let shape = if dimensions == 2 {
+        [
+            endian.u32(bytes[24..28].try_into().unwrap()) as usize,
+            endian.u32(bytes[28..32].try_into().unwrap()) as usize,
+        ]
+    } else {
+        [count, 1]
+    };
     if flags & 0x800 != 0 {
         return Ok(Value::Opaque);
     }
@@ -399,6 +410,7 @@ fn parse<'a>(
                     endian,
                     bytes: &[],
                     count: 0,
+                    shape,
                 });
             }
             let (kind, payload) = element(bytes, &mut pos, endian)?;
@@ -411,6 +423,7 @@ fn parse<'a>(
                 endian,
                 bytes: payload,
                 count,
+                shape,
             }
         }
         _ => return Ok(Value::Opaque),

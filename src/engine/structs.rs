@@ -122,7 +122,8 @@ impl Engine {
                 return Err("The LTI type tag is private".into());
             }
             let facade = super::control_lti::property_facade(self, a)?;
-            if let Some(index) = facade.field_index(name) {
+            let resolved = super::control_lti::property_name(&facade, name)?;
+            if let Some(index) = facade.field_index(&resolved) {
                 return Ok(vec![facade.get(index, 0)?.as_ref().clone().into()]);
             }
             return Err(format!("Unknown LTI property '{name}'"));
@@ -942,8 +943,15 @@ impl Engine {
     }
 
     fn setfield_call(&self, args: &[Value]) -> Result<Value> {
-        let [Value::Container(Array::Struct(s)), names @ .., value] = args else {
-            return Err("setfield requires a struct, field names and a value".into());
+        // setfield([], 'f', v) starts from a 1x1 struct, like `x = []; x.f = v`.
+        let empty;
+        let (s, names, value) = match args {
+            [Value::Container(Array::Struct(s)), names @ .., value] => (s, names, value),
+            [Value::Matrix(m), names @ .., value] if m.rows() == 0 && m.cols() == 0 => {
+                empty = StructArray::scalar_empty(&self.cancel)?;
+                (&empty, names, value)
+            }
+            _ => return Err("setfield requires a struct, field names and a value".into()),
         };
         if names.is_empty() {
             return Err("setfield requires at least one field name".into());

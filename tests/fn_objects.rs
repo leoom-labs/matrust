@@ -932,17 +932,66 @@ fn optional_struct_unmatched_struct_expand_and_reuse() {
 }
 
 #[test]
-fn optional_struct_thrown_validator_is_not_expanded() {
-    // A thrown validator must not become the successful [0, 5] expansion.
+fn optional_struct_thrown_validator_expands_into_parameters() {
+    // When StructExpand is true, a thrown validator on a struct at an optional
+    // position counts as failed validation and expands the struct into parameters
+    // (matches MATLAB, e.g. gpstuff gpep_g with addOptional('method',...) + struct('z', N)).
+    let mut e = Engine::default();
+    e.execute(
+        "p=inputParser(); addOptional(p,'state',0,@(x) error('deliberate-validation-error')); \
+         addParameter(p,'mode',1); parse(p,struct('mode',5)); \
+         st=p.Results.state; m=p.Results.mode; nd=numel(p.UsingDefaults); d1=p.UsingDefaults{1};",
+    )
+    .unwrap();
+    assert_eq!(
+        (number(&e, "st"), number(&e, "m"), number(&e, "nd")),
+        (0., 5., 1.)
+    );
+    assert_eq!(text_of(&e, "d1").as_deref(), Some("state"));
+
+    // Exact gpstuff gpep_g pattern: addParamValue('z', ...) + addOptional('method', '1', @(x) ismember(x, {'1','2'})).
+    let mut e = Engine::default();
+    e.execute(
+        "ip=inputParser; \
+         ip.addRequired('w', @isnumeric); \
+         ip.addParamValue('z', [], @(x) isreal(x) && all(isfinite(x(:)))); \
+         ip.addOptional('method', '1', @(x) ismember(x, {'1','2'})); \
+         ip.parse(1, struct('z', [5; 6])); \
+         z=ip.Results.z; m=ip.Results.method; d1=ip.UsingDefaults{1};",
+    )
+    .unwrap();
+    assert_eq!(text_of(&e, "m").as_deref(), Some("1"));
+    assert_eq!(text_of(&e, "d1").as_deref(), Some("method"));
+
+    // Error cases stay errors: StructExpand=false reports the thrown validator;
+    // unrecognized fields in an expanded struct fail when KeepUnmatched=false;
+    // non-text/non-struct values failing the optional validator fail validation.
     let mut e = Engine::default();
     let err = e
         .execute(
-            "p=inputParser(); addOptional(p,'state',0,@(x) error('deliberate-validation-error')); \
+            "p=inputParser(); p.StructExpand=false; \
+             addOptional(p,'state',0,@(x) error('deliberate-validation-error')); \
              addParameter(p,'mode',1); parse(p,struct('mode',5));",
         )
         .unwrap_err();
     assert!(err.contains("deliberate-validation-error"), "{err}");
     assert!(err.contains("The value of 'state' is invalid"), "{err}");
+
+    let err = e
+        .execute(
+            "p=inputParser(); addOptional(p,'method','1',@(x) ismember(x,{'1','2'})); \
+             addParameter(p,'z',[]); parse(p,struct('bogus',9));",
+        )
+        .unwrap_err();
+    assert!(err.contains("bogus"), "{err}");
+
+    let err = e
+        .execute(
+            "p=inputParser(); addOptional(p,'method','1',@(x) ismember(x,{'1','2'})); \
+             addParameter(p,'z',[]); parse(p,123);",
+        )
+        .unwrap_err();
+    assert!(err.contains("The value of 'method' is invalid"), "{err}");
 
     // Explicit false, same shape, still expands to [0, 5].
     let mut e = Engine::default();
@@ -963,115 +1012,6 @@ fn optional_struct_thrown_validator_is_not_expanded() {
     );
     assert_eq!(text_of(&e, "d1").as_deref(), Some("state"));
 
-    // Failed parse commits nothing. A later parse of the same parser still works.
-    let mut e = Engine::default();
-    e.execute(
-        "p=inputParser(); addOptional(p,'state',0,@(x) error('deliberate-validation-error')); \
-         addParameter(p,'mode',1); \
-         threw=0; msg=''; id=''; \
-         try, parse(p,struct('mode',5)); catch err, threw=1; msg=err.message; id=err.identifier; end; \
-         nr=numel(fieldnames(p.Results)); nd=numel(p.UsingDefaults); nu=numel(fieldnames(p.Unmatched)); \
-         parse(p); st=p.Results.state; m=p.Results.mode; nd2=numel(p.UsingDefaults); \
-         d1=p.UsingDefaults{1}; d2=p.UsingDefaults{2}; nu2=numel(fieldnames(p.Unmatched));",
-    )
-    .unwrap();
-    assert_eq!(number(&e, "threw"), 1.);
-    let msg = text_of(&e, "msg").unwrap_or_default();
-    assert!(msg.contains("deliberate-validation-error"), "{msg}");
-    assert!(msg.contains("The value of 'state' is invalid"), "{msg}");
-    assert!(
-        text_of(&e, "id")
-            .unwrap_or_default()
-            .contains("ArgumentFailedValidation"),
-        "{}",
-        text_of(&e, "id").unwrap_or_default()
-    );
-    assert_eq!(
-        (number(&e, "nr"), number(&e, "nd"), number(&e, "nu")),
-        (0., 0., 0.)
-    );
-    assert_eq!(
-        (
-            number(&e, "st"),
-            number(&e, "m"),
-            number(&e, "nd2"),
-            number(&e, "nu2")
-        ),
-        (0., 1., 2., 0.)
-    );
-    assert_eq!(text_of(&e, "d1").as_deref(), Some("state"));
-    assert_eq!(text_of(&e, "d2").as_deref(), Some("mode"));
-
-    // One invocation. False still expands; a later throw leaves Results and Unmatched.
-    let mut e = Engine::default();
-    e.execute(
-        "c=containers.Map({'n','throw'},{0,1}); \
-         p=inputParser(); p.KeepUnmatched=true; \
-         addOptional(p,'state',0,@(v) gate(c,v)); addParameter(p,'mode',1); \
-         threw=0; msg=''; \
-         try, parse(p,struct('mode',5)); catch err, threw=1; msg=err.message; end; \
-         n1=c('n'); nr1=numel(fieldnames(p.Results)); nd1=numel(p.UsingDefaults); \
-         nu1=numel(fieldnames(p.Unmatched)); \
-         c('throw')=0; parse(p,struct('mode',5)); \
-         n2=c('n'); st=p.Results.state; m=p.Results.mode; d1=p.UsingDefaults{1}; \
-         nu2=numel(fieldnames(p.Unmatched)); \
-         c('throw')=1; threw2=0; msg2=''; \
-         try, parse(p,struct('extra',9,'mode',3)); catch err, threw2=1; msg2=err.message; end; \
-         n3=c('n'); st_keep=p.Results.state; m_keep=p.Results.mode; d_keep=p.UsingDefaults{1}; \
-         nu_keep=numel(fieldnames(p.Unmatched)); has_extra=isfield(p.Unmatched,'extra'); \
-         c('throw')=0; parse(p,struct('extra',9,'mode',3)); \
-         n4=c('n'); st3=p.Results.state; m3=p.Results.mode; u3=p.Unmatched.extra; \
-         d3=p.UsingDefaults{1}; \
-         function ok=gate(c,v), c('n')=c('n')+1; if c('throw'), error('deliberate-validation-error'); end; ok=isnumeric(v); end",
-    )
-    .unwrap();
-    let msg = text_of(&e, "msg").unwrap_or_default();
-    let msg2 = text_of(&e, "msg2").unwrap_or_default();
-    assert!(msg.contains("deliberate-validation-error"), "{msg}");
-    assert!(msg2.contains("deliberate-validation-error"), "{msg2}");
-    assert_eq!(
-        (
-            number(&e, "threw"),
-            number(&e, "n1"),
-            number(&e, "nr1"),
-            number(&e, "nd1"),
-            number(&e, "nu1")
-        ),
-        (1., 1., 0., 0., 0.)
-    );
-    assert_eq!(
-        (
-            number(&e, "n2"),
-            number(&e, "st"),
-            number(&e, "m"),
-            number(&e, "nu2")
-        ),
-        (2., 0., 5., 0.)
-    );
-    assert_eq!(text_of(&e, "d1").as_deref(), Some("state"));
-    assert_eq!(
-        (
-            number(&e, "threw2"),
-            number(&e, "n3"),
-            number(&e, "st_keep"),
-            number(&e, "m_keep"),
-            number(&e, "nu_keep"),
-            number(&e, "has_extra"),
-        ),
-        (1., 3., 0., 5., 0., 0.)
-    );
-    assert_eq!(text_of(&e, "d_keep").as_deref(), Some("state"));
-    assert_eq!(
-        (
-            number(&e, "n4"),
-            number(&e, "st3"),
-            number(&e, "m3"),
-            number(&e, "u3")
-        ),
-        (4., 0., 3., 9.)
-    );
-    assert_eq!(text_of(&e, "d3").as_deref(), Some("state"));
-
     // A validator that succeeds without a return value still accepts the struct, once.
     let mut e = Engine::default();
     e.execute(
@@ -1085,4 +1025,88 @@ fn optional_struct_thrown_validator_is_not_expanded() {
         (number(&e, "fh"), number(&e, "m"), number(&e, "n")),
         (7., 2., 1.)
     );
+}
+
+#[test]
+fn input_parser_gpep_w_validator_accepts_real_and_rejects_complex() {
+    let mut e = Engine::default();
+    e.execute(
+        "p = inputParser; \
+         p.addRequired('w', @(x) isempty(x) || (ischar(x) && ismember(x, {'init' 'clearcache'})) || (isvector(x) && isreal(x) && all(isfinite(x))) || all(isnan(x))); \
+         p.parse([]); r1 = isempty(p.Results.w); \
+         p.parse('init'); r2 = strcmp(p.Results.w, 'init'); \
+         p.parse([1 -2 3.5]); r3 = isequal(p.Results.w, [1 -2 3.5]); \
+         p.parse([NaN NaN]); r4 = all(isnan(p.Results.w));",
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            number(&e, "r1"),
+            number(&e, "r2"),
+            number(&e, "r3"),
+            number(&e, "r4")
+        ),
+        (1., 1., 1., 1.)
+    );
+    for bad in ["p.parse([1 2] + 1e-35i);", "p.parse([1 Inf]);"] {
+        let err = e.execute(bad).unwrap_err();
+        assert!(err.contains("The value of 'w' is invalid"), "{bad}: {err}");
+    }
+}
+
+/// java.security.MessageDigest shim (gpstuff gp/private/hash_sha512.m).
+/// Expected bytes from Python hashlib as signed int8:
+/// `hashlib.sha512(struct.pack('<3d',1,2,3)).digest()` (the 24 bytes of
+/// typecast([1 2 3],'uint8')) and `hashlib.sha256(b'abc')`.
+#[test]
+fn java_message_digest_sha512_and_sha256() {
+    const SHA512_123: [i8; 64] = [
+        -23, -12, -114, -25, 27, -11, -88, 65, -66, -113, -84, 68, 72, -27, -82, 29, -13, 89, 59,
+        -13, -90, -64, -96, 6, 62, 50, -51, 56, -48, -51, -25, -73, 61, -96, -107, 80, -84, -82,
+        -78, -37, 28, -116, -96, 20, 5, -83, -27, 62, -103, 60, -66, 59, -6, -71, -48, 15, -106,
+        -128, -63, 85, -65, -78, -45, 84,
+    ];
+    const SHA256_ABC: [i8; 32] = [
+        -70, 120, 22, -65, -113, 1, -49, -22, 65, 65, 64, -34, 93, -82, 34, 35, -80, 3, 97, -93,
+        -106, 23, 122, -100, -76, 16, -1, 97, -14, 0, 21, -83,
+    ];
+    let list = |v: &[i8]| {
+        v.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut e = Engine::default();
+    e.execute(&format!(
+        "md = java.security.MessageDigest.getInstance('SHA-512'); \
+         md.update(typecast([1 2 3], 'uint8')); h = md.digest; \
+         sz = size(h); c = strcmp(class(h), 'int8'); ok = isequal(h, int8([{}]')); \
+         md.update(typecast([9 9], 'uint8')); md.reset(); \
+         md.update(typecast(int8([1 2 3]), 'int8')); md.reset(); \
+         md.update(typecast([1 2 3], 'uint8')); again = isequal(md.digest(), h); \
+         m2 = java.security.MessageDigest.getInstance('SHA-256'); m2.update(int8('abc')); \
+         ok256 = isequal(m2.digest(), int8([{}]'));",
+        list(&SHA512_123),
+        list(&SHA256_ABC)
+    ))
+    .unwrap();
+    assert_eq!((number(&e, "sz"), number(&e, "c")), (64., 1.));
+    assert_eq!(
+        (number(&e, "ok"), number(&e, "again"), number(&e, "ok256")),
+        (1., 1., 1.)
+    );
+    for (bad, expected) in [
+        (
+            "java.security.MessageDigest.getInstance('MD5')",
+            "MessageDigest: algorithm 'MD5' is not available",
+        ),
+        ("x = java.lang.System.currentTimeMillis()", "'java'"),
+        (
+            "md = java.security.MessageDigest.getInstance('SHA-256'); md.update([1 2 3])",
+            "int8 or uint8",
+        ),
+    ] {
+        let err = e.execute(bad).unwrap_err().to_string();
+        assert!(err.contains(expected), "{bad}: {err}");
+    }
 }

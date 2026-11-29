@@ -1,4 +1,6 @@
 //! Bounded MATLAB FIG exchange for supported 2-D axes and series.
+#[path = "fig_patch.rs"]
+mod patch;
 use super::fig_mat::{self as mat, Value};
 use crate::{
     Result,
@@ -537,6 +539,7 @@ pub(super) fn decode_matlab_figure(bytes: &[u8]) -> Result<Figure> {
                 background: optional_axes_rgb(p, "Color")?,
                 text: optional_axes_rgb(p, "TextColor")?,
                 border: optional_axes_rgb(p, "EdgeColor")?,
+                ..Default::default()
             };
             colors.validate()?;
             let colors = (colors != crate::plot::LegendColors::default()).then_some(colors);
@@ -1007,6 +1010,10 @@ fn decode_axes(
             f.axes.extras.rectangles.push(rect);
             continue;
         }
+        if kind == "patch" {
+            patch::decode(node, &mut f, remaining_points, remaining_series)?;
+            continue;
+        }
         let plot_kind = match kind {
             "graph2d.lineseries" | "line" => PlotKind::Line,
             "specgraph.scattergroup" | "scatter" => PlotKind::Scatter,
@@ -1314,12 +1321,8 @@ pub fn matlab_figure_export_restriction_with_theme(
     if figure.empty_layout() {
         return Some("MATLAB FIG export requires at least one axes");
     }
-    if !figure.textboxes.is_empty()
-        || figure
-            .all_axes()
-            .any(|(_, a)| a.series.iter().any(|s| s.kind == PlotKind::Patch))
-    {
-        return Some("MATLAB FIG patch/textbox writing is not verified; use MFIG or a plot script");
+    if !figure.textboxes.is_empty() {
+        return Some("MATLAB FIG textbox writing is not verified; use MFIG or a plot script");
     }
     if figure.layout.as_ref().is_some_and(|l| !l.title.is_empty()) {
         return Some(
@@ -1346,6 +1349,16 @@ pub fn matlab_figure_export_restriction_with_theme(
             );
         }
         for series in &axes.series {
+            if series.kind == PlotKind::Patch
+                && (series.patch.is_none()
+                    || series.patch_cdata.is_some()
+                    || series.patch_vertex_cdata.is_some()
+                    || (series.indexed_patch.is_none() && series.face_colors.is_some()))
+            {
+                return Some(
+                    "This Patch color/contour representation requires MFIG or a plot script",
+                );
+            }
             if matches!(series.kind, PlotKind::Stairs | PlotKind::Stem) {
                 return Some(
                     "MATLAB FIG export of stairs/stem is not verified yet; use editable MFIG or SVG/PNG/PDF export",
@@ -1581,6 +1594,11 @@ fn encode_axes<'a>(
 ) -> Result<Vec<(&'static str, mat::Encoded<'a>)>> {
     let mut children = Vec::new();
     for s in &figure.series {
+        if s.kind == PlotKind::Patch {
+            children.push(node("patch", *next_handle, patch::encode(s)?, vec![], &[]));
+            *next_handle += 1.;
+            continue;
+        }
         let style = if s.kind == PlotKind::Scatter {
             "none"
         } else {

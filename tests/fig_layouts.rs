@@ -85,8 +85,7 @@ fn custom_position_validation_overlap_and_ordering_are_bounded() {
     let old = e.figure.clone().unwrap();
     for call in [
         "subplot('Position',[0 0 0 1])",
-        "subplot('Position',[-0.1 0 0.5 1])",
-        "subplot('Position',[0.5 0.5 0.6 0.4])",
+        "subplot('Position',[0 0 -0.2 1])",
         "subplot('Position',[0 0 0.001 1])",
         "subplot('Position',[0 0;1 1])",
         "subplot('Position',[0 0 1 NaN])",

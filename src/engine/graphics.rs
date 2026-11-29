@@ -15,6 +15,42 @@ pub(in crate::engine) fn box_state(current: bool, args: &[Value]) -> Result<bool
         _ => Err("Use box on, box off or box".into()),
     }
 }
+pub(in crate::engine) fn parse_projection(value: &str) -> Result<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "orthographic" => Ok(false),
+        "perspective" => Ok(true),
+        _ => Err("Projection must be 'orthographic' or 'perspective'".into()),
+    }
+}
+
+pub(in crate::engine) fn resolved_plot_box_aspect_ratio(
+    figure: &Figure,
+    axes: &crate::plot::Axes,
+) -> Result<[f64; 3]> {
+    if let Some(ratio) = axes.extras.effective_plot_box_aspect_ratio() {
+        return Ok(ratio);
+    }
+    let position = figure
+        .all_axes()
+        .find(|(_, a)| a.identity.same_object(&axes.identity))
+        .ok_or("Axes is no longer live")?
+        .0;
+    let (_, geometry) = figure
+        .resolved_axes_geometry()?
+        .into_iter()
+        .find(|(p, _)| *p == position)
+        .ok_or("Axes plot box is unavailable")?;
+    let canvas_height = if figure.layout.as_ref().is_some_and(|l| !l.title.is_empty()) {
+        524.
+    } else {
+        560.
+    };
+    let width = 960. * geometry.data.width();
+    let height = canvas_height * geometry.data.height();
+    let side = width.min(height);
+    Ok([width / side, height / side, 1.])
+}
+
 impl Engine {
     /// Install a validated recovery snapshot atomically, preserving variables.
     pub fn restore_figures(&mut self, current: u32, figures: Vec<(u32, Figure)>) -> Result<()> {
@@ -84,6 +120,7 @@ impl Engine {
                 self.closed_figures.insert(id);
                 let key = fig.identity.recovery_key();
                 self.figure_defaults.remove(&key);
+                self.figure_callbacks.retain(|(id, _), _| *id != key);
                 self.hidden_figures.remove(&key);
                 self.ui.delete_classic_figure_children(key);
             }
@@ -97,6 +134,7 @@ impl Engine {
                 self.closed_figures.insert(id);
                 let key = fig.identity.recovery_key();
                 self.figure_defaults.remove(&key);
+                self.figure_callbacks.retain(|(id, _), _| *id != key);
                 self.hidden_figures.remove(&key);
                 self.ui.delete_classic_figure_children(key);
             }
@@ -287,6 +325,7 @@ impl Engine {
                 }
                 super::ui_components::close_all(self, out);
                 self.closed_figures.extend(self.figure_ids());
+                self.figure_callbacks.clear();
                 self.figure = None;
                 self.other_figures.clear();
                 self.figure_file_events.clear();
@@ -405,13 +444,29 @@ impl Engine {
                 *target = match args.len() {
                     0 => !*target,
                     1 => match text(0)? {
-                        "on" => true,
+                        // `hold all` is the legacy spelling of `hold on`.
+                        "on" | "all" => true,
                         "off" => false,
                         _ => return Err("Use on or off".into()),
                     },
                     _ => return Err("Expected zero or one option".into()),
                 };
+                figure.axes.extras.replace_children = false;
             }
+            "camproj" => match args.as_slice() {
+                [] => {
+                    return Ok(Value::Text(
+                        if figure.axes.extras.perspective {
+                            "perspective"
+                        } else {
+                            "orthographic"
+                        }
+                        .into(),
+                    ));
+                }
+                [Value::Text(value)] => figure.axes.extras.perspective = parse_projection(value)?,
+                _ => return Err("Use camproj or camproj('orthographic'|'perspective')".into()),
+            },
             "view" => {
                 if args.is_empty() {
                     return super::graphics_handles::view_value(figure.view);
@@ -453,6 +508,104 @@ impl Engine {
                 }
                 _ => return Err("zlim takes one argument".into()),
             },
+            "daspect" => match args.as_slice() {
+                [] => {
+                    let ratio = figure.axes.extras.data_aspect_ratio.unwrap_or([1., 1., 1.]);
+                    return Ok(Value::Matrix(Matrix::from_column_slice(1, 3, &ratio)?));
+                }
+                [Value::Text(opt)] if opt.eq_ignore_ascii_case("mode") => {
+                    return Ok(Value::Text(
+                        if figure.axes.extras.data_aspect_ratio_manual {
+                            "manual"
+                        } else {
+                            "auto"
+                        }
+                        .into(),
+                    ));
+                }
+                [Value::Text(opt)] if opt.eq_ignore_ascii_case("auto") => {
+                    figure.axes.extras.data_aspect_ratio = None;
+                    figure.axes.extras.data_aspect_ratio_manual = false;
+                    figure.axes.extras.equal_aspect = false;
+                }
+                [Value::Text(opt)] if opt.eq_ignore_ascii_case("manual") => {
+                    figure.axes.extras.data_aspect_ratio_manual = true;
+                }
+                [Value::Text(_)] => {
+                    return Err("Use daspect([dx dy dz]), daspect('auto'), daspect('manual') or daspect('mode')".into());
+                }
+                [value] => {
+                    let m = value.clone().matrix(&self.cancel)?;
+                    if m.len() != 3 || (m.rows() != 1 && m.cols() != 1) {
+                        return Err("daspect requires a 3-element vector [dx dy dz]".into());
+                    }
+                    let d = m.data();
+                    if d.iter().any(|v| !v.is_finite() || *v <= 0.) {
+                        return Err("daspect values must be positive finite numbers".into());
+                    }
+                    figure.axes.extras.data_aspect_ratio = Some([d[0], d[1], d[2]]);
+                    figure.axes.extras.data_aspect_ratio_manual = true;
+                    figure.axes.extras.equal_aspect = (d[0] - d[1]).abs() <= 1e-12 * d[0].max(d[1]);
+                }
+                _ => {
+                    return Err(
+                        "Use daspect, daspect([dx dy dz]), daspect('auto'), daspect('manual') or daspect('mode')"
+                            .into(),
+                    );
+                }
+            },
+            "pbaspect" => match args.as_slice() {
+                [] => {
+                    let ratio = resolved_plot_box_aspect_ratio(&figure, &figure.axes)?;
+                    return Ok(Value::Matrix(Matrix::from_column_slice(1, 3, &ratio)?));
+                }
+                [Value::Text(opt)] if opt.eq_ignore_ascii_case("mode") => {
+                    return Ok(Value::Text(
+                        if figure.axes.extras.plot_box_aspect_ratio_manual
+                            || figure.axes.extras.square_plot_box
+                        {
+                            "manual"
+                        } else {
+                            "auto"
+                        }
+                        .into(),
+                    ));
+                }
+                [Value::Text(opt)] if opt.eq_ignore_ascii_case("auto") => {
+                    figure.axes.extras.plot_box_aspect_ratio = None;
+                    figure.axes.extras.plot_box_aspect_ratio_manual = false;
+                    figure.axes.extras.square_plot_box = false;
+                }
+                [Value::Text(opt)] if opt.eq_ignore_ascii_case("manual") => {
+                    figure.axes.extras.plot_box_aspect_ratio_manual = true;
+                }
+                [Value::Text(_)] => {
+                    return Err(
+                        "Use pbaspect([px py pz]), pbaspect('auto'), pbaspect('manual') or pbaspect('mode')"
+                            .into(),
+                    );
+                }
+                [value] => {
+                    let m = value.clone().matrix(&self.cancel)?;
+                    if m.len() != 3 || (m.rows() != 1 && m.cols() != 1) {
+                        return Err("pbaspect requires a 3-element vector [px py pz]".into());
+                    }
+                    let d = m.data();
+                    if d.iter().any(|v| !v.is_finite() || *v <= 0.) {
+                        return Err("pbaspect values must be positive finite numbers".into());
+                    }
+                    figure.axes.extras.plot_box_aspect_ratio = Some([d[0], d[1], d[2]]);
+                    figure.axes.extras.plot_box_aspect_ratio_manual = true;
+                    figure.axes.extras.square_plot_box =
+                        (d[0] - d[1]).abs() <= 1e-12 * d[0].max(d[1]);
+                }
+                _ => {
+                    return Err(
+                        "Use pbaspect, pbaspect([px py pz]), pbaspect('auto'), pbaspect('manual') or pbaspect('mode')"
+                            .into(),
+                    );
+                }
+            },
             "xlim" | "ylim" | "axis" => {
                 if args.is_empty() {
                     let (x, y) = figure.bounds();
@@ -477,13 +630,28 @@ impl Engine {
                         Matrix::from_column_slice(1, 4, &[x[0], x[1], y[0], y[1]])?
                     }));
                 }
-                if name == "axis" && args.iter().all(|a| matches!(a, Value::Text(_))) {
+                if name == "axis"
+                    && (args.len() > 1 || args.iter().all(|a| matches!(a, Value::Text(_))))
+                {
                     // axis equal / image / ij / xy / off / on / normal / tight /
-                    // auto, one or several words (`axis equal tight`).
-                    for arg in args {
+                    // auto / manual / fill / vis3d and limit vectors, one or
+                    // several (`axis equal tight`, `axis([0 1 0 1],'square')`),
+                    // applied left to right.
+                    for arg in &args {
                         let Value::Text(option) = arg else {
-                            unreachable!()
+                            axis_limits(&mut figure, arg, &self.cancel)?;
+                            continue;
                         };
+                        if option.eq_ignore_ascii_case("manual") {
+                            // Freeze the limits the axes shows now.
+                            let (x, y) = figure.bounds();
+                            figure.xlim = Some(x);
+                            figure.ylim = Some(y);
+                            if figure.is_3d() {
+                                figure.zlim = Some(figure.zbounds());
+                            }
+                            continue;
+                        }
                         let extras = &mut figure.axes.extras;
                         match option.to_ascii_lowercase().as_str() {
                             "equal" => extras.equal_aspect = true,
@@ -492,11 +660,22 @@ impl Engine {
                                 figure.xlim = None;
                                 figure.ylim = None;
                             }
-                            "square" => extras.square_plot_box = true,
-                            "normal" => {
+                            "square" => {
+                                extras.square_plot_box = true;
+                                extras.plot_box_aspect_ratio = Some([1., 1., 1.]);
+                                extras.plot_box_aspect_ratio_manual = true;
+                            }
+                            // fill stretches the plot box to the axes like
+                            // normal; vis3d only fixes the aspect while a 3-D
+                            // view rotates, which a headless or fixed view
+                            // never does.
+                            "normal" | "fill" => {
                                 extras.equal_aspect = false;
                                 extras.square_plot_box = false;
+                                extras.plot_box_aspect_ratio = None;
+                                extras.plot_box_aspect_ratio_manual = false;
                             }
+                            "vis3d" => {}
                             "ij" => extras.y_reversed = true,
                             "xy" => extras.y_reversed = false,
                             "off" => extras.axis_off = true,
@@ -508,7 +687,7 @@ impl Engine {
                             }
                             other => {
                                 return Err(format!(
-                                    "axis {other} is not supported; use auto, tight, equal, image, square, normal, ij, xy, on, off or [xmin xmax ymin ymax]"
+                                    "axis {other} is not supported; use auto, manual, tight, equal, image, square, normal, fill, vis3d, ij, xy, on, off or [xmin xmax ymin ymax]"
                                 ));
                             }
                         }
@@ -561,34 +740,7 @@ impl Engine {
                         figure.ylim = stored;
                     }
                 } else {
-                    let values = args[0].clone().matrix(&self.cancel)?;
-                    if values.len() != 4 && values.len() != 6 {
-                        return Err("Use [min max], axis([xmin xmax ymin ymax]) or axis([xmin xmax ymin ymax zmin zmax])".into());
-                    }
-                    if values.len() == 6 {
-                        let third = [values.data()[4], values.data()[5]];
-                        crate::plot::validate_axis_limits(third)?;
-                        figure.zlim = if third == [f64::NEG_INFINITY, f64::INFINITY] {
-                            None
-                        } else {
-                            Some(third)
-                        };
-                    }
-                    let first = [values.data()[0], values.data()[1]];
-                    crate::plot::validate_axis_limits(first)?;
-                    let store_first = if first == [f64::NEG_INFINITY, f64::INFINITY] {
-                        None
-                    } else {
-                        Some(first)
-                    };
-                    let second = [values.data()[2], values.data()[3]];
-                    crate::plot::validate_axis_limits(second)?;
-                    figure.xlim = store_first;
-                    figure.ylim = if second == [f64::NEG_INFINITY, f64::INFINITY] {
-                        None
-                    } else {
-                        Some(second)
-                    };
+                    axis_limits(&mut figure, &args[0], &self.cancel)?;
                 }
             }
             _ => unreachable!(),
@@ -607,6 +759,34 @@ impl Engine {
         sync_engine_linked_axes(self, &axes_id, sync_x, sync_y);
         Ok(Value::Void)
     }
+}
+
+/// `axis([xmin xmax ymin ymax])` or the six-element 3-D form.
+fn axis_limits(
+    figure: &mut Figure,
+    value: &Value,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    let values = value.clone().matrix(cancel)?;
+    if values.len() != 4 && values.len() != 6 {
+        return Err(
+            "Use [min max], axis([xmin xmax ymin ymax]) or axis([xmin xmax ymin ymax zmin zmax])"
+                .into(),
+        );
+    }
+    let unbounded = |v: [f64; 2]| (v != [f64::NEG_INFINITY, f64::INFINITY]).then_some(v);
+    if values.len() == 6 {
+        let third = [values.data()[4], values.data()[5]];
+        crate::plot::validate_axis_limits(third)?;
+        figure.zlim = unbounded(third);
+    }
+    let first = [values.data()[0], values.data()[1]];
+    crate::plot::validate_axis_limits(first)?;
+    let second = [values.data()[2], values.data()[3]];
+    crate::plot::validate_axis_limits(second)?;
+    figure.xlim = unbounded(first);
+    figure.ylim = unbounded(second);
+    Ok(())
 }
 
 impl Engine {
@@ -636,18 +816,81 @@ impl Engine {
             Ok(v[0])
         };
         if name == "tiledlayout" {
-            let grid = match args.as_slice() {
-                [] => TileGrid::new(Arrangement::Flow, 1, 1)?,
-                [Value::Text(s)] => TileGrid::new(match s.as_str() {
-                    "flow" => Arrangement::Flow,
-                    "vertical" => Arrangement::Vertical,
-                    "horizontal" => Arrangement::Horizontal,
-                    _ => return Err("Supported tiled arrangements: flow, vertical, horizontal".into()),
-                }, 1, 1)?,
-                [r, c] => TileGrid::new(Arrangement::Fixed, scalar(r, 16)?, scalar(c, 16)?)?,
-                _ => return Err("Use tiledlayout(rows,columns) or tiledlayout('flow'/'vertical'/'horizontal'); constructor spacing options are unsupported".into()),
+            use crate::plot::{TilePadding, TileSpacing};
+            let mut rest = args.as_slice();
+            let mut target_figure_id = None;
+            if let Some(Value::Container(Array::Graphics(handles))) = rest.first() {
+                let h = handles.scalar_handle()?;
+                if h.kind() != GraphicsKind::Figure {
+                    return Err("tiledlayout parent must be a live Figure handle".into());
+                }
+                let located = self.locate_graphics(h)?;
+                target_figure_id = Some(located.figure);
+                rest = &rest[1..];
+            }
+            let (grid, tail) = match rest {
+                [] => (TileGrid::new(Arrangement::Flow, 1, 1)?, &[][..]),
+                [Value::Text(s), tail @ ..]
+                    if matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "flow" | "vertical" | "horizontal"
+                    ) =>
+                {
+                    let arr = match s.to_ascii_lowercase().as_str() {
+                        "flow" => Arrangement::Flow,
+                        "vertical" => Arrangement::Vertical,
+                        _ => Arrangement::Horizontal,
+                    };
+                    (TileGrid::new(arr, 1, 1)?, tail)
+                }
+                [Value::Text(s), ..]
+                    if s.eq_ignore_ascii_case("tilespacing")
+                        || s.eq_ignore_ascii_case("padding") =>
+                {
+                    (TileGrid::new(Arrangement::Flow, 1, 1)?, rest)
+                }
+                [r, c, tail @ ..]
+                    if !matches!(r, Value::Text(_)) && !matches!(c, Value::Text(_)) =>
+                {
+                    (
+                        TileGrid::new(Arrangement::Fixed, scalar(r, 16)?, scalar(c, 16)?)?,
+                        tail,
+                    )
+                }
+                [Value::Text(_)] => {
+                    return Err("Supported tiled arrangements: flow, vertical, horizontal".into());
+                }
+                _ => {
+                    return Err(
+                        "Use tiledlayout([fig,] rows, columns | 'flow'/'vertical'/'horizontal' [, 'TileSpacing', val, 'Padding', val])"
+                            .into(),
+                    );
+                }
             };
-            let figure = if let Some(previous) = &self.figure {
+            if !tail.len().is_multiple_of(2) {
+                return Err("tiledlayout options must be Name, Value pairs".into());
+            }
+            let mut tile_spacing = TileSpacing::default();
+            let mut padding = TilePadding::default();
+            for pair in tail.as_chunks::<2>().0 {
+                let Value::Text(key) = &pair[0] else {
+                    return Err("tiledlayout option names must be character text".into());
+                };
+                let Value::Text(val) = &pair[1] else {
+                    return Err(format!("tiledlayout {key} requires character text"));
+                };
+                if key.eq_ignore_ascii_case("tilespacing") {
+                    tile_spacing = TileSpacing::parse(val)?;
+                } else if key.eq_ignore_ascii_case("padding") {
+                    padding = TilePadding::parse(val)?;
+                } else {
+                    return Err(format!("Unsupported tiledlayout option '{key}'"));
+                }
+            }
+            if let Some(id) = target_figure_id {
+                self.select_figure(id)?;
+            }
+            let mut figure = if let Some(previous) = &self.figure {
                 let fresh = Figure::tiled_layout(grid)?;
                 let mut f = previous.clone();
                 f.axes = f.fresh_axes();
@@ -658,6 +901,10 @@ impl Engine {
                 self.apply_figure_defaults(&mut f)?;
                 f
             };
+            if let Some(layout) = figure.layout.as_mut() {
+                layout.tile_spacing = tile_spacing;
+                layout.padding = padding;
+            }
             let layout_id = figure.layout.as_ref().unwrap().identity.clone();
             let handle = GraphicsArray::scalar(
                 GraphicsHandle::tiled_layout(&figure.identity, &layout_id),
@@ -845,6 +1092,7 @@ impl Engine {
                 axes.extras.volumes.clear();
                 axes.legend = Default::default();
                 axes.legend_state = None;
+                axes.extras.legend_title = None;
             }
         };
         if let Some(located) = target {

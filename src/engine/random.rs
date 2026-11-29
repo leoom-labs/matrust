@@ -88,7 +88,9 @@ impl GeneratorKind {
         match name.to_ascii_lowercase().as_str() {
             "twister" | "mt19937ar" | "simdtwister" | "v5normal" => Ok(Self::Twister),
             "philox" | "threefry" => Ok(Self::Philox),
-            "combrecursive" | "multfibonacci" | "v4" | "v5uniform" => Ok(Self::CombRecursive),
+            "combrecursive" | "mrg32k3a" | "multfibonacci" | "v4" | "v5uniform" => {
+                Ok(Self::CombRecursive)
+            }
             _ => Err(format!("rng: unrecognized generator '{name}'")),
         }
     }

@@ -188,20 +188,22 @@ fn workspace_alias_cells_and_replacement_charge_hidden_capacity() {
 #[test]
 fn cell_retention_cache_reshape_replace_and_cancel_are_atomic() {
     let stop = AtomicBool::new(false);
+    // n copies of an 8 MiB source reach the container cap; n - 1 fit.
+    let n = crate::containers::LIMIT / (8 * 1024 * 1024);
     let source = Matrix::from_column_vec(1024 * 1024, 1, vec![2.0; 1024 * 1024]).unwrap();
     let mut result = Matrix::scalar(2.0);
     result.inherit_coordinate_slice(&source, 0);
     let child = Arc::new(Array::Numeric(result));
     let repeated = child.clone();
-    let mut children = vec![repeated; 31];
+    let mut children = vec![repeated; n - 1];
     children.push(Arc::new(Array::Numeric(Matrix::scalar(0.0))));
-    let cell = CellArray::from_shared(1, 32, children, &stop).unwrap();
-    let reshaped = cell.reshape(4, 8, &stop).unwrap();
+    let cell = CellArray::from_shared(1, n, children, &stop).unwrap();
+    let reshaped = cell.reshape(8, n / 8, &stop).unwrap();
     assert!(cell.same_storage(&reshaped));
     assert_eq!(cell.retained_bytes(), reshaped.retained_bytes());
-    let fallback = cell.replaced(31, (*child).clone(), &stop).unwrap();
+    let fallback = cell.replaced(n - 1, (*child).clone(), &stop).unwrap();
     assert_eq!(fallback.retained_bytes(), fallback.bytes());
-    for i in 0..32 {
+    for i in 0..n {
         let value = fallback.get_linear(i).unwrap().as_numeric().unwrap();
         assert_eq!(value.get(0, 0), 2.0);
         assert!(Arc::ptr_eq(
@@ -210,10 +212,14 @@ fn cell_retention_cache_reshape_replace_and_cancel_are_atomic() {
         ));
     }
     let dense = Arc::new(Array::Numeric(source.clone()));
-    assert!(CellArray::from_shared(1, 32, vec![dense; 32], &stop).is_err());
+    assert!(CellArray::from_shared(1, n, vec![dense; n], &stop).is_err());
     assert!(cell.same_storage(&reshaped));
     assert_eq!(
-        cell.get_linear(31).unwrap().as_numeric().unwrap().get(0, 0),
+        cell.get_linear(n - 1)
+            .unwrap()
+            .as_numeric()
+            .unwrap()
+            .get(0, 0),
         0.0
     );
     stop.store(true, Ordering::Relaxed);

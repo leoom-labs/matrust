@@ -251,3 +251,59 @@ fn actual_one_eight_contexts_unsorted_boundary_and_shared_input() {
             });
     }
 }
+
+#[test]
+fn interp1_nd_query_shape_values_nan_extrap_and_logical_mask() {
+    let mut e = Engine::default();
+    e.execute(
+        "x = [0 1 2 3];\n\
+         v = [0 2 4 6];\n\
+         q = reshape([-0.5, 0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 0.25, 1.25, 2.25], [2 3 2]);\n\
+         y_lin = interp1(x, v, q);\n\
+         y_ext = interp1(x, v, q, 'linear', 'extrap');\n\
+         y_fill = interp1(x, v, q, 'linear', -9);\n\
+         y_near = interp1(x, v, q, 'nearest');\n\
+         y_spl = interp1(x, v, q, 'spline');\n\
+         % k-Wave getWin 3-D rotation pattern with logical-indexed query\n\
+         ll = linspace(-2, 2, 5);\n\
+         win_lin = [0 0.5 1 0.5 0];\n\
+         [gx, gy, gz] = ndgrid(linspace(-2, 2, 3), linspace(-2, 2, 3), linspace(-2, 2, 3));\n\
+         r = sqrt(gx.^2 + gy.^2 + gz.^2);\n\
+         r(r > 2) = 2;\n\
+         win = interp1(ll, win_lin, r);\n\
+         win(r <= 2) = interp1(ll, win_lin, r(r <= 2));\n",
+    )
+    .unwrap();
+
+    for name in ["y_lin", "y_ext", "y_fill", "y_near", "y_spl"] {
+        assert_eq!(e.variables[name].dims().as_ref(), &[2, 3, 2], "{name}");
+    }
+    let y_lin = e.variables["y_lin"].data();
+    assert!(y_lin[0].is_nan());
+    assert!(y_lin[8].is_nan());
+    assert!((y_lin[2] - 1.0).abs() < 1e-12);
+    assert!((y_lin[9] - 0.5).abs() < 1e-12);
+
+    let y_ext = e.variables["y_ext"].data();
+    assert!((y_ext[0] - (-1.0)).abs() < 1e-12);
+    assert!((y_ext[8] - 7.0).abs() < 1e-12);
+
+    let y_fill = e.variables["y_fill"].data();
+    assert_eq!(y_fill[0], -9.0);
+    assert_eq!(y_fill[8], -9.0);
+
+    let y_spl = e.variables["y_spl"].data();
+    assert!((y_spl[0] - (-1.0)).abs() < 1e-10);
+    assert!((y_spl[8] - 7.0).abs() < 1e-10);
+
+    assert_eq!(e.variables["win"].dims().as_ref(), &[3, 3, 3]);
+    // Center point (2,2,2) has r = 0 -> win = 1.0.
+    assert!((e.variables["win"].data()[13] - 1.0).abs() < 1e-12);
+
+    // N-D v remains unsupported.
+    assert!(
+        e.execute("interp1([1 2], zeros(2,2,2), [1 2]);")
+            .unwrap_err()
+            .contains("N-D")
+    );
+}

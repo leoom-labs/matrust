@@ -36,11 +36,10 @@ fn unsupported_real_consumers_reject_complex_storage_without_output_or_figure_ch
         let figure = engine.figure.clone().unwrap();
         let id = engine.current_figure;
         // Complex powers and sin are supported (tests/fn_core.rs); so are
-        // trapz, filter and filtfilt (tests/fn_cplx3.rs).
+        // trapz, filter and filtfilt (tests/fn_cplx3.rs), and isnan/isinf/isfinite (tests/complex_values.rs).
         for source in [
             "R=~Z;",
             "R=logical(Z);",
-            "R=isnan(Z);",
             "R=upsample(Z,2);",
             "R=downsample(Z,2);",
             "R=upfirdn(Z,1,2,1);",

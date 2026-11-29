@@ -805,6 +805,15 @@ impl Engine {
     /// |R(i,i)| > max(m,n)*eps*|R(1,1)|, and the basic solution
     /// x(p(1:r),:) = R(1:r,1:r) \ (Q(:,1:r)'*b) with the other rows zero.
     fn lax_least_squares(&self, a: &Matrix, b: &Matrix) -> Result<LaxLeastSquares> {
+        self.lax_least_squares_with_epsilon(a, b, |r| f64::EPSILON * r)
+    }
+
+    fn lax_least_squares_with_epsilon(
+        &self,
+        a: &Matrix,
+        b: &Matrix,
+        epsilon: fn(f64) -> f64,
+    ) -> Result<LaxLeastSquares> {
         if a.rows() != b.rows() {
             return Err("Matrix dimensions must agree.".into());
         }
@@ -832,8 +841,8 @@ impl Engine {
             .iter()
             .map(|&p| p as usize - 1)
             .collect();
-        let tol = m.max(n) as f64 * f64::EPSILON * r[(0, 0)].abs();
-        let rank = (0..m.min(n)).take_while(|&i| r[(i, i)].abs() > tol).count();
+        let tol = m.max(n) as f64 * epsilon(r[(0, 0)].abs());
+        let rank = (0..m.min(n)).filter(|&i| r[(i, i)].abs() > tol).count();
         solution.tol = tol;
         solution.rank = rank;
         if rank > 0 {
@@ -2488,7 +2497,7 @@ fn lax_zlarfg(x: &mut [C64]) -> (C64, f64) {
 }
 
 impl Engine {
-    /// Real double division. Preserve the scalar and rectangular Matrix paths.
+    /// Real double division; rectangular inputs use column-pivoted QR.
     pub(super) fn real_divide(
         &mut self,
         backslash: bool,
@@ -2503,9 +2512,11 @@ impl Engine {
         }
         if divisor.rows() != divisor.cols() {
             return if backslash {
-                a.solve(b)
+                self.lax_rect_solve(a, b, out)
             } else {
-                Ok(b.transpose().solve(&a.transpose())?.transpose())
+                Ok(self
+                    .lax_rect_solve(&b.transpose(), &a.transpose(), out)?
+                    .transpose())
             };
         }
         if backslash {
@@ -2515,6 +2526,48 @@ impl Engine {
                 .real_square_solve(&b.transpose(), &a.transpose(), false, out)?
                 .transpose())
         }
+    }
+
+    /// Basic least-squares solution, sharing the existing pivoted Householder
+    /// kernel with linsolve. Only division uses spacing eps(|R(1,1)|).
+    fn lax_rect_solve(&mut self, a: &Matrix, b: &Matrix, out: &mut Execution) -> Result<Matrix> {
+        if a.rows() != b.rows() {
+            return Err("Linear system row dimensions must agree".into());
+        }
+        self.lax_budget(a.cols().max(b.rows()), b.cols(), 4)?;
+        if a.is_empty() || b.cols() == 0 {
+            return Matrix::filled(a.cols(), b.cols(), 0.);
+        }
+        self.lax_work(a.rows(), a.cols())?;
+        // As the square path, nonfinite coefficients produce nonfinite values
+        // and the identified RCOND warning, rather than a finite-input error.
+        if a.data().iter().any(|v| !v.is_finite()) {
+            self.lax_rcond_warning(f64::NAN, out)?;
+            return Matrix::filled(a.cols(), b.cols(), f64::NAN);
+        }
+        let solution = self.lax_least_squares_with_epsilon(a, b, super::linear_algebra::eps_of)?;
+        self.lax_rect_rank_warning(solution.rank, solution.tol, a.rows().min(a.cols()), out)?;
+        lax_mx(&solution.x)
+    }
+
+    pub(super) fn lax_rect_rank_warning(
+        &mut self,
+        rank: usize,
+        tol: f64,
+        full: usize,
+        out: &mut Execution,
+    ) -> Result<()> {
+        if rank < full {
+            self.lax_identified_warning(
+                "MATLAB:rankDeficientMatrix",
+                &format!(
+                    "Rank deficient, rank = {rank}, tol = {}.",
+                    crate::display_format::exponent(tol, 6)
+                ),
+                out,
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn real_inverse(&mut self, a: &Matrix, out: &mut Execution) -> Result<Matrix> {
@@ -2719,7 +2772,7 @@ impl Engine {
         }
     }
 
-    fn lax_identified_warning(
+    pub(super) fn lax_identified_warning(
         &mut self,
         id: &str,
         message: &str,

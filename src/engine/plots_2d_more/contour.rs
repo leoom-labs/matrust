@@ -33,10 +33,13 @@ const DEFAULT_LEVELS: usize = 10;
 const LINE_WIDTH: f64 = 0.5;
 const NAMES: &[&str] = &[
     "LineColor",
+    "EdgeColor",
     "LineWidth",
     "LineStyle",
     "LevelList",
+    "LevelStep",
     "ShowText",
+    "FaceAlpha",
     "DisplayName",
 ];
 
@@ -193,6 +196,46 @@ pub(super) fn auto_levels(z: &[f64], n: usize, with_min: bool) -> Vec<f64> {
         v.dedup();
     }
     v
+}
+
+/// Levels spaced by `step` across the finite range of `z`.
+fn step_levels(z: &[f64], step: f64, with_min: bool, who: &str) -> Result<Vec<f64>> {
+    if !step.is_finite() || step <= 0. {
+        return Err(format!("{who}: LevelStep must be a positive finite scalar"));
+    }
+    let (lo, hi) = z
+        .iter()
+        .filter(|v| !v.is_nan())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+            (a.min(v), b.max(v))
+        });
+    if lo > hi {
+        return Ok(Vec::new());
+    }
+    let start_k = if with_min {
+        (lo / step).floor()
+    } else {
+        (lo / step).ceil()
+    };
+    let end_k = (hi / step).floor();
+    if end_k < start_k {
+        return Ok(if with_min { vec![lo] } else { Vec::new() });
+    }
+    let count = (end_k - start_k) + 1.;
+    if !count.is_finite() || count > (MAX_LEVELS * 10) as f64 {
+        return Err(format!("{who}: at most {} levels", MAX_LEVELS * 10));
+    }
+    let n = count as usize;
+    let mut levels = Vec::with_capacity(n);
+    for i in 0..n {
+        let v = (start_k + i as f64) * step;
+        if v.is_finite() {
+            levels.push(v);
+        }
+    }
+    levels.sort_by(f64::total_cmp);
+    levels.dedup();
+    Ok(levels)
 }
 
 /// Explicit levels: sorted, duplicates removed (`[k k]` is the level k).
@@ -788,6 +831,8 @@ pub(super) struct ContourRec {
     line_color: LineColor,
     line_width: f64,
     pattern: LinePattern,
+    face_alpha: Option<f64>,
+    level_step: Option<f64>,
     marker: Option<(Option<crate::plot::MarkerShape>, bool)>,
     scatter: bool,
     labels: Labels,
@@ -868,6 +913,8 @@ fn clim_of(range: [f64; 2]) -> [f64; 2] {
 struct Siblings {
     /// Primary series of each.
     primaries: Vec<ObjectIdentity>,
+    /// Helper series on this axes owned by sibling contours.
+    helpers: usize,
     /// Lowest and highest level over them.
     range: Option<[f64; 2]>,
     /// The automatic CLim each last stored.
@@ -888,6 +935,11 @@ fn siblings(e: &Engine, axes: &Axes) -> Siblings {
             continue;
         }
         out.primaries.push(chart.primary.clone());
+        out.helpers += axes
+            .series
+            .iter()
+            .filter(|s| chart.helpers.iter().any(|h| s.identity.same_object(h)))
+            .count();
         out.range = merge_range(out.range, level_range(&rec.levels));
         out.recorded.extend(rec.auto_clim);
     }
@@ -974,7 +1026,7 @@ fn build(
     let limits = clim.or(axes.extras.clim).unwrap_or([0., 1.]);
     let map = axes.extras.effective_colormap();
     let color = |v: f64| map_color(&map, limits, v);
-    let used_series = axes.series.len();
+    let used_series = axes.series.len().saturating_sub(sib.helpers);
     let used_points: usize = axes.series.iter().map(|s| s.points.len()).sum();
     let used_faces: usize = axes
         .series
@@ -992,10 +1044,14 @@ fn build(
         for (band, (rects, tris)) in b.rects.into_iter().zip(b.tris).enumerate().skip(1) {
             let rgb = color(rec.levels[band - 1]);
             if !rects.is_empty() {
-                series.push(p2_patch(rects, 4, rgb)?);
+                let mut p = p2_patch(rects, 4, rgb)?;
+                p.face_alpha = rec.face_alpha;
+                series.push(p);
             }
             if !tris.is_empty() {
-                series.push(p2_patch(tris, 3, rgb)?);
+                let mut p = p2_patch(tris, 3, rgb)?;
+                p.face_alpha = rec.face_alpha;
+                series.push(p);
             }
         }
     }
@@ -1048,11 +1104,16 @@ fn build(
         s.line_width = Some(rec.line_width);
         series.push(s);
     }
-    if used_series + series.len() > MAX_SERIES {
+    // A contour call is one Contour object on the axes regardless of how many
+    // internal band/line pieces it draws; total geometry and series storage
+    // remain bounded separately.
+    if used_series + 1 > MAX_SERIES {
+        return Err(format!("{who}: an axes holds at most {MAX_SERIES} series"));
+    }
+    if axes.series.len() + series.len() > crate::plot::MAX_PLOT_SERIES {
         return Err(format!(
-            "{who}: {} levels need {} series; an axes holds at most {MAX_SERIES} (use fewer levels)",
-            rec.levels.len(),
-            series.len()
+            "{who}: {} levels exceed the figure series storage budget (use fewer levels)",
+            rec.levels.len()
         ));
     }
     if used_points + points_total > MAX_POINTS {
@@ -1155,6 +1216,8 @@ fn parse_chart(e: &Engine, args: &[Value], fill: bool, who: &str) -> Result<Pars
         },
         line_width: LINE_WIDTH,
         pattern: LinePattern::Solid,
+        face_alpha: None,
+        level_step: None,
         marker: None,
         scatter: false,
         labels: Labels::Off,
@@ -1184,7 +1247,16 @@ fn parse_chart(e: &Engine, args: &[Value], fill: bool, who: &str) -> Result<Pars
                 if v.is_empty() {
                     return Err(format!("{who}: LevelList must not be empty"));
                 }
+                rec.level_step = None;
                 levels = explicit_levels(&v, who)?;
+            }
+            "levelstep" => {
+                let v = p2_vec(value, who)?;
+                if v.len() != 1 {
+                    return Err(format!("{who}: LevelStep must be a positive finite scalar"));
+                }
+                rec.level_step = Some(v[0]);
+                levels = step_levels(rec.z.data(), v[0], fill, who)?;
             }
             "displayname" => {
                 label = Some(p2_text(e, value).ok_or(format!("{who}: DisplayName must be text"))?)
@@ -1196,7 +1268,7 @@ fn parse_chart(e: &Engine, args: &[Value], fill: bool, who: &str) -> Result<Pars
     Ok(Parsed { rec, label })
 }
 
-/// LineColor, LineWidth, LineStyle and ShowText.
+/// LineColor/EdgeColor, LineWidth, LineStyle, FaceAlpha and ShowText.
 fn apply_style(
     e: &Engine,
     rec: &mut ContourRec,
@@ -1205,7 +1277,7 @@ fn apply_style(
     who: &str,
 ) -> Result<()> {
     match name {
-        "linecolor" => {
+        "linecolor" | "edgecolor" => {
             rec.line_color = match p2_text(e, value).map(|s| s.to_ascii_lowercase()).as_deref() {
                 Some("none") => LineColor::Hidden,
                 Some("flat") => LineColor::Flat,
@@ -1214,6 +1286,13 @@ fn apply_style(
         }
         "linewidth" => rec.line_width = p2_line_width(value)?,
         "linestyle" => rec.pattern = p2_line_style(e, value)?,
+        "facealpha" => {
+            let v = p2_vec(value, who)?;
+            if v.len() != 1 || !v[0].is_finite() || !(0. ..=1.).contains(&v[0]) {
+                return Err(format!("{who}: FaceAlpha must be a finite scalar in [0,1]"));
+            }
+            rec.face_alpha = Some(v[0]);
+        }
         "showtext" => {
             rec.labels = if p2_on_off(e, value, "ShowText")? {
                 Labels::All
@@ -1576,11 +1655,19 @@ fn rebuild(
 pub(super) fn get(rec: &ContourRec, name: &str) -> Result<Option<Value>> {
     Ok(Some(match name {
         "levellist" => p2_row(&rec.levels)?,
-        "linecolor" => match rec.line_color {
+        "levelstep" => Value::Matrix(Matrix::scalar(rec.level_step.unwrap_or_else(|| {
+            if rec.levels.len() >= 2 {
+                rec.levels[1] - rec.levels[0]
+            } else {
+                0.
+            }
+        }))),
+        "linecolor" | "edgecolor" => match rec.line_color {
             LineColor::Flat => p2_str("flat"),
             LineColor::Hidden => p2_str("none"),
             LineColor::Rgb(rgb) => p2_rgb_value(rgb)?,
         },
+        "facealpha" => Value::Matrix(Matrix::scalar(rec.face_alpha.unwrap_or(1.))),
         "linewidth" => Value::Matrix(Matrix::scalar(rec.line_width)),
         "linestyle" => p2_str(match rec.pattern {
             LinePattern::Solid => "-",
@@ -1612,9 +1699,12 @@ pub(super) fn get(rec: &ContourRec, name: &str) -> Result<Option<Value>> {
 
 const SETTABLE: &[&str] = &[
     "levellist",
+    "levelstep",
     "linecolor",
+    "edgecolor",
     "linewidth",
     "linestyle",
+    "facealpha",
     "showtext",
     "zdata",
     "visible",
@@ -1660,7 +1750,16 @@ pub(super) fn set(
                 if v.is_empty() {
                     return Err("set: LevelList must not be empty".into());
                 }
+                staged.level_step = None;
                 staged.levels = explicit_levels(&v, "set")?;
+            }
+            "levelstep" => {
+                let v = p2_vec(value, "set")?;
+                if v.len() != 1 {
+                    return Err("set: LevelStep must be a positive finite scalar".into());
+                }
+                staged.level_step = Some(v[0]);
+                staged.levels = step_levels(staged.z.data(), v[0], staged.fill, "set")?;
             }
             "zdata" => {
                 let z = z_matrix(value, "set")?;

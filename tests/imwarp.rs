@@ -90,7 +90,7 @@ fn fixture() -> Json {
 }
 
 /// Defines each fixture input in chunks of 100 values (one statement may
-/// hold at most 256 expression nodes).
+/// stay short).
 fn engine_with_inputs(json: &Json) -> Engine {
     let mut e = Engine::default();
     for (var, input) in json["inputs"].as_object().unwrap() {

@@ -7,7 +7,6 @@ use nalgebra::DMatrix;
 
 type CMat = DMatrix<Complex64>;
 
-const BUDGET: usize = 32 * 1024 * 1024;
 /// Dense factorization work bound (m*n*min(m,n)), as linear_algebra2.
 const MAX_WORK: f64 = 4.3e9;
 const DIMENSIONS: &str = "Matrix dimensions must agree.";
@@ -444,9 +443,7 @@ impl Engine {
             (a.rows(), a.cols())
         };
         let units = ComplexMatrix::checked_len(rows, cols)? * 2;
-        if self.evaluated_elements.saturating_add(units) > BUDGET {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+        self.preflight_elements(units)?;
         self.cxl_divide(backslash, &a, &b)
     }
 
@@ -591,14 +588,11 @@ impl Engine {
     /// Complex work buffers and results (two units per element) against the
     /// statement budget, before anything of that size is allocated.
     fn cxl_reserve(&self, shapes: &[(usize, usize)]) -> Result<()> {
-        let mut total = self.evaluated_elements;
+        let mut units = 0usize;
         for &(rows, cols) in shapes {
-            total = total.saturating_add(ComplexMatrix::checked_len(rows, cols)?.saturating_mul(2));
+            units = units.saturating_add(ComplexMatrix::checked_len(rows, cols)?.saturating_mul(2));
         }
-        if total > BUDGET {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
-        Ok(())
+        self.preflight_elements(units)
     }
 
     /// A complex result as a Value: all-zero imaginary parts (or an empty

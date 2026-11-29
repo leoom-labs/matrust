@@ -34,7 +34,8 @@ const NAMES: &[&str] = &[
 ];
 /// Bound on m*n*min(m,n): about a 1600-square factorization.
 const MAX_WORK: f64 = 4.3e9;
-const BUDGET: usize = 32 * 1024 * 1024;
+/// chol runs blocked (faer) on its success path: n^3 up to about a 4100-square matrix (~1-2 s).
+const CHOL_MAX_WORK: f64 = 6.9e10;
 
 pub(super) fn handles(name: &str) -> bool {
     NAMES.contains(&name)
@@ -63,6 +64,62 @@ fn square(m: &Matrix) -> Result<usize> {
 }
 fn finite(m: &Matrix) -> bool {
     m.data().iter().all(|v| v.is_finite())
+}
+fn faer_dense_chol(data: &[f64], n: usize, lower: bool) -> Option<Matrix> {
+    use faer::dyn_stack::{MemBuffer, MemStack};
+    use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
+    use faer::{MatMut, Par};
+
+    let mut buf = vec![0.0; n * n];
+    if lower {
+        for j in 0..n {
+            let col = j * n;
+            for i in j..n {
+                let v = data[col + i];
+                if !v.is_finite() {
+                    return None;
+                }
+                buf[col + i] = v;
+            }
+        }
+    } else {
+        for j in 0..n {
+            let col = j * n;
+            for i in 0..=j {
+                let v = data[col + i];
+                if !v.is_finite() {
+                    return None;
+                }
+                buf[i * n + j] = v;
+            }
+        }
+    }
+    let req = cholesky_in_place_scratch::<f64>(n, Par::Seq, Default::default());
+    let mut mem = MemBuffer::new(req);
+    cholesky_in_place(
+        MatMut::from_column_major_slice_mut(&mut buf, n, n),
+        Default::default(),
+        Par::Seq,
+        MemStack::new(&mut mem),
+        Default::default(),
+    )
+    .ok()?;
+    let out = if lower {
+        for j in 1..n {
+            buf[j * n..j * n + j].fill(0.0);
+        }
+        buf
+    } else {
+        let mut r = vec![0.0; n * n];
+        for j in 0..n {
+            let col = j * n;
+            for i in 0..=j {
+                r[col + i] = buf[i * n + j];
+            }
+        }
+        r
+    };
+    Matrix::from_column_vec(n, n, out).ok()
 }
 
 impl Engine {
@@ -330,14 +387,11 @@ impl Engine {
     /// Checks result shapes against the Matrix element limit and the statement budget before
     /// anything of that size is allocated.
     fn linalg2_reserve(&self, shapes: &[(usize, usize)]) -> Result<()> {
-        let mut total = self.evaluated_elements;
+        let mut units = 0usize;
         for &(rows, cols) in shapes {
-            total = total.saturating_add(Matrix::checked_len(rows, cols)?);
+            units = units.saturating_add(Matrix::checked_len(rows, cols)?);
         }
-        if total > BUDGET {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
-        Ok(())
+        self.preflight_elements(units)
     }
 
     // ---- lu -------------------------------------------------------------
@@ -506,8 +560,22 @@ impl Engine {
     // ---- chol -----------------------------------------------------------
     fn linalg2_chol(&self, a: &Matrix, outputs: usize, lower: bool) -> Result<Vec<Value>> {
         let n = square(a)?;
-        self.linalg2_work(n, n)?;
+        if (n as f64).powi(3) > CHOL_MAX_WORK {
+            return Err("The factorization exceeds the dense work limit of this version".into());
+        }
         self.linalg2_reserve(&[(n, n)])?;
+        if n > 16 {
+            self.check_cancel()?;
+            if let Some(m) = faer_dense_chol(a.data(), n, lower) {
+                self.check_cancel()?;
+                let mut v = vec![Value::Matrix(m)];
+                if outputs == 2 {
+                    v.push(Value::Matrix(Matrix::scalar(0.0)));
+                }
+                return Ok(v);
+            }
+            self.check_cancel()?;
+        }
         // Upper factor of the triangle MATLAB reads: upper for 'upper', transposed lower for 'lower'.
         let src = if lower { a.transpose() } else { a.clone() };
         let s = src.data();

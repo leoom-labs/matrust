@@ -66,6 +66,16 @@ fn legend_row_height(ui: &egui::Ui, axes: &Axes) -> f32 {
     24_f32.max(line_height + 4.)
 }
 
+fn title_height(axes: &Axes) -> f32 {
+    axes.extras
+        .legend_title
+        .as_ref()
+        .filter(|t| t.visible && !t.string.is_empty())
+        .map_or(0., |t| {
+            (t.font_size * 4. / 3.) as f32 * 1.3 * t.string.lines().count().max(1) as f32 + 4.
+        })
+}
+
 pub(super) fn extent(ui: &egui::Ui, axes: &Axes, available: Rect, outside: bool) -> Option<Vec2> {
     let count = axes.legend_entries().count();
     if !axes.legend || count == 0 || available.width() < 48. || available.height() < 32. {
@@ -73,6 +83,7 @@ pub(super) fn extent(ui: &egui::Ui, axes: &Axes, available: Rect, outside: bool)
     }
     let (columns, total_rows) = legend_grid(axes, count);
     let row_height = legend_row_height(ui, axes);
+    let title_height = title_height(axes);
     let pitch = row_height + 2.;
     let inset = 4. + 2. * ui.visuals().window_stroke().width;
     let max_height = if outside {
@@ -80,13 +91,13 @@ pub(super) fn extent(ui: &egui::Ui, axes: &Axes, available: Rect, outside: bool)
     } else {
         (available.height() * 0.5).max(row_height + inset)
     };
-    let rows = (((max_height - inset + 2.) / pitch).floor() as usize)
+    let rows = (((max_height - inset - title_height + 2.) / pitch).floor() as usize)
         .max(1)
         .min(total_rows);
     let base_w = (available.width() * if outside { 1. } else { 0.65 }).clamp(100., 240.);
     Some(egui::vec2(
         (base_w * columns as f32).min(available.width()),
-        rows as f32 * pitch - 2. + inset,
+        rows as f32 * pitch - 2. + inset + title_height,
     ))
 }
 
@@ -120,6 +131,7 @@ pub(super) fn show_placed(
     }
     let (columns, total_rows) = legend_grid(axes, entries.len());
     let row_height = legend_row_height(ui, axes);
+    let title_height = title_height(axes);
     let base_width =
         (available.width() * if placement.is_some() { 1. } else { 0.65 }).clamp(100., 240.);
     let width = if placement.is_some() && columns > 1 {
@@ -143,10 +155,11 @@ pub(super) fn show_placed(
     } else {
         (available.height() * 0.5).max(row_height + inset)
     };
-    let shown_rows = (((max_height - inset + 2.) / (row_height + 2.)).floor() as usize)
+    let shown_rows = (((max_height - inset - title_height + 2.) / (row_height + 2.)).floor()
+        as usize)
         .max(1)
         .min(total_rows);
-    let height = shown_rows as f32 * (row_height + 2.) - 2. + inset;
+    let height = shown_rows as f32 * (row_height + 2.) - 2. + inset + title_height;
     // Explicit isolated capture mode drives the same input path as the user.
     let capture_id = egui::Id::new("legend_keyboard_capture");
     if ui.is_enabled()
@@ -292,6 +305,19 @@ pub(super) fn show_placed(
         .corner_radius(3)
         .show(&mut legend, |ui| {
             ui.set_width((width - inset).max(1.));
+            if title_height > 0. {
+                let t = axes.extras.legend_title.as_ref().unwrap();
+                let color = t.color.map_or_else(|| Color32::from_rgb(appearance.text[0], appearance.text[1], appearance.text[2]),
+                    |rgb| Color32::from_rgb((rgb[0]*255.).round() as u8, (rgb[1]*255.).round() as u8, (rgb[2]*255.).round() as u8));
+                let font = egui::FontId::proportional((t.font_size * 4. / 3.) as f32);
+                let emphasis = super::super::graphics_overlay::TextEmphasis { bold: t.bold, italic: t.italic };
+                let job = super::super::graphics_overlay::markup_job_styled(&t.string, t.interpreter, font, color, emphasis);
+                let galley = ui.painter().layout_job(job);
+                let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), title_height - 2.));
+                let pos = egui::pos2(rect.center().x - galley.size().x/2., rect.top());
+                if t.bold { super::super::graphics_overlay::paint_bold_copy(ui.painter(), pos, &galley, color); }
+                ui.painter().galley(pos, galley, color);
+            }
             let mut scroll = egui::ScrollArea::vertical()
                 .id_salt(id.with("legend_scroll"))
                 .scroll_bar_visibility(if total_rows > shown_rows {
@@ -299,7 +325,7 @@ pub(super) fn show_placed(
                 } else {
                     egui::scroll_area::ScrollBarVisibility::AlwaysHidden
                 })
-                .max_height((height - inset).max(1.))
+                .max_height((height - inset - title_height).max(1.))
                 .min_scrolled_height(0.)
                 .auto_shrink([false, true]);
             if let Some(entry_idx) = target {

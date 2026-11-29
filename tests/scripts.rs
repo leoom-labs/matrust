@@ -343,3 +343,14 @@ fn nested_runs_back_into_a_folder_share_one_file_cache() {
         .unwrap();
     assert_eq!(scalar(&e, "k"), 100.);
 }
+
+#[test]
+fn function_file_uses_filename_when_declaration_differs() {
+    let (_dir, mut e) = folder(&[(
+        "chosen.m",
+        "function y=other(x)\ny=local(x);\nend\nfunction y=local(x)\ny=x+2;\nend\n",
+    )]);
+    e.execute("x=chosen(3);").unwrap();
+    assert_eq!(scalar(&e, "x"), 5.);
+    assert!(e.execute("other(3);").is_err());
+}

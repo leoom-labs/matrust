@@ -855,3 +855,83 @@ fn reference_differences_fixed_in_round_two() {
     close(e.variables["N"].data(), &[4., 2.], TOL);
     close(e.variables["edges"].data(), &[0., 4., 8.], TOL);
 }
+
+#[test]
+fn histcounts_integer_arrays_and_edges() {
+    let mut e = Engine::default();
+    e.execute("[N, E] = histcounts(uint8([0 5 10 15 20]), uint8([0 10 20]));")
+        .unwrap();
+    assert_eq!(e.array("N").unwrap().class(), "double");
+    close(e.variables["N"].data(), &[2., 3.], TOL);
+    close(e.variables["E"].data(), &[0., 10., 20.], TOL);
+
+    e.execute("N2 = histcounts(int16([-5 0 5]), int16([-10 0 10]));")
+        .unwrap();
+    close(e.variables["N2"].data(), &[1., 2.], TOL);
+
+    e.execute("N3 = histcounts(uint8([1 2 3 4]), 'BinEdges', uint8([0 2 5]));")
+        .unwrap();
+    close(e.variables["N3"].data(), &[1., 3.], TOL);
+
+    assert!(e.execute("histcounts('abc');").is_err());
+}
+
+#[test]
+fn interp1_interp2_star_methods() {
+    let mut e = Engine::default();
+    e.execute(
+        "x = 0:4; v = [0 1 4 9 16]; xq = [0.5 1.5 2.5 3.5]; \
+         y_lin = interp1(x, v, xq, 'linear'); ys_lin = interp1(x, v, xq, '*linear'); \
+         y_nea = interp1(x, v, xq, 'nearest'); ys_nea = interp1(x, v, xq, '*nearest'); \
+         y_cub = interp1(x, v, xq, 'cubic'); ys_cub = interp1(x, v, xq, '*cubic'); \
+         y_spl = interp1(x, v, xq, 'spline'); ys_spl = interp1(x, v, xq, '*spline');",
+    )
+    .unwrap();
+    close(
+        e.variables["ys_lin"].data(),
+        e.variables["y_lin"].data(),
+        TOL,
+    );
+    close(
+        e.variables["ys_nea"].data(),
+        e.variables["y_nea"].data(),
+        TOL,
+    );
+    close(
+        e.variables["ys_cub"].data(),
+        e.variables["y_cub"].data(),
+        TOL,
+    );
+    close(
+        e.variables["ys_spl"].data(),
+        e.variables["y_spl"].data(),
+        TOL,
+    );
+
+    e.execute(
+        "V = [1 2 3; 4 5 6; 7 8 9]; \
+         z_lin = interp2(V, 1.5, 2.5, 'linear'); zs_lin = interp2(V, 1.5, 2.5, '*linear'); \
+         z_nea = interp2(V, 1.5, 2.5, 'nearest'); zs_nea = interp2(V, 1.5, 2.5, '*nearest');",
+    )
+    .unwrap();
+    close(
+        e.variables["zs_lin"].data(),
+        e.variables["z_lin"].data(),
+        TOL,
+    );
+    close(
+        e.variables["zs_nea"].data(),
+        e.variables["z_nea"].data(),
+        TOL,
+    );
+
+    assert!(e.execute("interp1(x, v, xq, '*bogus');").is_err());
+    assert!(e.execute("interp2(V, 1.5, 2.5, '*bogus');").is_err());
+}
+
+#[test]
+fn fftshift_nd_reference_and_errors() {
+    let mut e = Engine::default();
+    e.execute("x=reshape(1:24,[2 3 4]); y=fftshift(x); z=ifftshift(y); assert(isequal(x,z)); assert(isequal(y(:)',[18 17 14 13 16 15 24 23 20 19 22 21 6 5 2 1 4 3 12 11 8 7 10 9])); assert(isequal(ifftshift(fftshift(x,3),3),x)); assert(isequal(fftshift(x,5),x)); l=reshape(logical(mod(1:24,2)),[2 3 4]); assert(isequal(ifftshift(fftshift(l)),l)); c=x+1i*x; assert(isequal(ifftshift(fftshift(c)),c)); t=reshape('abcdefghijklmnopqrstuvwx',[2 3 4]); assert(isequal(ifftshift(fftshift(t)),t));").unwrap();
+    assert!(e.execute("fftshift(reshape(1:8,[2 2 2]),0)").is_err());
+}

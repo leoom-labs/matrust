@@ -246,15 +246,27 @@ fn dlg_get_property(
             "type" => Ok(text("figure")),
             "name" => Ok(text(dialog.name.clone())),
             "tag" => Ok(text(dialog.tag.clone())),
-            "visible" => Ok(text(visible)),
+            "visible" => Ok(dialog
+                .properties
+                .get("visible")
+                .cloned()
+                .unwrap_or_else(|| text(visible))),
+            "units" if !dialog.properties.contains_key("units") => Ok(text("pixels")),
+            "position" | "outerposition" if !dialog.properties.contains_key(name.to_ascii_lowercase().as_str()) => {
+                Matrix::from_column_slice(1, 4, &DIALOG_POSITION).map(Value::Matrix)
+            }
             "children" | "currentaxes" | "number" => {
                 Matrix::from_column_vec(0, 0, Vec::new()).map(Value::Matrix)
             }
             key if dialog.properties.contains_key(key) => Ok(dialog.properties[key].clone()),
             "handlevisibility" => Ok(text("callback")),
-            _ => Err("Supported headless dialog properties: Type, Name, Tag, Visible, Children, CurrentAxes and Number".into()),
+            _ => Err("Supported headless dialog properties: Type, Name, Tag, Visible, Position, OuterPosition, Units, Children, CurrentAxes and Number".into()),
     }
 }
+
+/// Position of a dialog figure before a script sets one: 360x75 pixels,
+/// centred on the nominal screen. Headless hosts only store it.
+const DIALOG_POSITION: [f64; 4] = [780., 503., 360., 75.];
 
 /// First dialog handle; plot figures are numbered 1..=1000000.
 const FIRST_HANDLE: u32 = 1_000_001;
@@ -1409,6 +1421,28 @@ fn dlg_apply_properties(
                 } else {
                     dialog.tag = value;
                 }
+            }
+            "visible" => {
+                let choice = dlg_property_text(value, &engine.cancel)?
+                    .and_then(|s| crate::plot::match_choice(&s, &["on", "off"]))
+                    .ok_or("Visible supports on or off")?;
+                dialog.properties.insert(key, text(choice));
+            }
+            "units" => {
+                let units =
+                    dlg_property_text(value, &engine.cancel)?.ok_or("Units requires text")?;
+                let units = crate::plot::FigureUnits::parse(&units)?;
+                dialog.properties.insert(key, text(units.as_str()));
+            }
+            "position" | "outerposition" => {
+                let Value::Matrix(m) = value else {
+                    return Err(format!("{raw} requires a 1-by-4 real vector"));
+                };
+                if m.len() != 4 || m.data().iter().any(|v| !v.is_finite()) {
+                    return Err(format!("{raw} requires a 1-by-4 real vector"));
+                }
+                let row = Matrix::from_column_slice(1, 4, m.data())?;
+                dialog.properties.insert(key, Value::Matrix(row));
             }
             _ => {
                 let canon = match key.as_str() {

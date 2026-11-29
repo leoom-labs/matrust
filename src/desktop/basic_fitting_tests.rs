@@ -562,7 +562,6 @@ fn basic_fitting_findobj_filters_scopes_and_rejects_unsupported_syntax() {
     assert_eq!(e.variables["v"].data(), &[2., 4., 6.]);
     for source in [
         "z=findobj(f,'-regexp','Type','line');",
-        "z=findobj(f,'Type','surface');",
         "z=findobj(f);",
         "z=findobj(0,'Number',3);",
     ] {

@@ -46,6 +46,7 @@ fn native_figures_roundtrip_axes_and_shared_heading_styles() {
         font_size: Some(size),
         bold: Some(bold),
         italic: Some(italic),
+        ..Default::default()
     };
     let axes_title = style(24.0, false, true);
     let axes_labels = [

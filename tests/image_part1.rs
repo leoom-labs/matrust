@@ -1125,3 +1125,177 @@ fn large_filters_stop_promptly_when_cancelled() {
     // The engine still works after a cancelled filter.
     assert_values(&mut e, "imfilter([1 2 3], 2)", &[1, 3], &[2., 4., 6.], 0.);
 }
+
+// ------------------------------------------------------- rgb2ind and GIF
+
+#[test]
+fn r5f8_rgb2ind_exact_palette_median_cut_map_and_tolerance_forms() {
+    let mut e = Engine::default();
+    // Four colours: red, green / blue, white / red, green (hand values).
+    run(
+        &mut e,
+        "R = uint8([255 0; 0 255; 255 0]); G = uint8([0 255; 0 255; 0 255]); B = uint8([0 0; 255 255; 0 0]);
+         RGB = cat(3, R, G, B); [X, map] = rgb2ind(RGB, 4); [Xd, mapd] = rgb2ind(im2double(RGB), 256, 'nodither');
+         ok = [isequal(ind2rgb(X, map), im2double(RGB)), isequal(Xd, X), isequal(mapd, map)];",
+    );
+    assert!(class_is(&mut e, "X", "uint8"));
+    // Distinct colours in ascending (R, G, B) order: blue, green, red, white.
+    assert_values(&mut e, "X", &[3, 2], &[2., 0., 2., 1., 3., 1.], 0.);
+    assert_values(
+        &mut e,
+        "map",
+        &[4, 3],
+        &[0., 0., 1., 1., 0., 1., 0., 1., 1., 0., 0., 1.],
+        0.,
+    );
+    assert_values(&mut e, "ok", &[1, 3], &[1.; 3], 0.);
+    // Two colours by median cut: the R side splits {blue, green} (weights
+    // 1, 2) from {red, white} (2, 1) at the weighted median; each entry is
+    // the weighted mean of its box, and pixels take the nearest entry.
+    run(&mut e, "[X2, map2] = rgb2ind(RGB, 2, 'dither');");
+    assert_values(
+        &mut e,
+        "map2",
+        &[2, 3],
+        &[0., 1., 2. / 3., 1. / 3., 1. / 3., 1. / 3.],
+        1e-15,
+    );
+    assert_values(&mut e, "X2", &[3, 2], &[1., 0., 1., 0., 1., 0.], 0.);
+    // Map form: nearest colour by Euclidean distance, the first on ties
+    // ([0.5 0 0] is 0.25 from black and from red).
+    run(
+        &mut e,
+        "P = cat(3, [0.2 0.5 0.9 0.6], [0.2 0 0.2 0.6], [0.2 0 0.1 0.5]);
+         Xm = rgb2ind(P, [0 0 0; 1 0 0; 1 1 1; 0.5 0.5 0.5]);
+         Xw = rgb2ind(uint8(cat(3, 255, 255, 255)), [zeros(299, 3); 1 1 1]);",
+    );
+    assert!(class_is(&mut e, "Xm", "uint8"));
+    assert_values(&mut e, "Xm", &[1, 4], &[0., 0., 1., 3.], 0.);
+    assert!(class_is(&mut e, "Xw", "uint16"));
+    assert_values(&mut e, "Xw", &[1, 1], &[299.], 0.);
+    // Tolerance: floor(1/tol)+1 levels per channel, the map holds the used ones.
+    run(
+        &mut e,
+        "[Xt, mapt] = rgb2ind(cat(3, [0 0.3 1 0.8], [0 0.3 1 0.1], [0 0.3 1 0.1]), 0.5);",
+    );
+    assert_values(&mut e, "Xt", &[1, 4], &[0., 1., 3., 2.], 0.);
+    assert_values(
+        &mut e,
+        "mapt",
+        &[4, 3],
+        &[0., 0.5, 1., 1., 0., 0.5, 0., 1., 0., 0.5, 0., 1.],
+        0.,
+    );
+    // Tolerance 65536 accepted / 65537 rejected.
+    run(
+        &mut e,
+        "RGB65536 = cat(3, (0:65535)/65535, zeros(1, 65536), zeros(1, 65536));
+         [X65536, map65536] = rgb2ind(RGB65536, 1/65535);",
+    );
+    assert!(class_is(&mut e, "X65536", "uint16"));
+    assert_values(&mut e, "size(map65536)", &[1, 2], &[65536., 3.], 0.);
+    for (code, message) in [
+        ("rgb2ind(ones(2, 2), 4)", "M-by-N-by-3"),
+        ("rgb2ind(ones(2, 2, 3), 65537)", "65536"),
+        (
+            "RGB=cat(3,(0:65536)/65536,zeros(1,65537),zeros(1,65537)); rgb2ind(RGB,1/65536)",
+            "65536",
+        ),
+        ("rgb2ind(ones(2, 2, 3), 4, 'fast')", "unknown option"),
+        ("rgb2ind(ones(2, 2, 3), [0 0 2])", "[0, 1]"),
+        ("rgb2ind(int8(ones(2, 2, 3)), 4)", "uint16"),
+    ] {
+        let m = error(&mut e, code);
+        assert!(m.contains(message), "{code}: {m}");
+    }
+}
+
+#[test]
+fn r5f8_animated_gif_writes_loop_delays_appends_and_reads_imfinfo() {
+    let (mut e, dir) = in_folder();
+    run(
+        &mut e,
+        "map = [0 0 0; 1 0 0; 0 1 0; 0 0 1];
+         X1 = uint8(mod((0:4)' + (0:6), 4)); X2 = uint8(mod(2 * (0:4)' + (0:6), 4)); X3 = 3 - X1;
+         [Y1, m1] = rgb2ind(ind2rgb(X1, map), 256); [Y2, m2] = rgb2ind(ind2rgb(X2, map), 256);
+         [Y3, m3] = rgb2ind(ind2rgb(X3, map), 256);
+         imwrite(Y1, m1, 'anim.gif', 'gif', 'LoopCount', Inf, 'DelayTime', 0.1);
+         imwrite(Y2, m2, 'anim.gif', 'gif', 'WriteMode', 'append', 'DelayTime', 0.25);
+         imwrite(double(Y3) + 1, m3, 'anim.gif', 'WriteMode', 'append', 'DelayTime', 0.25);
+         info = imfinfo('anim.gif');
+         ok = [numel(info) == 3, isequal([info.DelayTime], [10 25 25]), isequal([info.Width], [7 7 7]), ...
+               isequal([info.Height], [5 5 5]), info(1).LoopCount == Inf, info(2).LoopCount == Inf, ...
+               strcmp(info(1).Format, 'GIF'), strcmp(info(3).ColorType, 'indexed'), info(1).BitDepth == 2, ...
+               isequal(info(2).ColorTable, m2), abs(sum([info.DelayTime]) / 100 - 0.6) < 0.02, info(1).FileSize > 0];",
+    );
+    assert_values(&mut e, "ok", &[1, 12], &[1.; 12], 0.);
+    let bytes = std::fs::read(dir.path().join("anim.gif")).unwrap();
+    assert!(bytes.starts_with(b"GIF89a"));
+    assert_eq!(bytes.last(), Some(&0x3B));
+    // Logical screen 7 by 5, global table of 4 entries, one NETSCAPE2.0
+    // block (first frame only) with loop count 0 (forever).
+    assert_eq!(&bytes[6..11], &[7, 0, 5, 0, 0xF1]);
+    let netscape = bytes.windows(11).filter(|w| w == b"NETSCAPE2.0").count();
+    assert_eq!(netscape, 1);
+    let at = bytes.windows(11).position(|w| w == b"NETSCAPE2.0").unwrap();
+    assert_eq!(&bytes[at + 11..at + 16], &[3, 1, 0, 0, 0]);
+    // Three graphic control extensions with delays 10, 25, 25 hundredths.
+    let delays: Vec<u16> = bytes
+        .windows(8)
+        .filter(|w| w[..3] == [0x21, 0xF9, 4] && w[7] == 0)
+        .map(|w| u16::from_le_bytes([w[4], w[5]]))
+        .collect();
+    assert_eq!(delays, [10, 25, 25]);
+    // A colormap of 3 entries is padded to 4 (zeros).
+    run(
+        &mut e,
+        "imwrite(uint8([0 1 2]), [1 1 1; 0.2 0.4 0.6; 0 0 0], 'three.gif'); it = imfinfo('three.gif');
+         ok2 = [isequal(it.ColorTable, [1 1 1; 0.2 0.4 0.6; 0 0 0; 0 0 0]), isempty(it.LoopCount)];",
+    );
+    assert_values(&mut e, "ok2", &[1, 2], &[1.; 2], 0.);
+    for (code, message) in [
+        (
+            "imwrite(uint8(ones(2, 2, 3)), 'rgb.gif')",
+            "truecolor GIF files are not supported yet",
+        ),
+        (
+            "imwrite(uint8([0 128 255]), 'gray.gif')",
+            "require a colormap",
+        ),
+        (
+            "imwrite(uint16([0 1]), gray(2), 'u16.gif')",
+            "double, logical, uint8",
+        ),
+        (
+            "imwrite(uint8(zeros(6, 8)), gray(2), 'anim.gif', 'WriteMode', 'append')",
+            "does not match",
+        ),
+        (
+            "imwrite(uint8([0 4]), [0 0 0; 1 1 1], 'x.gif')",
+            "valid rows of the colormap",
+        ),
+        (
+            "imwrite(uint8(1), gray(2), 'x.gif', 'TransparentColor', 0)",
+            "not supported yet",
+        ),
+        (
+            "imwrite(uint8(1), gray(2), 'x.gif', 'DelayTime', -1)",
+            "DelayTime",
+        ),
+        ("imread('anim.gif')", "not supported yet"),
+    ] {
+        let m = error(&mut e, code);
+        assert!(m.contains(message), "{code}: {m}");
+    }
+    let malformed = b"not a gif";
+    std::fs::write(dir.path().join("text.gif"), malformed).unwrap();
+    let m = error(
+        &mut e,
+        "imwrite(uint8(1), gray(2), 'text.gif', 'WriteMode', 'append')",
+    );
+    assert!(m.contains("not a valid GIF file"), "{m}");
+    assert_eq!(
+        std::fs::read(dir.path().join("text.gif")).unwrap(),
+        malformed
+    );
+}

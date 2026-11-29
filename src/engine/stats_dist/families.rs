@@ -959,7 +959,7 @@ fn norm_pdf(z: f64) -> f64 {
 }
 
 /// Phi(z) = erfc(-z/sqrt 2)/2 (DLMF 7.18.2); the upper tail is Phi(-z).
-fn norm_cdf(z: f64, upper: bool) -> f64 {
+pub(super) fn norm_cdf(z: f64, upper: bool) -> f64 {
     let z = if upper { -z } else { z };
     if z.is_nan() {
         return f64::NAN;
@@ -979,7 +979,7 @@ fn bisa_root(w: f64) -> f64 {
     r * r
 }
 
-fn norm_quantile(p: f64) -> f64 {
+pub(super) fn norm_quantile(p: f64) -> f64 {
     -SQRT_2 * erfcinv_fn(2. * p)
 }
 

@@ -74,12 +74,30 @@ fn ctr_real(v: &Value) -> Result<Matrix> {
         ),
     }
 }
+// User-supplied time and frequency vectors share the CTR_ENTRIES (4M) memory
+// budget enforced by ctr_real and ctr_admit, rather than the 10k automatic
+// grid cap (CTR_POINTS). This admits long sampled simulations (e.g. 900k steps)
+// while still rejecting oversized vectors explicitly.
 fn ctr_vector(v: &Value) -> Result<Vec<f64>> {
     let m = ctr_real(v)?;
-    if m.is_empty() || (m.rows() != 1 && m.cols() != 1) || m.len() > CTR_POINTS {
-        return Err("Control response vector must have 1..10000 entries".into());
+    if m.is_empty() || (m.rows() != 1 && m.cols() != 1) || m.len() > CTR_ENTRIES {
+        return Err(format!(
+            "Control response vector must have 1..{CTR_ENTRIES} entries"
+        ));
     }
     Ok(m.data().to_vec())
+}
+fn ctr_margin_vector(v: &Value) -> Result<Vec<f64>> {
+    if v.is_nd() && (v.dims().len() != 3 || v.dims()[0..2] != [1, 1]) {
+        return Err("margin magnitude and phase must be vectors or 1x1xN arrays".into());
+    }
+    ctr_vector(v)
+}
+fn ctr_margin_frequency(v: &Value) -> Result<Vec<f64>> {
+    if v.is_nd() {
+        return Err("margin frequency must be a vector".into());
+    }
+    ctr_vector(v)
 }
 fn ctr_lti(e: &Engine, v: &Value) -> Result<Lti> {
     if let Value::Container(a) = v
@@ -194,8 +212,10 @@ fn ctr_time(
         } else {
             requested
         };
-        if !(1. ..CTR_POINTS as f64).contains(&intervals) {
-            return Err("Discrete time grid requires 2..10000 samples at Ts".into());
+        if !(1. ..CTR_ENTRIES as f64).contains(&intervals) {
+            return Err(format!(
+                "Discrete time grid requires 2..{CTR_ENTRIES} samples at Ts"
+            ));
         }
         (intervals as usize + 1, ts)
     } else {
@@ -209,8 +229,10 @@ fn ctr_time(
     Ok(t)
 }
 fn ctr_check_time(t: &[f64], ts: f64) -> Result<()> {
-    if t.len() < 2 || t.len() > CTR_POINTS || t[0] != 0. {
-        return Err("Time must be a uniform vector starting at zero with 2..10000 samples".into());
+    if t.len() < 2 || t.len() > CTR_ENTRIES || t[0] != 0. {
+        return Err(format!(
+            "Time must be a uniform vector starting at zero with 2..{CTR_ENTRIES} samples"
+        ));
     }
     let dt = t[1] - t[0];
     if dt <= 0.
@@ -379,10 +401,13 @@ fn ctr_time_response(
     ctr_admit(n, m, p, traces, t.len())?;
     let initial = if let Some(v) = x0 {
         let v = ctr_real(v)?;
-        if v.len() != n || (n > 0 && v.rows() != 1 && v.cols() != 1) {
+        if name == "lsim" && (v.is_empty() || (v.len() == 1 && v.data()[0] == 0.)) {
+            DMatrix::zeros(n, traces)
+        } else if v.len() != n || (n > 0 && v.rows() != 1 && v.cols() != 1) {
             return Err("Initial state must be a vector with one entry per state".into());
+        } else {
+            DMatrix::from_column_slice(n, 1, v.data())
         }
-        DMatrix::from_column_slice(n, 1, v.data())
     } else {
         DMatrix::zeros(n, traces)
     };
@@ -1090,11 +1115,7 @@ fn ctr_sample_spectrum(e: &Engine, eval: &CtrEvaluator, w: Vec<f64>) -> Result<C
     })
 }
 fn ctr_spectrum_dims(s: &CtrSpectrum) -> [usize; 3] {
-    if s.inputs == 1 && s.outputs == 1 {
-        [s.w.len(), 1, 1]
-    } else {
-        [s.outputs, s.inputs, s.w.len()]
-    }
+    [s.outputs, s.inputs, s.w.len()]
 }
 
 fn ctr_frequency_order<T: Copy>(
@@ -1616,6 +1637,30 @@ fn ctr_select_axes(
     }
     e.call("gca", vec![], out)
 }
+fn ctr_is_line_spec(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 16
+        && text.bytes().all(|c| b"rgbcmykwo.-:+x*sd^v<>".contains(&c))
+}
+#[allow(clippy::too_many_arguments)]
+fn ctr_draw_line_props(
+    e: &mut Engine,
+    ax: &Value,
+    x: &[f64],
+    y: Vec<f64>,
+    log: bool,
+    style: Option<&str>,
+    tail: &[Value],
+    out: &mut Execution,
+) -> Result<()> {
+    let mut args = vec![ax.clone(), ctr_column(x.to_vec())?, ctr_column(y)?];
+    if let Some(style) = style {
+        args.push(Value::Text(style.into()));
+    }
+    args.extend_from_slice(tail);
+    e.call(if log { "semilogx" } else { "plot" }, args, out)?;
+    Ok(())
+}
 fn ctr_draw_line(
     e: &mut Engine,
     ax: &Value,
@@ -1625,12 +1670,7 @@ fn ctr_draw_line(
     style: Option<&str>,
     out: &mut Execution,
 ) -> Result<()> {
-    let mut args = vec![ax.clone(), ctr_column(x.to_vec())?, ctr_column(y)?];
-    if let Some(style) = style {
-        args.push(Value::Text(style.into()));
-    }
-    e.call(if log { "semilogx" } else { "plot" }, args, out)?;
-    Ok(())
+    ctr_draw_line_props(e, ax, x, y, log, style, &[], out)
 }
 fn ctr_hold(e: &mut Engine, ax: &Value, hold: bool, out: &mut Execution) -> Result<()> {
     e.call(
@@ -1647,6 +1687,8 @@ fn ctr_plot_inner(
     e: &mut Engine,
     name: &str,
     data: &[CtrPlot],
+    styles: &[Option<String>],
+    tail: &[Value],
     labels: Option<&(Vec<String>, Vec<String>)>,
     out: &mut Execution,
 ) -> Result<()> {
@@ -1715,7 +1757,8 @@ fn ctr_plot_inner(
                                 } else {
                                     phase[trace * r.w.len()..(trace + 1) * r.w.len()].to_vec()
                                 };
-                                ctr_draw_line(e, &ax, &r.w, y, true, None, out)?;
+                                let style = styles.get(system).and_then(|s| s.as_deref());
+                                ctr_draw_line_props(e, &ax, &r.w, y, true, style, tail, out)?;
                             } else {
                                 let h = &r.h[trace * r.w.len()..(trace + 1) * r.w.len()];
                                 let re: Vec<f64> = h.iter().map(|v| v.re).collect();
@@ -1817,9 +1860,9 @@ fn ctr_plot_inner(
 }
 fn ctr_plot(e: &mut Engine, name: &str, args: &[Value], out: &mut Execution) -> Result<()> {
     if name == "margin" && args.len() == 3 && !control_lti::is_lti(&args[0]) {
-        let mag = ctr_vector(&args[0])?;
-        let phase = ctr_vector(&args[1])?;
-        let w = ctr_vector(&args[2])?;
+        let mag = ctr_margin_vector(&args[0])?;
+        let phase = ctr_margin_vector(&args[1])?;
+        let w = ctr_margin_frequency(&args[2])?;
         let margins = ctr_margins(e, &mag, &phase, &w, None)?;
         let spectrum = CtrSpectrum {
             h: mag
@@ -1838,11 +1881,41 @@ fn ctr_plot(e: &mut Engine, name: &str, args: &[Value], out: &mut Execution) -> 
             e,
             name,
             &[CtrPlot::Frequency(spectrum, Some(margins))],
+            &[],
+            &[],
             None,
             out,
         );
     }
-    let systems = args.iter().take_while(|v| control_lti::is_lti(v)).count();
+    let mut system_entries: Vec<(&Value, Option<String>)> = Vec::new();
+    let mut freq_arg: Option<&Value> = None;
+    let mut tail: &[Value] = &[];
+    let systems = if name == "bode" {
+        let mut i = 0;
+        while i < args.len() && control_lti::is_lti(&args[i]) {
+            let spec = args
+                .get(i + 1)
+                .and_then(super::table_fns::text_scalar)
+                .filter(|s| ctr_is_line_spec(s));
+            system_entries.push((&args[i], spec.clone()));
+            i += if spec.is_some() { 2 } else { 1 };
+        }
+        if let Some(v @ (Value::Matrix(_) | Value::Container(Array::Cell(_)))) = args.get(i) {
+            freq_arg = Some(v);
+            i += 1;
+        }
+        tail = &args[i..];
+        if !tail.len().is_multiple_of(2) {
+            return Err("Plot properties require trailing name/value pairs".into());
+        }
+        system_entries.len()
+    } else {
+        let count = args.iter().take_while(|v| control_lti::is_lti(v)).count();
+        for s in &args[..count] {
+            system_entries.push((s, None));
+        }
+        count
+    };
     if systems == 0 {
         return Err("Response plots require an LTI system".into());
     }
@@ -1850,10 +1923,11 @@ fn ctr_plot(e: &mut Engine, name: &str, args: &[Value], out: &mut Execution) -> 
         return Err("At most 16 systems may be overlaid".into());
     }
     let mut data = Vec::with_capacity(systems);
+    let mut styles = Vec::with_capacity(systems);
     let mut shape = None;
     let mut labels = None;
     let mut entries = 0usize;
-    for s in &args[..systems] {
+    for (s, style) in system_entries {
         let model = ctr_lti(e, s)?;
         let (inputs, outputs) = model.ports();
         let io = (
@@ -1880,20 +1954,24 @@ fn ctr_plot(e: &mut Engine, name: &str, args: &[Value], out: &mut Execution) -> 
             return Err("Overlaid systems must have the same input/output dimensions".into());
         }
         shape = Some(io);
-        let mut a = vec![s.clone()];
-        a.extend_from_slice(&args[systems..]);
-        let item = if matches!(name, "bode" | "nyquist" | "margin") {
-            if name == "margin" {
-                let (r, m) = ctr_margin_system(e, &a, out)?;
-                CtrPlot::Frequency(r, Some(m))
-            } else {
-                if a.len() > 2 {
-                    return Err("Expected a system and an optional frequency vector".into());
-                }
-                CtrPlot::Frequency(ctr_spectrum(e, s, a.get(1), name == "bode", out)?, None)
-            }
+        let item = if name == "bode" {
+            CtrPlot::Frequency(ctr_spectrum(e, s, freq_arg, true, out)?, None)
         } else {
-            CtrPlot::Time(ctr_time_response(e, name, &a, false, out)?)
+            let mut a = vec![s.clone()];
+            a.extend_from_slice(&args[systems..]);
+            if matches!(name, "nyquist" | "margin") {
+                if name == "margin" {
+                    let (r, m) = ctr_margin_system(e, &a, out)?;
+                    CtrPlot::Frequency(r, Some(m))
+                } else {
+                    if a.len() > 2 {
+                        return Err("Expected a system and an optional frequency vector".into());
+                    }
+                    CtrPlot::Frequency(ctr_spectrum(e, s, a.get(1), false, out)?, None)
+                }
+            } else {
+                CtrPlot::Time(ctr_time_response(e, name, &a, false, out)?)
+            }
         };
         entries += match &item {
             CtrPlot::Time(r) => r.y.len() + r.x.len() + r.t.len(),
@@ -1903,13 +1981,16 @@ fn ctr_plot(e: &mut Engine, name: &str, args: &[Value], out: &mut Execution) -> 
             return Err("Overlaid response data exceed 32 MiB".into());
         }
         data.push(item);
+        styles.push(style);
     }
-    ctr_render_plot(e, name, &data, labels.as_ref(), out)
+    ctr_render_plot(e, name, &data, &styles, tail, labels.as_ref(), out)
 }
 fn ctr_render_plot(
     e: &mut Engine,
     name: &str,
     data: &[CtrPlot],
+    styles: &[Option<String>],
+    tail: &[Value],
     labels: Option<&(Vec<String>, Vec<String>)>,
     out: &mut Execution,
 ) -> Result<()> {
@@ -1920,7 +2001,7 @@ fn ctr_render_plot(
         e.other_figures.clone(),
         e.linked_axes.clone(),
     );
-    let result = ctr_plot_inner(e, name, data, labels, out);
+    let result = ctr_plot_inner(e, name, data, styles, tail, labels, out);
     if result.is_err() {
         (e.current_figure, e.figure, e.other_figures, e.linked_axes) = old;
     }
@@ -1937,7 +2018,14 @@ fn ctr_pzmap(
     let skip = usize::from(args.first().is_some_and(|v| {
         matches!(v, Value::Container(crate::Array::Graphics(_))) && !control_lti::is_lti(v)
     }));
-    let systems = &args[skip..];
+    let converted;
+    let systems = if args.len() == skip + 2 && args[skip..].iter().all(|v| !control_lti::is_lti(v))
+    {
+        converted = vec![e.call("tf", args[skip..].to_vec(), out)?];
+        converted.as_slice()
+    } else {
+        &args[skip..]
+    };
     if systems.is_empty() || !systems.iter().all(control_lti::is_lti) {
         return Err("pzmap expects pzmap(sys1, sys2, ...), optionally after an axes handle".into());
     }
@@ -2263,9 +2351,9 @@ pub(super) fn call(
             } else if args.len() == 3 {
                 ctr_margins(
                     e,
-                    &ctr_vector(&args[0])?,
-                    &ctr_vector(&args[1])?,
-                    &ctr_vector(&args[2])?,
+                    &ctr_margin_vector(&args[0])?,
+                    &ctr_margin_vector(&args[1])?,
+                    &ctr_margin_frequency(&args[2])?,
                     None,
                 )?
             } else {

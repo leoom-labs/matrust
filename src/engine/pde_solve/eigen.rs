@@ -458,24 +458,8 @@ pub(crate) fn solve_pde_eig(e: &mut Engine, args: &[Value], out: &mut Execution)
     let m_red =
         apply_dirichlet_elimination(&total_m, &zeros_n, &dirichlet_mask, &zeros_n, &e.cancel)?;
     let free_dofs = k_red.free_dofs;
-    let n_free = free_dofs.len();
 
-    let pairs = if n_free == 0 {
-        Vec::new()
-    } else if n_free <= DENSE_THRESHOLD {
-        solve_dense_gen_sym(&k_red.a_ii, &m_red.a_ii, lo, hi, e)?
-    } else {
-        match solve_sparse_shift_invert(&k_red.a_ii, &m_red.a_ii, lo, hi, e) {
-            Ok(p) => p,
-            Err(err) if n_free <= DENSE_FALLBACK_MAX => {
-                if err.contains("cancelled") || err.contains("positive definite") {
-                    return Err(err);
-                }
-                solve_dense_gen_sym(&k_red.a_ii, &m_red.a_ii, lo, hi, e)?
-            }
-            Err(err) => return Err(err),
-        }
-    };
+    let pairs = solve_gen_sym_interval(&k_red.a_ii, &m_red.a_ii, lo, hi, false, e)?;
 
     let k_found = pairs.len();
     let mut evals = Vec::with_capacity(k_found);
@@ -528,6 +512,49 @@ fn ensure_symmetric_blocks(vals: &[f64], n: usize, coeff: &str) -> Result<()> {
     Ok(())
 }
 
+/// Solve the generalized symmetric eigenvalue problem `K v = lambda M v` (with SPD `M`)
+/// for all eigenvalues in `[lb, ub]` (`strict_lb == false`) or `(lb, ub]` (`strict_lb == true`).
+/// Returns `(lambda, v)` pairs sorted ascending by `lambda`, with `M`-unit-normalized `v`.
+pub(crate) fn solve_gen_sym_interval(
+    k: &SparseMatrix,
+    m: &SparseMatrix,
+    lb: f64,
+    ub: f64,
+    strict_lb: bool,
+    e: &mut Engine,
+) -> Result<Vec<(f64, Vec<f64>)>> {
+    let n = k.rows();
+    if n == 0 || (strict_lb && lb >= ub) || (!strict_lb && lb > ub) {
+        return Ok(Vec::new());
+    }
+    if n <= DENSE_THRESHOLD || (!ub.is_finite() && n <= DENSE_FALLBACK_MAX) {
+        return solve_dense_gen_sym(k, m, lb, ub, strict_lb, e);
+    }
+    if !ub.is_finite() {
+        return Err(
+            "Upper bound of eigenvalue range must be finite for large sparse problems.".into(),
+        );
+    }
+    match solve_sparse_shift_invert(k, m, lb, ub, strict_lb, e) {
+        Ok(p) => Ok(p),
+        Err(err) if n <= DENSE_FALLBACK_MAX => {
+            if err.contains("cancelled") || err.contains("positive definite") {
+                return Err(err);
+            }
+            solve_dense_gen_sym(k, m, lb, ub, strict_lb, e)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn in_interval(lam: f64, lo: f64, hi: f64, strict_lo: bool) -> bool {
+    if strict_lo {
+        lam > lo && lam <= hi
+    } else {
+        lam >= lo && lam <= hi
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Dense generalized symmetric eigensolver (small n / fallback)
 
@@ -536,6 +563,7 @@ fn solve_dense_gen_sym(
     m: &SparseMatrix,
     lo: f64,
     hi: f64,
+    strict_lo: bool,
     e: &Engine,
 ) -> Result<Vec<(f64, Vec<f64>)>> {
     let n = k.rows();
@@ -586,7 +614,7 @@ fn solve_dense_gen_sym(
         .eigenvalues
         .iter()
         .enumerate()
-        .filter_map(|(idx, &lam)| (lam >= lo && lam <= hi).then_some((lam, idx)))
+        .filter_map(|(idx, &lam)| in_interval(lam, lo, hi, strict_lo).then_some((lam, idx)))
         .collect();
     pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
 
@@ -1173,6 +1201,7 @@ fn solve_sparse_shift_invert(
     m: &SparseMatrix,
     lo: f64,
     hi: f64,
+    strict_lo: bool,
     e: &mut Engine,
 ) -> Result<Vec<(f64, Vec<f64>)>> {
     // Verify M is SPD up front.
@@ -1359,15 +1388,6 @@ fn solve_sparse_shift_invert(
         }
     }
 
-    // Filter strictly to [lo, hi] and sort ascending.
-    let mut pairs: Vec<(f64, Vec<f64>)> = locked
-        .evals
-        .into_iter()
-        .zip(locked.vecs)
-        .filter(|(lam, _)| *lam >= lo && *lam <= hi)
-        .collect();
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-
     // Sylvester count c(σ) = #{λ : λ < σ}. When both endpoint factorizations
     // supplied inertia, c_hi - c_lo is the number of eigenvalues in
     // [lo_shift, hi_shift). That window contains [lo, hi] (the shift pad is
@@ -1375,8 +1395,19 @@ fn solve_sparse_shift_invert(
     // dropped; never return that partial set as success. The caller uses the
     // dense fallback for n <= DENSE_FALLBACK_MAX and otherwise propagates
     // this error.
+    let found_in_padded = locked.count_in(lo_shift, hi_shift);
     match (count_lo, count_hi) {
-        (Some(c_lo), Some(c_hi)) if pairs.len() == c_hi.saturating_sub(c_lo) => Ok(pairs),
-        _ => Err("solvepdeeig: failed to converge all eigenvalues in range".into()),
+        (Some(c_lo), Some(c_hi)) if found_in_padded >= c_hi.saturating_sub(c_lo) => {}
+        _ => return Err("solvepdeeig: failed to converge all eigenvalues in range".into()),
     }
+
+    // Filter strictly to [lo, hi] or (lo, hi] and sort ascending.
+    let mut pairs: Vec<(f64, Vec<f64>)> = locked
+        .evals
+        .into_iter()
+        .zip(locked.vecs)
+        .filter(|(lam, _)| in_interval(*lam, lo, hi, strict_lo))
+        .collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(pairs)
 }

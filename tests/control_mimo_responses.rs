@@ -67,7 +67,7 @@ fn control_mimo_response_shapes_and_model_precedence() {
         "S=G(1,1); [y,tout,x]=step(S,t); assert(isequal(size(y),[3 1]));",
         "assert(isequal(size(x),[3 2])); assert(isequal(size(tout),[3 1]));",
         "[m,p,w]=bode(S,[.2 1 2]); H=freqresp(S,[.2 1 2]);",
-        "assert(isequal(size(m),[3 1]) && isequal(size(H),[3 1]));",
+        "assert(isequal(size(m),[1 1 3]) && isequal(size(H),[1 1 3]));",
         "assert(strcmp(class(F+F),'tf')); assert(strcmp(class(F+Z),'zpk'));",
         "assert(strcmp(class(F+G),'ss')); assert(strcmp(class(feedback(F,eye(2))),'tf'));",
         "assert(strcmp(class(feedback(Z,F)),'zpk')); assert(strcmp(class(append(F,Z,G)),'ss'));",
@@ -113,8 +113,8 @@ fn control_delayed_parallel_phase_keeps_complete_turns_on_sparse_grid() {
     // at 2*pi. The magnitude and frequency vectors keep the requested samples.
     e.execute(concat!(
         "G=tf(1)+tf(2,1,'InputDelay',1); [m,p,w]=bode(G,[0 2*pi]);",
-        "assert(isequal(w,[0;2*pi]) && max(abs(m-[3;3]))<1e-12);",
-        "assert(max(abs(p-[0;-360]))<1e-10);",
+        "assert(isequal(w,[0;2*pi]) && max(abs(m(:)-[3;3]))<1e-12);",
+        "assert(max(abs(p(:)-[0;-360]))<1e-10);",
         "[~,q]=nichols(G,[0 2*pi 4*pi]); assert(max(abs(q-[0;-360;-720]))<1e-10);",
         "h=freqresp(G,[0 10000]); assert(numel(h)==2);",
         "m=bode(G,[0 10000]); assert(max(abs(m-abs(h)))<1e-12);",

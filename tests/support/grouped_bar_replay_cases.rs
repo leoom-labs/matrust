@@ -48,15 +48,26 @@ fn expression_budget_bar_scene(rows: usize, members: usize, relative: bool) -> F
 #[test]
 fn bar_inline_literals_respect_unchanged_positive_and_unary_node_boundaries() {
     // The matrix itself is one expression. Unary minus adds another per value.
-    for (value, admitted, rejected) in [("1", 255, 256), ("-1", 127, 128)] {
+    // The exporter still writes blocks that fit the former 256-node budget;
+    // the parser budget is now far larger (MAX_STATEMENT_NODES).
+    for (value, admitted) in [("1", 256), ("-1", 128)] {
         let statement = |count| format!("A=[{}];", vec![value; count].join(";"));
         matrust::syntax::parse(&statement(admitted)).unwrap();
-        assert!(
-            matrust::syntax::parse(&statement(rejected))
-                .unwrap_err()
-                .contains("256 expression nodes")
-        );
     }
+    // The public lexer bounds scripts at 100,000 tokens before the larger
+    // node cap can be reached. Verify that first guard with a flat statement.
+    let too_many = format!("A=[{}];", vec!["1"; 50_001].join(";"));
+    let error = matrust::syntax::parse(&too_many).unwrap_err();
+    assert!(error.contains("Script exceeds 100000 tokens"), "{error}");
+    let too_deep = format!(
+        "A={};",
+        vec!["1"; matrust::syntax::MAX_EXPRESSION_HEIGHT + 1].join("+")
+    );
+    let error = matrust::syntax::parse(&too_deep).unwrap_err();
+    assert!(
+        error.contains("Expression tree exceeds 4096 levels"),
+        "{error}"
+    );
     let stop = AtomicBool::new(false);
     for rows in [119, 120, 121, 127, 128] {
         let source = expression_budget_bar_scene(rows, 1, false);

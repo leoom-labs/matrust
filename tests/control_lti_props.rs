@@ -461,3 +461,46 @@ fn control_lti_margin_resolves_several_delay_turns_in_one_bracket() {
     let expected: Vec<_> = (0..8).map(|k| first * (2 * k + 1) as f64).collect();
     close(&e, "turns", &expected, 1e-12);
 }
+
+#[test]
+fn control_lti_case_insensitive_and_prefix_property_resolution() {
+    let mut e = run("s=ss([0 1;-1 -2],[0;1],[1 0],0); sd=c2d(s,0.01,'foh'); \
+         a1=sd.a; a2=get(sd,'a'); a3=sd.('a'); b1=sd.b; c1=sd.c; d1=sd.d; \
+         sd.inputd=2; sd.staten={'x1';'x2'}; sd.ts=0.02; \
+         sd_vals=[sd.InputDelay sd.Ts isequal(a1,sd.A) isequal(a1,a2) isequal(a1,a3) isequal(b1,sd.B) isequal(c1,sd.C) isequal(d1,sd.D)]; \
+         g=tf([2 1],[1 3 2]); g.outputd=0.5; g.num={[4 2]}; g.u='cmd'; g.y='meas'; \
+         g_ok=isequal(g.num{1},[0 4 2]) && isequal(g.den{1},[1 3 2]) && g.outputd==0.5 && strcmp(g.u{1},'cmd') && strcmp(g.y{1},'meas'); \
+         z=zpk(-1,[-2 -3],5); z.k=7; z.inputd=0.25; \
+         z_ok=isequal(z.z{1},-1) && isequal(z.p{1},[-2;-3]) && z.k==7 && get(z,'inputd')==0.25;");
+    close(&e, "sd_vals", &[2., 0.02, 1., 1., 1., 1., 1., 1.], 0.);
+    close(&e, "g_ok", &[1.], 0.);
+    close(&e, "z_ok", &[1.], 0.);
+
+    for (code, expected) in [
+        ("x=sd.Input;", &["Ambiguous", "InputDelay", "InputName"][..]),
+        ("sd.Input=1;", &["Ambiguous", "InputDelay", "InputName"][..]),
+        (
+            "x=get(sd,'in');",
+            &["Ambiguous", "InputDelay", "InputName"][..],
+        ),
+        (
+            "sd=set(sd,'in',1);",
+            &["Ambiguous", "InputDelay", "InputName"][..],
+        ),
+        ("x=g.out;", &["Ambiguous", "OutputDelay", "OutputName"][..]),
+        ("x=g.n;", &["Ambiguous", "Name", "Notes", "Numerator"][..]),
+        (
+            "x=z.i;",
+            &["Ambiguous", "IODelay", "InputDelay", "InputName"][..],
+        ),
+        ("x=sd.nosuch;", &["Unknown LTI property"][..]),
+    ] {
+        let err = e.execute(code).unwrap_err();
+        for needle in expected {
+            assert!(
+                err.contains(needle),
+                "{code}: expected {needle:?} in {err:?}"
+            );
+        }
+    }
+}

@@ -164,3 +164,33 @@ fn legend_location_exports_anchor_box_and_text_and_preserve_source_property() {
     assert!(files::save_figure(&path, f).is_err());
     assert_eq!(std::fs::read(path).unwrap(), b"original");
 }
+
+#[test]
+fn legend_legacy_numeric_location_and_errors() {
+    let mut e = Engine::default();
+    e.execute("figure(); h1 = plot([1 2], [3 4]); hold on; h2 = plot([1 2], [4 3]);")
+        .unwrap();
+    for (code, expected) in [
+        (-1, LegendLocation::Northeastoutside),
+        (0, LegendLocation::Best),
+        (1, LegendLocation::Northeast),
+        (2, LegendLocation::Northwest),
+        (3, LegendLocation::Southwest),
+        (4, LegendLocation::Southeast),
+    ] {
+        e.execute(&format!("legend([h1 h2], 'a', 'b', {code});"))
+            .unwrap();
+        let f = e.figure.as_ref().unwrap();
+        assert_eq!(f.legend_location, expected, "code {code}");
+        assert_eq!(f.series[0].label, "a");
+        assert_eq!(f.series[1].label, "b");
+    }
+    // Error cases: other numeric trailing args stay errors.
+    for bad in ["5", "-2", "1.5", "[1 2]"] {
+        assert!(
+            e.execute(&format!("legend([h1 h2], 'a', 'b', {bad});"))
+                .is_err(),
+            "expected error for {bad}"
+        );
+    }
+}

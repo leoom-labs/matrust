@@ -154,6 +154,7 @@ pub fn parse_class_file(source: &str) -> std::result::Result<ClassDefinition, Cl
         depth: 0,
         matrix_depth: 0,
         nodes: 0,
+        child_height: 0,
         error_byte: 0,
         source: source.into(),
         implicit_commas: Default::default(),

@@ -16,9 +16,10 @@ struct FindFilter<'a> {
     style: Option<String>,
     handle_visibility: Option<HandleVisibility>,
     visible: Option<bool>,
+    include_hidden: bool,
 }
 
-pub(super) fn find_objects(engine: &Engine, args: &[Value]) -> Result<Value> {
+pub(super) fn find_objects(engine: &mut Engine, args: &[Value]) -> Result<Value> {
     engine.check_cancel()?;
     let (scope, properties) = match args.split_first() {
         Some((Value::Text(_), _)) => (None, args),
@@ -26,7 +27,245 @@ pub(super) fn find_objects(engine: &Engine, args: &[Value]) -> Result<Value> {
         None => return Err("findobj requires a Type filter: figure, axes, line or volume".into()),
     };
     let (depth, filters) = search_depth(properties, "findobj")?;
+    if needs_general_filter(filters, false) {
+        return general_filter(engine, scope, filters, depth, false);
+    }
     find_objects_inner(engine, scope, filters, depth, false, "findobj")
+}
+
+fn needs_general_filter(filters: &[Value], all: bool) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    filters.as_chunks::<2>().0.iter().any(|pair| {
+        let Ok(name) = text(&pair[0]) else {
+            return false;
+        };
+        let key = name.to_ascii_lowercase();
+        if key.starts_with('-') {
+            return false;
+        }
+        if key == "type"
+            && text(&pair[1]).is_ok_and(|v| {
+                !is_supported_type(&v.to_ascii_lowercase())
+                    && !(all && v.eq_ignore_ascii_case("legend"))
+            })
+        {
+            return true;
+        }
+        !seen.insert(key.clone())
+            || !matches!(
+                key.as_str(),
+                "type" | "number" | "displayname" | "tag" | "style" | "handlevisibility"
+            ) && !(all
+                && matches!(
+                    key.as_str(),
+                    "visible" | "string" | "linewidth" | "fontsize"
+                ))
+    })
+}
+
+fn general_filter(
+    engine: &mut Engine,
+    scope: Option<&Value>,
+    filters: &[Value],
+    depth: f64,
+    all: bool,
+) -> Result<Value> {
+    if filters.is_empty() || !filters.len().is_multiple_of(2) || filters.len() > 32 {
+        return Err("findobj requires property/value pairs".into());
+    }
+    for pair in filters.as_chunks::<2>().0 {
+        if text(&pair[0])?.starts_with('-') {
+            return Err("findobj does not support search operators".into());
+        }
+    }
+    let seed = filters.as_chunks::<2>().0.iter().find(|pair| {
+        text(&pair[0]).is_ok_and(|s| s.eq_ignore_ascii_case("type"))
+            && text(&pair[1]).is_ok_and(|s| is_supported_type(&s.to_ascii_lowercase()))
+    });
+    let fallback = [
+        Value::Text("__all__".into()),
+        Value::Matrix(crate::Matrix::scalar(1.)),
+    ];
+    let classic = filters.as_chunks::<2>().0.iter().find(|pair| {
+        text(&pair[0]).is_ok_and(|s| s.eq_ignore_ascii_case("type"))
+            && text(&pair[1]).is_ok_and(|s| {
+                matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "figure" | "axes" | "line" | "text" | "legend"
+                )
+            })
+    });
+    let candidates = if all
+        && depth.is_infinite()
+        && let Some(classic) = classic
+        && !scope.is_some_and(|s| findobj_only_scope(engine, s))
+    {
+        let mut args = Vec::new();
+        if let Some(scope) = scope {
+            args.push(scope.clone());
+        }
+        args.extend_from_slice(classic);
+        find_all(engine, &args)?
+    } else if all
+        && depth.is_infinite()
+        && seed.is_none()
+        && !scope.is_some_and(|s| findobj_only_scope(engine, s))
+    {
+        all_general_candidates(engine, scope)?
+    } else {
+        find_objects_inner(
+            engine,
+            scope,
+            seed.unwrap_or(&fallback),
+            depth,
+            all,
+            if all { "findall" } else { "findobj" },
+        )?
+    };
+    let Value::Container(Array::Graphics(handles)) = candidates else {
+        unreachable!()
+    };
+    let mut found = Vec::new();
+    for i in 0..handles.len() {
+        engine.check_cancel()?;
+        let h = handles.get_linear(i)?.clone();
+        let mut matches = true;
+        for pair in filters.as_chunks::<2>().0 {
+            let name = text(&pair[0])?;
+            let Ok(actual) = engine.gobj_get_named(&h, name) else {
+                matches = false;
+                break;
+            };
+            let lower_name = name.to_ascii_lowercase();
+            let enum_property = lower_name.ends_with("mode")
+                || matches!(
+                    lower_name.as_str(),
+                    "type"
+                        | "visible"
+                        | "handlevisibility"
+                        | "linestyle"
+                        | "marker"
+                        | "facelighting"
+                        | "edgelighting"
+                        | "backfacelighting"
+                        | "style"
+                        | "facecolor"
+                        | "edgecolor"
+                        | "markerfacecolor"
+                        | "markeredgecolor"
+                        | "xscale"
+                        | "yscale"
+                        | "zscale"
+                        | "xdir"
+                        | "ydir"
+                        | "zdir"
+                        | "units"
+                        | "nextplot"
+                        | "box"
+                        | "clipping"
+                        | "interpreter"
+                        | "fontweight"
+                        | "fontangle"
+                        | "horizontalalignment"
+                        | "verticalalignment"
+                        | "cdatamapping"
+                        | "barlayout"
+                        | "orientation"
+                        | "location"
+                        | "tickdir"
+                        | "layer"
+                        | "ticklabelinterpreter"
+                        | "projection"
+                        | "xgrid"
+                        | "ygrid"
+                        | "zgrid"
+                        | "numbertitle"
+                        | "resize"
+                        | "windowstate"
+                        | "papertype"
+                        | "paperorientation"
+                        | "paperunits"
+                        | "inverthardcopy"
+                        | "theme"
+                        | "yaxislocation"
+                        | "tilespacing"
+                        | "padding"
+                        | "tilearrangement"
+                );
+            let equal = if enum_property && text(&actual).is_ok() && text(&pair[1]).is_ok() {
+                text(&actual)?.eq_ignore_ascii_case(text(&pair[1])?)
+            } else {
+                let a = actual.array(&engine.cancel)?;
+                let b = pair[1].clone().array(&engine.cancel)?;
+                engine.equal_arrays(&a, &b)?
+            };
+            if !equal {
+                matches = false;
+                break;
+            }
+        }
+        if matches {
+            found.push(h);
+        }
+    }
+    Ok(Value::Container(
+        GraphicsArray::from_shared(found.len(), 1, found, &engine.cancel)?.into(),
+    ))
+}
+
+// Merge the classic findall walker (which includes legends and hidden text)
+// with the shared UI and chart walker when no Type narrows the search.
+fn all_general_candidates(engine: &Engine, scope_value: Option<&Value>) -> Result<Value> {
+    let query = Query::parse(&[])?;
+    let scope = match scope_value {
+        Some(value) => scope(engine, value)?,
+        None => Scope::Root,
+    };
+    let mut found = Vec::new();
+    let traverse_shared = matches!(scope, Scope::Root | Scope::Figure { .. } | Scope::Axes(_));
+    match scope {
+        Scope::Line(ref h) => push_line(engine, &query, h, &mut found)?,
+        Scope::Text(ref h) => push_text_leaf(engine, &query, h, &mut found)?,
+        Scope::Legend(ref h) => push_legend_leaf(engine, &query, h, &mut found)?,
+        Scope::Dialog(ref h) => {
+            if query.matches_dialog(engine, h) {
+                push_found(engine, &mut found, h.clone())?;
+            }
+        }
+        Scope::Root | Scope::Figure { .. } | Scope::Axes(_) => {
+            walk(engine, &query, &scope, &mut found)?;
+            push_ui_descendants(engine, &query, &scope, &mut found)?;
+        }
+    }
+    if traverse_shared {
+        let fallback = [
+            Value::Text("__all__".into()),
+            Value::Matrix(crate::Matrix::scalar(1.)),
+        ];
+        let extra = find_objects_inner(
+            engine,
+            scope_value,
+            &fallback,
+            f64::INFINITY,
+            true,
+            "findall",
+        )?;
+        let Value::Container(Array::Graphics(extra)) = extra else {
+            unreachable!()
+        };
+        let mut seen: std::collections::HashSet<_> =
+            found.iter().map(|h| h.object.recovery_key()).collect();
+        for i in 0..extra.len() {
+            engine.check_cancel()?;
+            let h = extra.get_linear(i)?;
+            if seen.insert(h.object.recovery_key()) {
+                found.push(h.clone());
+            }
+        }
+    }
+    Ok(Value::Container(
+        GraphicsArray::from_shared(found.len(), 1, found, &engine.cancel)?.into(),
+    ))
 }
 
 fn search_depth<'a>(properties: &'a [Value], name: &str) -> Result<(f64, &'a [Value])> {
@@ -61,6 +300,7 @@ fn find_objects_inner(
             "{fn_name} supports at most Type, Number, DisplayName, Tag, Style and HandleVisibility property/value pairs"
         ));
     }
+    let mut all_candidates = false;
     let mut filter = FindFilter {
         kind: None,
         number: None,
@@ -69,9 +309,11 @@ fn find_objects_inner(
         style: None,
         handle_visibility: None,
         visible: None,
+        include_hidden,
     };
     for pair in properties.as_chunks::<2>().0 {
         match text(&pair[0])?.to_ascii_lowercase().as_str() {
+            "__all__" => all_candidates = true,
             "type" if filter.kind.is_none() => {
                 let value = text(&pair[1])?.to_ascii_lowercase();
                 if !is_supported_type(&value) {
@@ -114,6 +356,7 @@ fn find_objects_inner(
     }
 
     let effective_hidden = include_hidden || engine.root.show_hidden_handles;
+    filter.include_hidden = effective_hidden;
     let in_callback = !engine.ui.callback_stack.is_empty();
 
     // Direct UI component or uiaxes handle scope.
@@ -162,7 +405,11 @@ fn find_objects_inner(
     // Classic/root scope: require Type unless Tag, Style or HandleVisibility is specified.
     let has_non_classic_filter =
         filter.tag.is_some() || filter.style.is_some() || filter.handle_visibility.is_some();
-    if filter.kind.is_none() && !has_non_classic_filter && filter.visible.is_none() {
+    if filter.kind.is_none()
+        && !has_non_classic_filter
+        && filter.visible.is_none()
+        && !all_candidates
+    {
         return Err(format!(
             "{fn_name} requires a Type filter: figure, axes, line or volume"
         ));
@@ -304,11 +551,7 @@ fn find_objects_inner(
     let visit_classic_children = child_dist >= 0
         && f64::from(child_dist) <= depth
         && filter.number.is_none()
-        && filter.tag.is_none()
         && filter.style.is_none()
-        && filter
-            .handle_visibility
-            .is_none_or(|hv| hv == HandleVisibility::On)
         && filter.kind.as_deref().is_none_or(is_axes_child_type);
 
     if visit_classic_axes || visit_classic_children {
@@ -427,6 +670,7 @@ fn is_supported_type(value: &str) -> bool {
         "figure"
             | "axes"
             | "line"
+            | "quiver"
             | "volume"
             | "text"
             | "scatter"
@@ -465,6 +709,7 @@ fn is_axes_child_type(value: &str) -> bool {
     matches!(
         value,
         "line"
+            | "quiver"
             | "volume"
             | "text"
             | "scatter"
@@ -497,37 +742,43 @@ fn append_axes_graphics_children(
     scope_handle: Option<&GraphicsHandle>,
     found: &mut Vec<Arc<GraphicsHandle>>,
 ) -> Result<()> {
-    if filter.number.is_some()
-        || filter.tag.is_some()
-        || filter.style.is_some()
-        || filter
-            .handle_visibility
-            .is_some_and(|hv| hv != HandleVisibility::On)
-    {
+    if filter.number.is_some() || filter.style.is_some() {
         return Ok(());
     }
     let kind = filter.kind.as_deref();
 
     // Series (line, scatter, bar, stair, stem, patch)
-    if kind.is_none_or(|k| matches!(k, "line" | "scatter" | "bar" | "stair" | "stem" | "patch"))
-        && scope_handle.is_none_or(|h| {
-            !matches!(
-                h.kind(),
-                GraphicsKind::Volume
-                    | GraphicsKind::Text
-                    | GraphicsKind::Image
-                    | GraphicsKind::ConstantLine
-                    | GraphicsKind::Rectangle
-            )
-        })
-    {
+    if kind.is_none_or(|k| {
+        matches!(
+            k,
+            "line" | "quiver" | "scatter" | "bar" | "stair" | "stem" | "patch"
+        )
+    }) && scope_handle.is_none_or(|h| {
+        !matches!(
+            h.kind(),
+            GraphicsKind::Volume
+                | GraphicsKind::Text
+                | GraphicsKind::Image
+                | GraphicsKind::ConstantLine
+                | GraphicsKind::Rectangle
+        )
+    }) {
         if a.series.len() > MAX_PLOT_SERIES {
             return Err("findobj exceeds series storage budget".into());
         }
         for s in &a.series {
             engine.check_cancel()?;
-            let stype = series_type_name(s.kind);
-            if filter.visible.is_some_and(|v| v != s.visible)
+            let stype = if s.quiver.is_some() {
+                "quiver"
+            } else {
+                series_type_name(s.kind)
+            };
+            if filter.tag.as_deref().is_some_and(|t| t != s.tag)
+                || (!filter.include_hidden && s.handle_visibility != "on")
+                || filter
+                    .handle_visibility
+                    .is_some_and(|hv| hv.as_str() != s.handle_visibility)
+                || filter.visible.is_some_and(|v| v != s.visible)
                 || kind.is_some_and(|k| k != stype)
                 || filter.label.is_some_and(|l| l != s.label)
                 || scope_handle.is_some_and(|h| {
@@ -544,7 +795,12 @@ fn append_axes_graphics_children(
         }
     }
 
-    if filter.label.is_some() {
+    if filter.label.is_some()
+        || filter.tag.is_some()
+        || filter
+            .handle_visibility
+            .is_some_and(|hv| hv != HandleVisibility::On)
+    {
         return Ok(());
     }
 
@@ -788,7 +1044,7 @@ fn walk_ui_subtree(
 /// other search walks the classic figures here; when `findobj` knows its
 /// filters too, the UI descendants of the scope follow the classic handles.
 /// The scope may be omitted (root), as for `findobj`.
-pub(super) fn find_all(engine: &Engine, args: &[Value]) -> Result<Value> {
+pub(super) fn find_all(engine: &mut Engine, args: &[Value]) -> Result<Value> {
     engine.check_cancel()?;
     let (scope_value, properties) = match args.split_first() {
         None => return Err("findall requires one scope and property/value pairs".into()),
@@ -796,6 +1052,9 @@ pub(super) fn find_all(engine: &Engine, args: &[Value]) -> Result<Value> {
         Some((scope_value, properties)) => (Some(scope_value), properties),
     };
     let (depth, properties) = search_depth(properties, "findall")?;
+    if needs_general_filter(properties, true) {
+        return general_filter(engine, scope_value, properties, depth, true);
+    }
     if depth.is_finite()
         || findobj_only_search(properties)
         || scope_value.is_some_and(|value| findobj_only_scope(engine, value))
@@ -1051,6 +1310,7 @@ impl Query {
             style: None,
             handle_visibility: None,
             visible: self.visible,
+            include_hidden: true,
         })
     }
 

@@ -5,6 +5,8 @@ mod calculus_functions;
 mod comm_wave;
 #[path = "../complex_arithmetic_oracle.rs"]
 mod complex_arithmetic_oracle;
+#[path = "../corpus_r3j.rs"]
+mod corpus_r3j;
 #[path = "../curve_fit.rs"]
 mod curve_fit;
 #[path = "../delaunay_triangulation.rs"]
@@ -43,6 +45,8 @@ mod logarithms;
 mod matbuild;
 #[path = "../math_functions.rs"]
 mod math_functions;
+#[path = "../mvn_dist.rs"]
+mod mvn_dist;
 #[path = "../near_zero.rs"]
 mod near_zero;
 #[path = "../near_zero_reference.rs"]
@@ -63,6 +67,8 @@ mod quick_names;
 mod rng_state;
 #[path = "../smoothing_spline.rs"]
 mod smoothing_spline;
+#[path = "../sparse_containers.rs"]
+mod sparse_containers;
 #[path = "../sparse_names.rs"]
 mod sparse_names;
 #[path = "../sparse_part1.rs"]

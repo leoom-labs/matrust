@@ -7,6 +7,10 @@
 use super::optim_nl::{self as onl, Options};
 use super::{Engine, Execution, Value};
 use crate::{Array, FunctionHandle, Matrix, Result, StructArray};
+use faer::dyn_stack::{MemBuffer, MemStack};
+use faer::linalg::solvers::Solve as _;
+use faer::sparse::{SparseColMatRef, SymbolicSparseColMatRef};
+use faer::{Accum, Conj, MatMut, MatRef, Par};
 use nalgebra::{DMatrix, DVector};
 use std::sync::Arc;
 
@@ -120,16 +124,16 @@ fn ocn_extra_set(e: &Engine, o: &mut ConOptions, name: &str, v: &Value) -> Resul
 /// that the engine validates and accepts for `fmincon`, but does not implement in its SQP solver.
 fn fmincon_unimplemented_canonical(name: &str) -> Option<&'static str> {
     match name.to_ascii_lowercase().as_str() {
-        "checkgradients" => Some("CheckGradients"),
+        "checkgradients" | "derivativecheck" => Some("CheckGradients"),
         "diagnostics" => Some("Diagnostics"),
         "diffmaxchange" => Some("DiffMaxChange"),
         "diffminchange" => Some("DiffMinChange"),
         "enablefeasibilitymode" => Some("EnableFeasibilityMode"),
-        "finitedifferencestepsize" => Some("FiniteDifferenceStepSize"),
+        "finitedifferencestepsize" | "findiffrelstep" => Some("FiniteDifferenceStepSize"),
         "funvalcheck" => Some("FunValCheck"),
         "hessianapproximation" => Some("HessianApproximation"),
-        "hessianfcn" => Some("HessianFcn"),
-        "hessianmultiplyfcn" => Some("HessianMultiplyFcn"),
+        "hessianfcn" | "hessfcn" => Some("HessianFcn"),
+        "hessianmultiplyfcn" | "hessmult" => Some("HessianMultiplyFcn"),
         "honorbounds" => Some("HonorBounds"),
         "initbarrierparam" => Some("InitBarrierParam"),
         "inittrustregionradius" => Some("InitTrustRegionRadius"),
@@ -857,7 +861,9 @@ fn ocn_bound(v: Option<&Value>, n: usize, lower: bool, who: &str) -> Result<Vec<
     if m.len() != n || (m.rows() != 1 && m.cols() != 1) {
         return Err(format!("{who}: bounds must have {n} entries"));
     }
-    if m.data().iter().any(|x| x.is_nan() || *x == -default) {
+    if m.data().iter().any(|x| x.is_nan())
+        || (who != "fmincon" && m.data().iter().any(|x| *x == -default))
+    {
         return Err(format!("{who}: invalid infinite or NaN bound"));
     }
     Ok(m.data().to_vec())
@@ -993,18 +999,281 @@ fn ocn_uniform_tolerance(tol: f64) -> OcnTolerances {
         feasibility: tol,
     }
 }
+fn ocn_faer_ref(m: &DMatrix<f64>) -> MatRef<'_, f64> {
+    MatRef::from_column_major_slice(m.as_slice(), m.nrows(), m.ncols())
+}
+fn ocn_faer_mut(m: &mut DMatrix<f64>) -> MatMut<'_, f64> {
+    let (r, c) = m.shape();
+    MatMut::from_column_major_slice_mut(m.as_mut_slice(), r, c)
+}
+/// Row-major sparse representation of a constraint matrix G when G is mostly zeros.
+struct OcnSparseRows {
+    row_ptr: Vec<usize>,
+    col_idx: Vec<usize>,
+    vals: Vec<f64>,
+}
+impl OcnSparseRows {
+    fn from_dense_if_sparse(g: &DMatrix<f64>) -> Option<Self> {
+        let (m, n) = g.shape();
+        let total = m.saturating_mul(n);
+        if total < 256 {
+            return None;
+        }
+        let nnz = g.as_slice().iter().filter(|&&v| v != 0.0).count();
+        if nnz.saturating_mul(10) >= total {
+            return None;
+        }
+        let mut counts = vec![0usize; m];
+        let g_slice = g.as_slice();
+        for j in 0..n {
+            let col = &g_slice[j * m..(j + 1) * m];
+            for i in 0..m {
+                if col[i] != 0.0 {
+                    counts[i] += 1;
+                }
+            }
+        }
+        let mut row_ptr = Vec::with_capacity(m + 1);
+        row_ptr.push(0);
+        for &c in &counts {
+            row_ptr.push(row_ptr.last().unwrap() + c);
+        }
+        let mut col_idx = vec![0usize; nnz];
+        let mut vals = vec![0.0_f64; nnz];
+        let mut next = row_ptr[..m].to_vec();
+        for j in 0..n {
+            let col = &g_slice[j * m..(j + 1) * m];
+            for i in 0..m {
+                let v = col[i];
+                if v != 0.0 {
+                    let dst = next[i];
+                    col_idx[dst] = j;
+                    vals[dst] = v;
+                    next[i] = dst + 1;
+                }
+            }
+        }
+        Some(Self {
+            row_ptr,
+            col_idx,
+            vals,
+        })
+    }
+    fn accum_normal(&self, ratio: &DVector<f64>, normal: &mut DMatrix<f64>) {
+        let n = normal.nrows();
+        let out = normal.as_mut_slice();
+        let r_slice = ratio.as_slice();
+        for (i, &r) in r_slice.iter().enumerate() {
+            if r == 0.0 {
+                continue;
+            }
+            let start = self.row_ptr[i];
+            let end = self.row_ptr[i + 1];
+            for a in start..end {
+                let ca = self.col_idx[a];
+                let rva = r * self.vals[a];
+                out[ca * n + ca] += rva * self.vals[a];
+                for b in (a + 1)..end {
+                    let cb = self.col_idx[b];
+                    let term = rva * self.vals[b];
+                    out[cb * n + ca] += term;
+                    out[ca * n + cb] += term;
+                }
+            }
+        }
+    }
+}
+/// Compute `normal = base + g^T * diag(ratio) * g` into `normal` using `weighted` as scratch.
+fn ocn_faer_normal(
+    base: Option<&DMatrix<f64>>,
+    g: &DMatrix<f64>,
+    g_sparse: Option<&OcnSparseRows>,
+    ratio: &DVector<f64>,
+    weighted: &mut DMatrix<f64>,
+    normal: &mut DMatrix<f64>,
+) {
+    let (m, n) = g.shape();
+    if let Some(q) = base {
+        normal.copy_from(q);
+    } else {
+        normal.fill(0.);
+    }
+    if m == 0 || n == 0 {
+        return;
+    }
+    if let Some(sp) = g_sparse {
+        sp.accum_normal(ratio, normal);
+        return;
+    }
+    let g_slice = g.as_slice();
+    let w_slice = weighted.as_mut_slice();
+    let r_slice = ratio.as_slice();
+    for j in 0..n {
+        let col_off = j * m;
+        let g_col = &g_slice[col_off..col_off + m];
+        let w_col = &mut w_slice[col_off..col_off + m];
+        for i in 0..m {
+            w_col[i] = g_col[i] * r_slice[i];
+        }
+    }
+    faer::linalg::matmul::matmul(
+        ocn_faer_mut(normal),
+        Accum::Add,
+        ocn_faer_ref(g).transpose(),
+        ocn_faer_ref(weighted),
+        1.0,
+        Par::Seq,
+    );
+}
+fn ocn_faer_sparse_lu_factor(
+    kkt: &DMatrix<f64>,
+    col_ptrs: &mut Vec<usize>,
+    row_idx: &mut Vec<usize>,
+    vals: &mut Vec<f64>,
+) -> Option<faer::sparse::linalg::solvers::Lu<usize, f64>> {
+    let dim = kkt.nrows();
+    col_ptrs.clear();
+    row_idx.clear();
+    vals.clear();
+    col_ptrs.push(0);
+    let data = kkt.as_slice();
+    for j in 0..dim {
+        let col = &data[j * dim..(j + 1) * dim];
+        for (i, &v) in col.iter().enumerate() {
+            if v != 0.0 {
+                row_idx.push(i);
+                vals.push(v);
+            }
+        }
+        col_ptrs.push(row_idx.len());
+    }
+    let sym = SymbolicSparseColMatRef::new_checked(dim, dim, col_ptrs, None, row_idx);
+    SparseColMatRef::new(sym, vals).sp_lu().ok()
+}
+fn ocn_faer_cholesky_ok(mat: &DMatrix<f64>, buf: &mut DMatrix<f64>, mem: &mut MemBuffer) -> bool {
+    let n = mat.nrows();
+    if n == 0 {
+        return true;
+    }
+    buf.copy_from(mat);
+    faer::linalg::cholesky::llt::factor::cholesky_in_place(
+        ocn_faer_mut(buf),
+        Default::default(),
+        Par::Seq,
+        MemStack::new(mem),
+        Default::default(),
+    )
+    .is_ok()
+}
+fn ocn_faer_lu_factor(
+    a: &DMatrix<f64>,
+    lu_buf: &mut DMatrix<f64>,
+    perm_fwd: &mut [usize],
+    perm_bwd: &mut [usize],
+    mem: &mut MemBuffer,
+) -> bool {
+    let dim = a.nrows();
+    if dim == 0 {
+        return true;
+    }
+    lu_buf.copy_from(a);
+    faer::linalg::lu::partial_pivoting::factor::lu_in_place(
+        ocn_faer_mut(lu_buf),
+        perm_fwd,
+        perm_bwd,
+        Par::Seq,
+        MemStack::new(mem),
+        Default::default(),
+    );
+    (0..dim).all(|i| {
+        let d = lu_buf[(i, i)];
+        d.is_finite() && d != 0.0
+    })
+}
+fn ocn_faer_lu_solve(
+    lu_buf: &DMatrix<f64>,
+    perm_fwd: &[usize],
+    perm_bwd: &[usize],
+    rhs: &DVector<f64>,
+    mem: &mut MemBuffer,
+) -> Option<DVector<f64>> {
+    let dim = rhs.len();
+    if dim == 0 {
+        return Some(DVector::zeros(0));
+    }
+    let mut x = rhs.clone();
+    let perm = faer::perm::PermRef::new_checked(perm_fwd, perm_bwd, dim);
+    let lu_ref = ocn_faer_ref(lu_buf);
+    let rhs_mut = MatMut::from_column_major_slice_mut(x.as_mut_slice(), dim, 1);
+    faer::linalg::lu::partial_pivoting::solve::solve_in_place(
+        lu_ref,
+        lu_ref,
+        perm,
+        rhs_mut,
+        Par::Seq,
+        MemStack::new(mem),
+    );
+    x.iter().all(|v| v.is_finite()).then_some(x)
+}
+fn ocn_faer_svd_solve(a: &DMatrix<f64>, b: &DVector<f64>, eps: f64) -> Option<DVector<f64>> {
+    let (m, n) = a.shape();
+    if m == 0 || n == 0 {
+        return Some(DVector::zeros(n));
+    }
+    let svd = ocn_faer_ref(a).thin_svd().ok()?;
+    let k = m.min(n);
+    let u = svd.U();
+    let v = svd.V();
+    let s = svd.S();
+    let b_ref = MatRef::from_column_major_slice(b.as_slice(), m, 1);
+    let mut utb = vec![0.0; k];
+    faer::linalg::matmul::matmul(
+        MatMut::from_column_major_slice_mut(&mut utb, k, 1),
+        Accum::Replace,
+        u.transpose(),
+        b_ref,
+        1.0,
+        Par::Seq,
+    );
+    for i in 0..k {
+        let si = s[i];
+        utb[i] = if si > eps { utb[i] / si } else { 0.0 };
+    }
+    let mut x = DVector::zeros(n);
+    faer::linalg::matmul::matmul(
+        MatMut::from_column_major_slice_mut(x.as_mut_slice(), n, 1),
+        Accum::Replace,
+        v,
+        MatRef::from_column_major_slice(&utb, k, 1),
+        1.0,
+        Par::Seq,
+    );
+    x.iter().all(|val| val.is_finite()).then_some(x)
+}
 fn ocn_solve(a: &DMatrix<f64>, b: &DVector<f64>) -> Option<DVector<f64>> {
     // Pivoted LU normally; rank-deficient equalities use a minimum-norm SVD solve.
-    if let Some(x) = a.clone().lu().solve(b)
-        && x.iter().all(|v| v.is_finite())
-        && ocn_inf(&(a * &x - b)) <= 1e-8 * (1. + ocn_inf(b))
-    {
-        return Some(x);
+    let dim = a.nrows();
+    if dim == a.ncols() && dim == b.len() {
+        let mut lu_buf = DMatrix::zeros(dim, dim);
+        let mut perm_fwd = vec![0usize; dim];
+        let mut perm_bwd = vec![0usize; dim];
+        let factor_req = faer::linalg::lu::partial_pivoting::factor::lu_in_place_scratch::<
+            usize,
+            f64,
+        >(dim, dim, Par::Seq, Default::default());
+        let solve_req = faer::linalg::lu::partial_pivoting::solve::solve_in_place_scratch::<
+            usize,
+            f64,
+        >(dim, 1, Par::Seq);
+        let mut mem = MemBuffer::new(factor_req.or(solve_req));
+        if ocn_faer_lu_factor(a, &mut lu_buf, &mut perm_fwd, &mut perm_bwd, &mut mem)
+            && let Some(x) = ocn_faer_lu_solve(&lu_buf, &perm_fwd, &perm_bwd, b, &mut mem)
+            && ocn_inf(&(a * &x - b)) <= 1e-8 * (1. + ocn_inf(b))
+        {
+            return Some(x);
+        }
     }
-    a.clone()
-        .svd(true, true)
-        .solve(b, 1e-12 * a.amax().max(1.))
-        .ok()
+    ocn_faer_svd_solve(a, b, 1e-12 * a.amax().max(1.))
 }
 fn ocn_fraction(s: &DVector<f64>, d: &DVector<f64>) -> f64 {
     s.iter()
@@ -1041,6 +1310,52 @@ fn ocn_ipm(
         message: "Iteration limit reached".into(),
     };
     let dual_scale = 1. + ocn_inf(c);
+    let dim = n + p;
+    let g_sparse = OcnSparseRows::from_dense_if_sparse(&l.g);
+    let mut weighted = if g_sparse.is_some() {
+        DMatrix::zeros(0, 0)
+    } else {
+        DMatrix::zeros(m, n)
+    };
+    let mut normal = DMatrix::zeros(n, n);
+    let mut regularized = DMatrix::zeros(n, n);
+    let mut chol_buf = DMatrix::zeros(n, n);
+    let mut chol_mem = MemBuffer::new(
+        faer::linalg::cholesky::llt::factor::cholesky_in_place_scratch::<f64>(
+            n,
+            Par::Seq,
+            Default::default(),
+        ),
+    );
+    let mut w_buf = DMatrix::zeros(n, p);
+    let mut schur_buf = DMatrix::zeros(p, p);
+    let mut schur_mem = MemBuffer::new(
+        faer::linalg::cholesky::llt::factor::cholesky_in_place_scratch::<f64>(
+            p,
+            Par::Seq,
+            Default::default(),
+        ),
+    );
+    let mut kkt = DMatrix::zeros(dim, dim);
+    if p > 0 && n > 0 {
+        kkt.view_mut((0, n), (n, p)).copy_from(&l.e.transpose());
+        kkt.view_mut((n, 0), (p, n)).copy_from(&l.e);
+    }
+    let e_nnz = l.e.as_slice().iter().filter(|&&v| v != 0.0).count();
+    let mut sp_col_ptrs = Vec::new();
+    let mut sp_row_idx = Vec::new();
+    let mut sp_vals = Vec::new();
+    let mut lu_buf = DMatrix::zeros(0, 0);
+    let mut perm_fwd = Vec::new();
+    let mut perm_bwd = Vec::new();
+    let mut lu_mem = MemBuffer::new(faer::dyn_stack::StackReq::EMPTY);
+    #[allow(clippy::large_enum_variant)]
+    enum KktFactor {
+        SparseLu(faer::sparse::linalg::solvers::Lu<usize, f64>),
+        Schur,
+        DenseLu,
+        None,
+    }
     for iteration in 0..=limit {
         e.check_cancel()?;
         let rd = q * &x + c + l.g.transpose() * &z + l.e.transpose() * &y;
@@ -1063,40 +1378,170 @@ fn ocn_ipm(
             break;
         }
         let ratio = z.component_div(&s);
-        let mut weighted = l.g.clone();
-        for i in 0..m {
-            weighted.row_mut(i).scale_mut(ratio[i]);
-        }
-        let normal = q + l.g.transpose() * weighted;
-        let mut regularized = normal.clone();
+        ocn_faer_normal(
+            Some(q),
+            &l.g,
+            g_sparse.as_ref(),
+            &ratio,
+            &mut weighted,
+            &mut normal,
+        );
         let mut reg = 1e-12 * q.amax().max(1.);
+        let mut chol_ok = false;
         for _ in 0..8 {
             e.check_cancel()?;
             regularized.copy_from(&normal);
             for i in 0..n {
                 regularized[(i, i)] += reg;
             }
-            if regularized.clone().cholesky().is_some() {
+            if ocn_faer_cholesky_ok(&regularized, &mut chol_buf, &mut chol_mem) {
+                chol_ok = true;
                 break;
             }
             reg *= 10.;
         }
-        let mut kkt = DMatrix::zeros(n + p, n + p);
         kkt.view_mut((0, 0), (n, n)).copy_from(&regularized);
-        kkt.view_mut((0, n), (n, p)).copy_from(&l.e.transpose());
-        kkt.view_mut((n, 0), (p, n)).copy_from(&l.e);
-        let lu = kkt.clone().lu();
-        let direction = |rc: DVector<f64>| -> Option<OcnDirection> {
+        let norm_nnz = if dim >= 64 {
+            regularized.as_slice().iter().filter(|&&v| v != 0.0).count()
+        } else {
+            n * n
+        };
+        let kkt_nnz = norm_nnz + 2 * e_nnz;
+        let use_sparse = dim >= 64 && kkt_nnz.saturating_mul(20) < dim.saturating_mul(dim);
+        let factor = if use_sparse
+            && let Some(sp_lu) =
+                ocn_faer_sparse_lu_factor(&kkt, &mut sp_col_ptrs, &mut sp_row_idx, &mut sp_vals)
+        {
+            KktFactor::SparseLu(sp_lu)
+        } else if chol_ok
+            && (p == 0 || {
+                w_buf.copy_from(&l.e.transpose());
+                faer::linalg::triangular_solve::solve_lower_triangular_in_place(
+                    ocn_faer_ref(&chol_buf),
+                    ocn_faer_mut(&mut w_buf),
+                    Par::Seq,
+                );
+                faer::linalg::matmul::matmul(
+                    ocn_faer_mut(&mut schur_buf),
+                    Accum::Replace,
+                    ocn_faer_ref(&w_buf).transpose(),
+                    ocn_faer_ref(&w_buf),
+                    1.0,
+                    Par::Seq,
+                );
+                faer::linalg::cholesky::llt::factor::cholesky_in_place(
+                    ocn_faer_mut(&mut schur_buf),
+                    Default::default(),
+                    Par::Seq,
+                    MemStack::new(&mut schur_mem),
+                    Default::default(),
+                )
+                .is_ok()
+            })
+        {
+            KktFactor::Schur
+        } else {
+            if lu_buf.nrows() != dim {
+                lu_buf = DMatrix::zeros(dim, dim);
+                perm_fwd = vec![0usize; dim];
+                perm_bwd = vec![0usize; dim];
+                let factor_req = faer::linalg::lu::partial_pivoting::factor::lu_in_place_scratch::<
+                    usize,
+                    f64,
+                >(dim, dim, Par::Seq, Default::default());
+                let solve_req = faer::linalg::lu::partial_pivoting::solve::solve_in_place_scratch::<
+                    usize,
+                    f64,
+                >(dim, 1, Par::Seq);
+                lu_mem = MemBuffer::new(factor_req.or(solve_req));
+            }
+            if ocn_faer_lu_factor(&kkt, &mut lu_buf, &mut perm_fwd, &mut perm_bwd, &mut lu_mem) {
+                KktFactor::DenseLu
+            } else {
+                KktFactor::None
+            }
+        };
+        let mut direction = |rc: DVector<f64>| -> Option<OcnDirection> {
             let w = (&rc - z.component_mul(&rp)).component_div(&s);
-            let mut rhs = DVector::zeros(n + p);
+            let mut rhs = DVector::zeros(dim);
             rhs.rows_mut(0, n).copy_from(&(-&rd + l.g.transpose() * w));
             rhs.rows_mut(n, p).copy_from(&(-&re));
-            let v = lu
-                .solve(&rhs)
-                .filter(|v| {
-                    v.iter().all(|x| x.is_finite())
-                        && ocn_inf(&(&kkt * v - &rhs)) < 1e-7 * (1. + ocn_inf(&rhs))
-                })
+            let candidate = match &factor {
+                KktFactor::SparseLu(sp_lu) => {
+                    let mut x = rhs.clone();
+                    sp_lu.solve_in_place(MatMut::from_column_major_slice_mut(
+                        x.as_mut_slice(),
+                        dim,
+                        1,
+                    ));
+                    x.iter().all(|val| val.is_finite()).then_some(x)
+                }
+                KktFactor::Schur => {
+                    let mut v = DVector::zeros(dim);
+                    let mut z1 = rhs.rows(0, n).into_owned();
+                    let l_ref = ocn_faer_ref(&chol_buf);
+                    if n > 0 {
+                        faer::linalg::triangular_solve::solve_lower_triangular_in_place(
+                            l_ref,
+                            MatMut::from_column_major_slice_mut(z1.as_mut_slice(), n, 1),
+                            Par::Seq,
+                        );
+                    }
+                    if p > 0 {
+                        let mut dy = DVector::zeros(p);
+                        if n > 0 {
+                            faer::linalg::matmul::matmul(
+                                MatMut::from_column_major_slice_mut(dy.as_mut_slice(), p, 1),
+                                Accum::Replace,
+                                ocn_faer_ref(&w_buf).transpose(),
+                                MatRef::from_column_major_slice(z1.as_slice(), n, 1),
+                                1.0,
+                                Par::Seq,
+                            );
+                        }
+                        for i in 0..p {
+                            dy[i] -= rhs[n + i];
+                        }
+                        let ls_ref = ocn_faer_ref(&schur_buf);
+                        faer::linalg::triangular_solve::solve_lower_triangular_in_place(
+                            ls_ref,
+                            MatMut::from_column_major_slice_mut(dy.as_mut_slice(), p, 1),
+                            Par::Seq,
+                        );
+                        faer::linalg::triangular_solve::solve_upper_triangular_in_place(
+                            ls_ref.transpose(),
+                            MatMut::from_column_major_slice_mut(dy.as_mut_slice(), p, 1),
+                            Par::Seq,
+                        );
+                        if n > 0 {
+                            faer::linalg::matmul::matmul(
+                                MatMut::from_column_major_slice_mut(z1.as_mut_slice(), n, 1),
+                                Accum::Add,
+                                ocn_faer_ref(&w_buf),
+                                MatRef::from_column_major_slice(dy.as_slice(), p, 1),
+                                -1.0,
+                                Par::Seq,
+                            );
+                        }
+                        v.rows_mut(n, p).copy_from(&dy);
+                    }
+                    if n > 0 {
+                        faer::linalg::triangular_solve::solve_upper_triangular_in_place(
+                            l_ref.transpose(),
+                            MatMut::from_column_major_slice_mut(z1.as_mut_slice(), n, 1),
+                            Par::Seq,
+                        );
+                        v.rows_mut(0, n).copy_from(&z1);
+                    }
+                    v.iter().all(|val| val.is_finite()).then_some(v)
+                }
+                KktFactor::DenseLu => {
+                    ocn_faer_lu_solve(&lu_buf, &perm_fwd, &perm_bwd, &rhs, &mut lu_mem)
+                }
+                KktFactor::None => None,
+            };
+            let v = candidate
+                .filter(|v| ocn_inf(&(&kkt * v - &rhs)) < 1e-7 * (1. + ocn_inf(&rhs)))
                 .or_else(|| ocn_solve(&kkt, &rhs))?;
             let dx = v.rows(0, n).into_owned();
             let dy = v.rows(n, p).into_owned();
@@ -2000,7 +2445,7 @@ impl Epigraph {
     ) -> Result<(DVector<f64>, (usize, usize))> {
         e.check_cancel()?;
         let who = self.who;
-        let v = e.call_handle(&self.fun, vec![x], 1, None, out)?;
+        let v = e.hnd_call_transient(&self.fun, vec![x], 1, out)?;
         let value = v
             .first()
             .ok_or_else(|| format!("{who}: missing objective output"))?;
@@ -2063,7 +2508,7 @@ impl Nonlinear {
         };
         e.check_cancel()?;
         let count = if gradient { 4 } else { 2 };
-        let v = e.call_handle(
+        let v = e.hnd_call_transient(
             handle,
             vec![Value::Matrix(Matrix::from_column_slice(
                 self.shape.0,
@@ -2071,7 +2516,6 @@ impl Nonlinear {
                 x.as_slice(),
             )?)],
             count,
-            None,
             out,
         )?;
         if v.len() < count {
@@ -2145,7 +2589,7 @@ impl Nonlinear {
         let mut ce = Vec::new();
         if let Some(handle) = &self.handle {
             e.check_cancel()?;
-            let v = e.call_handle(handle, vec![xv], 2, None, out)?;
+            let v = e.hnd_call_transient(handle, vec![xv], 2, out)?;
             if v.len() < 2 {
                 return Err(format!("{who}: nonlcon must return 2 outputs"));
             }
@@ -2366,6 +2810,24 @@ fn ocn_sqp_run(
     out: &mut Execution,
 ) -> Result<SqpRun> {
     let n = x.len();
+    if who == "fmincon" && (l.lb.contains(&f64::INFINITY) || l.ub.contains(&f64::NEG_INFINITY)) {
+        return Ok(SqpRun {
+            r: Solution {
+                x,
+                z: DVector::zeros(l.h.len()),
+                y: DVector::zeros(l.b.len()),
+                flag: -2.,
+                iterations: 0,
+                optimality: f64::INFINITY,
+                step: 0.,
+                message: "No feasible point found: lower bound is +Inf or upper bound is -Inf"
+                    .into(),
+            },
+            current: None,
+            final_l: l.clone(),
+            b: DMatrix::identity(n, n),
+        });
+    }
     if l.lb.iter().zip(&l.ub).any(|(a, b)| a > b) {
         return Err(format!("{who}: lb must not exceed ub"));
     }
@@ -2587,6 +3049,13 @@ fn ocn_fmincon(
     let n = x0.len();
     let l = ocn_linear("fmincon", n, &args[2..args.len().min(8)])?;
     let o = ocn_options(e, "fmincon", args.get(9))?;
+    onl::onl_warn_ignored_active(
+        e,
+        out,
+        "fmincon",
+        args.get(9),
+        fmincon_unimplemented_canonical,
+    )?;
     let note = ocn_algorithm(&o, "fmincon")?;
     let mut p = OcnObjective {
         handle: onl::onl_handle(e, "fmincon", &args[0])?,
@@ -2632,8 +3101,10 @@ fn ocn_fmincon(
         r.z = DVector::zeros(final_l.h.len());
         r.y = DVector::zeros(final_l.b.len());
     }
-    let has_point =
-        current.is_some() && f.is_finite() && ocn_has_point(&r, &final_l, o.feasibility);
+    // MATLAB fmincon returns its final iterate (same size as x0) on every exit,
+    // feasible or not; only the multipliers need a valid feasible point.
+    let point = current.is_some() && f.is_finite() && r.x.iter().all(|v| v.is_finite());
+    let has_point = point && ocn_has_point(&r, &final_l, o.feasibility);
     let mut values = vec![
         p.x_value(r.x.as_slice())?,
         Value::Matrix(Matrix::scalar(f)),
@@ -2643,7 +3114,7 @@ fn ocn_fmincon(
         Value::Matrix(Matrix::from_column_slice(n, 1, g.as_slice())?),
         Value::Matrix(Matrix::from_column_slice(n, n, b.as_slice())?),
     ];
-    if !has_point {
+    if !point {
         for i in [0, 1, 5, 6] {
             values[i] = ocn_empty_value()?;
         }
@@ -2766,7 +3237,7 @@ fn ocn_epigraph(
         ..
     } = ocn_sqp_run(e, who, &mut p, &mut nl, &l, &o, z, out)?;
     r.message.push_str(&note);
-    let has_point = current.is_some() && ocn_has_point(&r, &final_l, o.feasibility);
+    let has_point = current.is_some() && r.x.iter().all(|v| v.is_finite());
     let xs = &r.x.as_slice()[..n];
     let mut values = vec![x_value(xs)?];
     if has_point {
@@ -2835,6 +3306,47 @@ fn ocn_hsd(
     // Scale only the infeasibility certificate, never successful feasibility.
     let primal_scale = 1. + ocn_inf(&l.h).max(ocn_inf(&l.b));
     let dual_scale = 1. + ocn_inf(c);
+    let dim = n + p + 1;
+    let g_sparse = OcnSparseRows::from_dense_if_sparse(&l.g);
+    let mut weighted = if g_sparse.is_some() {
+        DMatrix::zeros(0, 0)
+    } else {
+        DMatrix::zeros(m, n)
+    };
+    let mut normal = DMatrix::zeros(n, n);
+    let mut chol_in = DMatrix::zeros(n, n);
+    let mut chol_buf = DMatrix::zeros(n, n);
+    let mut chol_mem = MemBuffer::new(
+        faer::linalg::cholesky::llt::factor::cholesky_in_place_scratch::<f64>(
+            n,
+            Par::Seq,
+            Default::default(),
+        ),
+    );
+    let mut kkt = DMatrix::zeros(dim, dim);
+    if p > 0 && n > 0 {
+        kkt.view_mut((0, n), (n, p)).copy_from(&l.e.transpose());
+        kkt.view_mut((n, 0), (p, n)).copy_from(&l.e);
+    }
+    if p > 0 {
+        kkt.view_mut((n, n + p), (p, 1)).copy_from(&(-&l.b));
+        kkt.view_mut((n + p, n), (1, p)).copy_from(&l.b.transpose());
+    }
+    let mut a = DMatrix::zeros(dim, dim);
+    let mut lu_buf = DMatrix::zeros(dim, dim);
+    let mut perm_fwd = vec![0usize; dim];
+    let mut perm_bwd = vec![0usize; dim];
+    let lu_factor_req = faer::linalg::lu::partial_pivoting::factor::lu_in_place_scratch::<usize, f64>(
+        dim,
+        dim,
+        Par::Seq,
+        Default::default(),
+    );
+    let lu_solve_req = faer::linalg::lu::partial_pivoting::solve::solve_in_place_scratch::<
+        usize,
+        f64,
+    >(dim, 1, Par::Seq);
+    let mut lu_mem = MemBuffer::new(lu_factor_req.or(lu_solve_req));
     for it in 0..=limit {
         e.check_cancel()?;
         r.iterations = it;
@@ -2932,63 +3444,64 @@ fn ocn_hsd(
             break;
         }
         let ratio = z.component_div(&s);
-        let mut weighted = l.g.clone();
-        for i in 0..m {
-            weighted.row_mut(i).scale_mut(ratio[i]);
-        }
-        let normal = l.g.transpose() * weighted;
+        ocn_faer_normal(
+            None,
+            &l.g,
+            g_sparse.as_ref(),
+            &ratio,
+            &mut weighted,
+            &mut normal,
+        );
         let dh = ratio.component_mul(&l.h);
         let gdh = l.g.transpose() * &dh;
-        let mut kkt = DMatrix::zeros(n + p + 1, n + p + 1);
         kkt.view_mut((0, 0), (n, n)).copy_from(&normal);
-        kkt.view_mut((0, n), (n, p)).copy_from(&l.e.transpose());
-        kkt.view_mut((n, 0), (p, n)).copy_from(&l.e);
         kkt.view_mut((0, n + p), (n, 1)).copy_from(&(c - &gdh));
-        kkt.view_mut((n, n + p), (p, 1)).copy_from(&(-&l.b));
         kkt.view_mut((n + p, 0), (1, n))
             .copy_from(&(c + &gdh).transpose());
-        kkt.view_mut((n + p, n), (1, p)).copy_from(&l.b.transpose());
         kkt[(n + p, n + p)] = -l.h.dot(&dh) - kappa / tau;
         // Scale-aware primal-dual regularisation, retried if factorisation fails.
         let mut reg = 1e-12 * normal.amax().max(1.);
-        let mut lu = None;
+        let mut factored = false;
         for _ in 0..8 {
             e.check_cancel()?;
-            let mut a = kkt.clone();
+            chol_in.copy_from(&normal);
+            for i in 0..n {
+                chol_in[(i, i)] += reg;
+            }
+            if !ocn_faer_cholesky_ok(&chol_in, &mut chol_buf, &mut chol_mem) {
+                reg *= 10.;
+                continue;
+            }
+            a.copy_from(&kkt);
             for i in 0..n {
                 a[(i, i)] += reg;
             }
             for i in n..n + p {
                 a[(i, i)] -= reg;
             }
-            if a.view((0, 0), (n, n)).into_owned().cholesky().is_none() {
-                reg *= 10.;
-                continue;
-            }
-            let factor = a.lu();
-            if factor.is_invertible() {
-                lu = Some(factor);
+            if ocn_faer_lu_factor(&a, &mut lu_buf, &mut perm_fwd, &mut perm_bwd, &mut lu_mem) {
+                factored = true;
                 break;
             }
             reg *= 10.;
         }
-        let Some(lu) = lu else {
+        if !factored {
             break;
-        };
-        let direction = |rc: DVector<f64>, rt: f64| {
+        }
+        let mut direction = |rc: DVector<f64>, rt: f64| {
             let w = (-rc + z.component_mul(&rp)).component_div(&s);
-            let mut rhs = DVector::zeros(n + p + 1);
+            let mut rhs = DVector::zeros(dim);
             rhs.rows_mut(0, n).copy_from(&(-&rd - l.g.transpose() * &w));
             rhs.rows_mut(n, p).copy_from(&(-&re));
             rhs[n + p] = -rg - l.h.dot(&w) + rt / tau;
-            let mut v = lu.solve(&rhs)?;
+            let mut v = ocn_faer_lu_solve(&lu_buf, &perm_fwd, &perm_bwd, &rhs, &mut lu_mem)?;
             // Iterative refinement against the unregularised Newton equations.
             for _ in 0..3 {
                 let residual = &rhs - &kkt * &v;
                 if ocn_inf(&residual) <= 1e-10 * (1. + ocn_inf(&rhs)) {
                     break;
                 }
-                v += lu.solve(&residual)?;
+                v += ocn_faer_lu_solve(&lu_buf, &perm_fwd, &perm_bwd, &residual, &mut lu_mem)?;
             }
             let dx = v.rows(0, n).into_owned();
             let dy = v.rows(n, p).into_owned();
@@ -3144,16 +3657,25 @@ fn ocn_qp(
     reduced.g = DMatrix::from_fn(grows.len(), free.len(), |i, j| original_g[(grows[i], j)]);
     reduced.h = DVector::from_fn(grows.len(), |i, _| original_h[grows[i]]);
     let mut eqrows: Vec<usize> = vec![];
-    if !reduced.e.is_empty() {
-        let qr = reduced.e.transpose().col_piv_qr();
-        let rr = qr.r();
+    let qr_opt = if !reduced.e.is_empty() {
+        let et = ocn_faer_ref(&reduced.e).transpose();
+        let qr = et.col_piv_qr();
+        let rr = qr.thin_R();
+        let mut rr_amax = 0.0_f64;
+        for j in 0..rr.ncols() {
+            for i in 0..rr.nrows().min(j + 1) {
+                rr_amax = rr_amax.max(rr[(i, j)].abs());
+            }
+        }
+        let rank_tol = 1e-11 * rr_amax.max(1.);
         let rank = (0..rr.nrows().min(rr.ncols()))
-            .take_while(|&i| rr[(i, i)].abs() > 1e-11 * rr.amax().max(1.))
+            .take_while(|&i| rr[(i, i)].abs() > rank_tol)
             .count();
-        let mut order = DMatrix::from_fn(1, l.b.len(), |_, j| j);
-        qr.p().permute_columns(&mut order);
-        eqrows = (0..rank).map(|j| order[(0, j)]).collect();
-    }
+        eqrows = qr.P().arrays().0[..rank].to_vec();
+        Some(qr)
+    } else {
+        None
+    };
     let original_eq = reduced.e.clone();
     let original_b = reduced.b.clone();
     reduced.e = DMatrix::from_fn(eqrows.len(), free.len(), |i, j| original_eq[(eqrows[i], j)]);
@@ -3163,12 +3685,40 @@ fn ocn_qp(
     } else if reduced.b.is_empty() {
         DVector::zeros(free.len())
     } else {
-        reduced
-            .e
-            .clone()
-            .svd(true, true)
-            .solve(&reduced.b, 1e-12)
-            .unwrap_or_else(|_| DVector::zeros(free.len()))
+        // Reuse the column-pivoted QR of E^T: reduced.e^T = Q[:, ..rank] * R[..rank, ..rank],
+        // so minimum-norm x = Q[:, ..rank] * (R[..rank, ..rank]^{-T} * reduced.b).
+        let rank = eqrows.len();
+        let qr_sol = qr_opt.as_ref().and_then(|qr| {
+            let r11 = qr.thin_R().submatrix(0, 0, rank, rank);
+            let mut x = DVector::zeros(free.len());
+            x.rows_mut(0, rank).copy_from(&reduced.b);
+            faer::linalg::triangular_solve::solve_lower_triangular_in_place(
+                r11.transpose(),
+                MatMut::from_column_major_slice_mut(&mut x.as_mut_slice()[..rank], rank, 1),
+                Par::Seq,
+            );
+            let mut mem = MemBuffer::new(
+                faer::linalg::householder::apply_block_householder_sequence_on_the_left_in_place_scratch::<f64>(
+                    free.len(),
+                    qr.Q_coeff().nrows(),
+                    1,
+                ),
+            );
+            faer::linalg::householder::apply_block_householder_sequence_on_the_left_in_place_with_conj(
+                qr.Q_basis(),
+                qr.Q_coeff(),
+                Conj::No,
+                MatMut::from_column_major_slice_mut(x.as_mut_slice(), free.len(), 1),
+                Par::Seq,
+                MemStack::new(&mut mem),
+            );
+            x.iter().all(|v| v.is_finite()).then_some(x)
+        });
+        match qr_sol {
+            Some(x) if ocn_inf(&(&original_eq * &x - &original_b)) <= tol.feasibility => x,
+            _ => ocn_faer_svd_solve(&reduced.e, &reduced.b, 1e-12)
+                .unwrap_or_else(|| DVector::zeros(free.len())),
+        }
     };
     let inconsistent = ocn_inf(&(&original_eq * &feasible_eq - &original_b)) > tol.feasibility
         || l.lb.iter().zip(&l.ub).any(|(a, b)| a > b);
@@ -3379,11 +3929,10 @@ impl OcnObjective {
                 Some(Matrix::from_column_vec(1, x.len(), g)?),
             )));
         }
-        let v = e.call_handle(
+        let v = e.hnd_call_transient(
             &self.handle,
             vec![self.x_value(x)?],
             if gradient { 2 } else { 1 },
-            None,
             out,
         )?;
         self.evaluations += 1.;

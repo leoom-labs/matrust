@@ -1151,3 +1151,139 @@ fn movegui_rejects_stale_invalid_and_unsupported_forms() {
     e.execute("hasx=exist('x','var')==1;").unwrap();
     assert_eq!(e.logical_variables["hasx"].data(), &[0]);
 }
+
+fn r3_check(e: &mut Engine, expr: &str) {
+    e.execute(&format!("t__ = {expr}; ok__ = double(all(t__(:)));"))
+        .unwrap_or_else(|err| panic!("{expr}: {err}"));
+    assert_eq!(e.variables["ok__"].data(), [1.], "{expr}");
+}
+
+#[test]
+fn round_3_enumerated_values_take_case_insensitive_unique_prefixes() {
+    let mut e = Engine::default();
+    e.execute("figure; set(gcf,'Units','pixel'); u1 = get(gcf,'Units'); set(gcf,'Units','NORM'); u2 = get(gcf,'Units');")
+        .unwrap();
+    r3_check(&mut e, "strcmp(u1,'pixels') && strcmp(u2,'normalized')");
+    e.execute("plot(1:3); set(gca,'Units','norm'); set(gcf,'Visible','of'); v = get(gcf,'Visible'); set(gcf,'Visible','ON');")
+        .unwrap();
+    r3_check(&mut e, "strcmp(v,'off') && strcmp(get(gcf,'Visible'),'on')");
+    e.execute(
+        "set(gca,'NextPlot','replacec'); n = get(gca,'NextPlot'); set(gca,'NextPlot','ADD');",
+    )
+    .unwrap();
+    r3_check(
+        &mut e,
+        "strcmp(n,'replacechildren') && strcmp(get(gca,'NextPlot'),'add')",
+    );
+    // Ambiguous ('p': pixels/points, 'o': on/off, 'replace' is exact) and unknown.
+    for bad in [
+        "set(gcf,'Units','p')",
+        "set(gcf,'Units','furlongs')",
+        "set(gcf,'Visible','o')",
+        "set(gca,'NextPlot','x')",
+        "set(gca,'Units','pixels')",
+    ] {
+        assert!(e.execute(bad).is_err(), "{bad}");
+    }
+    e.execute("set(gca,'NextPlot','replace');").unwrap();
+    r3_check(&mut e, "strcmp(get(gca,'NextPlot'),'replace')");
+}
+
+#[test]
+fn round_3_next_plot_replacechildren_and_replaceall() {
+    let mut e = Engine::default();
+    e.execute(
+        "h0 = plot(1:3); c0 = get(h0,'Color'); title('T'); xlim([0 10]); \
+         set(gca,'NextPlot','replacechildren'); \
+         h1 = plot(4:6); h2 = plot(7:9); n = numel(get(gca,'Children')); \
+         t = get(get(gca,'Title'),'String'); xl = xlim; np = get(gca,'NextPlot');",
+    )
+    .unwrap();
+    r3_check(
+        &mut e,
+        "n == 1 && strcmp(t,'T') && isequal(xl,[0 10]) && strcmp(np,'replacechildren')",
+    );
+    r3_check(&mut e, "~isgraphics(h1) && isgraphics(h2)");
+    // Color order restarts like cla: the replacement line has the first color.
+    r3_check(&mut e, "isequal(get(h2,'Color'), c0)");
+    // replaceall resets like replace; get reports replace.
+    e.execute(
+        "set(gca,'NextPlot','replaceall'); np2 = get(gca,'NextPlot'); plot(1:2); xl2 = xlim;",
+    )
+    .unwrap();
+    r3_check(&mut e, "strcmp(np2,'replace') && ~isequal(xl2,[0 10])");
+    // hold on / off leave replacechildren.
+    e.execute("set(gca,'NextPlot','replacechildren'); hold on; a = get(gca,'NextPlot'); hold off; b = get(gca,'NextPlot');")
+        .unwrap();
+    r3_check(&mut e, "strcmp(a,'add') && strcmp(b,'replace')");
+    // `hold all` is the legacy spelling of `hold on`.
+    e.execute("hold all; ha = get(gca,'NextPlot'); hold off;")
+        .unwrap();
+    r3_check(&mut e, "strcmp(ha,'add')");
+    // Chart commands as statements and with several outputs obey it too.
+    e.execute(
+        "close all; plot(1:3); title('C'); set(gca,'NextPlot','replacechildren'); \
+         histogram(1:5); [cc, hc] = contour(peaks(5)); fill([0 1 0],[0 0 1],'r'); \
+         tc = get(get(gca,'Title'),'String'); nc = get(gca,'NextPlot');",
+    )
+    .unwrap();
+    r3_check(&mut e, "strcmp(tc,'C') && strcmp(nc,'replacechildren')");
+    // Axes constructor and figure NextPlot.
+    e.execute(
+        "close all; ax = axes('NextPlot','replacechildren'); c = get(ax,'NextPlot'); \
+         f = gcf; set(f,'NextPlot','replacechildren'); fn = get(f,'NextPlot'); \
+         plot(1:3); title('keep'); plot(2:4); kids = numel(get(f,'Children')); \
+         tt = get(get(gca,'Title'),'String'); fn2 = get(f,'NextPlot');",
+    )
+    .unwrap();
+    r3_check(
+        &mut e,
+        "strcmp(c,'replacechildren') && strcmp(fn,'replacechildren') && strcmp(fn2,'add')",
+    );
+    r3_check(&mut e, "kids == 1 && isempty(tt)");
+    assert!(e.execute("set(gcf,'NextPlot','replaceall')").is_err());
+}
+
+#[test]
+fn round_3_gobjects_preallocates_placeholders() {
+    let mut e = Engine::default();
+    e.execute(
+        "h = gobjects(2,1); s1 = size(h); v0 = isgraphics(h); h(1) = plot(1:3); v = isgraphics(h); \
+         s2 = size(gobjects(3)); s3 = size(gobjects([2 4])); s4 = size(gobjects(0)); s5 = size(gobjects);",
+    )
+    .unwrap();
+    r3_check(
+        &mut e,
+        "isequal(s1,[2 1]) && isequal(v0,[false;false]) && isequal(v,[true;false])",
+    );
+    r3_check(
+        &mut e,
+        "isequal(s2,[3 3]) && isequal(s3,[2 4]) && isequal(s4,[0 0]) && isequal(s5,[0 0])",
+    );
+    for bad in [
+        "gobjects(-1)",
+        "gobjects(1.5)",
+        "gobjects(1,2,3)",
+        "gobjects(70000)",
+    ] {
+        assert!(e.execute(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn findobj_general_property_filters() {
+    let mut e = Engine::default();
+    e.execute("f=figure; a=gca; h=plot(1:3,'LineWidth',1.4); assert(isequal(findobj(a,'Type','line','LineWidth',1.4),h)); assert(isempty(findobj(a,'Type','line','LineWidth',2))); assert(isempty(findobj(a,'Type','line','LineWidth',1.4,'LineWidth',2))); assert(isequal(findall(a,'Type','line','LineWidth',1.4,'LineWidth',1.4),h));").unwrap();
+    assert!(e.execute("findobj(a,'Type');").is_err());
+    e.execute("s=surface(ones(2)); assert(isequal(findobj(a,'Type','surface'),s)); assert(isequal(findall(a,'Type','surface','FaceLighting','FLAT'),s));").unwrap();
+    e.execute("assert(isequal(findobj(a,'TickDir','IN'),a));")
+        .unwrap();
+}
+
+#[test]
+fn streamline_traces_uniform_and_zero_fields() {
+    let mut e = Engine::default();
+    e.execute("[X,Y]=meshgrid(0:4,0:2); U=ones(3,5); V=zeros(3,5); c=stream2(X,Y,U,V,0,1); p=c{1}; assert(abs(p(end,1)-4)<1e-12); assert(all(abs(p(:,2)-1)<1e-12)); h=streamline(X,Y,U,V,0,1); hx=get(h,'XData'); assert(abs(hx(end)-4)<1e-12); z=stream2(X,Y,V,V,0,1); assert(isequal(z{1},[0 1])); c2=stream2(U,V,[1 2],[1 2],[0.5 3]); assert(numel(c2)==2 && size(c2{1},1)==3);").unwrap();
+    assert!(e.execute("stream2(ones(2),ones(3),1,1);").is_err());
+    assert!(e.execute("stream2(ones(2),ones(2),1,1,[0 10]);").is_err());
+}

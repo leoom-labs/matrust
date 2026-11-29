@@ -727,3 +727,35 @@ fn language_array_benchmark() {
         });
     }
 }
+
+#[test]
+fn validateattributes_nd_arrays() {
+    let mut e = Engine::default();
+    // k-wave smooth.m:73 pattern and size-agnostic attributes on 3-D arrays.
+    e.execute(
+        "A = reshape(1:24, [2 3 4]); \
+         validateattributes(A, {'numeric'}, {'real','finite','nonnan','nonnegative','positive','integer','nonzero','nonempty','nonsparse','3d','>',0,'>=',1,'<',25,'<=',24,'numel',24,'ndims',3,'size',[2 3 4]}, 'smooth', 'mat', 1); \
+         validateattributes(A, {'double'}, {'size', [2 NaN 4]}); \
+         validateattributes(A, {'double'}, {'size', [NaN 3 NaN]});",
+    )
+    .unwrap();
+
+    // Attributes that must fail on 3-D arrays (or mismatched size/ndims/values).
+    for bad in [
+        "validateattributes(ones(2,3,4), {'numeric'}, {'2d'})",
+        "validateattributes(ones(2,2,2,2), {'numeric'}, {'3d'})",
+        "validateattributes(ones(1,2,3), {'numeric'}, {'vector'})",
+        "validateattributes(ones(1,2,3), {'numeric'}, {'row'})",
+        "validateattributes(ones(2,1,3), {'numeric'}, {'column'})",
+        "validateattributes(ones(2,2,2), {'numeric'}, {'square'})",
+        "validateattributes(ones(2,3,4), {'numeric'}, {'ndims', 2})",
+        "validateattributes(ones(2,3,4), {'numeric'}, {'size', [2 3]})",
+        "validateattributes(ones(2,3,4), {'numeric'}, {'size', [2 3 5]})",
+        "validateattributes(reshape(1:8, [2 2 2]), {'numeric'}, {'increasing'})",
+        "validateattributes(reshape(8:-1:1, [2 2 2]), {'numeric'}, {'decreasing'})",
+        "A = ones(2,2,2); A(2,2,2) = NaN; validateattributes(A, {'numeric'}, {'finite'})",
+        "A = ones(2,2,2); A(2,2,2) = -1; validateattributes(A, {'numeric'}, {'nonnegative'})",
+    ] {
+        assert!(e.execute(bad).is_err(), "expected error for: {bad}");
+    }
+}

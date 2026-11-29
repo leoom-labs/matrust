@@ -154,9 +154,6 @@ fn values(source: &str) -> Vec<f64> {
 #[test]
 fn hist_without_outputs_is_rejected_explicitly() {
     for statement in [
-        "hist([1 2 3])",
-        "hist([1 2 3]);",
-        "hist([1 2 3], 2)",
         "f = @hist; f([1 2 3]);",
         "feval('hist', [1 2 3]);",
         "feval(@hist, [1 2 3]);",

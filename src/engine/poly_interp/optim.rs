@@ -568,7 +568,7 @@ impl Engine {
         call_args.push(Value::Matrix(x));
         call_args.extend(extra.iter().cloned());
         let value = self
-            .call_handle(f, call_args, 1, None, out)?
+            .hnd_call_transient(f, call_args, 1, out)?
             .into_iter()
             .next()
             .unwrap_or(Value::Void);
@@ -620,7 +620,7 @@ impl Engine {
     ) -> Result<bool> {
         self.check_cancel()?;
         let res = self
-            .call_handle(
+            .hnd_call_transient(
                 fcn,
                 vec![
                     Value::Matrix(x.clone()),
@@ -628,7 +628,6 @@ impl Engine {
                     state.clone(),
                 ],
                 1,
-                None,
                 out,
             )?
             .into_iter()

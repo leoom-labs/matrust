@@ -509,6 +509,33 @@ fn assert_full_cells(
     }
 }
 
+/// Cells that each hold a sparse block (MATLAB: num2cell of a sparse array
+/// returns sparse cells) with the given shape, class and full values.
+fn assert_sparse_cells(
+    engine: &Engine,
+    name: &str,
+    shape: (usize, usize),
+    block_shape: (usize, usize),
+    class: &str,
+    expected: &[&[f64]],
+) {
+    let Some(Array::Cell(cells)) = engine.array(name) else {
+        panic!("{name} is not a cell array");
+    };
+    assert_eq!((cells.rows(), cells.cols()), shape, "{name}");
+    assert_eq!(cells.len(), expected.len(), "{name}");
+    for (i, &values) in expected.iter().enumerate() {
+        let item = cells.get_linear(i).unwrap();
+        let Array::Sparse(s) = item.as_ref() else {
+            panic!("{name} slot {i} is not sparse: {item:?}");
+        };
+        assert_eq!((s.rows(), s.cols()), block_shape, "{name} slot {i}");
+        assert_eq!(item.class(), class, "{name} slot {i}");
+        let full = s.to_dense(&AtomicBool::new(false)).unwrap();
+        assert_eq!(full.data(), values, "{name} slot {i}");
+    }
+}
+
 #[test]
 fn num2cell_groups_sparse_columns_for_find() {
     let mut e = Engine::default();
@@ -525,7 +552,7 @@ fn num2cell_groups_sparse_columns_for_find() {
          f = cellfun(@find,c,'UniformOutput',false); f1 = f{1}; f2 = f{2};",
     );
     for name in ["c", "b"] {
-        assert_full_cells(
+        assert_sparse_cells(
             &e,
             name,
             (1, 2),
@@ -554,7 +581,7 @@ fn num2cell_groups_sparse_rows_and_whole_matrices() {
          f1=find(r{1}); f2=find(r{2}); f3=find(r{3}); [i,j]=find(w{1});",
     );
     for (name, class) in [("r", "double"), ("lr", "logical")] {
-        assert_full_cells(
+        assert_sparse_cells(
             &e,
             name,
             (3, 1),
@@ -564,7 +591,7 @@ fn num2cell_groups_sparse_rows_and_whole_matrices() {
         );
     }
     for (name, class) in [("w", "double"), ("lw", "logical")] {
-        assert_full_cells(
+        assert_sparse_cells(
             &e,
             name,
             (1, 1),
@@ -573,7 +600,7 @@ fn num2cell_groups_sparse_rows_and_whole_matrices() {
             &[&[1., 0., 0., 0., 0., 1.]],
         );
     }
-    assert_full_cells(
+    assert_sparse_cells(
         &e,
         "lc",
         (1, 2),
@@ -598,13 +625,13 @@ fn num2cell_groups_empty_sparse_dimensions() {
          bc=num2cell(b,1); br=num2cell(b,2); bw=num2cell(b,[1 2]);
          zw=num2cell(z,[1 2]);",
     );
-    assert_full_cells(&e, "ac", (1, 3), (0, 1), "double", &[&[], &[], &[]]);
-    assert_full_cells(&e, "ar", (0, 1), (1, 3), "double", &[]);
-    assert_full_cells(&e, "aw", (1, 1), (0, 3), "double", &[&[]]);
-    assert_full_cells(&e, "bc", (1, 0), (3, 1), "logical", &[]);
-    assert_full_cells(&e, "br", (3, 1), (1, 0), "logical", &[&[], &[], &[]]);
-    assert_full_cells(&e, "bw", (1, 1), (3, 0), "logical", &[&[]]);
-    assert_full_cells(&e, "zw", (1, 1), (0, 0), "double", &[&[]]);
+    assert_sparse_cells(&e, "ac", (1, 3), (0, 1), "double", &[&[], &[], &[]]);
+    assert_sparse_cells(&e, "ar", (0, 1), (1, 3), "double", &[]);
+    assert_sparse_cells(&e, "aw", (1, 1), (0, 3), "double", &[&[]]);
+    assert_sparse_cells(&e, "bc", (1, 0), (3, 1), "logical", &[]);
+    assert_sparse_cells(&e, "br", (3, 1), (1, 0), "logical", &[&[], &[], &[]]);
+    assert_sparse_cells(&e, "bw", (1, 1), (3, 0), "logical", &[&[]]);
+    assert_sparse_cells(&e, "zw", (1, 1), (0, 0), "double", &[&[]]);
 }
 
 #[test]
@@ -618,15 +645,15 @@ fn num2cell_preserves_one_input_scalars_and_sparse_cell_bound() {
          lz=num2cell(logical(sparse(0))); ln=num2cell(logical(sparse(1)));
          d=num2cell([1 2;3 4]);",
     );
-    assert_full_cells(&e, "s", (2, 1), (1, 1), "double", &[&[0.], &[4.]]);
-    assert_full_cells(&e, "l", (2, 1), (1, 1), "logical", &[&[0.], &[1.]]);
+    assert_sparse_cells(&e, "s", (2, 1), (1, 1), "double", &[&[0.], &[4.]]);
+    assert_sparse_cells(&e, "l", (2, 1), (1, 1), "logical", &[&[0.], &[1.]]);
     for (name, class, value) in [
         ("sz", "double", 0.),
         ("sn", "double", 4.),
         ("lz", "logical", 0.),
         ("ln", "logical", 1.),
     ] {
-        assert_full_cells(&e, name, (1, 1), (1, 1), class, &[&[value]]);
+        assert_sparse_cells(&e, name, (1, 1), (1, 1), class, &[&[value]]);
     }
     assert_full_cells(
         &e,
@@ -655,9 +682,9 @@ fn num2cell_validates_sparse_group_dimensions_exactly() {
     };
     assert_eq!(axes.class(), matrust::NumericClass::Uint64);
     assert_eq!((axes.int(0), axes.int(1)), (1 << 53, (1 << 53) + 1));
-    assert_full_cells(&e, "c", (2, 1), (1, 1), "double", &[&[0.], &[4.]]);
+    assert_sparse_cells(&e, "c", (2, 1), (1, 1), "double", &[&[0.], &[4.]]);
     for name in ["col", "w"] {
-        assert_full_cells(&e, name, (1, 1), (2, 1), "double", &[&[0., 4.]]);
+        assert_sparse_cells(&e, name, (1, 1), (2, 1), "double", &[&[0., 4.]]);
     }
     for dim in ["[2 1]", "sparse([2 1])", "[h,1]"] {
         let message = e.execute(&format!("num2cell(a,{dim})")).unwrap_err();

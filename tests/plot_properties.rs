@@ -4,6 +4,24 @@ use matrust::{
 };
 
 #[test]
+fn marker_only_plot_is_a_mutable_line() {
+    let mut e = Engine::default();
+    e.execute("h=plot(1:3,1:3,'*'); assert(strcmp(get(h,'Type'),'line')); assert(strcmp(get(h,'LineStyle'),'none')); set(h,'Color',[1 0 0],'LineStyle','--'); assert(isequal(get(h,'Color'),[1 0 0])); assert(strcmp(get(h,'LineStyle'),'--')); ").unwrap();
+    assert!(e.figure.as_ref().unwrap().svg().contains("#ff0000"));
+}
+
+#[test]
+fn plot_property_pairs_must_follow_all_data() {
+    let mut e = Engine::default();
+    e.execute("plot(1:3,1:3,'r','LineWidth',2);").unwrap();
+    assert!(
+        e.execute("plot(1:3,1:3,'color','b',1:3,1:3,'ro');")
+            .is_err()
+    );
+    assert!(e.execute("loglog(1:3,1:3,'LineWidth',2,'v');").is_err());
+}
+
+#[test]
 fn fix15_plot_properties_automatic_color_order_root_and_yyaxis() {
     let mut e = Engine::default();
     e.execute(
@@ -267,4 +285,22 @@ fn fix15c_animatedline_honours_default_line_color() {
          assert(isequal(get(p, 'Color'), order(1,:)));",
     )
     .unwrap();
+}
+
+#[test]
+fn creation_metadata_and_stacking() {
+    let mut e = Engine::default();
+    e.execute("h=plot([1 2; 3 4],'Tag','ref','UserData',{'abc',42}); assert(numel(findall(gca,'Type','line','Tag','ref'))==2); assert(numel(findobj(gca,'Tag','ref'))==2); assert(isequal(get(h(1),'UserData'),{'abc',42})); set(h(2),'UserData','text'); assert(strcmp(get(h(2),'UserData'),'text')); hold on; a=line([1 2],[3 4],'Tag','primitive','UserData','hello'); assert(strcmp(get(a,'UserData'),'hello')); assert(numel(findall(gca,'Tag','primitive'))==1);").unwrap();
+    e.execute("p=plot3(1:2,1:2,1:2,'Tag','three','UserData','text'); assert(strcmp(get(p,'UserData'),'text')); hold on; s=scatter(1:2,1:2,'Tag','dots'); b=bar(1:2,'Tag','bars'); t=stairs(1:2,'Tag','stairs'); m=stem(1:2,'Tag','stem'); assert(strcmp(get(s,'Tag'),'dots')); assert(strcmp(get(b,'Tag'),'bars')); assert(strcmp(get(t,'Tag'),'stairs')); assert(strcmp(get(m,'Tag'),'stem'));").unwrap();
+    let err = e.execute("plot(1:3,'NotAProperty',1);").unwrap_err();
+    assert!(err.contains("NotAProperty"), "{err}");
+    // Creation-time HandleVisibility stays an explicit error until legend/Children honour it (r4 review item 8).
+    let err = e
+        .execute("plot(1:3,'HandleVisibility','off');")
+        .unwrap_err();
+    assert!(err.contains("HandleVisibility"), "{err}");
+    e.execute("clf; a=line(1:2,1:2); b=line(1:2,2:3); c=line(1:2,3:4); k=get(gca,'Children'); assert(isequal(k,[c;b;a])); uistack(a); k=get(gca,'Children'); assert(isequal(k,[a;c;b])); uistack(a,'bottom'); k=get(gca,'Children'); assert(isequal(k,[c;b;a])); uistack(a,'up'); k=get(gca,'Children'); assert(isequal(k,[c;a;b])); uistack(c,'down',2); k=get(gca,'Children'); assert(isequal(k,[a;b;c])); uistack([b;c],'top'); k=get(gca,'Children'); assert(isequal(k,[b;c;a]));").unwrap();
+    assert!(e.execute("uistack(42)").is_err());
+    e.execute("figure(2); d=line(1:2,1:2);").unwrap();
+    assert!(e.execute("uistack([a;d])").is_err());
 }

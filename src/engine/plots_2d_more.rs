@@ -574,6 +574,8 @@ impl Engine {
             visible: old.is_none_or(|f| f.visible),
             resize: old.is_none_or(|f| f.resize),
             window_state: old.map_or(Default::default(), |f| f.window_state),
+            next_plot: old.map_or(Default::default(), |f| f.next_plot),
+            paper: old.map_or(Default::default(), |f| f.paper.clone()),
         }
     }
 
@@ -745,6 +747,18 @@ pub(super) fn p2_kept_textboxes(e: &Engine) -> Vec<TextBox> {
 // ---------------------------------------------------------------- dispatch
 
 pub(super) fn call(
+    e: &mut Engine,
+    name: &str,
+    args: &[Value],
+    count: usize,
+    out: &mut Execution,
+) -> Result<Vec<Value>> {
+    super::graphics_handles::with_next_plot(e, name, args, out, |e, out| {
+        call_charts(e, name, args, count, out)
+    })
+}
+
+fn call_charts(
     e: &mut Engine,
     name: &str,
     args: &[Value],

@@ -58,6 +58,34 @@ fn n_subscript_linear_logical_and_end_reads_follow_column_major_order() {
 }
 
 #[test]
+fn trailing_dimension_folding_read_write_and_bounds_error() {
+    let mut e = Engine::default();
+    e.execute(concat!(
+        "A = reshape(1:10, 1, 1, 10); B = A(1, :);",
+        "C = reshape(1:24, 2, 3, 4); D = C(1, :);",
+        "C(1, :) = 101:112; E = C(1, :);",
+    ))
+    .unwrap();
+    assert_eq!(e.array("B").unwrap().dims().as_ref(), &[1, 10]);
+    assert_eq!(
+        e.variables["B"].data(),
+        &(1..=10).map(f64::from).collect::<Vec<_>>()
+    );
+    assert_eq!(e.array("D").unwrap().dims().as_ref(), &[1, 12]);
+    assert_eq!(
+        e.variables["D"].data(),
+        &(0..12).map(|k| (2 * k + 1) as f64).collect::<Vec<_>>()
+    );
+    assert_eq!(e.array("C").unwrap().dims().as_ref(), &[2, 3, 4]);
+    assert_eq!(
+        e.variables["E"].data(),
+        &(101..=112).map(f64::from).collect::<Vec<_>>()
+    );
+    let err = e.execute("C(1, 13)").unwrap_err();
+    assert!(err.contains("between 1 and 12"), "{err}");
+}
+
+#[test]
 fn nd_growth_deletion_and_repmat_preserve_page_layout() {
     let mut e = Engine::default();
     e.execute("A=reshape(1:12,2,3,2); A(:,:,3)=0; B=A(:,:,3); A(:,:,2)=[]; C=repmat(reshape(1:8,2,2,2),1,2,2); G=reshape(1:4,2,2); G(:,:,3)=ones(2,2); T=int8(ones(2,2,2)); T(:,:,2)=3; Ch=char(reshape(65:72,2,2,2)); Ch(:,:,3)='x';")
@@ -603,4 +631,69 @@ fn review_d1112_nd_subsasgn_matches_non_singleton_dimensions() {
         e.variables["G"].data(),
         &[0., 0., 0., 0., 0., 0., 0., 0., 1., 1., 1., 1.]
     );
+}
+
+/// Indexed assignment grows an undefined or 2-D target to 3-D; a colon in a dimension the
+/// target lacks takes its length from the right side. Expected values: Octave 10.3.
+#[test]
+fn corpus_r3_colon_assignment_grows_undefined_and_matrix_targets_to_3d() {
+    let mut e = Engine::default();
+    e.execute("D(1:2,:,1) = [1 2;3 4]; D(1:2,:,2) = [5 6;7 8]; ok = isequal(D(:,:,2), [5 6;7 8]) && isequal(D(:,:,1), [1 2;3 4]);").unwrap();
+    assert_eq!(e.array("D").unwrap().dims().as_ref(), &[2, 2, 2]);
+    assert_eq!(e.logical_variables["ok"].data(), &[1]);
+    e.execute("D = zeros(3,2); D(1:3,:,2) = ones(3,2); ok = isequal(D(:,:,1), zeros(3,2)) && isequal(D(:,:,2), ones(3,2));").unwrap();
+    assert_eq!(e.array("D").unwrap().dims().as_ref(), &[3, 2, 2]);
+    assert_eq!(e.logical_variables["ok"].data(), &[1]);
+    e.execute("NT=4; g1=rand(NT,2); g2=rand(NT,2); Dphi(1:NT,:,1)=g1; Dphi(1:NT,:,2)=g2; Dphi(1:NT,:,3)=-(g1+g2); ok = isequal(Dphi(:,:,3), -(g1+g2));").unwrap();
+    assert_eq!(e.array("Dphi").unwrap().dims().as_ref(), &[4, 2, 3]);
+    assert_eq!(e.logical_variables["ok"].data(), &[1]);
+    e.execute(
+        "for k=1:3, curl(1:NT,:,k) = k*ones(NT,3); end; ok = isequal(curl(:,:,3), 3*ones(4,3));",
+    )
+    .unwrap();
+    assert_eq!(e.array("curl").unwrap().dims().as_ref(), &[4, 3, 3]);
+    assert_eq!(e.logical_variables["ok"].data(), &[1]);
+    e.execute("E(:,:,2) = 5;").unwrap();
+    assert_eq!(e.array("E").unwrap().dims().as_ref(), &[1, 1, 2]);
+    for (code, class, dims) in [
+        ("F(1:2,:,2) = int8([1 2 3;4 5 6]);", "int8", [2, 3, 2]),
+        ("F(1:2,:,2) = single([1 2;3 4]);", "single", [2, 2, 2]),
+        ("F(1:2,:,2) = [true false;true true];", "logical", [2, 2, 2]),
+        ("F(1:2,:,2) = [1i 2;3 4];", "double", [2, 2, 2]),
+    ] {
+        e.execute(&format!("clear F; {code}")).unwrap();
+        let f = e.array("F").unwrap();
+        assert_eq!((f.class(), f.dims().as_ref()), (class, &dims[..]), "{code}");
+    }
+    e.execute("ok = isequal(F(:,:,2), [1i 2;3 4]) && isequal(F(:,:,1), zeros(2));")
+        .unwrap();
+    assert_eq!(e.logical_variables["ok"].data(), &[1]);
+    let error = e
+        .execute("D = zeros(2,2); D(1:2,:,2) = ones(3,2);")
+        .unwrap_err();
+    assert!(error.contains("different number of elements"), "{error}");
+    assert_eq!(e.array("D").unwrap().dims().as_ref(), &[2, 2]);
+}
+
+/// Only an undefined or 0x0 target sizes its colons from the right side (Octave 10.3).
+#[test]
+fn corpus_r3_empty_matrix_target_grows_but_other_empties_keep_their_colon_sizes() {
+    let mut e = Engine::default();
+    e.execute("x = []; x(1:2,:,2) = [1 2 3;4 5 6];").unwrap();
+    assert_eq!(e.array("x").unwrap().dims().as_ref(), &[2, 3, 2]);
+    let error = e
+        .execute("x = zeros(2,0); x(:,:,2) = [1 2 3;4 5 6];")
+        .unwrap_err();
+    assert!(error.contains("different number of elements"), "{error}");
+}
+
+/// k-wave calls isnan/isinf on 3-D grids; the result keeps the input shape.
+#[test]
+fn corpus_r4_isnan_isinf_isfinite_keep_nd_shape() {
+    let mut e = Engine::default();
+    e.execute("A = zeros(2,2,2); A(1,1,2) = NaN; A(2,2,1) = -Inf; A(2,1,2) = 3; Z = A + 2i;")
+        .unwrap();
+    e.execute("ok = isequal(size(isnan(A)), [2 2 2]) && isequal(find(isnan(A))', 5) && isequal(find(isinf(A))', 4) && sum(isfinite(A), 'all') == 6 && isequal(find(isnan(Z))', 5) && isequal(find(isinf(Z))', 4) && islogical(isfinite(single(A))) && isfloat(A) && isnumeric(A) && ~isinteger(A) && ~islogical(A) && ~any(isnan(int8(A)), 'all');")
+        .unwrap();
+    assert_eq!(e.logical_variables["ok"].data(), &[1]);
 }

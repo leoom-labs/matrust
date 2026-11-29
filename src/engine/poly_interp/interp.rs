@@ -1,6 +1,7 @@
 //! interp1, interp2, spline, pchip.
 use super::{
-    CubicPp, Engine, Value, eps_of, is_vector, matrix_value, real_matrix, scalar_of, text_of,
+    Complex64, CubicPp, Engine, Value, eps_of, is_vector, matrix_value, narrowed_value,
+    real_matrix, scalar_of, text_of,
 };
 use crate::Result;
 use crate::engine::Fma;
@@ -280,7 +281,9 @@ enum Outside {
     Extrapolate,
 }
 fn method_of(text: &str) -> Result<Method> {
-    Ok(match text.to_ascii_lowercase().as_str() {
+    let lower = text.to_ascii_lowercase();
+    let key = lower.strip_prefix('*').unwrap_or(&lower);
+    Ok(match key {
         "linear" => Method::Linear,
         "nearest" => Method::Nearest,
         "next" => Method::Next,
@@ -486,6 +489,9 @@ impl Engine {
         } else {
             (None, double(&args[0])?, double(&args[1])?)
         };
+        if v.is_nd() {
+            return Err(crate::engine::nd::unsupported("interp1", args));
+        }
         let vector_v = is_vector(&v);
         // MATLAB's makima treats the last dimension of a matrix as samples;
         // other interp1 methods retain their column-series convention.
@@ -506,7 +512,11 @@ impl Engine {
         };
         let x: Vec<f64> = match &xv {
             Some(m) => {
-                if !is_vector(m) || m.is_empty() || m.data().iter().any(|v| !v.is_finite()) {
+                if m.is_nd()
+                    || !is_vector(m)
+                    || m.is_empty()
+                    || m.data().iter().any(|v| !v.is_finite())
+                {
                     return Err("interp1: x must be a vector of finite values".into());
                 }
                 m.data().to_vec()
@@ -519,7 +529,7 @@ impl Engine {
         if n < 2 {
             return Err("The grid vectors must contain at least 2 points.".into());
         }
-        if !vector_v && !is_vector(&q) {
+        if !vector_v && (q.is_nd() || !is_vector(&q)) {
             return Err("interp1: xq must be a vector when v is a matrix".into());
         }
         let (rows, cols) = if vector_v {
@@ -577,6 +587,10 @@ impl Engine {
                 }
             }
             matrix_value(columns, q.len(), transposed)
+        } else if vector_v && q.is_nd() {
+            Ok(Value::Matrix(
+                crate::Matrix::from_column_vec(rows, cols, result)?.with_dims(&q.dims())?,
+            ))
         } else {
             matrix_value(rows, cols, result)
         }
@@ -706,10 +720,14 @@ impl Engine {
         }
         let mut nearest = false;
         let mut fill = f64::NAN;
+        let mut fill_complex: Option<Complex64> = None;
+        let mut explicit_fill = false;
         let mut extrapolate = false;
         let mut tail = &args[numeric..];
         if let Some(first) = tail.first() {
-            match text_of(first).map(str::to_ascii_lowercase).as_deref() {
+            let lower = text_of(first).map(str::to_ascii_lowercase);
+            let key = lower.as_deref().map(|s| s.strip_prefix('*').unwrap_or(s));
+            match key {
                 Some("linear") => {}
                 Some("nearest") => nearest = true,
                 Some("cubic" | "spline" | "makima" | "pchip") => {
@@ -723,8 +741,15 @@ impl Engine {
             if let Some(extra) = tail.first() {
                 if matches!(text_of(extra), Some(t) if t.eq_ignore_ascii_case("extrap")) {
                     extrapolate = true;
+                } else if let Value::Complex(c) = extra {
+                    if c.len() != 1 {
+                        return Err("interp2: the extrapolation value must be a scalar".into());
+                    }
+                    fill_complex = Some(c.data()[0]);
+                    explicit_fill = true;
                 } else {
                     fill = scalar_of(extra, "interp2", "the extrapolation value")?;
+                    explicit_fill = true;
                 }
                 tail = &tail[1..];
             }
@@ -733,10 +758,27 @@ impl Engine {
             return Err("Too many input arguments.".into());
         }
         let off = numeric - 3;
-        let v = real_matrix(&args[off], "interp2")?;
+        let v_complex: Option<(usize, usize, Vec<Complex64>)> = match &args[off] {
+            Value::Complex(c) => Some((c.rows(), c.cols(), c.data().to_vec())),
+            _ if fill_complex.is_some() => {
+                let vr = real_matrix(&args[off], "interp2")?;
+                let data = vr.data().iter().map(|&x| Complex64::new(x, 0.)).collect();
+                Some((vr.rows(), vr.cols(), data))
+            }
+            _ => None,
+        };
+        let v_real = if v_complex.is_none() {
+            Some(real_matrix(&args[off], "interp2")?)
+        } else {
+            None
+        };
         let xq = real_matrix(&args[off + 1], "interp2")?;
         let yq = real_matrix(&args[off + 2], "interp2")?;
-        let (m, n) = (v.rows(), v.cols());
+        let (m, n) = match (&v_real, &v_complex) {
+            (Some(v), _) => (v.rows(), v.cols()),
+            (_, Some((r, c, _))) => (*r, *c),
+            _ => unreachable!(),
+        };
         if m < 2 || n < 2 {
             return Err("interp2: V must be at least 2-by-2.".into());
         }
@@ -777,7 +819,6 @@ impl Engine {
         let (ox, oy) = (direction(&xg)?, direction(&yg)?);
         let xs: Vec<f64> = ox.iter().map(|&i| xg[i]).collect();
         let ys: Vec<f64> = oy.iter().map(|&i| yg[i]).collect();
-        let at = |r: usize, c: usize| v.data()[ox[c] * m + oy[r]];
         let grid = (xq.rows() == 1
             && yq.cols() == 1
             && xq.cols() > 0
@@ -797,6 +838,73 @@ impl Engine {
                 "interp2: Xq and Yq must be the same size, or a row and a column vector".into(),
             );
         };
+        if let Some((_, _, vc)) = v_complex {
+            self.polyopt_admit(2 * rows * cols)?;
+            let at = |r: usize, c: usize| vc[ox[c] * m + oy[r]];
+            let fill_c = match fill_complex {
+                Some(fc) => fc,
+                None if explicit_fill => Complex64::new(fill, 0.),
+                None => Complex64::new(f64::NAN, f64::NAN),
+            };
+            let mut out = Vec::with_capacity(rows * cols);
+            for idx in 0..rows * cols {
+                if idx % 65536 == 0 {
+                    self.check_cancel()?;
+                }
+                let (qx, qy) = if grid {
+                    (xq.data()[idx / rows], yq.data()[idx % rows])
+                } else {
+                    (xq.data()[idx], yq.data()[idx])
+                };
+                if qx.is_nan()
+                    || qy.is_nan()
+                    || (!extrapolate
+                        && (qx < xs[0] || qx > xs[n - 1] || qy < ys[0] || qy > ys[m - 1]))
+                {
+                    out.push(fill_c);
+                    continue;
+                }
+                let (i, j) = (interval(&xs, qx), interval(&ys, qy));
+                out.push(if nearest {
+                    let ci = if qx - xs[i] < xs[i + 1] - qx {
+                        i
+                    } else {
+                        i + 1
+                    };
+                    let rj = if qy - ys[j] < ys[j + 1] - qy {
+                        j
+                    } else {
+                        j + 1
+                    };
+                    at(rj, ci)
+                } else {
+                    let tx = (qx - xs[i]) / (xs[i + 1] - xs[i]);
+                    let ty = (qy - ys[j]) / (ys[j + 1] - ys[j]);
+                    let (v00, v01, v10, v11) =
+                        (at(j, i), at(j, i + 1), at(j + 1, i), at(j + 1, i + 1));
+                    let interp = |a00: f64, a01: f64, a10: f64, a11: f64| -> f64 {
+                        let lo = if tx == 0. {
+                            a00
+                        } else {
+                            a00 + tx * (a01 - a00)
+                        };
+                        let hi = if tx == 0. {
+                            a10
+                        } else {
+                            a10 + tx * (a11 - a10)
+                        };
+                        if ty == 0. { lo } else { lo + ty * (hi - lo) }
+                    };
+                    Complex64::new(
+                        interp(v00.re, v01.re, v10.re, v11.re),
+                        interp(v00.im, v01.im, v10.im, v11.im),
+                    )
+                });
+            }
+            return narrowed_value(self, rows, cols, out);
+        }
+        let v = v_real.unwrap();
+        let at = |r: usize, c: usize| v.data()[ox[c] * m + oy[r]];
         self.polyopt_admit(rows * cols)?;
         let mut out = Vec::with_capacity(rows * cols);
         for idx in 0..rows * cols {

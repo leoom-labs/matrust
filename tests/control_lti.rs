@@ -299,3 +299,36 @@ fn state_matrices_share_storage_on_assignment_and_metadata_writes() {
         "{output}"
     );
 }
+
+#[test]
+fn c2d_two_output_state_map_zoh_foh_and_non_ss_error() {
+    let mut e = Engine::default();
+    e.execute(concat!(
+        "A = [0 1; -1 -2]; B = [0 0; 1 0]; C = [1 0]; D = [0 0]; Ts = 0.01;",
+        "sys = ss(A, B, C, D);",
+        "[sysz, Gz] = c2d(sys, Ts, 'zoh');",
+        "err_zoh = max(abs(Gz(:) - reshape([eye(2) zeros(2,2)], [], 1)));",
+        "[sysf, Gf] = c2d(sys, Ts, 'foh');",
+        "M = [A*Ts B*Ts zeros(2,2); zeros(2,2) zeros(2,2) eye(2); zeros(2,6)];",
+        "E = expm(M); b1 = E(1:2, 5:6);",
+        "Gref = [eye(2), -b1];",
+        "err_foh = max(abs(Gf(:) - Gref(:)));",
+        "x0 = [1; 2]; u0 = [0.5; -0.25];",
+        "xd0 = Gf * [x0; u0];",
+        "err_y0 = abs((sysf.C * xd0 + sysf.D * u0) - (C * x0 + D * u0));",
+    ))
+    .unwrap();
+    assert_eq!(e.array("Gz").unwrap().dims().as_ref(), &[2, 4]);
+    assert_eq!(e.array("Gf").unwrap().dims().as_ref(), &[2, 4]);
+    assert!(number(&e, "err_zoh") < 1e-15);
+    assert!(number(&e, "err_foh") < 1e-14);
+    assert!(number(&e, "err_y0") < 1e-14);
+    for (code, expected) in [
+        ("[d, G] = c2d(tf(1, [1 1]), 0.1);", "state-space"),
+        ("[d, G] = c2d(zpk([], -1, 1), 0.1);", "state-space"),
+        ("[d, G, H] = c2d(sys, 0.1);", "does not support 3 outputs"),
+    ] {
+        let err = e.execute(code).unwrap_err();
+        assert!(err.contains(expected), "{code}: {err}");
+    }
+}

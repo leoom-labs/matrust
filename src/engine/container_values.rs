@@ -139,6 +139,8 @@ impl Engine {
                 }
             };
             let (rows, cols) = match args {
+                // cell() with no arguments is the 0x0 cell, as MATLAB.
+                [] => (0, 0),
                 [Value::Matrix(a)]
                     if a.is_empty()
                         && ((a.rows() == 0 && a.cols() == 0)
@@ -314,14 +316,7 @@ impl Engine {
             // Index scratch is one usize per selection; output keeps its class.
             // Preflight both before allocating the position buffer.
             let output_units = n.saturating_mul(t.class().size()).div_ceil(8);
-            if self
-                .evaluated_elements
-                .saturating_add(n)
-                .saturating_add(output_units)
-                > 32 * 1024 * 1024
-            {
-                return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-            }
+            self.preflight_elements(n.saturating_add(output_units))?;
         } else if matches!(
             a,
             Array::Categorical(_) | Array::Datetime(_) | Array::Duration(_)
@@ -367,6 +362,21 @@ impl Engine {
             return self.tbl_index(t, args, content, out);
         }
         if (content || !a.is_empty()) && super::classdef::is_object(a) {
+            if !content && args.len() == 1 {
+                if self.colon_subscript(&args[0]) {
+                    return Ok(Value::Container(a.clone()));
+                }
+                let index = self.eval(&args[0], Some(1), out)?;
+                let is_one = match &index {
+                    Value::Matrix(m) => m.len() == 1 && m.data()[0] == 1.,
+                    Value::Logical(m) => m.len() == 1 && m.data()[0] == 1,
+                    Value::Container(Array::Typed(t)) => t.len() == 1 && t.real(0) == 1.,
+                    _ => false,
+                };
+                if is_one {
+                    return Ok(Value::Container(a.clone()));
+                }
+            }
             return Err(super::classdef::OBJECT_ARRAYS.into());
         }
         if let Array::Str(s) = a {
@@ -479,7 +489,9 @@ impl Engine {
             units = units
                 .checked_add(c.get_linear(index)?.bytes().div_ceil(8))
                 .ok_or("Cell content budget overflow")?;
-            if self.evaluated_elements.saturating_add(units) > 32 * 1024 * 1024 {
+            if let Some(max) = self.limits.evaluation_units
+                && self.evaluated_elements.saturating_add(units) > max
+            {
                 return Err("Cell content list exceeds evaluation budget".into());
             }
         }

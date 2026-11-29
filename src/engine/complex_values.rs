@@ -100,17 +100,7 @@ impl Engine {
         })?;
         let units = ComplexMatrix::checked_len(rows, cols)? * 2;
         let scratch = ComplexMatrix::arithmetic_scratch_bytes(&a, &b, op).div_ceil(8);
-        if divide.is_none() && op != ComplexOp::Matmul {
-            self.preflight_elements(units)?;
-        }
-        if self
-            .evaluated_elements
-            .saturating_add(units)
-            .saturating_add(scratch)
-            > 32 * 1024 * 1024
-        {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+        self.preflight_elements(units.saturating_add(scratch))?;
         if let Some(backslash) = divide {
             return self.cxl_divide(backslash, &a, &b);
         }
@@ -176,9 +166,7 @@ impl Engine {
         }
         let width = width.unwrap_or(0);
         let count = ComplexMatrix::checked_len(height, width)?;
-        if self.evaluated_elements.saturating_add(count * 2) > 32 * 1024 * 1024 {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+        self.preflight_elements(count.saturating_mul(2))?;
         let mut data = Vec::new();
         data.try_reserve_exact(count)
             .map_err(|_| "Cannot allocate complex concatenation")?;

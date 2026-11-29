@@ -37,7 +37,6 @@ const NAMES: &[&str] = &[
     "nthroot",
 ];
 
-const EVALUATION_UNITS: usize = 32 * 1024 * 1024;
 const FLINTMAX: f64 = 9_007_199_254_740_992.0;
 /// Largest `primes` argument: the primes below it fit one matrix (16 Mi elements).
 const PRIMES_LIMIT: f64 = 300_000_000.0;
@@ -557,14 +556,7 @@ impl Engine {
 
     fn numtheory_charge(&self, len: usize) -> Result<()> {
         self.check_cancel()?;
-        if self
-            .evaluated_elements
-            .checked_add(len)
-            .is_none_or(|n| n > EVALUATION_UNITS)
-        {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
-        Ok(())
+        self.preflight_elements(len)
     }
 
     /// Real double view of a numeric or logical argument.

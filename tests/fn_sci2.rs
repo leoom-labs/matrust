@@ -20,22 +20,16 @@ const ND_POINTS: &str = "three-dimensional points (tetrahedra or Voronoi cells):
 
 /// External limitations and the measured cubic discrepancy permitted in fix round 1.
 const KNOWN: &[(&str, &str)] = &[
-    ("11", ND),
-    ("15", ND),
-    ("23", ND),
     ("34", ND),
     ("35", ND),
     ("50", "interp3 refinement form is not implemented"),
     ("51", "interp3 refinement form is not implemented"),
-    ("70", ND),
     (
         "76",
         "griddata 'cubic' is implemented as a C1 Clough-Tocher interpolant with minimum norm network gradients (Nielson; Renka and Cline): [0.841299794 0.699482726] against the reference's [0.842786675 0.703275435] (differences -1.5e-3 and -3.8e-3; a median-direction cross derivative, which is not C1 across triangles, comes to -2.8e-4 and -2.2e-4). The reference's gradient estimate is unknown; these values cover one probe only",
     ),
     ("84", ND_POINTS),
     ("90", ND_POINTS),
-    ("100", ND_POINTS),
-    ("105", ND_POINTS),
     ("150", ND_POINTS),
     ("212", ND),
 ];
@@ -92,9 +86,11 @@ const HARNESS: &[(&str, &str)] = &[
     ("97", TRIANGLES),
     ("98", TRIANGLES),
     ("99", LOCATION),
+    ("100", FACETS),
     ("101", LOCATION),
     ("102", LOCATION),
     ("103", TRIANGLES),
+    ("105", FACETS),
     ("106", TRIANGLES),
     ("107", TRIANGLES),
     ("109", LOCATION),
@@ -393,7 +389,7 @@ fn mismatch(case: &Case) -> Option<String> {
         let Some(x) = engine.array("x") else {
             return Some("no variable x".into());
         };
-        let got = (x.class().to_string(), vec![x.rows(), x.cols()]);
+        let got = (x.class().to_string(), x.dims().into_owned());
         if got != (class.clone(), size.clone()) {
             return Some(format!("class/size expected {class} {size:?}, got {got:?}"));
         }
@@ -403,9 +399,7 @@ fn mismatch(case: &Case) -> Option<String> {
 
 fn nd_guard_expected(id: &str) -> Option<&'static str> {
     Some(match id.parse::<u32>().ok()? {
-        11 | 23 => "fftn does not support N-D arrays yet (size 2x2x2)",
         34 | 35 => "convn does not support N-D arrays yet (size 2x2x2)",
-        70 => "interpn does not support N-D arrays yet (size 2x2x2)",
         212 => "iqr does not support N-D arrays yet (size 2x2x2)",
         _ => return None,
     })
@@ -1754,5 +1748,235 @@ fn hull3_of_many_points_is_fast() {
         x[2] > 4.18 && x[2] < 4. * std::f64::consts::PI / 3.,
         "volume {}",
         x[2]
+    );
+}
+
+/// unique(...,'legacy') (R2012b and earlier): ia gives the last occurrence
+/// unless 'first' is given; ia/ic are rows for row-vector input, columns
+/// otherwise and in 'rows' mode. Expected values from Octave 10.3 `unique`
+/// (tool/ref-octave.sh, 2026-11-25) for every case except 'first': Octave
+/// 10.3 ignores 'first' with 'legacy' (gives [2 4 3]); the MATLAB doc's
+/// legacy rule (first occurrence when 'first' is given) is followed there.
+/// Octave errors on 'sorted' with 'legacy'; MatRust accepts it (the legacy
+/// order is sorted) per the corpus-round-3 decision; 'stable' errors.
+#[test]
+fn unique_legacy_last_occurrence_and_orientation() {
+    let mut e = Engine::default();
+    let cases = [
+        // ifem tool/myunique.m form; Octave: a=[1 2;3 1], i=[2;3], j=[2;1;2].
+        "[a,i,j]=unique([3 1;1 2;3 1],'rows','legacy'); x=isequal(a,[1 2;3 1])&&isequal(i,[2;3])&&isequal(j,[2;1;2]);",
+        // Octave unique.m self-test.
+        "[a,i,j]=unique([7 9 7;0 0 0;7 9 7;5 5 5;1 4 5],'rows','legacy'); x=isequal(a,[0 0 0;1 4 5;5 5 5;7 9 7])&&isequal(i,[2;5;4;3])&&isequal(j,[4;1;4;3;2]);",
+        "[a,i,j]=unique([3 1 3 2],'legacy'); x=isequal(a,[1 2 3])&&isequal(i,[2 4 3])&&isequal(j,[3 1 3 2]);",
+        "[a,i,j]=unique([3 1 3 2],'sorted','legacy'); x=isequal(a,[1 2 3])&&isequal(i,[2 4 3])&&isequal(j,[3 1 3 2]);",
+        "[a,i,j]=unique([3 1 3 2],'legacy','last'); x=isequal(i,[2 4 3])&&isequal(j,[3 1 3 2]);",
+        "[a,i,j]=unique([3 1 3 2],'first','legacy'); x=isequal(a,[1 2 3])&&isequal(i,[2 4 1])&&isequal(j,[3 1 3 2]);",
+        "[a,i,j]=unique([3;1;3;2],'legacy'); x=isequal(a,[1;2;3])&&isequal(i,[2;4;3])&&isequal(j,[3;1;3;2]);",
+        "[a,i,j]=unique([3 1;3 2],'legacy'); x=isequal(a,[1;2;3])&&isequal(i,[3;4;2])&&isequal(j,[3;3;1;2]);",
+        "[a,i,j]=unique(logical([1 0 1 1]),'legacy'); x=isequal(a,logical([0 1]))&&isequal(i,[2 4])&&isequal(j,[2 1 2 2]);",
+        "[a,i,j]=unique([1i 2 1i],'legacy'); x=isequal(a,[1i 2])&&isequal(i,[3 2])&&isequal(j,[1 2 1]);",
+        "[a,i,j]=unique([1i;2;1i],'legacy'); x=isequal(a,[1i;2])&&isequal(i,[3;2])&&isequal(j,[1;2;1]);",
+        // Non-legacy is unchanged: first occurrence, column indices.
+        "[a,i,j]=unique([3 1 3 2]); x=isequal(i,[2;4;1])&&isequal(j,[3;1;3;2]);",
+    ];
+    for case in cases {
+        assert_eq!(
+            values(&mut e, &format!("{case} x=double(x);")),
+            [1.],
+            "{case}"
+        );
+    }
+    for bad in [
+        "unique([3 1 3],'stable','legacy')",
+        "unique([1i 2],'legacy','stable')",
+    ] {
+        let err = e.execute(bad).unwrap_err().to_string();
+        assert!(err.contains("'stable' with 'legacy'"), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn interp2_complex_values() {
+    let mut e = Engine::default();
+    // Closed-form bilinear and nearest interpolation on complex V = (x + 2*y) + 1i*(3*x - y).
+    e.execute(
+        "[X, Y] = meshgrid([1 2 4], [10 20 30]); \
+         V = (X + 2*Y) + 1i*(3*X - Y); \
+         Xq = [1.5 3.0 5.0]; Yq = [15 25 15]; \
+         qlin = interp2(X, Y, V, Xq, Yq, 'linear'); \
+         qnear = interp2(X, Y, V, [1.4 3.6], [14 26], 'nearest'); \
+         qfill = interp2(X, Y, V, [1.5 5.0], [15 15], 'linear', 0); \
+         qfillc = interp2(X, Y, V, [1.5 5.0], [15 15], 'linear', 2-3i); \
+         qextrap = interp2(X, Y, V, [5.0], [35], 'linear', 'extrap'); \
+         er1 = abs(qlin(1) - ((1.5 + 30) + 1i*(4.5 - 15))); \
+         er2 = abs(qlin(2) - ((3.0 + 50) + 1i*(9.0 - 25))); \
+         is_nan_oob = double(isnan(qlin(3))); \
+         en1 = abs(qnear(1) - ((1 + 20) + 1i*(3 - 10))); \
+         en2 = abs(qnear(2) - ((4 + 60) + 1i*(12 - 30))); \
+         ef0 = abs(qfill(2)); \
+         efc = abs(qfillc(2) - (2 - 3i)); \
+         eex = abs(qextrap(1) - ((5 + 70) + 1i*(15 - 35)));",
+    )
+    .unwrap();
+    for var in ["er1", "er2", "en1", "en2", "ef0", "efc", "eex"] {
+        assert!(
+            values(&mut e, &format!("x={var};"))[0] < 1e-12,
+            "{var} exceeded tolerance"
+        );
+    }
+    assert_eq!(values(&mut e, "x=is_nan_oob;"), [1.]);
+    // Complex coordinates must still error.
+    assert!(
+        e.execute("interp2([1 2]+1i, [1 2], [1 2; 3 4], 1.5, 1.5)")
+            .is_err()
+    );
+    assert!(
+        e.execute("interp2([1 2], [1 2], [1 2; 3 4]+1i, 1.5+1i, 1.5)")
+            .is_err()
+    );
+}
+
+#[test]
+fn fftn_and_ifftn_nd_match_numpy_and_keep_errors() {
+    // Expected values generated via NumPy np.fft.fftn / np.fft.ifftn.
+    let mut e = Engine::default();
+    e.execute(
+        "A = reshape(1:24, 2, 3, 4); \
+         FA = fftn(A); \
+         R1 = ifftn(FA); \
+         FP = fftn(A, [3 2 5]); \
+         C = A + 1i * (A * 0.5 - 3); \
+         FC = fftn(C); \
+         RC = ifftn(FC); \
+         A4 = reshape(1:16, 2, 2, 2, 2); \
+         F4 = fftn(A4); \
+         B = fftn(reshape(1:27, 3, 3, 3)); \
+         B(3, :, :) = 99; \
+         RS = ifftn(B, 'symmetric'); \
+         sz_fa = size(FA); sz_fp = size(FP); sz_f4 = size(F4); \
+         fa_head = FA(1:8); fp_head = FP(1:6); fc_head = FC(1:6); f4_head = F4(1:6); \
+         err_r1 = max(abs(R1(:) - A(:))); \
+         err_rc = max(abs(RC(:) - C(:))); \
+         err_rs = max(abs(RS(:) - (1:27)')); \
+         rs_real = double(isreal(RS));",
+    )
+    .unwrap();
+    assert_eq!(values(&mut e, "x = sz_fa;"), [2., 3., 4.]);
+    assert_eq!(values(&mut e, "x = sz_fp;"), [3., 2., 5.]);
+    assert_eq!(values(&mut e, "x = sz_f4;"), [2., 2., 2., 2.]);
+    assert!(values(&mut e, "x = err_r1;")[0] < 1e-12);
+    assert!(values(&mut e, "x = err_rc;")[0] < 1e-12);
+    assert!(values(&mut e, "x = err_rs;")[0] < 1e-12);
+    assert_eq!(values(&mut e, "x = rs_real;"), [1.]);
+
+    let check_complex = |e: &mut Engine, name: &str, expected: &[(f64, f64)]| {
+        let re = values(e, &format!("x = real({name});"));
+        let im = values(e, &format!("x = imag({name});"));
+        assert_eq!(re.len(), expected.len(), "{name}");
+        for (i, &(er, ei)) in expected.iter().enumerate() {
+            assert!(
+                (re[i] - er).abs() < 1e-10 && (im[i] - ei).abs() < 1e-10,
+                "{name}[{i}]: got ({}, {}), expected ({er}, {ei})",
+                re[i],
+                im[i]
+            );
+        }
+    };
+    check_complex(
+        &mut e,
+        "fa_head",
+        &[
+            (300.0, 0.0),
+            (-12.0, 0.0),
+            (-24.0, 13.856406460551),
+            (0.0, 0.0),
+            (-24.0, -13.856406460551),
+            (0.0, 0.0),
+            (-72.0, 72.0),
+            (0.0, 0.0),
+        ],
+    );
+    check_complex(
+        &mut e,
+        "fp_head",
+        &[
+            (184.0, 0.0),
+            (40.0, -83.138438763306),
+            (40.0, 83.138438763306),
+            (-16.0, 0.0),
+            (-4.0, 6.928203230276),
+            (-4.0, -6.928203230276),
+        ],
+    );
+    check_complex(
+        &mut e,
+        "fc_head",
+        &[
+            (300.0, 78.0),
+            (-12.0, -6.0),
+            (-30.928203230276, 1.856406460551),
+            (0.0, 0.0),
+            (-17.071796769724, -25.856406460551),
+            (0.0, 0.0),
+        ],
+    );
+    check_complex(
+        &mut e,
+        "f4_head",
+        &[
+            (136.0, 0.0),
+            (-8.0, 0.0),
+            (-16.0, 0.0),
+            (0.0, 0.0),
+            (-32.0, 0.0),
+            (0.0, 0.0),
+        ],
+    );
+
+    // Error cases stay errors.
+    let err = e
+        .execute("fftn(reshape(1:8, 2, 2, 2), [2 2])")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("ndims(X)"), "{err}");
+    let err = e
+        .execute("fftn(int8(ones(2, 2, 2)))")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("int8"), "{err}");
+    let err = e
+        .execute("ifftn(ones(2, 2, 2), 'bogus')")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("symmetric"), "{err}");
+}
+
+// SciPy reference (for method in ["linear", "nearest"]):
+// import numpy as np; from scipy.interpolate import RegularGridInterpolator
+// RegularGridInterpolator(([0,1,3],[-1,0,2,4],[0,2,3,5,8]),
+// np.arange(1,61.).reshape((3,4,5),order="F")**2, method=method,
+// bounds_error=False, fill_value=np.nan)([[.4,.8,.8],[1.8,2.8,3.8],[3,4,8],[-1,0,0]])
+#[test]
+fn interpn_nd_reference() {
+    let mut e = Engine::default();
+    e.execute("a=[0 1 3]; b=[-1 0 2 4]; c=[0 2 3 5 8]; V=reshape(1:60,3,4,5).^2; q1=[.4 1.8 3 -1]; q2=[.8 2.8 4 0]; q3=[.8 3.8 8 0];").unwrap();
+    let v = values(&mut e, "x=interpn(a,b,c,V,q1,q2,q3,'linear');");
+    assert!((v[0] - 145.12).abs() < 1e-10 && (v[1] - 1511.52).abs() < 1e-10 && v[2] == 3600.);
+    assert!(v[3].is_nan());
+    let v = values(
+        &mut e,
+        "[A,B,C]=ndgrid(a,b,c); x=interpn(A,B,C,V,q1,q2,q3,'*nearest',-7);",
+    );
+    assert_eq!(v, &[16., 1024., 3600., -7.]);
+    assert_eq!(
+        values(&mut e, "x=interpn(reshape(1:16,2,2,2,2),1.5,1.5,1.5,1.5);"),
+        &[8.5]
+    );
+    assert_eq!(
+        values(
+            &mut e,
+            "x=size(interpn(V,[1;2],[1 2 3],reshape([1 2],1,1,2)));"
+        ),
+        &[2., 3., 2.]
     );
 }

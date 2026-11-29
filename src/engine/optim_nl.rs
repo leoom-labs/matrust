@@ -201,7 +201,7 @@ fn onl_ignored_option(solver: Option<&str>, name: &str) -> Option<&'static str> 
         "hessianfcn" if fminunc => "HessianFcn",
         "hessianmultiplyfcn" if fminunc => "HessianMultiplyFcn",
         "objectivelimit" if fminunc => "ObjectiveLimit",
-        "derivativecheck" if residual => "CheckGradients",
+        "derivativecheck" if residual || fminunc => "CheckGradients",
         "findiffrelstep" if residual => "FiniteDifferenceStepSize",
         "diffminchange" if residual => "DiffMinChange",
         "diffmaxchange" if residual => "DiffMaxChange",
@@ -413,6 +413,67 @@ fn onl_warning(
     ];
     engine.lang_utils_call("warning", &args, out)?;
     Ok(())
+}
+
+/// One warning per solver call naming the documented options it accepts but
+/// cannot honour that are set to an active value (CheckGradients/
+/// DerivativeCheck, UseParallel true; Diagnostics, FunValCheck 'on'; a
+/// function in OutputFcn, PlotFcn, HessianFcn, HessianMultiplyFcn). Their
+/// "do nothing" values ([], false, 'off') stay silent; tuning knobs stay
+/// silent as before. `canonical` maps a field name to the ignored option.
+/// Only legacy optimset spellings (DerivativeCheck, PlotFcns, ...) count:
+/// optimoptions stores canonical names and has already warned for them.
+pub(super) fn onl_warn_ignored_active(
+    engine: &mut Engine,
+    out: &mut Execution,
+    who: &str,
+    options: Option<&Value>,
+    canonical: impl Fn(&str) -> Option<&'static str>,
+) -> Result<()> {
+    let Some(Value::Container(Array::Struct(s))) = options else {
+        return Ok(());
+    };
+    if s.len() != 1 {
+        return Ok(());
+    }
+    let mut active: Vec<&'static str> = Vec::new();
+    for (i, name) in s.field_names().iter().enumerate() {
+        let Some(key) = canonical(name) else {
+            continue;
+        };
+        let value = Value::from(s.get(i, 0)?.as_ref().clone());
+        if name.eq_ignore_ascii_case(key) || is_empty_value(&value) || active.contains(&key) {
+            continue;
+        }
+        let on = match key {
+            "CheckGradients" | "UseParallel" => {
+                onl_scalar(&value).is_some_and(|v| v != 0.)
+                    || onl_text(engine, &value).is_some_and(|t| t.eq_ignore_ascii_case("on"))
+            }
+            "Diagnostics" | "FunValCheck" => {
+                onl_text(engine, &value).is_some_and(|t| t.eq_ignore_ascii_case("on"))
+            }
+            "OutputFcn" | "PlotFcn" | "HessianFcn" | "HessianMultiplyFcn" => true,
+            _ => false,
+        };
+        if on {
+            active.push(key);
+        }
+    }
+    if active.is_empty() {
+        return Ok(());
+    }
+    let list = active
+        .iter()
+        .map(|k| format!("'{k}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let message = if active.len() == 1 {
+        format!("{who}: option {list} is ignored")
+    } else {
+        format!("{who}: options {list} are ignored")
+    };
+    onl_warning(engine, out, format!("optim:{who}:IgnoredOption"), message)
 }
 
 pub(super) fn polyopt_option_name(name: &str) -> Option<&'static str> {
@@ -902,7 +963,7 @@ impl Problem {
         )?)];
         args.extend(self.extra.iter().cloned());
         let requested = if derivative { 2 } else { 1 };
-        let mut values = engine.call_handle(&self.handle, args, requested, None, out)?;
+        let mut values = engine.hnd_call_transient(&self.handle, args, requested, out)?;
         self.evaluations += 1.;
         if values.len() < requested {
             return Err(format!(
@@ -1349,6 +1410,9 @@ fn onl_fminunc(
     let handle = onl_handle(engine, WHO, &args[0])?;
     let x0 = onl_real_vector(&args[1], WHO, "x0")?;
     let options = onl_options(engine, WHO, args.get(2))?;
+    onl_warn_ignored_active(engine, out, WHO, args.get(2), |n| {
+        onl_ignored_option(Some(WHO), n)
+    })?;
     // OutputFcn is accepted but never called: say so at solve time too.
     if let Some(Value::Container(Array::Struct(st))) = args.get(2)
         && let Some(i) = st

@@ -51,6 +51,11 @@ pub(super) fn handles(name: &str) -> bool {
             | "solvepdeeig"
             | "interpolateSolution"
             | "evaluateGradient"
+            | "initmesh"
+            | "refinemesh"
+            | "pdeInterpolant"
+            | "evaluate"
+            | "sptarn"
     )
 }
 
@@ -69,7 +74,12 @@ pub(super) fn call(
     count: usize,
     out: &mut Execution,
 ) -> Result<Vec<Value>> {
-    let max_out = if name == "evaluateGradient" { 2 } else { 1 };
+    let max_out = match name {
+        "refinemesh" => 4,
+        "initmesh" | "sptarn" => 3,
+        "evaluateGradient" => 2,
+        _ => 1,
+    };
     if count > max_out {
         return Err(format!("{name}: too many output arguments"));
     }
@@ -97,6 +107,9 @@ pub(super) fn call(
         | "solvepdeeig"
         | "interpolateSolution"
         | "evaluateGradient" => super::pde_solve::call(e, name, args, count, out),
+        "initmesh" | "refinemesh" | "pdeInterpolant" | "evaluate" | "sptarn" => {
+            super::pde_legacy::call(e, name, args, count)
+        }
         _ => Err(format!("Unknown PDE model function {name}")),
     }
 }

@@ -648,3 +648,99 @@ fn error_handling_for_missing_range_and_bad_coefficients() {
     ));
     assert!(e9.contains("Nonsymmetric"), "got: {e9}");
 }
+
+#[test]
+fn sptarn_spd_pencil_matches_scipy_and_edge_cases() {
+    // Reference values from scipy.linalg.eigh(A, B, subset_by_value=[0.5, 4.0])
+    // for 6x6 1-D FEM tridiagonal stiffness A and consistent mass B:
+    //   A = tridiag(-1, 2, -1), B = tridiag(1/6, 4/6, 1/6)
+    // All 6 eigenvalues:
+    //   [0.20482356745011093, 0.8610901354550937, 2.0989113420669394,
+    //    4.12670154257536,    7.0765467806237945, 10.37806198050613]
+    let e = run("n = 6;\n\
+         e1 = ones(n, 1);\n\
+         A = spdiags([-e1, 2*e1, -e1], [-1 0 1], n, n);\n\
+         B = spdiags([e1/6, 4*e1/6, e1/6], [-1 0 1], n, n);\n\
+         [xv, lmb, iresult] = sptarn(A, B, 0.5, 4.0);\n\
+         res = norm(full(A*xv - B*xv*diag(lmb)));\n\
+         ortho = norm(full(xv'*B*xv) - eye(iresult));\n\
+         [xv_all, lmb_all, n_all] = sptarn(full(A), full(B), -Inf, Inf, 1, 1e-12, 50, 200);\n\
+         [xv_empty, lmb_empty, n_empty] = sptarn(A, B, 1.0, 2.0);\n\
+         [xv_eq, lmb_eq, n_eq] = sptarn(A, B, 2.0, 2.0);\n\
+         [xv_strict, lmb_strict, n_strict] = sptarn(A, B, lmb(1), 4.0);\n\
+         xv_one = sptarn(A, B, 0.5, 4.0);\n");
+    assert_eq!(mat(&e, "iresult").get(0, 0), 2.0);
+    let lmb = mat(&e, "lmb");
+    assert_eq!((lmb.rows(), lmb.cols()), (2, 1));
+    assert!((lmb.get(0, 0) - 0.8610901354550937).abs() < 1e-10);
+    assert!((lmb.get(1, 0) - 2.0989113420669394).abs() < 1e-10);
+    let xv = mat(&e, "xv");
+    assert_eq!((xv.rows(), xv.cols()), (6, 2));
+    assert!(mat(&e, "res").get(0, 0) < 1e-10);
+    assert!(mat(&e, "ortho").get(0, 0) < 1e-10);
+
+    // Full spectrum via dense input + optional args.
+    assert_eq!(mat(&e, "n_all").get(0, 0), 6.0);
+    let lmb_all = mat(&e, "lmb_all");
+    let expected_all = [
+        0.20482356745011093,
+        0.8610901354550937,
+        2.0989113420669394,
+        4.12670154257536,
+        7.0765467806237945,
+        10.37806198050613,
+    ];
+    for (i, &ex) in expected_all.iter().enumerate() {
+        assert!((lmb_all.get(i, 0) - ex).abs() < 1e-10, "mode {i}");
+    }
+
+    // Empty interval -> 0 found.
+    assert_eq!(mat(&e, "n_empty").get(0, 0), 0.0);
+    assert_eq!(
+        (mat(&e, "xv_empty").rows(), mat(&e, "xv_empty").cols()),
+        (6, 0)
+    );
+    assert_eq!(
+        (mat(&e, "lmb_empty").rows(), mat(&e, "lmb_empty").cols()),
+        (0, 1)
+    );
+
+    // Degenerate interval lb == ub -> 0 found.
+    assert_eq!(mat(&e, "n_eq").get(0, 0), 0.0);
+
+    // Strict lower bound: lb < lambda <= ub excludes lambda == lb.
+    assert_eq!(mat(&e, "n_strict").get(0, 0), 1.0);
+    assert!((mat(&e, "lmb_strict").get(0, 0) - 2.0989113420669394).abs() < 1e-10);
+
+    // 1-output form returns xv.
+    let xv_one = mat(&e, "xv_one");
+    assert_eq!((xv_one.rows(), xv_one.cols()), (6, 2));
+}
+
+#[test]
+fn sptarn_sparse_shift_invert_path() {
+    // n = 280 > DENSE_THRESHOLD (250) exercises the sparse shift-invert Lanczos path.
+    // 1-D discrete Laplacian on n points has exact eigenvalues 2 - 2*cos(k*pi/(n+1)).
+    let e = run("n = 280;\n\
+         e1 = ones(n, 1);\n\
+         A = spdiags([-e1, 2*e1, -e1], [-1 0 1], n, n);\n\
+         B = speye(n);\n\
+         [xv, lmb, n_eig] = sptarn(A, B, 0, 0.004);\n\
+         res = norm(full(A*xv - B*xv*diag(lmb)));\n\
+         ortho = norm(full(xv'*B*xv) - eye(n_eig));\n");
+    let n_eig = mat(&e, "n_eig").get(0, 0) as usize;
+    assert_eq!(n_eig, 5);
+    let lmb = mat(&e, "lmb");
+    for k in 1..=5 {
+        let ex = 2.0 - 2.0 * ((k as f64) * PI / 281.0).cos();
+        assert!((lmb.get(k - 1, 0) - ex).abs() < 1e-10, "mode {k}");
+    }
+    assert!(mat(&e, "res").get(0, 0) < 1e-9);
+    assert!(mat(&e, "ortho").get(0, 0) < 1e-9);
+}
+
+#[test]
+fn sptarn_rejects_nonfinite_pencil() {
+    assert!(error("sptarn(diag([NaN 2 3]), eye(3), 0, 4);").contains("NaN or Inf"));
+    assert!(error("sptarn(eye(3), diag([1 Inf 3]), 0, 4);").contains("NaN or Inf"));
+}

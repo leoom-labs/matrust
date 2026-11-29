@@ -1,6 +1,6 @@
 //! Operator function forms (`plus(a, b)` evaluates `a + b` through the same
 //! operator code) and small core functions: nonzeros, perms, gradient, del2,
-//! unwrap, hankel, cplxpair, orderfields, narginchk and optimset.
+//! unwrap, hankel, cplxpair, orderfields, narginchk, optimset and optimget.
 use super::{Engine, Execution, Value};
 use crate::function_handle::FunctionHandle;
 use crate::struct_array::StructArray;
@@ -195,6 +195,7 @@ impl Engine {
             "orderfields" => self.core_more_orderfields(args)?,
             "narginchk" => self.core_more_narginchk(args)?,
             "optimset" => self.core_more_optimset(args)?,
+            "optimget" => core_more_optimget(self, args)?,
             _ => return Ok(None),
         }))
     }
@@ -698,6 +699,100 @@ impl Engine {
             slots,
             &self.cancel,
         )?)))
+    }
+}
+
+/// optimget(opts,'Name'[,default[,'fast']]): the option if present and
+/// nonempty, else default ([] when omitted). A field of opts with the exact
+/// name (any case) wins; otherwise Name is a unique case-insensitive prefix of
+/// an optimset option, as optimset accepts. An unrecognized name returns
+/// default, as in Octave. In the 'fast' form default is the solver's defaults
+/// structure and an empty or missing option reads default.(Name), as MATLAB's
+/// optimget does internally.
+fn core_more_optimget(e: &Engine, args: &[Value]) -> Result<Value> {
+    if !(2..=4).contains(&args.len()) {
+        return Err("optimget: expected optimget(options, 'Name'[, default[, 'fast']])".into());
+    }
+    let fast = match args.get(3) {
+        None => false,
+        Some(flag) => {
+            if !e.text_value(flag.clone()).is_ok_and(|t| t == "fast") {
+                return Err("optimget: the fourth argument must be 'fast'".into());
+            }
+            true
+        }
+    };
+    let options = match &args[0] {
+        Value::Container(Array::Struct(s)) if s.len() == 1 => Some(s),
+        Value::Container(Array::Struct(_)) => {
+            return Err("optimget: the options structure must be scalar".into());
+        }
+        v if super::optim_nl::is_empty_value(v) => None,
+        _ => return Err("optimget: options must be a structure".into()),
+    };
+    let name = e
+        .text_value(args[1].clone())
+        .map_err(|_| String::from("optimget: the option name must be a character vector"))?;
+    let empty = || Matrix::filled(0, 0, 0.).map(Value::Matrix);
+    let field = |s: &StructArray, wanted: &str| -> Result<Option<Value>> {
+        match s
+            .field_names()
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(wanted))
+        {
+            Some(i) => Ok(Some(Value::from(s.get(i, 0)?.as_ref().clone()))),
+            None => Ok(None),
+        }
+    };
+    let canonical = if fast || options.is_some_and(|s| field(s, &name).is_ok_and(|v| v.is_some())) {
+        name.clone()
+    } else {
+        // The declared optimset names, from optimset itself.
+        let Value::Container(Array::Struct(all)) = e.core_more_optimset(&[])? else {
+            unreachable!("optimset returns a structure")
+        };
+        let lower = name.to_ascii_lowercase();
+        let names = all.field_names();
+        let hits: Vec<&String> = match names.iter().find(|n| n.eq_ignore_ascii_case(&name)) {
+            Some(exact) => vec![exact],
+            None => names
+                .iter()
+                .filter(|n| n.to_ascii_lowercase().starts_with(&lower))
+                .collect(),
+        };
+        match hits.as_slice() {
+            [one] => (*one).clone(),
+            [] => name.clone(),
+            many => {
+                let list = many
+                    .iter()
+                    .map(|n| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!("optimget: ambiguous option name '{name}' ({list})"));
+            }
+        }
+    };
+    let value = match options {
+        Some(s) => field(s, &canonical)?,
+        None => None,
+    };
+    if let Some(v) = value
+        && !super::optim_nl::is_empty_value(&v)
+    {
+        return Ok(v);
+    }
+    match args.get(2) {
+        None => empty(),
+        Some(Value::Container(Array::Struct(d))) if fast => {
+            if d.len() != 1 {
+                return Err("optimget: the defaults structure must be scalar".into());
+            }
+            field(d, &canonical)?.ok_or_else(|| {
+                format!("optimget: the defaults structure has no field '{canonical}'")
+            })
+        }
+        Some(default) => Ok(default.clone()),
     }
 }
 

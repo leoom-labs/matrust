@@ -121,3 +121,30 @@ fn rejects_short_lists_before_assigning_any_targets() {
         assert_pair(&engine, 5., 6.);
     }
 }
+
+/// `[r.a, r.b] = f()` creates or extends a scalar struct r (Octave 10.3); a non-struct r errors.
+#[test]
+fn corpus_r3_field_outputs_create_an_undefined_struct() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("two.m"),
+        "function [a,b]=two(), a=1; b=2; end",
+    )
+    .unwrap();
+    let mut engine = Engine::default();
+    engine.set_function_directory(dir.path()).unwrap();
+    engine.set_file_directory(dir.path()).unwrap();
+    engine
+        .execute("clear r; [r.tri, r.bc] = two(); x = r.tri; y = r.bc; n = numel(r);")
+        .unwrap();
+    assert_pair(&engine, 1., 2.);
+    assert_eq!(engine.variables["n"].data(), &[1.]);
+    engine
+        .execute("r = struct('z', 0); [r.tri, r.bc] = two(); x = r.z; y = r.bc; n = numel(fieldnames(r));")
+        .unwrap();
+    assert_pair(&engine, 0., 2.);
+    assert_eq!(engine.variables["n"].data(), &[3.]);
+    let error = engine.execute("r = 5; [r.tri, r.bc] = two();").unwrap_err();
+    assert!(error.contains("non-structure"), "{error}");
+    assert_eq!(engine.variables["r"].data(), &[5.]);
+}

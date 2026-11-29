@@ -280,6 +280,7 @@ struct Projection {
     transforms: [AxisTransform; 3],
     /// Data-space limits for tick values.
     data_limits: [[f64; 2]; 3],
+    reversed: [bool; 3],
     /// Unit-box coordinate of each axis' back plane (farther from the viewer).
     back: [f64; 3],
 }
@@ -308,6 +309,11 @@ impl Projection {
             limits,
             transforms,
             data_limits,
+            reversed: [
+                axes.extras.x_reversed,
+                axes.extras.y_reversed,
+                axes.extras.z_reversed,
+            ],
             back,
         }
     }
@@ -319,6 +325,11 @@ impl Projection {
         for axis in 0..3 {
             let value = self.transforms[axis].forward(point[axis]);
             let scaled = unit(value, self.limits[axis]);
+            let scaled = if self.reversed[axis] {
+                1. - scaled
+            } else {
+                scaled
+            };
             if !scaled.is_finite() {
                 return None;
             }
@@ -425,10 +436,34 @@ impl Projection {
         let mut fill = Vec::with_capacity(if fills { faces.len() } else { 0 });
         let mut edge = Vec::with_capacity(if edges { faces.len() } else { 0 });
         let mut owner = Vec::with_capacity(if merged { faces.len() } else { 0 });
+        let interpolate = members
+            .iter()
+            .any(|&i| series[i].patch_corner_values(0).is_some());
+        let mut corner_colors = Vec::new();
+        let mut interp_mask = Vec::new();
+        let mut gouraud_mask = Vec::new();
+        let mut edge_corners = Vec::new();
         for f in faces {
             let s = &series[f.series];
             let source_width = s.patch.map_or(4, |face| face.vertices_per_face());
+            let values = interpolate.then(|| s.patch_corner_values(f.face)).flatten();
+            if interpolate {
+                interp_mask.push(values.is_some());
+            }
+            gouraud_mask.push(s.patch_gouraud(f.face));
+            let mut corner_edges = s.patch_edge_colors(f.face);
+            if let Some(colors) = &mut corner_edges
+                && let Some(last) = colors.last().copied()
+            {
+                colors.resize(width, last);
+            }
+            edge_corners.push(corner_edges);
             for corner in 0..width {
+                if let Some(values) = &values {
+                    corner_colors.push(values[corner.min(source_width - 1)]);
+                } else if interpolate {
+                    corner_colors.push(0.);
+                }
                 let k = f.face * source_width + corner.min(source_width - 1);
                 let [x, y] = s.points.get(k).unwrap_or([f64::NAN; 2]);
                 let z = s.z.get(k).copied().unwrap_or(f64::NAN);
@@ -447,11 +482,25 @@ impl Projection {
                 owner.push(f.slot);
             }
         }
-        let styles = merged.then(|| {
-            let table = members.iter().map(|&i| FaceStyle::of(&series[i])).collect();
-            std::sync::Arc::new(FaceStyles::new(table, owner))
-        });
+        let styles =
+            (merged || interpolate || edge_corners.iter().any(Option::is_some)).then(|| {
+                let table = members.iter().map(|&i| FaceStyle::of(&series[i])).collect();
+                if !merged {
+                    owner.resize(faces.len(), 0);
+                }
+                let table =
+                    FaceStyles::new(table, owner).with_corner_styles(gouraud_mask, edge_corners);
+                std::sync::Arc::new(if interpolate {
+                    table.with_interpolation(interp_mask)
+                } else {
+                    table
+                })
+            });
         SurfaceDraw {
+            cdata: interpolate.then(|| super::VertexCData {
+                corners: (0..corner_colors.len() as u32).collect(),
+                source: corner_colors.into(),
+            }),
             points,
             patch,
             fill: fills.then(|| fill.into()),
@@ -553,6 +602,10 @@ impl Projection {
             }
             if let Some(draw) = surfaces[index].take() {
                 copy.points = draw.points.into();
+                if draw.cdata.is_some() {
+                    copy.face_color_mode = super::FaceColorMode::Flat;
+                }
+                copy.patch_vertex_cdata = draw.cdata;
                 copy.patch = draw.patch.or(copy.patch);
                 // The series keeps its own colour, edge colour, alpha and
                 // line style: the legend reads them.
@@ -605,6 +658,10 @@ impl Projection {
                             markers.extend([point, [f64::NAN; 2]]);
                         }
                         copy.points = markers.into();
+                        if let Some(indices) = &copy.marker_indices {
+                            copy.marker_indices =
+                                Some(indices.iter().map(|i| 2 * i - 1).collect::<Vec<_>>().into());
+                        }
                     }
                     (None, true) => copy.points = self.clipped_line(s).into(),
                     (None, false) => copy.points = self.series_points(s).into(),
@@ -682,15 +739,34 @@ impl Projection {
                 .push(decoration(points, blend(grid_colors[axis])));
         }
         // Box: outer edges of the back planes (Box on, BoxStyle 'back') plus
-        // the three tick-carrying axis lines with their tick marks.
-        let mut points = Vec::new();
+        // the three tick-carrying axis lines with their tick marks. Combine into
+        // one decoration series when all three axes share a color; split per-axis
+        // when XColor/YColor/ZColor differ.
+        let axis_colors = [colors.x, colors.y, colors.z];
+        let uniform_axes = colors.x == colors.y && colors.y == colors.z;
+        let mut combined = Vec::new();
         if axes.box_outline {
             for [a, b] in self.back_plane_outer_edges() {
-                points.extend([self.screen(a), self.screen(b), [f64::NAN; 2]]);
+                combined.extend([self.screen(a), self.screen(b), [f64::NAN; 2]]);
+            }
+            if !uniform_axes {
+                display
+                    .series
+                    .push(decoration(std::mem::take(&mut combined), colors.x));
             }
         }
         for (axis, edge) in frame.edges.iter().enumerate() {
-            points.extend([self.screen(edge[0]), self.screen(edge[1]), [f64::NAN; 2]]);
+            let mut points = if uniform_axes {
+                Vec::new()
+            } else {
+                Vec::with_capacity(3 + ticks[axis].len() * 3)
+            };
+            let target = if uniform_axes {
+                &mut combined
+            } else {
+                &mut points
+            };
+            target.extend([self.screen(edge[0]), self.screen(edge[1]), [f64::NAN; 2]]);
             for &(position, _) in &ticks[axis] {
                 let mut start = edge[0];
                 start[axis] = position;
@@ -701,10 +777,15 @@ impl Projection {
                 } else {
                     TICK_LENGTH
                 };
-                points.extend([self.screen(start), self.screen(end), [f64::NAN; 2]]);
+                target.extend([self.screen(start), self.screen(end), [f64::NAN; 2]]);
+            }
+            if !uniform_axes {
+                display.series.push(decoration(points, axis_colors[axis]));
             }
         }
-        display.series.push(decoration(points, colors.x));
+        if uniform_axes {
+            display.series.push(decoration(combined, colors.x));
+        }
         // Limits: the projected box with equal u/v scale, padded for labels.
         let corners =
             (0..8).map(|i| self.screen([(i & 1) as f64, ((i >> 1) & 1) as f64, (i >> 2) as f64]));
@@ -730,14 +811,8 @@ impl Projection {
         // Tick labels and axis labels as text objects.
         let font = axes.extras.font_size.unwrap_or(10.);
         let labels = [&axes.xlabel, &axes.ylabel, &axes.zlabel];
-        let label_colors = [colors.xlabel, colors.ylabel, colors.ylabel];
-        let tick_colors = [
-            colors.x,
-            colors.y,
-            axes.colors
-                .and_then(|c| c.z)
-                .map_or(colors.y, super::AxesColors::rgb8),
-        ];
+        let label_colors = [colors.xlabel, colors.ylabel, colors.zlabel];
+        let tick_colors = [colors.x, colors.y, colors.z];
         let rgb = |c: [u8; 3]| c.map(|v| f64::from(v) / 255.);
         for axis in 0..3 {
             let edge = frame.edges[axis];
@@ -868,6 +943,11 @@ impl Projection {
                     transform.forward(value)
                 };
                 let position = unit(forward, limits);
+                let position = if self.reversed[axis] {
+                    1. - position
+                } else {
+                    position
+                };
                 (position.is_finite() && (-1e-9..=1. + 1e-9).contains(&position))
                     .then_some((position.clamp(0., 1.), label))
             })
@@ -890,7 +970,10 @@ impl Projection {
         };
         display
             .into_iter()
-            .map(|v| unit(v, limits))
+            .map(|v| {
+                let p = unit(v, limits);
+                if self.reversed[axis] { 1. - p } else { p }
+            })
             .filter(|p| p.is_finite() && (0. ..=1.).contains(p))
             .collect()
     }
@@ -979,6 +1062,7 @@ struct DepthFace {
 /// The display form of one surface slot: sorted projected faces.
 #[derive(Clone, Default)]
 struct SurfaceDraw {
+    cdata: Option<super::VertexCData>,
     points: Vec<[f64; 2]>,
     patch: Option<super::PatchFaces>,
     fill: Option<std::sync::Arc<[[u8; 3]]>>,

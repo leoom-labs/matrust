@@ -121,7 +121,7 @@ fn nichols_outputs_equal_bode_outputs() {
         "G=tf(0.2,conv([1 -0.8],[1 -0.5]),0.1); w=[];",
     ] {
         let code = format!(
-            "{setup} if isempty(w), [m1,p1,w1]=nichols(G); [m2,p2,w2]=bode(G); else, [m1,p1,w1]=nichols(G,w); [m2,p2,w2]=bode(G,w); end; if ~issiso(G), m2=reshape(permute(m2,[3 1 2]),numel(w2),[]); p2=reshape(permute(p2,[3 1 2]),numel(w2),[]); end; ok=isequal(m1,m2)&&isequal(p1,p2)&&isequal(w1,w2); n=numel(w1);"
+            "{setup} if isempty(w), [m1,p1,w1]=nichols(G); [m2,p2,w2]=bode(G); else, [m1,p1,w1]=nichols(G,w); [m2,p2,w2]=bode(G,w); end; m2=reshape(permute(m2,[3 1 2]),numel(w2),[]); p2=reshape(permute(p2,[3 1 2]),numel(w2),[]); ok=isequal(m1,m2)&&isequal(p1,p2)&&isequal(w1,w2); n=numel(w1);"
         );
         let e = run(&code);
         assert_eq!(scalar(&e, "ok"), 1., "{setup}");
@@ -144,7 +144,7 @@ fn nichols_outputs_equal_bode_outputs() {
 #[test]
 fn nichols_and_sigma_accept_a_frequency_range() {
     let e = run(
-        "G=tf(1,[1 0.4 1]); [m,p,w]=nichols(G,{0.1,10}); [sv,ws]=sigma(G,{0.1,10}); [m2,p2]=bode(G,w); same=isequal(m,m2)&&isequal(p,p2)&&isequal(w,ws); first=w(1); last=w(end); n=numel(w);",
+        "G=tf(1,[1 0.4 1]); [m,p,w]=nichols(G,{0.1,10}); [sv,ws]=sigma(G,{0.1,10}); [m2,p2]=bode(G,w); same=isequal(m,m2(:))&&isequal(p,p2(:))&&isequal(w,ws); first=w(1); last=w(end); n=numel(w);",
     );
     assert_eq!(scalar(&e, "same"), 1.);
     assert_eq!(scalar(&e, "first"), 0.1);
@@ -165,7 +165,7 @@ fn sigma_siso_is_the_response_magnitude() {
     assert_eq!((r, c), (5, 1));
     // Automatic grid: bode's grid and |H| exactly.
     let e = run(
-        "G=tf([1 2],[1 3 3 1]); [sv,w]=sigma(G); [m,p,wb]=bode(G); ok=isequal(sv',m)&&isequal(w,wb);",
+        "G=tf([1 2],[1 3 3 1]); [sv,w]=sigma(G); [m,p,wb]=bode(G); ok=isequal(sv',m(:))&&isequal(w,wb);",
     );
     assert_eq!(scalar(&e, "ok"), 1.);
     // Types on a SISO model: 1/|H|, |1+H|, |1+1/H|.
@@ -433,6 +433,33 @@ fn allmargin_data_form_and_focus() {
         "focus frequency",
     );
     close(&values(&e, "p").2, &AM_TWO_PM[1..], 1e-9, "focus margin");
+}
+
+#[test]
+fn margin_data_shapes_match_vectors() {
+    let e = run(
+        "L=tf(0.5,[1 0.2 1]); w=logspace(-2,2,200); [m,p]=bode(L,w); [g1,p1,wg1,wp1]=margin(m,p,w); [g2,p2,wg2,wp2]=margin(m(:),p(:),w); A=allmargin(m,p,w); B=allmargin(m(:),p(:),w); a=A.PhaseMargin; b=B.PhaseMargin;",
+    );
+    for (a, b) in [("g1", "g2"), ("p1", "p2"), ("wg1", "wg2"), ("wp1", "wp2")] {
+        assert_eq!(
+            scalar(&e, a).to_bits(),
+            scalar(&e, b).to_bits(),
+            "{a} vs {b}"
+        );
+    }
+    let bits = |v: Vec<f64>| v.into_iter().map(f64::to_bits).collect::<Vec<_>>();
+    assert_eq!(bits(values(&e, "a").2), bits(values(&e, "b").2));
+    for code in [
+        "x=ones(1,2,3); y=ones(1,6); z=1:6; a=margin(x,y,z);",
+        "x=ones(1,2,3); y=ones(1,6); z=1:6; a=allmargin(x,y,z);",
+        "x=ones(1,1,3); y=ones(1,3); a=margin(y,y,x);",
+        "x=ones(1,1,3); y=ones(1,3); a=allmargin(y,y,x);",
+    ] {
+        assert!(
+            Engine::default().execute(code).is_err(),
+            "must reject: {code}"
+        );
+    }
 }
 
 #[test]

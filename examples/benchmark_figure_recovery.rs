@@ -19,52 +19,11 @@ fn state(count: usize) -> Session {
             .map(|i| [i as f64, ((i % 1024) as f64 - 512.) + id as f64])
             .collect();
         let mut figure = Figure::default();
-        figure.series.push(Series {
-            indexed_patch: None,
-            slice_contour_level: None,
-            identity: matrust::ObjectIdentity::default(),
-            baseline_identity: matrust::ObjectIdentity::default(),
-            bar_baseline_visible: false,
-            points: Arc::new(points).into(),
-            patch: None,
-            patch_cdata: None,
-            patch_vertex_cdata: None,
-            base_value: None,
-            face_edge_color: None,
-            label: "Recording".into(),
-            kind: matrust::plot::PlotKind::Line,
-            color: [0, 114, 189],
-            explicit_color: false,
-            auto_palette: None,
-            pattern: matrust::plot::LinePattern::Solid,
-            line_width: None,
-            marker_shape: None,
-            marker_size: None,
-            markers: false,
-            marker_filled: false,
-            visible: true,
-            bar_width: 0.8,
-            bar_offset: 0.,
-            bar_layout: matrust::plot::BarLayout::Grouped,
-            bar_relative_width: None,
-            bar_group_width: None,
-            bar_group_id: None,
-            face_color_mode: matrust::plot::FaceColorMode::Color,
-            z: std::sync::Arc::from([]),
-            legend_hidden: false,
-            face_colors: None,
-            face_edge_colors: None,
-            face_alpha: None,
-            face_color_none: false,
-            edge_alpha: None,
-            face_styles: None,
-            marker_sizes: None,
-            scatter_cdata: None,
-            marker_face_color: matrust::plot::MarkerColor::Default,
-            marker_edge_color: matrust::plot::MarkerColor::Default,
-            marker_face_alpha: None,
-            marker_edge_alpha: None,
-        });
+        let mut series =
+            Series::with_points(Arc::new(points).into(), matrust::plot::PlotKind::Line);
+        series.label = "Recording".into();
+        series.color = [0, 114, 189];
+        figure.series.push(series);
         figure.title = format!("Recording {id}");
         figures.push(FigureDocument {
             window: None,

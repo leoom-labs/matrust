@@ -860,7 +860,7 @@ dependencies = [
 
 [[package]]
 name = "matrust"
-version = "0.1.2"
+version = "0.1.4"
 dependencies = [
  "blake3",
  "bytemuck",

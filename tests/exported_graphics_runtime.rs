@@ -82,7 +82,6 @@ fn literal_axes_text_box_and_stem_baseline_are_supported_without_discarding_valu
     for script in [
         "title(a,'lost','Interpreter','invalid');",
         "set(h,'BaseValue',Inf);",
-        "set(h,'MarkerFaceColor',[1 0 0]);",
     ] {
         assert!(e.execute(script).is_err());
         assert!(before.same_snapshot(e.figure.as_ref().unwrap()));
@@ -98,20 +97,23 @@ fn literal_axes_text_box_and_stem_baseline_are_supported_without_discarding_valu
 fn marker_fill_never_uses_a_different_automatic_or_independent_color() {
     let mut e = Engine::default();
     e.execute("plot([0 1],[2 3]);hold on;").unwrap();
-    let before = e.figure.clone().unwrap();
-    assert!(
-        e.execute("plot([0 1],[4 5],'Marker','o','MarkerFaceColor',[1 0 0]);")
-            .is_err()
-    );
-    assert!(before.same_snapshot(e.figure.as_ref().unwrap()));
-    e.execute("h=plot([0 1],[4 5],'Marker','o','Color',[1 0 0],'MarkerFaceColor',[1 0 0]);")
+    // An independent fill colour is stored (P2); a matching one keeps the compact form.
+    e.execute("plot([0 1],[4 5],'Marker','o','MarkerFaceColor',[1 0 0]);")
         .unwrap();
     let s = &e.figure.as_ref().unwrap().series[1];
+    assert_eq!(
+        s.marker_face_color,
+        matrust::plot::MarkerColor::Rgb([255, 0, 0])
+    );
+    e.execute("h=plot([0 1],[4 5],'Marker','o','Color',[1 0 0],'MarkerFaceColor',[1 0 0]);")
+        .unwrap();
+    let s = &e.figure.as_ref().unwrap().series[2];
     assert!(s.marker_filled && s.explicit_color);
     assert_eq!(s.color, [255, 0, 0]);
+    assert_eq!(s.marker_face_color, matrust::plot::MarkerColor::Default);
     e.execute("set(h,'Color',[0 1 0],'MarkerFaceColor',[0 1 0]);")
         .unwrap();
-    assert_eq!(e.figure.as_ref().unwrap().series[1].color, [0, 255, 0]);
+    assert_eq!(e.figure.as_ref().unwrap().series[2].color, [0, 255, 0]);
 }
 
 #[test]
@@ -386,15 +388,13 @@ fn exported_inner_positions_do_not_hold_a_transient_full_canvas_outer_box() {
     {
         assert_eq!(expected, observed);
     }
-    let before = actual.clone();
-    assert!(
-        replay
-            .execute(
-                "set(mr_ax2,'Position',get(mr_ax1,'Position'),'ActivePositionProperty','position');"
-            )
-            .is_err()
-    );
-    assert!(before.same_snapshot(replay.figure.as_ref().unwrap()));
+    // Overlapping axes Position is allowed (only subplot deletes overlapped axes).
+    replay
+        .execute(
+            "set(mr_ax2,'Position',get(mr_ax1,'Position'),'ActivePositionProperty','position');",
+        )
+        .unwrap();
+    assert_eq!(replay.figure.as_ref().unwrap().all_axes().count(), 2);
 }
 #[test]
 fn ordinary_export_reopen_retains_annotation_coordinates_and_explicit_layouts_stay_explicit() {
@@ -557,9 +557,11 @@ fn grid_spans_tiled_and_mixed_axes_replay_exact_geometry_with_and_without_shared
                     }
                 }
             }
+            // Overlap is allowed; an outside legend that no longer fits still rejects atomically.
             let stable = after.clone();
-            assert!(replay.execute("set(mr_ax2,'Position',get(mr_ax1,'Position'),'ActivePositionProperty','position');").is_err());
-            assert!(stable.same_snapshot(replay.figure.as_ref().unwrap()));
+            if replay.execute("set(mr_ax2,'Position',get(mr_ax1,'Position'),'ActivePositionProperty','position');").is_err() {
+                assert!(stable.same_snapshot(replay.figure.as_ref().unwrap()));
+            }
         }
     }
     assert!(files::validate_matlab_plot_script_path(std::path::Path::new("subplot.m")).is_err());

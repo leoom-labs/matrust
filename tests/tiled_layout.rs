@@ -79,7 +79,7 @@ fn rejected_tile_changes_are_atomic_and_limits_apply_to_all_axes() {
         "tiledlayout(0,2)",
         "tiledlayout(17,1)",
         "tiledlayout('bad')",
-        "tiledlayout(2,2,'TileSpacing','compact')",
+        "tiledlayout(2,2,'TileSpacing','huge')",
         "nexttile(0)",
         "nexttile(5)",
         "nexttile(2,[1 2])",
@@ -286,4 +286,73 @@ fn shared_title_targets_live_figure_without_selecting_or_copying_payloads() {
         assert!(f.same_snapshot(e.figures().find(|(n, _)| *n == id).unwrap().1));
     }
     assert_eq!(e.current_figure, 2);
+}
+
+#[test]
+fn tiledlayout_parent_and_spacing_padding_options() {
+    let mut e = Engine::default();
+    e.execute(
+        "fh = figure(); \
+         tl = tiledlayout(fh, 4, 2, 'TileSpacing', 'Compact', 'Padding', 'tight'); \
+         assert(strcmp(get(tl, 'TileSpacing'), 'compact')); \
+         assert(strcmp(get(tl, 'Padding'), 'tight')); \
+         nexttile(tl); plot([0 1], [0 1]);",
+    )
+    .unwrap();
+    let fig = e.figure.as_ref().unwrap();
+    let layout = fig.layout.as_ref().unwrap();
+    assert_eq!(layout.tile_spacing, matrust::plot::TileSpacing::Compact);
+    assert_eq!(layout.padding, matrust::plot::TilePadding::Tight);
+    assert!(layout.tiled_svg_margins(fig.active_position()).is_some());
+    // Error case: unsupported spacing value stays an error.
+    assert!(
+        e.execute("tiledlayout(fh, 2, 2, 'TileSpacing', 'huge');")
+            .is_err()
+    );
+}
+
+#[test]
+fn tiledlayout_title_labels_subtitle_properties_and_errors() {
+    let mut e = Engine::default();
+    e.execute(
+        "fh = figure(); \
+         tl = tiledlayout(fh, 2, 1); \
+         nexttile(tl); plot([0 1], [0 1]); \
+         ht = title(tl, 'Main Heading', 'FontWeight', 'bold', 'FontSize', 14, 'Color', [0.1 0.2 0.3], 'Interpreter', 'none', 'FontName', 'Courier', 'FontAngle', 'italic'); \
+         hs = subtitle(tl, 'Sub Heading', 'Color', 'r', 'FontSize', 11, 'FontName', 'Arial', 'FontWeight', 'bold', 'FontAngle', 'italic', 'Interpreter', 'tex'); \
+         hx = xlabel(tl, 'Shared X', 'Color', [0.2 0.4 0.6], 'FontSize', 12, 'FontName', 'Helvetica', 'FontWeight', 'bold', 'FontAngle', 'normal', 'Interpreter', 'none'); \
+         hy = ylabel(tl, 'Shared Y', 'Color', 'b', 'FontSize', 12, 'FontName', 'Times', 'FontWeight', 'normal', 'FontAngle', 'italic'); \
+         assert(strcmp(get(ht, 'Type'), 'text')); \
+         assert(strcmp(get(hs, 'Type'), 'text')); \
+         assert(strcmp(get(hx, 'Type'), 'text')); \
+         assert(strcmp(get(hy, 'Type'), 'text')); \
+         assert(isequal(get(ht, 'Color'), [0.1 0.2 0.3])); \
+         assert(strcmp(get(ht, 'FontName'), 'Courier')); \
+         assert(strcmp(get(ht, 'FontWeight'), 'bold')); \
+         assert(strcmp(get(ht, 'FontAngle'), 'italic')); \
+         assert(isequal(get(hx, 'Color'), [0.2 0.4 0.6])); \
+         assert(strcmp(get(hs, 'FontName'), 'Arial')); \
+         assert(isequal(get(hy, 'Color'), [0 0 1]));",
+    )
+    .unwrap();
+    let svg = e.figure.as_ref().unwrap().svg();
+    assert!(
+        svg.contains("Main Heading"),
+        "svg missing tiledlayout title"
+    );
+    assert!(
+        svg.contains("fill=\"#1a334d\""),
+        "svg missing tiledlayout title color"
+    );
+    assert!(svg.contains("Shared X"), "svg missing tiledlayout xlabel");
+    assert!(svg.contains("Shared Y"), "svg missing tiledlayout ylabel");
+    // Error case: unsupported property on tiledlayout title stays an error.
+    assert!(e.execute("title(tl, 'Bad', 'UnknownProp', 1);").is_err());
+    assert!(e.execute("xlabel(tl, 'Bad', 'UnknownProp', 1);").is_err());
+}
+
+#[test]
+fn tiled_text_fontname_roundtrip() {
+    let mut e = Engine::default();
+    e.execute("tl=tiledlayout(1,1); nexttile(tl); t=title(tl,'T','FontName','Courier'); x=xlabel(tl,'X','FontName','Courier'); y=ylabel(tl,'Y','FontName','Courier'); s=subtitle(tl,'S','FontName','Courier'); assert(strcmp(get(t,'FontName'),'Courier')); assert(strcmp(get(x,'FontName'),'Courier')); assert(strcmp(get(y,'FontName'),'Courier')); assert(strcmp(get(s,'FontName'),'Courier')); set(t,'FontName','Arial'); set(x,'FontName','Arial'); set(y,'FontName','Arial'); set(s,'FontName','Arial'); assert(strcmp(get(t,'FontName'),'Arial')); assert(strcmp(get(x,'FontName'),'Arial')); assert(strcmp(get(y,'FontName'),'Arial')); assert(strcmp(get(s,'FontName'),'Arial'));").unwrap();
 }

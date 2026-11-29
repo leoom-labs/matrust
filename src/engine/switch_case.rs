@@ -6,8 +6,16 @@ use crate::{
     syntax::{Expr, Statement, SwitchCase},
 };
 
+/// Numeric for `switch`: double, logical, complex, integer, single and sparse
+/// all compare by value (MATLAB `switch` uses `==` for numbers).
+fn is_number(a: &Array) -> bool {
+    a.is_numeric_array() || matches!(a, Array::Typed(_) | Array::Sparse(_))
+}
+
 fn same_number(a: Scalar, b: Scalar) -> bool {
-    if a.is_complex() || b.is_complex() {
+    if let (Scalar::Integer(a), Scalar::Integer(b)) = (a, b) {
+        a == b
+    } else if a.is_complex() || b.is_complex() {
         a.into_complex() == b.into_complex()
     } else {
         matches!((a.into_real(), b.into_real()), (Ok(a), Ok(b)) if a == b)
@@ -32,13 +40,13 @@ fn same_value(subject: &Array, case: &Array) -> bool {
         // One character against a number compares by code: 'a' matches 97.
         (Array::Character(c), number) | (number, Array::Character(c)) => {
             let [code] = c.units() else { return false };
-            number.is_numeric_array()
+            is_number(number)
                 && number.len() == 1
                 && number
                     .scalar(0, 0)
                     .is_ok_and(|n| same_number(Scalar::Real(f64::from(*code)), n))
         }
-        (a, b) if a.is_numeric_array() && b.is_numeric_array() && a.len() == 1 && b.len() == 1 => {
+        (a, b) if is_number(a) && is_number(b) && a.len() == 1 && b.len() == 1 => {
             matches!((a.scalar(0, 0), b.scalar(0, 0)), (Ok(a), Ok(b)) if same_number(a, b))
         }
         _ => false,
@@ -60,7 +68,7 @@ impl Engine {
         let valid = match &subject {
             Array::Character(text) => text.rows() <= 1,
             Array::Str(s) => s.len() == 1,
-            other => other.is_numeric_array() && other.len() == 1,
+            other => is_number(other) && other.len() == 1,
         };
         if !valid {
             return Err("SWITCH expression must be a scalar or string constant.".into());

@@ -132,16 +132,10 @@ fn indexed_assignment_create_double_targets_store_the_explicit_numeric_handle_va
     )
     .unwrap();
     assert_eq!(e.variables["h"].data(), e.variables["expected"].data());
-    assert!(
-        e.execute("get(h(1),'Type');")
-            .unwrap_err()
-            .contains("typed graphics handle")
-    );
-    assert!(
-        e.execute("set(h(1),'Visible','off');")
-            .unwrap_err()
-            .contains("typed graphics handle")
-    );
+    // get/set accept numeric handle values, as MATLAB does (corpus r4 P2).
+    e.execute("t=get(h(1),'Type'); set(h(1),'Visible','off'); v=get(h(1),'Visible'); ok=double(strcmp(t,'line') && strcmp(v,'off'));")
+        .unwrap();
+    assert_eq!(e.variables["ok"].data()[0], 1.);
 }
 
 #[test]

@@ -350,3 +350,236 @@ fn volume_slice_benchmark() {
         start.elapsed()
     );
 }
+
+#[test]
+fn volume_slice_coneplot_geometry_and_options() {
+    let mut e = Engine::default();
+    e.execute("[X,Y,Z]=meshgrid(1:3); U=2*ones(3,3,3); V=zeros(3,3,3); W=V; h=coneplot(X,Y,Z,U,V,W,[1.5 2],[2 2],[2 2]); f=get(h,'Faces'); v=get(h,'Vertices'); t=get(h,'Type'); set(h,'EdgeColor','none','FaceAlpha',0.6); a=get(h,'FaceAlpha'); h0=coneplot(U,V,W,2,2,2,0,'r'); v0=get(h0,'Vertices');").unwrap();
+    e.execute("assert(strcmp(t,'patch')); ").unwrap();
+    assert_eq!((e.variables["f"].rows(), e.variables["f"].cols()), (52, 3));
+    assert_eq!((e.variables["v"].rows(), e.variables["v"].cols()), (30, 3));
+    assert!((e.variables["v"].data()[0] - 2.5).abs() < 1e-12);
+    assert!((e.variables["v0"].data()[0] - 4.).abs() < 1e-12);
+    assert_eq!(e.variables["a"].data(), [0.6]);
+    e.execute("h=coneplot(X,Y,Z,V,V,V,'nointerp'); f=get(h,'Faces');")
+        .unwrap();
+    assert_eq!(e.variables["f"].rows(), 0);
+    e.execute("ax=gca; h=coneplot(ax,U,V,W,2,2,2,'nearest');")
+        .unwrap();
+    e.execute("h=coneplot(X,Y,Z,U,V,W,1.5,2,2,X,'linear'); c=get(h,'FaceVertexCData'); hc=coneplot(U,V,W,1.5,2,2,'cubic');").unwrap();
+    assert!(
+        e.variables["c"]
+            .data()
+            .iter()
+            .all(|&x| (x - 1.5).abs() < 1e-12)
+    );
+}
+
+#[test]
+fn volume_slice_coneplot_nointerp_accepts_arbitrary_positions() {
+    for grid in [
+        "[X,Y,Z]=ndgrid(1:3);",
+        "[X,Y,Z]=meshgrid(3:-1:1);",
+        "X=reshape(1:27,3,3,3); Y=X.^2; Z=-X;",
+    ] {
+        let mut e = Engine::default();
+        e.execute(&format!(
+            "{grid} U=reshape(1:27,3,3,3); V=2*U; W=-2*U;
+             h=coneplot(X,Y,Z,U,V,W,0,'nointerp');
+             vertices=get(h,'Vertices'); faces=get(h,'Faces');
+             expected=[X(:)+U(:),Y(:)+V(:),Z(:)+W(:)];"
+        ))
+        .unwrap();
+        let vertices = &e.variables["vertices"];
+        let expected = &e.variables["expected"];
+        assert_eq!(vertices.rows(), 27 * 15);
+        assert_eq!(e.variables["faces"].rows(), 27 * 26);
+        for i in 0..27 {
+            for axis in 0..3 {
+                assert_close(vertices.get(i * 15, axis), expected.get(i, axis));
+            }
+        }
+        // Color fields also bypass interpolation in nointerp mode.
+        e.execute("h=coneplot(X,Y,Z,U,V,W,U,'nointerp'); c=get(h,'FaceVertexCData');")
+            .unwrap();
+        for (i, cone_colors) in e.variables["c"]
+            .data()
+            .as_chunks::<15>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            assert!(cone_colors.iter().all(|&c| c == (i + 1) as f64));
+        }
+    }
+}
+
+#[test]
+fn volume_slice_coneplot_positive_spacing_for_grid_layouts() {
+    for grid in [
+        "[X,Y,Z]=meshgrid(3:-1:1);",
+        "[X,Y,Z]=ndgrid(1:3);",
+        "[X,Y,Z]=meshgrid(1:3); X=X+Y/4;",
+    ] {
+        let mut e = Engine::default();
+        e.execute(&format!(
+            "{grid} U=2*ones(3,3,3); V=0*U;
+             h=coneplot(X,Y,Z,U,V,V,'nointerp'); vertices=get(h,'Vertices');"
+        ))
+        .unwrap();
+        let vertices = &e.variables["vertices"];
+        for i in 0..27 {
+            assert_close(vertices.get(i * 15, 0), e.variables["X"].data()[i] + 1.);
+            assert_close(vertices.get(i * 15, 1), e.variables["Y"].data()[i]);
+            assert_close(vertices.get(i * 15, 2), e.variables["Z"].data()[i]);
+        }
+    }
+}
+
+#[test]
+fn volume_slice_coneplot_replaces_children_and_respects_hold_and_axes() {
+    let mut e = Engine::default();
+    e.execute(
+        "U=ones(3,3,3); V=0*U; plot(1:3);
+         h=coneplot(U,V,V,2,2,2); children=numel(get(gca,'Children'));",
+    )
+    .unwrap();
+    assert_eq!(e.variables["children"].data(), [1.]);
+    assert_eq!(e.figure.as_ref().unwrap().series[0].kind, PlotKind::Patch);
+    assert_eq!(e.figure.as_ref().unwrap().axes.view, view3d::VIEW_3D);
+    e.execute("view(2); hold on; h=coneplot(U,V,V,2,2,2); children=numel(get(gca,'Children'));")
+        .unwrap();
+    assert_eq!(e.variables["children"].data(), [2.]);
+    assert_eq!(e.figure.as_ref().unwrap().axes.view, view3d::VIEW_2D);
+    e.execute(
+        "clf; subplot(1,2,1); ax=gca; plot(ax,1:3);
+         subplot(1,2,2); other=gca; plot(other,1:3);
+         h=coneplot(ax,U,V,V,2,2,2); children=numel(get(ax,'Children'));
+         other_children=numel(get(other,'Children')); assert(isequal(get(h,'Parent'),ax));",
+    )
+    .unwrap();
+    assert_eq!(e.variables["children"].data(), [1.]);
+    assert_eq!(e.variables["other_children"].data(), [1.]);
+    assert_eq!(e.figure.as_ref().unwrap().series_count(), 2);
+}
+
+#[test]
+fn volume_slice_coneplot_rejects_quiver_explicitly() {
+    let mut e = Engine::default();
+    e.execute("[X,Y,Z]=meshgrid(1:3); U=ones(3,3,3);").unwrap();
+    for call in [
+        "coneplot(U,U,U,2,2,2,'quiver');",
+        "coneplot(X,Y,Z,U,U,U,'nointerp','QUIVER');",
+    ] {
+        let error = e.execute(call).unwrap_err();
+        assert!(
+            error.contains("coneplot: quiver mode is not supported yet"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn volume_slice_coneplot_subnormal_speed_has_finite_normal_length() {
+    let mut e = Engine::default();
+    e.execute(
+        "U=eps(0)*ones(3,3,3); V=0*U;
+         h=coneplot(U,V,V,2,2,2); vertices=get(h,'Vertices');
+         c=get(h,'FaceVertexCData');",
+    )
+    .unwrap();
+    let vertices = &e.variables["vertices"];
+    assert_eq!(vertices.rows(), 15);
+    assert!(vertices.data().iter().all(|x| x.is_finite()));
+    assert_close(vertices.get(0, 0), 3.);
+    assert_close(vertices.get(0, 1), 2.);
+    assert_close(vertices.get(0, 2), 2.);
+    assert!(
+        e.variables["c"]
+            .data()
+            .iter()
+            .all(|&c| c == f64::from_bits(1))
+    );
+}
+
+#[test]
+fn volume_slice_coneplot_closed_base_and_face_budget() {
+    let mut e = Engine::default();
+    e.execute(
+        "U=ones(3,3,3); V=0*U; h=coneplot(U,V,V,2,2,2);
+         faces=get(h,'Faces'); vertices=get(h,'Vertices');",
+    )
+    .unwrap();
+    let faces = &e.variables["faces"];
+    let vertices = &e.variables["vertices"];
+    assert_eq!(faces.rows(), 26);
+    let mut edges = std::collections::BTreeMap::new();
+    let mut cap_faces = 0;
+    for row in 0..faces.rows() {
+        let ids: [usize; 3] = std::array::from_fn(|j| faces.get(row, j) as usize - 1);
+        if ids.iter().all(|&id| vertices.get(id, 0) == 2.) {
+            cap_faces += 1;
+            let [a, b, c] = ids.map(|id| [vertices.get(id, 1), vertices.get(id, 2)]);
+            let normal_x = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            assert!(normal_x < 0.);
+        }
+        for j in 0..3 {
+            let (a, b) = (ids[j], ids[(j + 1) % 3]);
+            let entry = edges.entry((a.min(b), a.max(b))).or_insert((0, 0));
+            entry.0 += 1;
+            entry.1 += if a < b { 1 } else { -1 };
+        }
+    }
+    assert_eq!(cap_faces, 12);
+    assert!(edges.values().all(|&edge| edge == (2, 0)));
+    let too_many = matrust::plot::MAX_PATCH_FACES / 26 + 1;
+    let error = e
+        .execute(&format!("p=zeros(1,{too_many}); coneplot(U,U,U,p,p,p);"))
+        .unwrap_err();
+    assert!(
+        error.contains(&format!(
+            "requested cones exceed {} patch faces",
+            matrust::plot::MAX_PATCH_FACES
+        )),
+        "{error}"
+    );
+    assert_eq!(e.figure.as_ref().unwrap().series_count(), 1);
+}
+
+#[test]
+fn volume_slice_coneplot_typed_scale_and_colors() {
+    for kind in ["single", "uint8", "logical"] {
+        let mut e = Engine::default();
+        let scale = if kind == "single" { 0.5 } else { 1. };
+        e.execute(&format!(
+            "[X,Y,Z]=meshgrid(1:3); U=2*ones(3,3,3); V=0*U;
+             h=coneplot(X,Y,Z,U,V,V,2,2,2,{kind}({scale}),{kind}([1 0 0]));
+             vertices=get(h,'Vertices'); rgb=get(h,'FaceColor');
+             hc=coneplot(X,Y,Z,U,V,V,2,2,2,{kind}(1),{kind}(ones(3,3,3)));
+             c=get(hc,'FaceVertexCData');"
+        ))
+        .unwrap();
+        assert_close(e.variables["vertices"].get(0, 0), 2. + scale);
+        assert_eq!(e.variables["rgb"].data(), [1., 0., 0.]);
+        assert!(e.variables["c"].data().iter().all(|&c| c == 1.));
+    }
+}
+
+#[test]
+#[ignore]
+fn volume_slice_coneplot_benchmark() {
+    let workers = std::env::var("SLICE_WORKERS").unwrap().parse().unwrap();
+    matrust::initialize_worker_pool(workers).unwrap();
+    let mut e = Engine::default();
+    e.execute("[X,Y,Z]=meshgrid(1:16); U=ones(16,16,16); V=U; W=U;")
+        .unwrap();
+    let start = std::time::Instant::now();
+    for _ in 0..5 {
+        e.execute("clf; h=coneplot(X,Y,Z,U,V,W,X(:),Y(:),Z(:));")
+            .unwrap();
+    }
+    eprintln!(
+        "coneplot: workers={workers}, 4096 cones, 5 calls: {:?}",
+        start.elapsed()
+    );
+}

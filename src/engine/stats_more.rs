@@ -1,6 +1,6 @@
 //! cov, corrcoef, movmean, movsum, detrend, discretize, hist, issorted and
 //! range (reference forms; the corpus is tests/fixtures/fn/stats-expected.txt).
-use super::{Engine, Value};
+use super::{Engine, Execution, Value};
 use crate::{Array, LogicalMatrix, Matrix, Result, syntax::Expr};
 
 const NAMES: &[&str] = &[
@@ -108,15 +108,35 @@ impl Engine {
     }
 
     /// A bare `hist(y)` statement plots in MATLAB.
-    pub(super) fn statsx_no_output(&mut self, expression: &Expr) -> Result<()> {
-        if let Expr::Call(name, _) = expression
+    pub(super) fn statsx_no_output(
+        &mut self,
+        expression: &Expr,
+        execution: &mut Execution,
+    ) -> Result<bool> {
+        if let Expr::Call(name, args) = expression
             && name == "hist"
             && !self.contains_array(name)
             && self.resolve_function(name)?.is_none()
         {
-            return Err(HIST_PLOT.into());
+            let args = super::string_class::arguments(self, name, args, execution)?;
+            let mut result = self.statsx_outputs(name, &args, 2)?;
+            let centers = result.pop().unwrap();
+            let counts = result.pop().unwrap();
+            self.call(
+                "bar",
+                vec![
+                    centers,
+                    counts,
+                    Value::Text("BarWidth".into()),
+                    Value::Matrix(Matrix::scalar(1.)),
+                    Value::Text("GroupWidth".into()),
+                    Value::Matrix(Matrix::scalar(1.)),
+                ],
+                execution,
+            )?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     pub(super) fn statsx_outputs(
@@ -155,14 +175,7 @@ impl Engine {
     }
 
     fn statsx_budget(&self, elements: usize) -> Result<()> {
-        if self
-            .evaluated_elements
-            .checked_add(elements)
-            .is_none_or(|n| n > 32 * 1024 * 1024)
-        {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
-        Ok(())
+        self.preflight_elements(elements)
     }
 
     fn statsx_poll(&self, index: usize) -> Result<()> {

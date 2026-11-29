@@ -981,3 +981,13 @@ fn bracketed_targets_assign_which_results() {
     };
     assert!(s.len() == 1);
 }
+
+#[test]
+fn multiple_outputs_assign_indexed_and_nested_fields() {
+    let mut e = Engine::default();
+    e.execute("r.e=zeros(2,2); r.edata=zeros(2,2); [r.e(2,:),r.edata(1,:)]=deal([3 4],[5 6]); [gp.p.X_u,w]=deal(7,8); x=r.e(2,:); y=r.edata(1,:); z=gp.p.X_u;").unwrap();
+    assert_eq!(e.variables["x"].data(), &[3., 4.]);
+    assert_eq!(e.variables["y"].data(), &[5., 6.]);
+    assert_eq!(e.variables["z"].data(), &[7.]);
+    assert!(e.execute("[r.e(0,:),w]=deal([1 2],3);").is_err());
+}

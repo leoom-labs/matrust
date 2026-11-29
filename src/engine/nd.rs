@@ -64,6 +64,13 @@ pub(super) const ND_AWARE: &[&str] = &[
     "display",
     "char",
     "logical",
+    "isnan",
+    "isinf",
+    "isfinite",
+    "islogical",
+    "isnumeric",
+    "isinteger",
+    "isfloat",
     "int8",
     "uint8",
     "int16",
@@ -80,6 +87,8 @@ pub(super) const ND_AWARE: &[&str] = &[
     "sort",
     "shiftdim",
     "circshift",
+    "fftshift",
+    "ifftshift",
     "meshgrid",
     "ndgrid",
     "complex",
@@ -92,9 +101,16 @@ pub(super) const ND_AWARE: &[&str] = &[
     // independent of the number of axes.
     "isreal",
     "isa",
+    "deal",
     // Wavelets: icwt takes the scales-by-N-by-2 transform of a complex signal.
     "icwt", // Desktop launch accepts shared multidimensional image sequences.
     "implay",
+    // SISO frequency-response data may have bode's 1-by-1-by-N shape.
+    "margin",
+    // Vector fields accept same-size arrays of any shape, flattened as x(:).
+    "quiver",
+    "quiver3",
+    "allmargin",
     // Dense dimension grouping: the source and its blocks may be N-D. One
     // input and an N-D outer cell grid stay refused (see `call`).
     "num2cell",
@@ -103,16 +119,27 @@ pub(super) const ND_AWARE: &[&str] = &[
     "reducevolume",
     "subvolume",
     "volumebounds",
+    "interp1",
     "interp3",
+    "interpn",
     "isosurface",
     "isonormals",
     "isocaps",
     "slice",
     "contourslice",
+    "coneplot",
     "volshow",
     "sliceViewer",
     "orthosliceViewer",
     "getAxesHandles",
+    "validateattributes",
+    "mvnrnd",
+    "fftn",
+    "ifftn",
+    // gpuArray/gather pass values through unchanged (no GPU in MatRust).
+    "gpuArray",
+    "gather",
+    "isgpuarray",
 ];
 
 pub(super) fn needs_dispatch(name: &str, args: &[Value]) -> bool {
@@ -154,7 +181,8 @@ pub(super) fn guard(name: &str, args: &[Value]) -> Result<()> {
     let Some(value) = args.iter().find(|v| v.is_nd()) else {
         return Ok(());
     };
-    if nd_reduce::handles(name)
+    if name == "bsxfun"
+        || nd_reduce::handles(name)
         || ND_AWARE.contains(&name)
         || expanding_function(name)
         || image_function(name)
@@ -377,6 +405,46 @@ fn subsasgn_shape_agrees(subs: &[Indices], rhs_dims: &[usize]) -> bool {
         .eq(rhs_dims.iter().copied().filter(|&n| n != 1))
 }
 
+/// For an undefined or 0x0 target, a colon (`None`) takes its length from the
+/// right side: the right side's non-singleton sizes fill the subscripts in
+/// order, each other subscript longer than one consuming one size
+/// (`clear D; D(1:2,:,2) = ones(2,3)` -> 2x3x2). MATLAB subsasgn rule for
+/// empty/undefined targets; Octave 10.3 agrees.
+fn fill_empty_colons(
+    subs: &[Option<Indices>],
+    effective: &mut [usize],
+    value: &Value,
+) -> Result<()> {
+    if subs.len() < 2
+        || !subs
+            .iter()
+            .zip(effective.iter())
+            .any(|(s, &e)| s.is_none() && e == 0)
+    {
+        return Ok(());
+    }
+    let rhs_len = match value {
+        Value::Text(s) | Value::QuotedString(s) => s.encode_utf16().count(),
+        other => shape_product(&other.dims())?,
+    };
+    let mut sizes = subsasgn_rhs_dims(value, rhs_len)
+        .into_iter()
+        .filter(|&n| n != 1);
+    for (sub, extent) in subs.iter().zip(effective.iter_mut()) {
+        match sub {
+            None if *extent == 0 => *extent = sizes.next().unwrap_or(1),
+            None if *extent != 1 => {
+                sizes.next();
+            }
+            Some(indices) if indices.len() != 1 => {
+                sizes.next();
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn subsasgn_rhs_dims(value: &Value, rhs_len: usize) -> Vec<usize> {
     match value {
         // The assignment counts UTF-16 units, which is the row those values form.
@@ -410,18 +478,38 @@ pub(super) fn assign(
     } else {
         effective.resize(args.len(), usize::from(old.is_some()));
     }
-    let mut subs = Vec::with_capacity(args.len());
+    let mut evaluated = Vec::with_capacity(args.len());
     for (axis, arg) in args.iter().enumerate() {
-        let indices = if engine.colon_subscript(arg) {
-            engine
-                .subscript_with_limit(arg, Some(effective[axis]), effective[axis], out)?
-                .0
+        evaluated.push(if engine.colon_subscript(arg) {
+            None
         } else {
-            engine
-                .subscript_with_limit(arg, Some(effective[axis]), crate::matrix::MAX_ELEMENTS, out)?
-                .0
-        };
-        subs.push(indices);
+            Some(
+                engine
+                    .subscript_with_limit(
+                        arg,
+                        Some(effective[axis]),
+                        crate::matrix::MAX_ELEMENTS,
+                        out,
+                    )?
+                    .0,
+            )
+        });
+    }
+    // Only an undefined or 0x0 target sizes its colons from the right side
+    // (Octave 10.3: `B=zeros(2,0,2); B(:,:,1)=zeros(0,2)` still errors).
+    if !deletion && original_dims.iter().all(|&d| d == 0) {
+        fill_empty_colons(&evaluated, &mut effective, &value)?;
+    }
+    let mut subs = Vec::with_capacity(args.len());
+    for (axis, (arg, indices)) in args.iter().zip(evaluated).enumerate() {
+        subs.push(match indices {
+            Some(indices) => indices,
+            None => {
+                engine
+                    .subscript_with_limit(arg, Some(effective[axis]), effective[axis], out)?
+                    .0
+            }
+        });
     }
     let mut dims = original_dims.clone();
     dims.resize(args.len().max(dims.len()), 1);
@@ -451,7 +539,15 @@ pub(super) fn assign(
     if let Some(Array::Typed(a)) = old.as_ref() {
         return assign_typed(engine, name, a, &dims, &subs, &value, quiet, out);
     }
+    // An undefined target takes the integer/single class of the right side.
+    if old.is_none()
+        && let Value::Container(Array::Typed(a)) = &value
+    {
+        let empty = crate::TypedArray::from_reals(a.class(), 0, 0, std::iter::empty())?;
+        return assign_typed(engine, name, &empty, &dims, &subs, &value, quiet, out);
+    }
     let create_char = old.is_none() && value.is_character();
+    let create_logical = old.is_none() && matches!(&value, Value::Logical(_));
     let cols = shape_product(&dims[1..])?;
     let count = if create_char {
         crate::CharacterRow::checked_len(dims[0], cols)?
@@ -538,7 +634,7 @@ pub(super) fn assign(
     }
     let canonical = crate::array::normalize_dims(&dims)?;
     let array = match old {
-        Some(Array::Logical(_)) => Array::Logical(
+        source if create_logical || matches!(source, Some(Array::Logical(_))) => Array::Logical(
             LogicalMatrix::from_column_vec(
                 dims[0],
                 shape_product(&dims[1..])?,
@@ -750,7 +846,8 @@ pub(super) fn call(
     // rms reduces N-D input itself (stats_gaps, through nd_reduce).
     if matches!(
         name,
-        "image"
+        "bsxfun"
+            | "image"
             | "imagesc"
             | "imshow"
             | "implay"
@@ -759,18 +856,30 @@ pub(super) fn call(
             | "vecnorm"
             | "isreal"
             | "isa"
+            | "deal"
+            | "margin"
+            | "allmargin"
+            | "quiver"
+            | "quiver3"
             | "flow"
             | "smooth3"
             | "reducevolume"
             | "subvolume"
             | "volumebounds"
+            | "interp1"
             | "interp3"
+            | "interpn"
             | "slice"
             | "contourslice"
+            | "coneplot"
             | "volshow"
             | "sliceViewer"
             | "orthosliceViewer"
             | "getAxesHandles"
+            | "validateattributes"
+            | "mvnrnd"
+            | "fftn"
+            | "ifftn"
     ) || feval_forwards(name, args)
         || expanding_function(name)
     {
@@ -912,9 +1021,14 @@ pub(super) fn call(
             "class" => return Ok(Some(Value::Text(array_value(input)?.class().to_owned()))),
             "abs" | "sqrt" | "exp" | "log" | "sin" | "cos" | "round" | "floor" | "ceil"
             | "real" | "imag" | "conj" => return unary(name, input),
+            "isnan" | "isinf" | "isfinite" => return predicate(name, input),
             "permute" | "ipermute" | "squeeze" => return permute(engine, name, args),
             "circshift" => return circshift(engine, args).map(Some),
+            // Class predicates only read the value kind.
+            "islogical" | "isnumeric" | "isinteger" | "isfloat" => return Ok(None),
             "disp" | "display" => return Ok(None),
+            // No GPU: both return their input unchanged.
+            "gpuArray" | "gather" | "isgpuarray" => return Ok(None),
             _ => {}
         }
     }
@@ -951,7 +1065,7 @@ pub(super) fn call(
             Matrix::filled(rows, cols, value)?.with_dims(&dims)?,
         )));
     }
-    if args.iter().any(Value::is_nd) {
+    if args.iter().any(Value::is_nd) && !matches!(name, "fftshift" | "ifftshift") {
         return Err(unsupported(name, args));
     }
     Ok(None)
@@ -964,6 +1078,9 @@ pub(super) fn multi_outputs(
     count: usize,
     mask: [bool; 3],
 ) -> Result<Option<Vec<Value>>> {
+    if matches!(name, "deal" | "margin" | "allmargin") {
+        return Ok(None);
+    }
     validate_options(name, args)?;
     if let Some((left, right, include_nan)) = extreme_pair_arguments(name, args)? {
         if count != 1 {
@@ -1041,6 +1158,35 @@ fn real_data(value: &Value) -> Result<(Vec<f64>, Vec<usize>, bool)> {
         _ => return Err("N-D operation currently requires real or logical values".into()),
     };
     Ok((data, dims, logical))
+}
+
+/// `isnan`/`isinf`/`isfinite` keep the N-D shape of their input.
+fn predicate(name: &str, value: &Value) -> Result<Option<Value>> {
+    let (flags, dims): (Vec<u8>, Vec<usize>) = if let Value::Complex(a) = value {
+        let flags = a.data().iter().map(|z| {
+            u8::from(match name {
+                "isnan" => z.re.is_nan() || z.im.is_nan(),
+                "isinf" => {
+                    (z.re.is_infinite() || z.im.is_infinite()) && !z.re.is_nan() && !z.im.is_nan()
+                }
+                _ => z.re.is_finite() && z.im.is_finite(),
+            })
+        });
+        (flags.collect(), a.dims().to_vec())
+    } else {
+        let (data, dims, _) = real_data(value)?;
+        let flags = data.into_iter().map(|x| {
+            u8::from(match name {
+                "isnan" => x.is_nan(),
+                "isinf" => x.is_infinite(),
+                _ => x.is_finite(),
+            })
+        });
+        (flags.collect(), dims)
+    };
+    let cols = shape_product(&dims[1..])?;
+    let logical = LogicalMatrix::from_column_vec(dims[0], cols, flags, &AtomicBool::new(false))?;
+    Ok(Some(Value::Logical(logical.with_dims(&dims)?)))
 }
 
 fn unary(name: &str, value: &Value) -> Result<Option<Value>> {
@@ -1587,7 +1733,7 @@ fn cat_complex(engine: &Engine, dim: usize, parts: &[Value]) -> Result<Value> {
     ))
 }
 
-fn circshift(engine: &Engine, args: &[Value]) -> Result<Value> {
+pub(super) fn circshift(engine: &Engine, args: &[Value]) -> Result<Value> {
     if !(2..=3).contains(&args.len()) {
         return Err("circshift expects 2 or 3 arguments".into());
     }
@@ -2333,7 +2479,7 @@ fn extreme_pair(
     nd_reduce::int_out(class.expect("integer class"), &dims, data)
 }
 
-fn expansion_dims(a: &[usize], b: &[usize]) -> Result<Vec<usize>> {
+pub(super) fn expansion_dims(a: &[usize], b: &[usize]) -> Result<Vec<usize>> {
     (0..a.len().max(b.len()))
         .map(|axis| {
             let (x, y) = (

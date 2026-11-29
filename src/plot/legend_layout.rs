@@ -281,14 +281,14 @@ pub fn outer_allocations(
         return Err("Invalid axes allocation request".into());
     }
     for (i, a) in inner.iter().enumerate() {
-        if !a.valid() || !canvas.contains(*a) || inner[..i].iter().any(|b| a.overlaps(*b)) {
-            return Err("Axes allocation boxes must be disjoint and inside the figure".into());
+        if !a.valid() || inner[..i].iter().any(|b| a.overlaps(*b)) {
+            return Err("Axes allocation boxes must be disjoint and valid".into());
         }
     }
     let mut out = inner.to_vec();
     for (i, a) in inner.iter().enumerate() {
-        let mut left = (a.left - margins[0]).max(canvas.left);
-        let mut right = (a.right + margins[2]).min(canvas.right);
+        let mut left = (a.left - margins[0]).max(canvas.left.min(a.left));
+        let mut right = (a.right + margins[2]).min(canvas.right.max(a.right));
         for (j, b) in inner.iter().enumerate() {
             if i == j || a.top >= b.bottom || a.bottom <= b.top {
                 continue;
@@ -305,8 +305,8 @@ pub fn outer_allocations(
     }
     let horizontal = out.clone();
     for (i, a) in inner.iter().enumerate() {
-        let mut top = (a.top - margins[1]).max(canvas.top);
-        let mut bottom = (a.bottom + margins[3]).min(canvas.bottom);
+        let mut top = (a.top - margins[1]).max(canvas.top.min(a.top));
+        let mut bottom = (a.bottom + margins[3]).min(canvas.bottom.max(a.bottom));
         for (j, b) in inner.iter().enumerate() {
             if i == j
                 || horizontal[i].left >= horizontal[j].right
@@ -325,8 +325,7 @@ pub fn outer_allocations(
         out[i].bottom = bottom;
     }
     for (i, a) in out.iter().enumerate() {
-        if !a.contains(inner[i]) || !canvas.contains(*a) || out[..i].iter().any(|b| a.overlaps(*b))
-        {
+        if !a.contains(inner[i]) || out[..i].iter().any(|b| a.overlaps(*b)) {
             return Err("Cannot derive disjoint outer axes allocations".into());
         }
     }

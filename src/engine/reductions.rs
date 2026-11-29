@@ -43,6 +43,16 @@ fn extreme(name: &str) -> Extreme {
     }
 }
 
+/// Two-argument real min: ties (0 and -0) keep the first operand; NaN loses
+/// unless both are NaN. Shared with slot loops.
+pub(super) fn pair_min(x: f64, y: f64) -> f64 {
+    if y < x || x.is_nan() { y } else { x }
+}
+/// Two-argument real max, with the same tie and NaN rules as `pair_min`.
+pub(super) fn pair_max(x: f64, y: f64) -> f64 {
+    if y > x || x.is_nan() { y } else { x }
+}
+
 impl Engine {
     fn reduction_input(&self, name: &str, value: &Value) -> Result<Input> {
         Ok(match value {
@@ -223,14 +233,9 @@ impl Engine {
         let shape = Broadcast2::new((a.rows(), a.cols()), (b.rows(), b.cols()))
             .map_err(|message| broadcast_error(self, message))?;
         self.preflight_elements(shape.len())?;
-        // Ties (0 and -0) keep the first operand; NaN loses unless both are NaN.
         let pair = match kind {
-            Extreme::Min => shape.zip_real(&a, &b, &self.cancel, |x, y| {
-                if y < x || x.is_nan() { y } else { x }
-            }),
-            Extreme::Max => shape.zip_real(&a, &b, &self.cancel, |x, y| {
-                if y > x || x.is_nan() { y } else { x }
-            }),
+            Extreme::Min => shape.zip_real(&a, &b, &self.cancel, pair_min),
+            Extreme::Max => shape.zip_real(&a, &b, &self.cancel, pair_max),
         }?;
         Ok(Value::Matrix(pair))
     }

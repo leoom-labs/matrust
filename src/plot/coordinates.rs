@@ -6,10 +6,18 @@ use super::patch::validate_face;
 use crate::{Matrix, Result};
 use std::sync::{Arc, atomic::AtomicBool};
 
+/// Line and point geometry one figure retains (16 bytes per unit).
 pub const MAX_SOURCE_UNITS: usize = super::MAX_POINTS;
 pub const MAX_RECTANGLES: usize = 10_000;
 pub const MAX_GENERAL_FACES: usize = super::MAX_PATCH_FACES;
-pub const MAX_EXPANDED_VERTICES: usize = MAX_SOURCE_UNITS + 3 * MAX_RECTANGLES;
+/// Extra source units each general (patch) face brings to the ledger: its
+/// three or four corners plus shared indexed vertices, Z and colour streams
+/// (an interpolated trisurf needs about 7). The per-figure memory guard is
+/// therefore `MAX_SOURCE_UNITS + FACE_SOURCE_UNITS * faces` units, at most
+/// 17,000,000 units (272 MiB) with `MAX_GENERAL_FACES` faces.
+pub const FACE_SOURCE_UNITS: usize = 8;
+pub const MAX_EXPANDED_VERTICES: usize =
+    MAX_SOURCE_UNITS + 3 * MAX_RECTANGLES + 4 * MAX_GENERAL_FACES;
 pub const MAX_RETAINED_BYTES: usize = MAX_SOURCE_UNITS * 16;
 const CHUNK: usize = 256;
 mod script;
@@ -320,8 +328,8 @@ impl PatchCoordinates {
         mut check: impl FnMut() -> Result<()>,
     ) -> Result<Self> {
         check()?;
-        if !matches!(width, 3 | 4) || !points.len().is_multiple_of(width) {
-            return Err("Patch needs complete three- or four-corner faces".into());
+        if width < 3 || !points.len().is_multiple_of(width) {
+            return Err("Patch needs complete faces with at least three corners".into());
         }
         let faces = points.len() / width;
         if faces > MAX_GENERAL_FACES {
@@ -616,11 +624,20 @@ impl GeometryCost {
         if rectangles > MAX_RECTANGLES {
             return Err("Compact rectangle face budget exceeds 10,000 faces".into());
         }
-        if source_units > MAX_SOURCE_UNITS
-            || retained_bytes > MAX_RETAINED_BYTES
+        // Faces are bounded above, so this cannot overflow.
+        let source_limit = MAX_SOURCE_UNITS + FACE_SOURCE_UNITS * general_faces;
+        let vertex_limit = if general_faces == 0 {
+            source_units + 3 * rectangles
+        } else {
+            source_units
+                .saturating_mul(2)
+                .saturating_add(3 * rectangles)
+        };
+        if source_units > source_limit
+            || retained_bytes > source_limit * 16
             || retained_bytes > source_units * 16
             || vertices < rectangles * 4 + general_faces * 3
-            || vertices > source_units + 3 * rectangles
+            || vertices > vertex_limit
         {
             return Err("Geometry exceeds the retained/expanded resource budget limits".into());
         }
@@ -653,8 +670,8 @@ impl GeometryCost {
     }
     /// Preflight for an exact-size dense face allocation before pair copying.
     pub(crate) fn dense_face_allocation(vertices: usize, width: usize) -> Result<Self> {
-        if !matches!(width, 3 | 4) || !vertices.is_multiple_of(width) {
-            return Err("Patch needs complete three- or four-corner faces".into());
+        if width < 3 || !vertices.is_multiple_of(width) {
+            return Err("Patch needs complete faces with at least three corners".into());
         }
         Self::from_counts(
             vertices,
@@ -674,10 +691,27 @@ impl GeometryCost {
             self.retained_bytes.saturating_add(bytes),
         )
     }
+    /// Indexed faces charge shared vertices once plus index/attribute storage,
+    /// not an expanded coordinate copy per face corner.
+    pub(crate) fn indexed_faces(faces: usize, width: usize, retained_bytes: usize) -> Result<Self> {
+        if width < 3 {
+            return Err("Patch needs complete faces with at least three corners".into());
+        }
+        let vertices = faces
+            .checked_mul(width)
+            .ok_or("Indexed patch vertex count overflow")?;
+        Self::from_counts(
+            retained_bytes.div_ceil(16),
+            vertices,
+            0,
+            faces,
+            retained_bytes,
+        )
+    }
     /// Dense faces use the general bank; no compact provenance is inferred.
     pub fn dense_faces(points: &Arc<Vec<[f64; 2]>>, width: usize) -> Result<Self> {
-        if !matches!(width, 3 | 4) || !points.len().is_multiple_of(width) {
-            return Err("Patch needs complete three- or four-corner faces".into());
+        if width < 3 || !points.len().is_multiple_of(width) {
+            return Err("Patch needs complete faces with at least three corners".into());
         }
         Self::from_counts(
             points.capacity(),

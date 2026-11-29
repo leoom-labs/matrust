@@ -289,13 +289,19 @@ fn patch_inherits_display_name() {
 }
 
 #[test]
-fn axes_position_defaults_rejected() {
+fn axes_position_defaults_accepted_and_invalid_rejected() {
     let mut e = Engine::default();
     for prop in ["Position", "InnerPosition", "OuterPosition"] {
-        let err = e
-            .execute(&format!("set(0,'DefaultAxes{prop}',[0.1 0.1 0.5 0.5]);"))
-            .unwrap_err();
-        assert!(err.contains("Unknown"), "{err}");
+        e.execute(&format!("set(0,'DefaultAxes{prop}',[0.1 0.1 0.5 0.5]);"))
+            .unwrap();
+        assert_eq!(
+            values(&mut e, &format!("get(0,'DefaultAxes{prop}')")),
+            vec![0.1, 0.1, 0.5, 0.5]
+        );
+        assert!(
+            e.execute(&format!("set(0,'DefaultAxes{prop}',[0.1 0.1 -0.5 0.5]);"))
+                .is_err()
+        );
     }
 }
 
@@ -560,19 +566,25 @@ fn fix13_findall_returns_lines_from_the_selected_figure() {
         ("findall()", "property/value pairs"),
         ("findall(f1)", "property/value pairs"),
         ("findall(f1, 'type')", "property/value pairs"),
-        (
-            "findall(f1, 'type', 'surface')",
-            "figure, axes, line, text or legend",
-        ),
-        ("findall(f1, 'NotAProp', 1)", "FontSize"),
-        (
-            "findall(f1, 'type', 'line', 'Type', 'line')",
-            "must be unique",
-        ),
     ] {
         let err = e.execute(script).unwrap_err();
         assert!(err.contains(phrase), "{script}: {err}");
     }
+    assert_eq!(
+        values(&mut e, "isempty(findall(f1, 'type', 'surface'))"),
+        vec![1.]
+    );
+    assert_eq!(
+        values(&mut e, "isempty(findall(f1, 'NotAProp', 1))"),
+        vec![1.]
+    );
+    assert_eq!(
+        values(
+            &mut e,
+            "isequal(findall(f1, 'type', 'line', 'Type', 'line'), found)"
+        ),
+        vec![1.]
+    );
 }
 
 #[test]
@@ -582,6 +594,8 @@ fn fix13_findall_colorbar_title_reproduction() {
         assert(isequal(bl,cb.Label)); assert(isequal(bt,cb.Title));
         assert(isequal(get(bl,'Parent'),cb)); assert(isequal(get(bt,'Parent'),cb)); assert(isequal(get(cb,'Parent'),f)); assert(isequal(get(at,'Parent'),ax));
         assert(isequal(findall(f,'Type','text','String','Axes title'),at));
+        assert(isequal(findall(f,'Type','text','String','Axes title','String','Axes title'),at));
+        assert(isequal(findall(f,'String','Axes title','String','Axes title'),at));
         assert(isequal(findall(f,'Type','text','String','Side label'),bl)); assert(isequal(findall(f,'Type','text','String','Bar title'),bt));
         assert(isequal(findall(bl,'Type','text'),bl)); assert(isequal(findall(bt,'Type','text'),bt));
         f2=figure; ax2=axes; assert(isempty(findall(f2,'Type','text','String','Side label'))); assert(isempty(findall(f2,'Type','text','String','Bar title')));

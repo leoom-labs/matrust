@@ -28,7 +28,7 @@ fn rgb(value: &Value) -> Result<[u8; 3]> {
     Ok(std::array::from_fn(|i| (values[i] * 255.).round() as u8))
 }
 fn on_off(value: &Value) -> Result<bool> {
-    match text(value)?.to_ascii_lowercase().as_str() {
+    match crate::plot::match_choice(text(value)?, &["on", "off"]).unwrap_or_default() {
         "on" => Ok(true),
         "off" => Ok(false),
         _ => Err("Expected on or off".into()),
@@ -62,7 +62,7 @@ fn face_color(value: &Value) -> Result<Option<[u8; 3]>> {
     }
 }
 fn normalize_patch_matrix(m: &Matrix) -> Result<Matrix> {
-    if m.rows() == 1 && matches!(m.cols(), 3..=5) {
+    if m.rows() == 1 && m.cols() >= 3 {
         m.reshape(m.cols(), 1)
     } else {
         Ok(m.clone())
@@ -84,9 +84,109 @@ fn line_width(value: &Value) -> Result<f64> {
     crate::plot::validate_line_width(width)?;
     Ok(width)
 }
-pub(super) fn patch_properties(target: &mut Series, args: &[Value]) -> Result<()> {
+// Convert only when mapped attributes need source connectivity. Matrix clones
+// share immutable storage; preflight the new connectivity/vertex tables first.
+fn patch_ensure_indexed(engine: &Engine, target: &mut Series) -> Result<()> {
+    if target.indexed_patch.is_some() {
+        return Ok(());
+    }
+    let width = target
+        .patch
+        .ok_or("Patch has no polygon topology")?
+        .vertices_per_face();
+    let n = target.points.len();
+    let count = n / width;
+    let dimensions = if target.z.is_empty() { 2 } else { 3 };
+    engine.preflight_elements((dimensions + 3) * n)?;
+    crate::plot::coordinates::GeometryCost::dense_face_allocation(n, width)?
+        .with_additional_storage(8 * (dimensions + 1) * n + target.z.len() * 8)?;
+    let mut connectivity = Vec::with_capacity(n);
+    let mut coordinates = Vec::with_capacity(n * dimensions);
+    for c in 0..width {
+        for r in 0..count {
+            if r.is_multiple_of(4096) {
+                engine.check_cancel()?;
+            }
+            connectivity.push((r * width + c + 1) as f64);
+        }
+    }
+    for c in 0..dimensions {
+        for i in 0..n {
+            if i.is_multiple_of(4096) {
+                engine.check_cancel()?;
+            }
+            coordinates.push(if c == 2 {
+                target.z[i]
+            } else {
+                target.points.get(i).unwrap()[c]
+            });
+        }
+    }
+    let faces = Matrix::from_column_vec(count, width, connectivity)?;
+    let vertices = Matrix::from_column_vec(n, dimensions, coordinates)?;
+    if target.points.patch().is_some() {
+        target.points = target.points.materialize(&engine.cancel)?.into();
+    }
+    target.indexed_patch = Some(IndexedPatch {
+        interpolate: true,
+        positional: true,
+        faces,
+        vertices,
+        colors: None,
+        normals: None,
+        face_color: if target.face_color_none {
+            IndexedColor::None
+        } else {
+            IndexedColor::Rgb(target.color)
+        },
+        edge_mapped: None,
+        color_range: None,
+        mapped_with: None,
+    });
+    Ok(())
+}
+
+fn patch_update_cdata(engine: &Engine, mesh: &mut IndexedPatch, c: &Matrix) -> Result<()> {
+    if !c.is_empty()
+        && c.len() != 1
+        && c.len() != mesh.faces.rows()
+        && c.len() != mesh.vertices.rows()
+    {
+        return Err(
+            "Patch CData must have one value, one value per face or one value per vertex".into(),
+        );
+    }
+    let mut range = None;
+    for (i, &v) in c.data().iter().enumerate() {
+        if i.is_multiple_of(4096) {
+            engine.check_cancel()?;
+        }
+        if !v.is_finite() {
+            return Err("Patch CData must be finite".into());
+        }
+        range = Some(range.map_or([v, v], |[lo, hi]: [f64; 2]| [lo.min(v), hi.max(v)]));
+    }
+    mesh.color_range = range;
+    mesh.colors = (!c.is_empty()).then(|| c.clone().without_coordinate_proof());
+    mesh.mapped_with = None;
+    Ok(())
+}
+
+pub(super) fn patch_properties(engine: &Engine, target: &mut Series, args: &[Value]) -> Result<()> {
+    // Do this before applying pairs so color-data/mode pair order is immaterial.
+    if target.slice_contour_level.is_none() && pairs(args)?.iter().any(|p| {
+        matches!(text(&p[0]).unwrap_or("").to_ascii_lowercase().as_str(), "cdata" | "facevertexcdata")
+        || (matches!(text(&p[0]).unwrap_or("").to_ascii_lowercase().as_str(), "facecolor" | "edgecolor")
+            && matches!(&p[1], Value::Text(v) if v.eq_ignore_ascii_case("flat") || v.eq_ignore_ascii_case("interp")))
+    }) {
+        patch_ensure_indexed(engine, target)?;
+    }
     for pair in pairs(args)? {
-        match text(&pair[0])?.to_ascii_lowercase().as_str() {
+        let property = text(&pair[0])?.to_ascii_lowercase();
+        if super::lighting::set(&mut target.lighting, &property, &pair[1])? {
+            continue;
+        }
+        match property.as_str() {
             "facecolor" | "edgecolor" if target.slice_contour_level.is_some() => {
                 return Err(
                     "contourslice patches use FaceColor 'none' and EdgeColor 'flat'".into(),
@@ -99,6 +199,9 @@ pub(super) fn patch_properties(target: &mut Series, args: &[Value]) -> Result<()
                     // mapped color with no CData only hide the fill.
                     let hidden = indexed_fill_hidden(color, mesh.colors.is_some());
                     mesh.face_color = color;
+                    if color == IndexedColor::Interp {
+                        mesh.interpolate = true;
+                    }
                     mesh.mapped_with = None;
                     target.face_colors = None;
                     target.face_color_none = hidden;
@@ -120,10 +223,30 @@ pub(super) fn patch_properties(target: &mut Series, args: &[Value]) -> Result<()
                 }
             }
             "edgecolor" => {
-                target.face_edge_color = edge_color(&pair[1])?;
-                if target.indexed_patch.is_some() {
+                let mapped = match (&target.indexed_patch, &pair[1]) {
+                    (Some(_), Value::Text(s)) if s.eq_ignore_ascii_case("flat") => {
+                        Some(IndexedColor::Flat)
+                    }
+                    (Some(_), Value::Text(s)) if s.eq_ignore_ascii_case("interp") => {
+                        Some(IndexedColor::Interp)
+                    }
+                    _ => None,
+                };
+                if mapped.is_none() {
+                    target.face_edge_color = edge_color(&pair[1])?;
+                }
+                if let Some(mesh) = &mut target.indexed_patch {
+                    mesh.edge_mapped = mapped;
+                    mesh.mapped_with = None;
                     target.face_edge_colors = None;
                 }
+            }
+            "cdata" | "facevertexcdata" if target.slice_contour_level.is_none() => {
+                let c = patch_matrix(&pair[1], "CData")?;
+                engine.preflight_elements(c.len())?;
+                patch_update_cdata(engine, target.indexed_patch.as_mut().unwrap(), c)?;
+                target.face_colors = None;
+                target.face_edge_colors = None;
             }
             "facealpha" => target.face_alpha = Some(alpha_value(&pair[1], "FaceAlpha")?),
             "edgealpha" => target.edge_alpha = Some(alpha_value(&pair[1], "EdgeAlpha")?),
@@ -149,16 +272,84 @@ pub(super) fn patch_properties(target: &mut Series, args: &[Value]) -> Result<()
             }
             _ => {
                 return Err(
-                    "Patch set supports constant FaceColor, RGB/none EdgeColor, FaceAlpha, EdgeAlpha, LineStyle, LineWidth, DisplayName and Visible".into(),
+                    "Patch set supports FaceColor, EdgeColor, CData, FaceVertexCData, FaceAlpha, EdgeAlpha, LineStyle, LineWidth, DisplayName and Visible".into(),
                 );
             }
         }
     }
+    if let Some(mesh) = &mut target.indexed_patch {
+        target.face_color_none = indexed_fill_hidden(mesh.face_color, mesh.colors.is_some());
+    }
     Ok(())
 }
 pub(super) fn indexed_patch_property(s: &Series, name: &str) -> Result<Option<Value>> {
-    let Some(mesh) = &s.indexed_patch else {
+    if s.kind != crate::plot::PlotKind::Patch {
         return Ok(None);
+    }
+    if let Some(value) = super::lighting::get(&s.lighting, name) {
+        return Ok(Some(value));
+    }
+    let Some(topology) = s.patch else {
+        return Ok(None);
+    };
+    let width = topology.vertices_per_face();
+    let count = s.patch_face_count();
+    let mesh = s.indexed_patch.as_ref();
+    if matches!(name, "xdata" | "ydata" | "zdata") {
+        let axis = match name {
+            "xdata" => 0,
+            "ydata" => 1,
+            _ => 2,
+        };
+        if axis == 2 && s.z.is_empty() {
+            return Ok(Some(Value::Matrix(Matrix::filled(0, 0, 0.)?)));
+        }
+        let mut values = Vec::with_capacity(s.points.len());
+        for face in 0..count {
+            let corners =
+                mesh.map_or(Ok(width), |m| crate::plot::indexed_face_len(&m.faces, face))?;
+            for corner in 0..width {
+                let i = face * width + corner;
+                values.push(if corner >= corners {
+                    f64::NAN
+                } else if axis == 2 {
+                    s.z[i]
+                } else {
+                    s.points.get(i).unwrap()[axis]
+                });
+            }
+        }
+        return Ok(Some(Value::Matrix(Matrix::from_column_vec(
+            width, count, values,
+        )?)));
+    }
+    let Some(mesh) = mesh else {
+        let value = match name {
+            "faces" => Matrix::from_column_vec(
+                count,
+                width,
+                (0..width)
+                    .flat_map(|c| (0..count).map(move |r| (r * width + c + 1) as f64))
+                    .collect(),
+            )?,
+            "vertices" => Matrix::from_column_vec(
+                s.points.len(),
+                if s.z.is_empty() { 2 } else { 3 },
+                (0..if s.z.is_empty() { 2 } else { 3 })
+                    .flat_map(|c| {
+                        (0..s.points.len()).map(move |i| {
+                            if c == 2 {
+                                s.z[i]
+                            } else {
+                                s.points.get(i).unwrap()[c]
+                            }
+                        })
+                    })
+                    .collect(),
+            )?,
+            _ => return Ok(None),
+        };
+        return Ok(Some(Value::Matrix(value)));
     };
     let value = match name {
         "facecolor" => {
@@ -172,7 +363,7 @@ pub(super) fn indexed_patch_property(s: &Series, name: &str) -> Result<Option<Va
         }
         "faces" => mesh.faces.clone(),
         "vertices" => mesh.vertices.clone(),
-        "facevertexcdata" => mesh.colors.clone().unwrap_or(Matrix::filled(0, 0, 0.)?),
+        "cdata" | "facevertexcdata" => mesh.colors.clone().unwrap_or(Matrix::filled(0, 0, 0.)?),
         "vertexnormals" => mesh.normals.clone().unwrap_or(Matrix::filled(0, 3, 0.)?),
         _ => return Ok(None),
     };
@@ -208,9 +399,9 @@ fn indexed_series(
 ) -> Result<Series> {
     use crate::plot::{MAX_PATCH_FACES, PatchFaces, PlotKind};
     let (f, v, c) = (&mesh.faces, &mesh.vertices, mesh.colors.as_ref());
-    if !matches!(f.cols(), 3 | 4) || !matches!(v.cols(), 2 | 3) {
+    if f.cols() < 3 || !matches!(v.cols(), 2 | 3) {
         return Err(
-            "Indexed patch requires three or four columns in Faces and two or three in Vertices"
+            "Indexed patch requires at least three columns in Faces and two or three in Vertices"
                 .into(),
         );
     }
@@ -221,9 +412,13 @@ fn indexed_series(
         ));
     }
     if let Some(c) = c
-        && (c.rows(), c.cols()) != (v.rows(), 1)
+        && c.len() != 1
+        && c.len() != v.rows()
+        && c.len() != f.rows()
     {
-        return Err("Patch FaceVertexCData must be a column with one value per vertex".into());
+        return Err(
+            "Patch CData must have one value, one value per face or one value per vertex".into(),
+        );
     }
     for (i, x) in v.data().iter().enumerate() {
         if i.is_multiple_of(4096) {
@@ -234,10 +429,7 @@ fn indexed_series(
         }
     }
     let z_len = if v.cols() == 3 { f.len() } else { 0 };
-    ledger.add(mesh.geometry_cost(
-        crate::plot::coordinates::GeometryCost::dense_face_allocation(f.len(), f.cols())?,
-        z_len,
-    )?)?;
+    ledger.add(mesh.geometry_cost()?)?;
     engine.preflight_elements(3 * f.len() + z_len)?;
     if let Some(c) = c {
         for (i, &value) in c.data().iter().enumerate() {
@@ -271,8 +463,10 @@ pub(super) fn refresh_indexed_colors(
     let Some(mesh) = &mut series.indexed_patch else {
         return Ok(());
     };
-    let Some(c) = &mesh.colors else { return Ok(()) };
-    if !mesh.face_color.mapped()
+    if mesh.colors.is_none() {
+        return Ok(());
+    }
+    if !mesh.uses_colormap()
         || mesh
             .mapped_with
             .as_ref()
@@ -280,37 +474,58 @@ pub(super) fn refresh_indexed_colors(
     {
         return Ok(());
     }
-    let mut fill = Vec::with_capacity(mesh.faces.rows());
+    let face_mode = mesh.face_color.mapped().then_some(mesh.face_color);
+    let edge_mode = mesh.edge_mapped;
+    let mut fill = Vec::with_capacity(if face_mode.is_some() {
+        mesh.faces.rows()
+    } else {
+        0
+    });
+    let mut edges = Vec::with_capacity(if edge_mode.is_some() {
+        mesh.faces.rows()
+    } else {
+        0
+    });
     for face in 0..mesh.faces.rows() {
         if face.is_multiple_of(4096) {
             engine.check_cancel()?;
         }
-        let mapped = |corner| {
-            let vertex = mesh.faces.get(face, corner) as usize - 1;
-            crate::plot::colormap::scaled_rgb(map, limits, c.get(vertex, 0))
-        };
-        fill.push(if mesh.face_color == IndexedColor::Interp {
-            let width = mesh.faces.cols() as u16;
-            let mut sums = [0u16; 3];
-            for corner in 0..mesh.faces.cols() {
-                let rgb = mapped(corner);
-                for k in 0..3 {
-                    sums[k] += u16::from(rgb[k]);
+        let mapped =
+            |corner| crate::plot::colormap::scaled_rgb(map, limits, mesh.color_at(face, corner));
+        // Faces render one colour each: 'interp' uses the corner average.
+        let shade = |mode| -> Result<[u8; 3]> {
+            Ok(if mode == IndexedColor::Interp {
+                let width = crate::plot::indexed_face_len(&mesh.faces, face)? as u64;
+                let mut sums = [0u64; 3];
+                for corner in 0..width as usize {
+                    let rgb = mapped(corner);
+                    for k in 0..3 {
+                        sums[k] += u64::from(rgb[k]);
+                    }
                 }
-            }
-            sums.map(|sum| ((sum + width / 2) / width) as u8)
-        } else {
-            mapped(0)
-        });
+                sums.map(|sum| ((sum + width / 2) / width) as u8)
+            } else {
+                mapped(0)
+            })
+        };
+        if let Some(mode) = face_mode {
+            fill.push(shade(mode)?);
+        }
+        if let Some(mode) = edge_mode {
+            edges.push(shade(mode)?);
+        }
     }
-    series.face_colors = Some(fill.into());
+    if face_mode.is_some() {
+        series.face_colors = Some(fill.into());
+    }
+    if edge_mode.is_some() {
+        series.face_edge_colors = Some(edges.into());
+    }
     mesh.mapped_with = Some((map.clone(), limits));
     Ok(())
 }
 
-fn textbox_properties(target: &mut TextBox, args: &[Value], constructor: bool) -> Result<()> {
-    let mut literal = false;
-    let mut no_edge = false;
+fn textbox_properties(target: &mut TextBox, args: &[Value], _constructor: bool) -> Result<()> {
     for pair in pairs(args)? {
         match text(&pair[0])?.to_ascii_lowercase().as_str() {
             "string" => {
@@ -326,16 +541,23 @@ fn textbox_properties(target: &mut TextBox, args: &[Value], constructor: bool) -
             "position" => target.position = vector(&pair[1], 4)?.try_into().unwrap(),
             "units" => literal_only(&pair[1], "normalized")?,
             "interpreter" => {
-                literal_only(&pair[1], "none")?;
-                literal = true;
+                target.interpreter = crate::plot::text_markup::Interpreter::parse(text(&pair[1])?)?;
+                if target.interpreter == crate::plot::text_markup::Interpreter::Latex {
+                    return Err("Textbox Interpreter supports tex or none".into());
+                }
             }
             "edgecolor" => {
-                literal_only(&pair[1], "none")?;
-                no_edge = true;
+                target.edge = match edge_color(&pair[1])? {
+                    None => false,
+                    Some([0, 0, 0]) => true,
+                    Some(_) => return Err("Textbox EdgeColor supports 'none' or black".into()),
+                };
             }
             "backgroundcolor" => literal_only(&pair[1], "none")?,
             "fitboxtotext" => literal_only(&pair[1], "off")?,
-            "verticalalignment" => literal_only(&pair[1], "top")?,
+            "verticalalignment" => {
+                target.vertical = crate::plot::VerticalAlign::parse(text(&pair[1])?)?;
+            }
             "horizontalalignment" => {
                 target.horizontal = match text(&pair[1])?.to_ascii_lowercase().as_str() {
                     "left" => TextAlign::Left,
@@ -356,9 +578,6 @@ fn textbox_properties(target: &mut TextBox, args: &[Value], constructor: bool) -
             "visible" => target.visible = on_off(&pair[1])?,
             _ => return Err("Unsupported textbox property; no graph change was published".into()),
         }
-    }
-    if constructor && (!literal || !no_edge) {
-        return Err("Textbox construction requires explicit Interpreter none and EdgeColor none; MATLAB TeX/default outline are unsupported".into());
     }
     target.validate()
 }
@@ -464,14 +683,18 @@ impl Engine {
         let mut faces = None;
         let mut vertices = None;
         let mut vertex_colors = None;
+        let mut cdata = None;
         let mut color = None;
+        let mut positional_c = None;
         let mut edge: Option<Option<[u8; 3]>> = None;
+        let mut edge_mapped = None;
         let mut face_alpha = None;
         let mut edge_alpha = None;
         let mut pattern = None;
         let mut width = None;
         let mut label = None;
         let mut visible = None;
+        let mut lighting = super::lighting::Lighting::default();
         let pair_args = if args.is_empty() {
             return Err("Patch requires XData/YData or positional arguments".into());
         } else if matches!(args[0], Value::Text(_)) {
@@ -500,12 +723,26 @@ impl Engine {
             } else {
                 (&args[2], &args[3..])
             };
-            color = Some(c_val);
+            if let Value::Matrix(c) = c_val {
+                // A row RGB triplet is a constant color, including triangles
+                // and exactly three faces. Vertex scalar data uses a column.
+                if (c.rows(), c.cols()) == (1, 3) {
+                    color = Some(c_val);
+                } else {
+                    positional_c = Some(c);
+                }
+            } else {
+                color = Some(c_val);
+            }
             edge = Some(Some([0, 0, 0]));
             rest
         };
         for pair in pairs(pair_args)? {
-            match text(&pair[0])?.to_ascii_lowercase().as_str() {
+            let property = text(&pair[0])?.to_ascii_lowercase();
+            if super::lighting::set(&mut lighting, &property, &pair[1])? {
+                continue;
+            }
+            match property.as_str() {
                 "parent" => {
                     if target.is_some() {
                         return Err(
@@ -542,8 +779,19 @@ impl Engine {
                 "facevertexcdata" => {
                     vertex_colors = Some(patch_matrix(&pair[1], "FaceVertexCData")?)
                 }
+                // With Faces/Vertices, one CData value per vertex (or face)
+                // colours the patch like FaceVertexCData.
+                "cdata" => cdata = Some(patch_matrix(&pair[1], "CData")?),
                 "facecolor" => color = Some(&pair[1]),
-                "edgecolor" => edge = Some(edge_color(&pair[1])?),
+                "edgecolor" => {
+                    let mode = indexed_color(&pair[1])?;
+                    edge_mapped = mode.mapped().then_some(mode);
+                    edge = Some(match mode {
+                        IndexedColor::None => None,
+                        IndexedColor::Rgb(c) => Some(c),
+                        _ => Some([0; 3]),
+                    });
+                }
                 "facealpha" => face_alpha = Some(alpha_value(&pair[1], "FaceAlpha")?),
                 "edgealpha" => edge_alpha = Some(alpha_value(&pair[1], "EdgeAlpha")?),
                 "linestyle" => pattern = Some(line_pattern(&pair[1])?),
@@ -559,9 +807,18 @@ impl Engine {
                 _ => return Err("Unsupported patch property".into()),
             }
         }
-        let indexed = faces.is_some() || vertices.is_some() || vertex_colors.is_some();
+        let indexed = faces.is_some() || vertices.is_some();
         if indexed && (x.is_some() || y.is_some() || z.is_some()) {
             return Err("Patch accepts either XData/YData or Faces/Vertices".into());
+        }
+        if let Some(cdata) = cdata {
+            if indexed && cdata.rows() == 1 && cdata.cols() > 1 {
+                return Err("Patch CData with Faces/Vertices must be a column, one value per vertex or face".into());
+            }
+            vertex_colors = vertex_colors.or(Some(cdata));
+        }
+        if !indexed {
+            positional_c = vertex_colors.or(positional_c);
         }
         let id = target.map_or(self.current_figure, |t| t.figure);
         // graphics_figure also resolves uiaxes backing figures.
@@ -581,7 +838,7 @@ impl Engine {
             super::select_live_axes(&mut figure, target.position.unwrap())?;
         }
         let ledger = figure.geometry_ledger()?;
-        let explicit_face = color.is_some();
+        let explicit_face = color.is_some() || positional_c.is_some();
         let explicit_edge = edge.is_some();
         let (mut series, edge, rgb) = if indexed {
             let faces = faces.ok_or("Indexed patch requires Faces")?;
@@ -598,11 +855,14 @@ impl Engine {
             let series = indexed_series(
                 self,
                 IndexedPatch {
+                    interpolate: true,
+                    positional: false,
                     faces: faces.clone().without_coordinate_proof(),
                     vertices: vertices.clone().without_coordinate_proof(),
                     colors: vertex_colors.cloned().map(Matrix::without_coordinate_proof),
                     normals: None,
                     face_color: color,
+                    edge_mapped: None,
                     color_range: None,
                     mapped_with: None,
                 },
@@ -610,24 +870,24 @@ impl Engine {
             )?;
             (series, edge.unwrap_or(Some([0; 3])), rgb)
         } else {
-            let edge = edge.ok_or("Patch construction requires explicit RGB/none EdgeColor")?;
-            let color =
-                face_color(color.ok_or("Patch construction requires explicit RGB FaceColor")?)?;
-            let mut x = x.ok_or("Patch requires XData")?;
-            let mut y = y.ok_or("Patch requires YData")?;
+            let edge = edge.unwrap_or(Some([0; 3]));
+            let mapped_color = color.map(indexed_color).transpose()?;
+            let color = if positional_c.is_some() || mapped_color.is_some_and(IndexedColor::mapped)
+            {
+                match mapped_color {
+                    Some(IndexedColor::Rgb(c)) => Some(c),
+                    Some(IndexedColor::None) => None,
+                    _ => Some([0; 3]),
+                }
+            } else {
+                color.map(face_color).transpose()?.unwrap_or(Some([0; 3]))
+            };
+            let x = x.ok_or("Patch requires XData")?;
+            let y = y.ok_or("Patch requires YData")?;
             if let Some(ref z) = z
                 && (z.rows() != x.rows() || z.cols() != x.cols())
             {
                 return Err("Patch ZData must match XData and YData shape".into());
-            }
-            // A five-entry vector may explicitly repeat the first corner of a quad.
-            // Drop the endpoint only when every supplied coordinate closes.
-            let closed = |m: &Matrix| m.rows() == 5 && m.cols() == 1 && m.data()[0] == m.data()[4];
-            if closed(&x) && closed(&y) && z.as_ref().is_none_or(closed) {
-                let corners = |m: &Matrix| Matrix::from_column_slice(4, 1, &m.data()[..4]);
-                x = corners(&x)?;
-                y = corners(&y)?;
-                z = z.as_ref().map(corners).transpose()?;
             }
             // The 10,000-face limit applies to low-level 2-D patch objects.
             let mut object_faces = 0usize;
@@ -656,7 +916,106 @@ impl Engine {
                 if z.data().iter().any(|v| !v.is_finite()) {
                     return Err("Patch ZData must be finite".into());
                 }
+                self.preflight_elements(z.len())?;
+                let mut z_ledger = ledger;
+                z_ledger.add(
+                    crate::plot::coordinates::GeometryCost::dense_face_allocation(
+                        x.len(),
+                        x.rows(),
+                    )?
+                    .with_additional_storage(z.len() * 8)?,
+                )?;
+                if series.points.patch().is_some() {
+                    series.points = series.points.materialize(&self.cancel)?.into();
+                }
                 series.z = z.data().to_vec().into();
+            }
+            if let Some(c) = positional_c {
+                if c.len() != 1
+                    && c.len() != x.cols()
+                    && c.len() != x.len()
+                    && !((c.rows() == 1 || c.cols() == 1) && c.len() == x.rows())
+                {
+                    return Err("Patch CData must be scalar, per face or per vertex".into());
+                }
+                let n = x.len();
+                let repeated = c.len() == x.rows() && c.len() != x.len() && c.len() != x.cols();
+                let color_len = if repeated { n } else { c.len() };
+                self.preflight_elements(6 * n + color_len)?;
+                let mut color_ledger = ledger;
+                color_ledger.add(
+                    crate::plot::coordinates::GeometryCost::dense_face_allocation(n, x.rows())?
+                        .with_additional_storage(
+                            8 * (n
+                                + n * (if series.z.is_empty() { 2 } else { 3 })
+                                + color_len
+                                + series.z.len())
+                                + 3 * x.cols(),
+                        )?,
+                )?;
+                if series.points.patch().is_some() {
+                    series.points = series.points.materialize(&self.cancel)?.into();
+                }
+                let colors = if c.len() == x.rows() && c.len() != x.len() && c.len() != x.cols() {
+                    Matrix::from_column_vec(
+                        x.rows(),
+                        x.cols(),
+                        (0..x.cols())
+                            .flat_map(|_| c.data().iter().copied())
+                            .collect(),
+                    )?
+                } else {
+                    c.clone()
+                };
+
+                let vertices = Matrix::from_column_vec(
+                    n,
+                    if series.z.is_empty() { 2 } else { 3 },
+                    x.data()
+                        .iter()
+                        .chain(y.data())
+                        .chain(series.z.iter())
+                        .copied()
+                        .collect(),
+                )?;
+                let (x_rows, x_cols) = (x.rows(), x.cols());
+                let faces = Matrix::from_column_vec(
+                    x.cols(),
+                    x.rows(),
+                    (0..x_rows)
+                        .flat_map(|r| (0..x_cols).map(move |c| (c * x_rows + r + 1) as f64))
+                        .collect(),
+                )?;
+                let mode = if colors.len() == 1 || colors.len() == x.cols() {
+                    IndexedColor::Flat
+                } else {
+                    IndexedColor::Interp
+                };
+                let mut range: Option<[f64; 2]> = None;
+                for &v in colors.data() {
+                    if !v.is_finite() {
+                        return Err("Patch CData must be finite".into());
+                    }
+                    range = Some(range.map_or([v, v], |[lo, hi]| [lo.min(v), hi.max(v)]));
+                }
+                series.indexed_patch = Some(IndexedPatch {
+                    interpolate: true,
+                    positional: true,
+                    faces,
+                    vertices,
+                    colors: Some(colors),
+                    normals: None,
+                    face_color: mapped_color.unwrap_or(mode),
+                    edge_mapped: None,
+                    color_range: range,
+                    mapped_with: None,
+                });
+                // Include source connectivity, attributes and expanded vertices in the ledger.
+                let mut ledger = ledger;
+                ledger.add(series.geometry_cost()?)?;
+                if let Some(value) = color.as_ref() {
+                    series.color = *value;
+                }
             }
             series.face_color_none = color.is_none();
             (series, edge, color.unwrap_or([0; 3]))
@@ -675,7 +1034,20 @@ impl Engine {
         if explicit_edge {
             series.face_edge_color = edge;
         }
+        let face_mode = color.map(indexed_color).transpose()?;
+        if edge_mapped.is_some() || face_mode.is_some_and(IndexedColor::mapped) {
+            patch_ensure_indexed(self, &mut series)?;
+        }
+        if let Some(mesh) = &mut series.indexed_patch {
+            if let Some(mode) = face_mode {
+                mesh.face_color = mode;
+            }
+            mesh.edge_mapped = edge_mapped;
+            mesh.mapped_with = None;
+            series.face_color_none = indexed_fill_hidden(mesh.face_color, mesh.colors.is_some());
+        }
         series.explicit_color = true;
+        series.lighting = lighting;
         if face_alpha.is_some() {
             series.face_alpha = face_alpha;
         }
@@ -779,9 +1151,15 @@ impl Engine {
                 TextAlign::Center => "center",
                 TextAlign::Right => "right",
             }),
-            "verticalalignment" => string("top"),
+            "verticalalignment" => string(target.vertical.as_str()),
             "units" => string("normalized"),
-            "interpreter" | "edgecolor" | "backgroundcolor" => string("none"),
+            "interpreter" => string(target.interpreter.as_str()),
+            "edgecolor" if target.edge => Ok(Value::Matrix(Matrix::from_column_slice(
+                1,
+                3,
+                &[0., 0., 0.],
+            )?)),
+            "edgecolor" | "backgroundcolor" => string("none"),
             "fitboxtotext" => string("off"),
             "visible" => string(if target.visible { "on" } else { "off" }),
             "color" => Ok(Value::Matrix(Matrix::from_column_slice(

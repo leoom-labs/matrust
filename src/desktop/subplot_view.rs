@@ -45,7 +45,19 @@ fn paint_layout_text(
 ) -> egui::Rect {
     let font = super::theme::figure_body(ui.ctx());
     let painter = ui.painter();
-    let label = |source: &str, index: usize, style: matrust::plot::LabelStyle| {
+    let resolve_color = |index: usize| {
+        layout.text_colors[index].map_or(color, |rgb| {
+            let [r, g, b] = matrust::plot::AxesColors::rgb8(rgb);
+            egui::Color32::from_rgb(r, g, b)
+        })
+    };
+    let title_color = resolve_color(0);
+    let xlabel_color = resolve_color(1);
+    let ylabel_color = resolve_color(2);
+    let label = |source: &str,
+                 index: usize,
+                 style: matrust::plot::LabelStyle,
+                 text_color: egui::Color32| {
         (!source.is_empty()).then(|| {
             let mut label_font = font.clone();
             label_font.size = style.font_size_pixels(font.size);
@@ -54,13 +66,13 @@ fn paint_layout_text(
                 source,
                 layout.text_interpreters[index],
                 label_font,
-                color,
+                text_color,
                 graphics_overlay::TextEmphasis::from(style),
             )
         })
     };
-    let xlabel = label(&layout.xlabel, 1, layout.label_styles[0]);
-    let ylabel = label(&layout.ylabel, 2, layout.label_styles[1]);
+    let xlabel = label(&layout.xlabel, 1, layout.label_styles[0], xlabel_color);
+    let ylabel = label(&layout.ylabel, 2, layout.label_styles[1], ylabel_color);
     let label_space = |label: &graphics_overlay::MarkupLayout| {
         if label.rules.is_empty() {
             24.
@@ -81,25 +93,33 @@ fn paint_layout_text(
             matrust::plot::text_markup::parse_nodes(&layout.title, layout.text_interpreters[0]);
         let pos = egui::pos2(area.center().x, area.top());
         let height = if let Some(title) = graphics_overlay::layout_structured_markup_styled(
-            painter, &nodes, &font, color, emphasis,
+            painter,
+            &nodes,
+            &font,
+            title_color,
+            emphasis,
         ) {
             let height = title.size.y;
             let top_left = pos - egui::vec2(title.size.x / 2., 0.);
             title
                 .with_bold(bold)
-                .paint(&painter.with_clip_rect(area), top_left, color, 0.);
+                .paint(&painter.with_clip_rect(area), top_left, title_color, 0.);
             height
         } else {
-            let mut job =
-                graphics_overlay::markup_job_from_nodes_styled(&nodes, &font, color, emphasis);
+            let mut job = graphics_overlay::markup_job_from_nodes_styled(
+                &nodes,
+                &font,
+                title_color,
+                emphasis,
+            );
             job.halign = egui::Align::Center;
             job.wrap.max_rows = 21;
             let galley = painter.layout_job(job);
             let height = galley.size().y;
             if bold {
-                graphics_overlay::paint_bold_copy(painter, pos, &galley, color);
+                graphics_overlay::paint_bold_copy(painter, pos, &galley, title_color);
             }
-            painter.galley(pos, galley, color);
+            painter.galley(pos, galley, title_color);
             height
         };
         area.min.y += height + ui.spacing().item_spacing.y;
@@ -113,12 +133,12 @@ fn paint_layout_text(
     }
     if let Some(label) = xlabel {
         let pos = egui::pos2(area.center().x, area.bottom() + bottom / 2.) - label.size / 2.;
-        label.paint(painter, pos, color, 0.);
+        label.paint(painter, pos, xlabel_color, 0.);
     }
     if let Some(label) = ylabel {
         let center = egui::pos2(area.left() - left / 2., area.center().y);
         let pos = center + egui::vec2(-label.size.y / 2., label.size.x / 2.);
-        label.paint(painter, pos, color, -std::f32::consts::FRAC_PI_2);
+        label.paint(painter, pos, ylabel_color, -std::f32::consts::FRAC_PI_2);
     }
     area
 }

@@ -589,7 +589,6 @@ gettsbetweenevents
 ginput
 global
 gmres
-gobjects
 gplot
 grabcode
 gradient

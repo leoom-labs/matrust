@@ -489,9 +489,9 @@ fn fq_allmargin(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<V
             return Err(usage.into());
         }
         let (mag, phase, w) = (
-            ctr_vector(&args[0])?,
-            ctr_vector(&args[1])?,
-            ctr_vector(&args[2])?,
+            ctr_margin_vector(&args[0])?,
+            ctr_margin_vector(&args[1])?,
+            ctr_margin_frequency(&args[2])?,
         );
         let ts = match args.get(3) {
             None => 0.,

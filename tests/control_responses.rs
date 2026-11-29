@@ -106,11 +106,17 @@ fn verify_reference_fixtures_matching(prefix: &str) {
             // The reference predates multidimensional responses and stores
             // time or frequency contiguous within each of the four channels.
             let samples = reference.rows;
-            let spectrum = case.name == "frequency_mimo"
+            let mimo_spectrum = case.name == "frequency_mimo"
                 && matches!(name.as_str(), "H" | "mag" | "phase" | "re" | "im")
                 || case.name == "dense_hessenberg_parallel" && name == "H";
-            let dims = if spectrum {
+            let siso_spectrum = matches!(
+                case.name.as_str(),
+                "frequency_tf" | "frequency_discrete" | "hessenberg_pivot"
+            ) && matches!(name.as_str(), "H" | "mag" | "phase" | "re" | "im");
+            let dims = if mimo_spectrum {
                 vec![2, 2, samples]
+            } else if siso_spectrum {
+                vec![1, 1, samples]
             } else if matches!(case.name.as_str(), "mimo_step" | "mimo_impulse") && name == "y" {
                 vec![samples, 2, 2]
             } else {
@@ -118,7 +124,7 @@ fn verify_reference_fixtures_matching(prefix: &str) {
             };
             assert_eq!(actual.dims().as_ref(), dims, "{} {name}", case.name);
             let mut actual = parts(&actual);
-            if spectrum {
+            if mimo_spectrum {
                 actual = (0..4)
                     .flat_map(|pair| actual.iter().skip(pair).step_by(4).copied())
                     .collect();
@@ -274,6 +280,48 @@ fn response_grids_nest_in_the_subplot_cell_that_subplot_just_selected() {
     e.execute("G=tf(1,[1 0.4 1]); bode(G); bode(G, G);")
         .unwrap();
     plot_shape(&e, 2, 2);
+}
+
+#[test]
+fn bode_siso_3d_shape_and_multi_system_plot_options() {
+    let mut e = Engine::default();
+    e.execute(concat!(
+        "G1 = tf(1, [1 1]); G2 = tf(2, [1 2]); G3 = tf(1, [1 0.4 1]);",
+        "w = logspace(-1, 1, 50);",
+        "[mag, phase, wout] = bode(G1, w);",
+        "mag_row = reshape(mag(1, :), 1, 50);",
+    ))
+    .unwrap();
+    assert_eq!(e.array("mag").unwrap().dims().as_ref(), &[1, 1, 50]);
+    assert_eq!(e.array("phase").unwrap().dims().as_ref(), &[1, 1, 50]);
+    assert_eq!(e.array("mag_row").unwrap().dims().as_ref(), &[1, 50]);
+    assert_eq!(e.array("wout").unwrap().dims().as_ref(), &[50, 1]);
+
+    // Multi-system plot with frequency vector, per-system LineSpecs, and trailing Name/Value pairs.
+    e.execute("bode(G1, G2, G3, w, 'LineWidth', 2);").unwrap();
+    plot_shape(&e, 2, 3);
+    for (_, ax) in e.figure.as_ref().unwrap().all_axes() {
+        for s in &ax.series {
+            assert_eq!(s.line_width, Some(2.0));
+        }
+    }
+    e.execute("bode(G1, 'r--', G2, 'b:', w, 'LineWidth', 3);")
+        .unwrap();
+    plot_shape(&e, 2, 2);
+    for (_, ax) in e.figure.as_ref().unwrap().all_axes() {
+        for s in &ax.series {
+            assert_eq!(s.line_width, Some(3.0));
+        }
+    }
+
+    // Output form still rejects multiple systems; unpaired trailing property errors.
+    let err = e.execute("[m, p] = bode(G1, G2, w);").unwrap_err();
+    assert!(
+        err.contains("Expected a system and an optional frequency vector"),
+        "{err}"
+    );
+    let err = e.execute("bode(G1, 'LineWidth');").unwrap_err();
+    assert!(err.contains("name/value"), "{err}");
 }
 #[test]
 fn exact_integrator_static_and_feedthrough_conventions() {
@@ -464,4 +512,29 @@ fn stepinfo_negative_and_zero_gain_and_infinite_margin() {
     for name in ["wg", "wp", "rz", "sz"] {
         assert!(scalar(&e, name).is_nan(), "{name}");
     }
+}
+#[test]
+fn lsim_accepts_long_vectors_within_memory_budget_and_rejects_above() {
+    let mut e = Engine::default();
+    // N = 20_000 exceeds the old 10_000 cap; closed-form unit step responses:
+    // 1) G1 = 1/(s+1): y(t) = 1 - exp(-t)
+    // 2) G2 = 10s/(s^2 + 0.16s + 0.64): y(t) = (10/wd)*exp(-0.08*t)*sin(wd*t), wd = sqrt(0.64 - 0.0064)
+    e.execute(
+        "t=(0:19999)*0.002; u=ones(1,length(t)); \
+         y1=lsim(ss(-1,1,1,0),u,t,0,'zoh'); e1=max(abs(y1-(1-exp(-t')))); \
+         G2=tf([10 0],[1 0.16 0.64]); y2=lsim(G2,u,t,0,'zoh'); \
+         wd=sqrt(0.64-0.08^2); ref2=(10/wd)*exp(-0.08*t').*sin(wd*t'); e2=max(abs(y2-ref2));",
+    )
+    .unwrap();
+    assert!(scalar(&e, "e1") < 1e-12, "e1={}", scalar(&e, "e1"));
+    assert!(scalar(&e, "e2") < 1e-11, "e2={}", scalar(&e, "e2"));
+
+    // Above the memory/entry budget (CTR_ENTRIES = 4_000_000) is still rejected explicitly.
+    let err = e
+        .execute("G=ss(-eye(10),ones(10,1),ones(1,10),0); t=(0:400000)*0.001; y=lsim(G,ones(1,length(t)),t);")
+        .unwrap_err();
+    assert!(
+        err.contains("4 million entries") || err.contains("size bound"),
+        "{err}"
+    );
 }

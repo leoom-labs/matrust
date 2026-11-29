@@ -721,7 +721,7 @@ impl Engine {
             .sum();
         self.charge(points)?;
         let value = self
-            .call_handle(handle, args, 1, None, out)?
+            .hnd_call_transient(handle, args, 1, out)?
             .into_iter()
             .next()
             .ok_or("The integrand must return a value.")?;

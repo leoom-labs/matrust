@@ -53,6 +53,7 @@ const NAMES: &[&str] = &[
     "gpuDevice",
     "canUseGPU",
     "gather",
+    "isgpuarray",
     "spmdIndex",
     "spmdSize",
     "labindex",
@@ -349,6 +350,13 @@ pub(super) fn call(
                 return Err("gpuArray requires one input".into());
             };
             one(x.clone())
+        }
+        // No GPU: no value is ever a gpuArray.
+        "isgpuarray" => {
+            let [_] = args else {
+                return Err("isgpuarray requires one input".into());
+            };
+            one(Value::Logical(LogicalMatrix::scalar(false)))
         }
         "spmdIndex" | "spmdSize" | "labindex" | "numlabs" => {
             if !args.is_empty() {

@@ -809,3 +809,24 @@ fn review_s1113_nd_uint64_sum_prod_match_2d() {
     assert_eq!(e.logical_variables["pe"].data(), &[1]);
     assert_eq!(e.logical_variables["se"].data(), &[1]);
 }
+
+#[test]
+fn deal_nd_arrays() {
+    let mut e = Engine::default();
+    e.execute(
+        "X = ones(2, 3, 4); Y = zeros(2, 2, 2); \
+         [a, b] = deal(X); \
+         [c, d] = deal(X, Y); \
+         [p, q] = deal(5, Y); \
+         s = deal(X);",
+    )
+    .unwrap();
+    for name in ["a", "b", "c", "s"] {
+        assert_eq!(e.array(name).unwrap().dims().as_ref(), &[2, 3, 4], "{name}");
+    }
+    for name in ["d", "q"] {
+        assert_eq!(e.array(name).unwrap().dims().as_ref(), &[2, 2, 2], "{name}");
+    }
+    assert_eq!(e.variables["p"].data(), &[5.]);
+    assert!(e.execute("[u, v, w] = deal(X, Y);").is_err());
+}

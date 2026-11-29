@@ -2,6 +2,21 @@ use matrust::{
     Engine, files,
     plot::{MarkerShape, PlotKind},
 };
+
+#[test]
+fn line_marker_indices_select_points_and_round_trip() {
+    let mut e = Engine::default();
+    e.execute("h=plot(1:5,1:5,'-o','MarkerIndices',[1 3 5]); assert(isequal(get(h,'MarkerIndices'),[1 3 5])); set(h,'MarkerIndices',[2 4]); assert(isequal(get(h,'MarkerIndices'),[2 4]));").unwrap();
+    let svg = e.figure.as_ref().unwrap().svg();
+    assert_eq!(svg.matches("<circle").count(), 2);
+    assert!(e.execute("set(h,'MarkerIndices',[0 1]);").is_err());
+    e.execute("plot3(1:5,1:5,1:5,'-o','MarkerIndices',[2 4]);")
+        .unwrap();
+    assert_eq!(
+        e.figure.as_ref().unwrap().svg().matches("<circle").count(),
+        2
+    );
+}
 use std::sync::atomic::AtomicBool;
 
 #[test]
@@ -72,7 +87,7 @@ fn marker_styles_line_specs_and_legacy_defaults_remain_distinct() {
             .unwrap();
         let s = &e.figure.as_ref().unwrap().series[0];
         assert_eq!(s.effective_marker(), shape);
-        assert_eq!(s.kind, PlotKind::Scatter);
+        assert_eq!(s.kind, PlotKind::Line);
     }
     let mut e = Engine::default();
     e.execute("plot([1 2],'ro-', [1 2],[3 4],'k.');").unwrap();
@@ -108,7 +123,7 @@ fn marker_styles_native_fig_roundtrip_all_shapes_and_filled_polygons() {
 #[test]
 fn marker_styles_native_version_guards_layouts_and_shared_snapshots() {
     let mut e = Engine::default();
-    e.execute("subplot(1,2,1);plot([1 2],'r+','MarkerSize',12);subplot(1,2,2);plot([3 4],'b^');")
+    e.execute("subplot(1,2,1);plot([1 2],'r-+','MarkerSize',12);subplot(1,2,2);plot([3 4],'b-^');")
         .unwrap();
     let mut f = e.figure.unwrap();
     f.appearance = None; // Exercise the pre-theme native capability.
@@ -167,7 +182,6 @@ fn marker_styles_invalid_settings_preserve_figure_and_existing_file() {
         "plot([1 2],'MarkerSize',101)",
         "plot([1 2],'MarkerSize',NaN)",
         "plot([1 2],'Marker','pentagram')",
-        "plot([1 2],'rx','Marker','none')",
         "bar([1 2],'Marker','s')",
         "scatter([1 2],[3 4],'SizeData',[1 2 3])",
         "scatter([1 2],[3 4],'SizeData',-1)",
@@ -212,5 +226,38 @@ fn marker_styles_raster_size_changes_marker_extent() {
     assert!(
         (4..=6).contains(&spans[0]) && (16..=18).contains(&spans[1]),
         "{spans:?}"
+    );
+}
+
+#[test]
+fn line_marker_face_and_edge_colors_independent() {
+    let mut e = Engine::default();
+    e.execute(
+        "h = plot(0, 0, 'ok', 'MarkerFaceColor', 'w', 'MarkerEdgeColor', 'r'); \
+         fc = get(h, 'MarkerFaceColor'); \
+         ec = get(h, 'MarkerEdgeColor'); \
+         h2 = plot([0 1], [0 1], 'bo', 'MarkerFaceColor', 'auto', 'MarkerEdgeColor', 'none'); \
+         assert(strcmp(get(h2, 'MarkerFaceColor'), 'auto')); \
+         assert(strcmp(get(h2, 'MarkerEdgeColor'), 'none'));",
+    )
+    .unwrap();
+    assert_eq!(e.variables["fc"].data(), &[1., 1., 1.]);
+    assert_eq!(e.variables["ec"].data(), &[1., 0., 0.]);
+    // Verify SVG renders the independent white marker fill and red edge.
+    e.execute("figure(); plot(0, 0, 'ok', 'MarkerFaceColor', 'w', 'MarkerEdgeColor', 'r');")
+        .unwrap();
+    let svg = e.figure.as_ref().unwrap().svg();
+    assert!(
+        svg.contains("fill=\"#ffffff\""),
+        "expected white marker fill in SVG"
+    );
+    assert!(
+        svg.contains("stroke=\"#ff0000\""),
+        "expected red marker edge in SVG"
+    );
+    // Error case: invalid color name stays an error.
+    assert!(
+        e.execute("plot(0, 0, 'ok', 'MarkerFaceColor', 'notacolor');")
+            .is_err()
     );
 }

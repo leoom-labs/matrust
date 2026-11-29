@@ -287,7 +287,7 @@ fn locus_single_gain_plots_separate_root_markers() {
             assert!(distance((point[0], point[1]), root) < 1e-12);
             assert_eq!(branch.effective_marker(), MarkerShape::Point);
             assert!(branch.markers);
-            assert_eq!(branch.kind, PlotKind::Scatter);
+            assert_eq!(branch.kind, PlotKind::Line);
         }
         assert_eq!(series[2].marker_shape, Some(MarkerShape::Cross));
         assert_eq!(series[2].points.len(), 2);

@@ -1,3 +1,4 @@
+pub(super) mod coneplot;
 pub(super) mod contourslice;
 pub(super) mod data;
 pub(super) mod iso;

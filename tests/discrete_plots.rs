@@ -166,3 +166,14 @@ fn discrete_native_and_csv_roundtrips_keep_original_samples_and_visibility() {
         "Advanced figure metadata requires MFIGJ"
     );
 }
+#[test]
+fn hist_without_outputs_draws_touching_bars() {
+    for input in ["[1 2 2 3]", "[1 2 2 3],3", "[1 2 2 3],[1 2 3]"] {
+        let mut e = matrust::Engine::default();
+        e.execute(&format!("hist({input});")).unwrap();
+        let s = &e.figure.as_ref().unwrap().series[0];
+        assert_eq!(s.kind, matrust::plot::PlotKind::Bar);
+        assert_eq!(s.bar_relative_width, Some(1.));
+        assert_eq!(s.bar_group_width, Some(1.));
+    }
+}

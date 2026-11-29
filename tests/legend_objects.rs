@@ -280,3 +280,79 @@ fn subplot_legend_objects_use_advanced_envelope_and_malformed_members_reject() {
         );
     }
 }
+
+#[test]
+fn legend_color_names_none_and_findall_handle_arrays() {
+    let mut e = Engine::default();
+    // Empty findall result is a no-op for set.
+    e.execute(
+        "f = figure; plot(1:3, 1:3); set(findall(f, 'Type', 'legend'), 'Color', 'w', 'TextColor', [.1 .1 .1]);",
+    )
+    .unwrap();
+    // Multiple legends across subplots styled via findall with color names, RGB, and 'none'.
+    e.execute(
+        "f = figure; \
+         subplot(2,1,1); plot(1:3, 1:3); l1 = legend('a'); \
+         subplot(2,1,2); plot(1:3, [3 2 1]); l2 = legend('b'); \
+         set(findall(f, 'Type', 'legend'), 'Color', 'w', 'TextColor', [.1 .1 .1], 'EdgeColor', [.65 .65 .65]); \
+         c1 = get(l1, 'Color'); tc1 = get(l1, 'TextColor'); ec2 = get(l2, 'EdgeColor');",
+    )
+    .unwrap();
+    assert_eq!(e.variables["c1"].data(), &[1., 1., 1.]);
+    assert_eq!(e.variables["tc1"].data(), &[0.1, 0.1, 0.1]);
+    assert_eq!(e.variables["ec2"].data(), &[0.65, 0.65, 0.65]);
+    // 'none' background color round-trips via get and renders fill="none".
+    e.execute("set(l1, 'Color', 'none', 'TextColor', 'r'); cn = get(l1, 'Color'); is_none = double(strcmp(cn, 'none')); tcr = get(l1, 'TextColor');")
+        .unwrap();
+    assert_eq!(e.variables["is_none"].data(), &[1.]);
+    assert_eq!(e.variables["tcr"].data(), &[1., 0., 0.]);
+    let svg = e.figure.as_ref().unwrap().svg();
+    assert!(
+        svg.contains("fill=\"none\""),
+        "legend none background in SVG"
+    );
+    // Error cases stay errors.
+    assert!(e.execute("set(l1, 'Color', 'notacolor');").is_err());
+    assert!(e.execute("set(l1, 'TextColor', 'none');").is_err());
+}
+
+#[test]
+fn legend_title_is_live_text_with_dot_syntax_style_and_rendering() {
+    let mut e = Engine::default();
+    e.execute("plot(1:3); h=legend('entry'); h.Title.String='Mode'; t=get(h,'Title'); set(t,'FontWeight','normal','FontSize',14,'Color',[1 0 0],'Interpreter','none','Visible','on'); label=h.Title.String; kind=t.Type; weight=t.FontWeight; size=t.FontSize; color=t.Color; interp=t.Interpreter; visible=t.Visible; assert(isequal(get(t,'Parent'),h)); assert(size==14); assert(isequal(color,[1 0 0]));").unwrap();
+    assert_eq!(text(&e, "label"), "Mode");
+    assert_eq!(text(&e, "kind"), "text");
+    assert_eq!(text(&e, "weight"), "normal");
+    assert_eq!(text(&e, "interp"), "none");
+    assert_eq!(text(&e, "visible"), "on");
+    let before = e.figure.clone().unwrap();
+    let svg = before.svg();
+    assert!(svg.contains("Mode") && svg.find("Mode").unwrap() < svg.find("entry").unwrap());
+    let heading_end = svg.find("Mode").unwrap();
+    let heading_start = svg[..heading_end].rfind("<text").unwrap();
+    let heading = &svg[heading_start..heading_end];
+    assert!(
+        heading.contains("font-size=")
+            && heading.contains("font-weight=\"normal\"")
+            && heading.contains("fill=\"#ff0000\"")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legend-title.mfig");
+    files::save_figure(&path, &before).unwrap();
+    let reopened = files::load_figure(&path).unwrap();
+    assert!(
+        reopened
+            .extras
+            .legend_title
+            .as_ref()
+            .is_some_and(|t| t.string == "Mode" && t.font_size == 14.)
+    );
+    assert!(reopened.svg().contains("Mode"));
+    let error = e.execute("h.Title.FontSize=-1;").unwrap_err();
+    assert!(error.contains("FontSize"), "{error}");
+    assert!(e.figure.as_ref().unwrap().same_snapshot(&before));
+    e.execute("t.Visible='off';").unwrap();
+    assert!(!e.figure.as_ref().unwrap().svg().contains("Mode"));
+    e.execute("legend off;").unwrap();
+    assert!(e.execute("get(t,'String');").is_err());
+}

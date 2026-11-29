@@ -12,8 +12,26 @@ use crate::syntax::PathStep;
 use crate::{Array, GraphicsArray, GraphicsHandle, GraphicsKind, LogicalMatrix, Matrix, Result};
 use std::sync::Arc;
 
-const MAP_FUNCTIONS: [&str; 9] = [
-    "viridis", "parula", "gray", "hot", "cool", "jet", "hsv", "bone", "copper",
+const MAP_FUNCTIONS: [&str; 19] = [
+    "viridis",
+    "parula",
+    "gray",
+    "hot",
+    "cool",
+    "jet",
+    "hsv",
+    "bone",
+    "copper",
+    "winter",
+    "spring",
+    "summer",
+    "autumn",
+    "pink",
+    "lines",
+    "white",
+    "colorcube",
+    "prism",
+    "flag",
 ];
 
 /// Names that run as statements without displaying a value (`colorbar`,
@@ -29,6 +47,7 @@ pub(in crate::engine) fn gobj_statement(name: &str) -> bool {
             | "caxis"
             | "yyaxis"
             | "drawnow"
+            | "cameratoolbar"
             | "box"
             | "xticks"
             | "yticks"
@@ -134,16 +153,24 @@ fn limits(value: &Value, what: &str) -> Result<[f64; 2]> {
     }
     Ok([v[0], v[1]])
 }
-fn any_rgb(value: &Value, cancel: &std::sync::atomic::AtomicBool) -> Result<[f64; 3]> {
+pub(super) fn any_rgb(value: &Value, cancel: &std::sync::atomic::AtomicBool) -> Result<[f64; 3]> {
     if let Value::Text(_) = value {
         return Ok(super::super::plot_properties::color(value)?.map(|v| f64::from(v) / 255.));
     }
     axes_rgb(value, cancel)
 }
+pub(in crate::engine) fn parse_font_name(value: &Value) -> Result<String> {
+    let name = text(value)?;
+    if name.is_empty() || name.len() > 128 {
+        return Err("FontName must be non-empty character text up to 128 bytes".into());
+    }
+    Ok(name.to_owned())
+}
 fn on_off_arg(value: &Value, what: &str) -> Result<bool> {
     match value {
-        Value::Text(s) if s.eq_ignore_ascii_case("on") => Ok(true),
-        Value::Text(s) if s.eq_ignore_ascii_case("off") => Ok(false),
+        Value::Text(s) if crate::plot::match_choice(s, &["on", "off"]).is_some() => {
+            Ok(crate::plot::match_choice(s, &["on", "off"]) == Some("on"))
+        }
         Value::Logical(m) => m.as_scalar(),
         Value::Matrix(m) if m.as_scalar()? == 1. => Ok(true),
         Value::Matrix(m) if m.as_scalar()? == 0. => Ok(false),
@@ -245,6 +272,13 @@ fn class_name(h: &GraphicsHandle, figure: Option<&Figure>) -> &'static str {
         GraphicsKind::Rectangle => "Rectangle",
         GraphicsKind::UiComponent => "Graphics",
         GraphicsKind::Series => {
+            if figure.and_then(|f| axes_of(f, h).ok()).is_some_and(|a| {
+                a.series
+                    .iter()
+                    .any(|s| s.identity.same_object(&h.object) && s.quiver.is_some())
+            }) {
+                return "Quiver";
+            }
             let kind = figure.and_then(|f| {
                 axes_of(f, h).ok().and_then(|a| {
                     a.series
@@ -317,7 +351,12 @@ fn known_property(class: &str, name: &str) -> bool {
             "windowstyle",
             "windowstate",
             "resize",
+            "papertype",
+            "paperorientation",
+            "paperunits",
+            "paperposition",
             "paperpositionmode",
+            "papersize",
             "renderer",
         ],
         "Axes" => &[
@@ -393,13 +432,17 @@ fn known_property(class: &str, name: &str) -> bool {
             "ticklabelinterpreter",
             "xdir",
             "ydir",
+            "zdir",
             "linewidth",
             "legend",
             "colorscale",
             "alim",
             "dataaspectratio",
+            "dataaspectratiomode",
             "plotboxaspectratio",
+            "plotboxaspectratiomode",
             "view",
+            "projection",
             "layout",
         ],
         "NumericRuler" => &[
@@ -536,6 +579,7 @@ fn known_property(class: &str, name: &str) -> bool {
             "linewidth",
             "marker",
             "markersize",
+            "markerindices",
             "markeredgecolor",
             "markerfacecolor",
             "markerfacealpha",
@@ -569,7 +613,18 @@ fn known_property(class: &str, name: &str) -> bool {
     COMMON.contains(&name)
         || specific.contains(&name)
         || (class == "Patch" && matches!(name, "facevertexcdata" | "vertexnormals"))
-        || (class == "Legend" && matches!(name, "fontweight" | "fontangle"))
+        || (class == "Legend" && matches!(name, "title" | "fontweight" | "fontangle"))
+        || (class == "Quiver"
+            && matches!(
+                name,
+                "udata"
+                    | "vdata"
+                    | "wdata"
+                    | "autoscale"
+                    | "autoscalefactor"
+                    | "maxheadsize"
+                    | "showarrowhead"
+            ))
 }
 
 impl Engine {
@@ -593,7 +648,9 @@ impl Engine {
             return super::super::ui_components::is_property(self, h, name)
                 || known_property("Axes", &name.to_ascii_lowercase());
         }
-        known_property(self.gobj_class(h), &name.to_ascii_lowercase())
+        (self.gobj_class(h) == "Patch"
+            && super::lighting::get(&Default::default(), &name.to_ascii_lowercase()).is_some())
+            || known_property(self.gobj_class(h), &name.to_ascii_lowercase())
             || (name.eq_ignore_ascii_case("facelighting")
                 && matches!(self.surface_get(h, name), Ok(Some(_))))
     }
@@ -610,7 +667,7 @@ impl Engine {
             "MATLAB:class:InvalidProperty".into(),
         )
     }
-    fn gobj_get_named(&mut self, h: &GraphicsHandle, name: &str) -> Result<Value> {
+    pub(super) fn gobj_get_named(&mut self, h: &GraphicsHandle, name: &str) -> Result<Value> {
         if h.kind() == GraphicsKind::UiComponent {
             return super::super::ui_components::get_property(self, h, &[Value::Text(name.into())]);
         }
@@ -872,7 +929,12 @@ impl Engine {
                         string(text_str)
                     }
                 }
-                "color" => rgb_value(rgb)?,
+                "color" => rgb_value(layout.text_colors[index].unwrap_or(rgb))?,
+                "fontname" => string(
+                    layout.text_font_names[index]
+                        .as_deref()
+                        .unwrap_or("Helvetica"),
+                ),
                 "fontsize" if index == 0 => scalar(layout.title_style.font_size.unwrap_or(12.)),
                 "fontsize" => scalar(layout.label_styles[index - 1].font_size.unwrap_or(12.)),
                 "fontweight" if index == 0 => {
@@ -923,6 +985,44 @@ impl Engine {
             axes_of(figure, h)?
         };
         let extras = &axes.extras;
+        if h.kind() == GraphicsKind::Text
+            && let Some(t) = extras
+                .legend_title
+                .as_ref()
+                .filter(|t| t.identity.same_object(&h.object))
+        {
+            let value = match name.as_str() {
+                "type" => string("text"),
+                "parent" => handle_value(GraphicsHandle::legend(
+                    &figure.identity,
+                    &axes.identity,
+                    &axes
+                        .legend_state
+                        .as_ref()
+                        .ok_or("Legend no longer exists")?
+                        .identity,
+                ))?,
+                "string" => {
+                    if let Some(lines) = &t.string_lines {
+                        super::super::graphics_text_value(lines, &self.cancel)?
+                    } else {
+                        string(&t.string)
+                    }
+                }
+                "fontsize" => scalar(t.font_size),
+                "fontweight" => string(if t.bold { "bold" } else { "normal" }),
+                "color" => rgb_value(t.color.unwrap_or_else(|| {
+                    figure
+                        .resolve_appearance(self.graphics_theme_context)
+                        .text
+                        .map(|v| f64::from(v) / 255.)
+                }))?,
+                "interpreter" => string(t.interpreter.as_str()),
+                "visible" => on_off(t.visible),
+                _ => return Err("Unsupported legend Title text property".into()),
+            };
+            return Ok(Some(value));
+        }
         let child = |id: &ObjectIdentity, kind| {
             handle_value(GraphicsHandle::axes_object(
                 &figure.identity,
@@ -1014,7 +1114,7 @@ impl Engine {
                             ),
                             TextTarget::ZLabel => (
                                 axes.zlabel.as_str(),
-                                label_rgb(colors.ylabel),
+                                label_rgb(colors.zlabel),
                                 extras.label_styles[2]
                                     .font_size
                                     .unwrap_or(default_size * 1.1),
@@ -1046,6 +1146,10 @@ impl Engine {
                             },
                             "color" => rgb_value(rgb)?,
                             "fontsize" => scalar(size),
+                            "fontname" if matches!(target, TextTarget::Title | TextTarget::XLabel | TextTarget::YLabel | TextTarget::ZLabel) => {
+                                let index = match target { TextTarget::Title => 0, TextTarget::XLabel => 1, TextTarget::YLabel => 2, _ => 3 };
+                                string(extras.label_font_names[index].as_deref().unwrap_or("Helvetica"))
+                            },
                             "visible" => on_off(figure.visible && !self.is_figure_hidden(&figure.identity)),
                             "fontweight" => string(font_weight_name(match target {
                                 TextTarget::Title => extras.title_style.bold.unwrap_or(true),
@@ -1063,7 +1167,26 @@ impl Engine {
                                 TextTarget::RightYLabel => extras.yy.as_ref().unwrap().right_label_style.italic.unwrap_or(false),
                                 _ => false,
                             })),
-                            "horizontalalignment" => string("center"),
+                            "rotation" => scalar(match target {
+                                TextTarget::Title => extras.title_style.rotation.unwrap_or(0.),
+                                TextTarget::XLabel => extras.label_styles[0].rotation.unwrap_or(0.),
+                                TextTarget::YLabel => extras.label_styles[1].rotation.unwrap_or(90.),
+                                TextTarget::ZLabel => extras.label_styles[2].rotation.unwrap_or(0.),
+                                TextTarget::RightYLabel => extras.yy.as_ref().unwrap().right_label_style.rotation.unwrap_or(90.),
+                                _ => 0.,
+                            }),
+                            "horizontalalignment" | "verticalalignment" => {
+                                let style = match target {
+                                    TextTarget::Title => extras.title_style,
+                                    TextTarget::XLabel => extras.label_styles[0],
+                                    TextTarget::YLabel => extras.label_styles[1],
+                                    TextTarget::ZLabel => extras.label_styles[2],
+                                    TextTarget::RightYLabel => extras.yy.as_ref().unwrap().right_label_style,
+                                    _ => LabelStyle::default(),
+                                };
+                                if name == "horizontalalignment" { string(crate::plot::horizontal_name(style.horizontal.unwrap_or(crate::plot::TextAlign::Center))) }
+                                else { string(style.vertical.unwrap_or(crate::plot::VerticalAlign::Middle).as_str()) }
+                            },
                             _ => return Err("Supported title/label queries: Type, Parent, String, Color, FontSize, FontWeight, Visible".into()),
                         }
                     }
@@ -1150,36 +1273,16 @@ impl Engine {
                 Ok(Some(match name.as_str() {
                     "tag" => string(&extras.tag),
                     "visible" => on_off(!extras.axis_off),
-                    "plotboxaspectratiomode" => string(if extras.square_plot_box {
-                        "manual"
-                    } else {
-                        "auto"
-                    }),
-                    "plotboxaspectratio" => {
-                        let ratio = if extras.square_plot_box {
-                            [1.; 3]
+                    "plotboxaspectratiomode" => string(
+                        if extras.plot_box_aspect_ratio_manual || extras.square_plot_box {
+                            "manual"
                         } else {
-                            let position = figure
-                                .all_axes()
-                                .find(|(_, a)| a.identity.same_object(&axes.identity))
-                                .ok_or("Axes is no longer live")?
-                                .0;
-                            let (_, geometry) = figure
-                                .resolved_axes_geometry()?
-                                .into_iter()
-                                .find(|(p, _)| *p == position)
-                                .ok_or("Axes plot box is unavailable")?;
-                            let canvas_height =
-                                if figure.layout.as_ref().is_some_and(|l| !l.title.is_empty()) {
-                                    524.
-                                } else {
-                                    560.
-                                };
-                            let width = 960. * geometry.data.width();
-                            let height = canvas_height * geometry.data.height();
-                            let side = width.min(height);
-                            [width / side, height / side, 1.]
-                        };
+                            "auto"
+                        },
+                    ),
+                    "plotboxaspectratio" => {
+                        let ratio =
+                            super::super::graphics::resolved_plot_box_aspect_ratio(figure, axes)?;
                         Value::Matrix(Matrix::from_column_slice(1, 3, &ratio)?)
                     }
                     "xaxis" => child(&extras.ruler_identities[0], GraphicsKind::NumericRuler)?,
@@ -1242,6 +1345,17 @@ impl Engine {
                         };
                         scalar(extras.rulers[axis].tick_label_rotation)
                     }
+                    "xdir" | "ydir" | "zdir" => string(
+                        if match name.as_str() {
+                            "xdir" => extras.x_reversed,
+                            "ydir" => extras.y_reversed,
+                            _ => extras.z_reversed,
+                        } {
+                            "reverse"
+                        } else {
+                            "normal"
+                        },
+                    ),
                     "tickdir" => string(extras.tick_dir.unwrap_or_default().as_str()),
                     "layer" => string(extras.layer.as_str()),
                     "ticklength" => {
@@ -1258,6 +1372,11 @@ impl Engine {
                         None => child(&extras.ylabel_identity, GraphicsKind::Text)?,
                     },
                     "zlabel" => child(&extras.zlabel_identity, GraphicsKind::Text)?,
+                    "projection" => string(if extras.perspective {
+                        "perspective"
+                    } else {
+                        "orthographic"
+                    }),
                     "view" => super::view_value(axes.view)?,
                     "zlim" => Value::Matrix(Matrix::from_column_slice(1, 2, &axes.zbounds())?),
                     "zlimmode" => string(if axes.zlim.is_some() {
@@ -1349,6 +1468,12 @@ impl Engine {
                     return Err("Series is no longer live".into());
                 };
                 let slice_level = s.slice_contour_level;
+                if let Some(data) = &s.quiver
+                    && let Some(value) =
+                        super::super::plots_compose::quiver_object::get(data, &name)
+                {
+                    return Ok(Some(value));
+                }
                 let is_face_patch = s.kind == crate::plot::PlotKind::Patch && slice_level.is_none();
                 Ok(Some(match name.as_str() {
                     "xdata" | "ydata" if !is_face_patch => {
@@ -1399,6 +1524,13 @@ impl Engine {
                     {
                         scalar(s.marker_size.unwrap_or(6.))
                     }
+                    "markerindices" if s.kind == crate::plot::PlotKind::Line => {
+                        let indices: Vec<f64> = match &s.marker_indices {
+                            Some(indices) => indices.iter().map(|&i| i as f64).collect(),
+                            None => (1..=s.points.len()).map(|i| i as f64).collect(),
+                        };
+                        Value::Matrix(Matrix::from_column_vec(1, indices.len(), indices)?)
+                    }
                     "sizedata" if s.kind == crate::plot::PlotKind::Scatter => {
                         match &s.marker_sizes {
                             Some(sizes) => Value::Matrix(Matrix::from_column_vec(
@@ -1428,7 +1560,12 @@ impl Engine {
                             rgb_value(appearance.series_color(s).map(|v| f64::from(v) / 255.))?
                         }
                     },
-                    "markerfacecolor" if s.kind == crate::plot::PlotKind::Scatter => {
+                    "markerfacecolor"
+                        if !matches!(
+                            s.kind,
+                            crate::plot::PlotKind::Bar | crate::plot::PlotKind::Patch
+                        ) =>
+                    {
                         use crate::plot::MarkerColor;
                         match s.marker_face_color {
                             MarkerColor::None => string("none"),
@@ -1436,16 +1573,37 @@ impl Engine {
                             MarkerColor::Auto => string("auto"),
                             MarkerColor::Rgb(rgb) => rgb_value(rgb.map(|v| f64::from(v) / 255.))?,
                             MarkerColor::Default => {
-                                string(if s.marker_filled { "flat" } else { "none" })
+                                if s.kind == crate::plot::PlotKind::Scatter {
+                                    string(if s.marker_filled { "flat" } else { "none" })
+                                } else if s.marker_filled {
+                                    let appearance =
+                                        figure.resolve_appearance(self.graphics_theme_context);
+                                    rgb_value(
+                                        appearance.series_color(s).map(|v| f64::from(v) / 255.),
+                                    )?
+                                } else {
+                                    string("none")
+                                }
                             }
                         }
                     }
-                    "markeredgecolor" if s.kind == crate::plot::PlotKind::Scatter => {
+                    "markeredgecolor"
+                        if !matches!(
+                            s.kind,
+                            crate::plot::PlotKind::Bar | crate::plot::PlotKind::Patch
+                        ) =>
+                    {
                         use crate::plot::MarkerColor;
                         match s.marker_edge_color {
                             MarkerColor::None => string("none"),
-                            MarkerColor::Default | MarkerColor::Flat | MarkerColor::Auto => {
-                                string("flat")
+                            MarkerColor::Flat => string("flat"),
+                            MarkerColor::Auto => string("auto"),
+                            MarkerColor::Default => {
+                                string(if s.kind == crate::plot::PlotKind::Scatter {
+                                    "flat"
+                                } else {
+                                    "auto"
+                                })
                             }
                             MarkerColor::Rgb(rgb) => rgb_value(rgb.map(|v| f64::from(v) / 255.))?,
                         }
@@ -1581,6 +1739,8 @@ impl Engine {
         }
         match name {
             "ishandle" => self.gobj_ishandle(&args).map(Some),
+            // MatRust has no camera toolbar: every form is a no-op; `h = cameratoolbar` is [].
+            "cameratoolbar" => Ok(Some(Value::Matrix(Matrix::filled(0, 0, 0.)?))),
             "drawnow" => {
                 if args.len() > 1
                     || args.first().is_some_and(|a| {
@@ -1761,13 +1921,22 @@ impl Engine {
                 );
             }
         };
-        let x = real_vector(&args[0], "text x")?;
-        let y = real_vector(&args[1], "text y")?;
-        let z = if coordinates == 3 {
+        let mut x = real_vector(&args[0], "text x")?;
+        let mut y = real_vector(&args[1], "text y")?;
+        let mut z = if coordinates == 3 {
             real_vector(&args[2], "text z")?
         } else {
             vec![0.; x.len()]
         };
+        // A scalar coordinate pairs with every point of the others.
+        let n = x.len().max(y.len()).max(z.len());
+        if n <= crate::plot::MAX_TEXTS {
+            for v in [&mut x, &mut y, &mut z] {
+                if v.len() == 1 && n > 1 {
+                    *v = vec![v[0]; n];
+                }
+            }
+        }
         if x.is_empty() || x.len() != y.len() || x.len() != z.len() {
             return Err("text coordinates must be nonempty vectors of equal length".into());
         }
@@ -1793,6 +1962,32 @@ impl Engine {
             {
                 vec![super::super::graphics_text_lines(&args[string_index], &self.cancel)?.0]
             }
+            // One object per character-matrix row (e.g. int2str of a column).
+            Value::Container(Array::Character(c)) if c.ndims() == 2 => {
+                let rows = c.rows();
+                if rows != x.len() && rows != 1 {
+                    return Err("text requires one character row or string per point".into());
+                }
+                let units = c.units();
+                let row_text = |r: usize| {
+                    let row: Vec<u16> = (0..c.cols()).map(|k| units[r + k * rows]).collect();
+                    String::from_utf16_lossy(&row)
+                };
+                (0..x.len())
+                    .map(|i| row_text(if rows == 1 { 0 } else { i }))
+                    .collect()
+            }
+            Value::Container(Array::Str(strings)) => {
+                if strings.len() != x.len() && strings.len() != 1 {
+                    return Err("text requires one character row or string per point".into());
+                }
+                (0..x.len())
+                    .map(|i| {
+                        let item = &strings.data()[if strings.len() == 1 { 0 } else { i }];
+                        item.as_deref().unwrap_or("").to_string()
+                    })
+                    .collect()
+            }
             Value::Container(Array::Cell(cell)) => {
                 if cell.len() != x.len() && cell.len() != 1 {
                     return Err("text requires one string or one cell element per point".into());
@@ -1814,7 +2009,19 @@ impl Engine {
         if !properties.len().is_multiple_of(2) || properties.len() > 32 {
             return Err("text properties require up to 16 Name,Value pairs".into());
         }
-        let (id, mut figure, axes_id) = self.gobj_target(target)?;
+        let mut parent = target;
+        for pair in properties.as_chunks::<2>().0 {
+            if text(&pair[0])?.eq_ignore_ascii_case("Parent") {
+                if parent.is_some() {
+                    return Err("text: Parent specified more than once".into());
+                }
+                if handle(&pair[1])?.kind() != GraphicsKind::Axes {
+                    return Err("text: Parent must be an axes handle".into());
+                }
+                parent = Some(&pair[1]);
+            }
+        }
+        let (id, mut figure, axes_id) = self.gobj_target(parent)?;
         let figure_id = figure.identity.clone();
         let mut objects = Vec::with_capacity(x.len());
         for i in 0..x.len() {
@@ -1833,7 +2040,9 @@ impl Engine {
                     super::super::graphics_text_lines(&args[string_index], &self.cancel)?.1;
             }
             for pair in properties.as_chunks::<2>().0 {
-                apply_text_object(&mut object, pair, &self.cancel)?;
+                if !text(&pair[0])?.eq_ignore_ascii_case("Parent") {
+                    apply_text_object(&mut object, pair, &self.cancel)?;
+                }
             }
             object.validate()?;
             objects.push(object);
@@ -2048,6 +2257,7 @@ fn subtitle_property(
         },
         "color" => rgb_value(subtitle.color.unwrap_or(default_color))?,
         "fontsize" => scalar(subtitle.font_size_points()),
+        "fontname" => string(subtitle.font_name.as_deref().unwrap_or("Helvetica")),
         "fontweight" => string(font_weight_name(subtitle.bold)),
         "fontangle" => string(font_angle_name(subtitle.italic)),
         "interpreter" => string(subtitle.interpreter.as_str()),
@@ -2091,6 +2301,7 @@ pub(super) fn apply_subtitle_property(
         }
         "color" => subtitle.color = Some(any_rgb(&pair[1], cancel)?),
         "fontsize" => subtitle.font_size = Some(real_scalar(&pair[1], "FontSize")?),
+        "fontname" => subtitle.font_name = Some(parse_font_name(&pair[1])?),
         "fontweight" => subtitle.bold = text_font_weight(&pair[1])?,
         "fontangle" => subtitle.italic = text_font_angle(&pair[1])?,
         "interpreter" => {
@@ -2168,6 +2379,13 @@ fn set_label_font_style(style: &mut LabelStyle, name: &str, value: &Value) -> Re
         }
         "fontweight" => style.bold = Some(text_font_weight(value)?),
         "fontangle" => style.italic = Some(text_font_angle(value)?),
+        "rotation" => style.rotation = Some(real_scalar(value, "Rotation")?),
+        "horizontalalignment" => {
+            style.horizontal = Some(crate::plot::parse_horizontal(text(value)?)?)
+        }
+        "verticalalignment" => {
+            style.vertical = Some(crate::plot::VerticalAlign::parse(text(value)?)?)
+        }
         _ => return Err(format!("Unsupported label font property '{name}'")),
     }
     Ok(())
@@ -2300,6 +2518,8 @@ pub(in crate::engine) fn set_extended(
                         layout.text_interpreters[index] =
                             crate::plot::text_markup::Interpreter::parse(text(&pair[1])?)?
                     }
+                    "color" => layout.text_colors[index] = Some(any_rgb(&pair[1], cancel)?),
+                    "fontname" => layout.text_font_names[index] = Some(parse_font_name(&pair[1])?),
                     "fontsize" => {
                         let size = real_scalar(&pair[1], "FontSize")?;
                         crate::plot::validate_font_size(size)?;
@@ -2336,6 +2556,18 @@ pub(in crate::engine) fn set_extended(
         GraphicsKind::Text => {
             let axes_id = h.axes.clone().unwrap();
             let axes = axes_by_id(figure, &axes_id)?;
+            if let Some(title) = axes
+                .extras
+                .legend_title
+                .as_mut()
+                .filter(|t| t.identity.same_object(&h.object))
+            {
+                for pair in args.as_chunks::<2>().0 {
+                    apply_text_object(title, pair, cancel)?;
+                }
+                title.validate()?;
+                return Ok(Vec::new());
+            }
             let target = text_target(axes, &h.object).ok_or("Text object is no longer live")?;
             for pair in args.as_chunks::<2>().0 {
                 let name = text(&pair[0])?.to_ascii_lowercase();
@@ -2385,9 +2617,7 @@ pub(in crate::engine) fn set_extended(
                                 TextTarget::Title => colors.title = Some(rgb),
                                 TextTarget::XLabel => colors.xlabel = Some(rgb),
                                 TextTarget::YLabel => colors.ylabel = Some(rgb),
-                                TextTarget::ZLabel => {
-                                    return Err("ZLabel Color is not supported yet".into());
-                                }
+                                TextTarget::ZLabel => colors.zlabel = Some(rgb),
                                 TextTarget::RightYLabel => {
                                     let yy = axes.extras.yy.as_mut().unwrap();
                                     yy.right_color = rgb;
@@ -2402,7 +2632,29 @@ pub(in crate::engine) fn set_extended(
                                 TextTarget::Subtitle | TextTarget::Object(_) => unreachable!(),
                             }
                         }
-                        "fontsize" | "fontweight" | "fontangle"
+                        "fontname"
+                            if matches!(
+                                target,
+                                TextTarget::Title
+                                    | TextTarget::XLabel
+                                    | TextTarget::YLabel
+                                    | TextTarget::ZLabel
+                            ) =>
+                        {
+                            let index = match target {
+                                TextTarget::Title => 0,
+                                TextTarget::XLabel => 1,
+                                TextTarget::YLabel => 2,
+                                _ => 3,
+                            };
+                            axes.extras.label_font_names[index] = Some(parse_font_name(&pair[1])?);
+                        }
+                        "fontsize"
+                        | "fontweight"
+                        | "fontangle"
+                        | "rotation"
+                        | "horizontalalignment"
+                        | "verticalalignment"
                             if !matches!(
                                 target,
                                 TextTarget::ColorbarLabel | TextTarget::ColorbarTitle
@@ -2529,6 +2781,10 @@ pub(in crate::engine) fn set_extended(
                         crate::plot::validate_font_size(size)?;
                         axes.extras.font_size = Some(size);
                     }
+                    "projection" => {
+                        axes.extras.perspective =
+                            super::super::graphics::parse_projection(text(&pair[1])?)?
+                    }
                     "view" => {
                         let view = real_vector(&pair[1], "View")?;
                         let [az, el] = view.as_slice() else {
@@ -2622,6 +2878,20 @@ pub(in crate::engine) fn set_extended(
                         let deg = real_scalar(&pair[1], "TickLabelRotation")?;
                         axes.extras.rulers[axis].tick_label_rotation = deg;
                     }
+                    "xdir" | "ydir" | "zdir" => {
+                        let reverse = match text(&pair[1])?.to_ascii_lowercase().as_str() {
+                            "normal" => false,
+                            "reverse" => true,
+                            _ => return Err("Axis direction must be normal or reverse".into()),
+                        };
+                        if name == "xdir" {
+                            axes.extras.x_reversed = reverse;
+                        } else if name == "ydir" {
+                            axes.extras.y_reversed = reverse;
+                        } else {
+                            axes.extras.z_reversed = reverse;
+                        }
+                    }
                     "zlim" => {
                         let lim = {
                             let v = real_vector(&pair[1], "ZLim")?;
@@ -2704,12 +2974,17 @@ pub(in crate::engine) fn set_extended(
                     | "positionconstraint"
                     | "activepositionproperty"
                     | "ycolor"
+                    | "zcolor"
                     | "gridcolor"
                     | "gridalpha"
                     | "xcolormode"
                     | "ycolormode"
                     | "gridcolormode"
-                    | "gridalphamode" => remaining.extend_from_slice(pair),
+                    | "gridalphamode"
+                    | "dataaspectratio"
+                    | "dataaspectratiomode"
+                    | "plotboxaspectratio"
+                    | "plotboxaspectratiomode" => remaining.extend_from_slice(pair),
                     _ => {
                         return Err(format!(
                             "Unsupported axes property '{}'; no property transaction was published",
@@ -2727,47 +3002,64 @@ pub(in crate::engine) fn set_extended(
                 .iter()
                 .position(|s| s.identity.same_object(&h.object))
                 .ok_or("Series is no longer live")?;
-            let mut xdata = None;
-            let mut ydata = None;
-            let mut zdata = None;
-            for pair in args.as_chunks::<2>().0 {
-                match text(&pair[0])?.to_ascii_lowercase().as_str() {
-                    "xdata" => {
-                        xdata = Some(parse_series_data(
-                            &axes.extras.rulers[0].kind,
-                            &pair[1],
-                            "XData",
-                            cancel,
-                        )?)
+            if axes.series[index].kind == crate::plot::PlotKind::Patch {
+                let mut xdata = None;
+                let mut ydata = None;
+                let mut zdata = None;
+                for pair in args.as_chunks::<2>().0 {
+                    match text(&pair[0])?.to_ascii_lowercase().as_str() {
+                        "xdata" => xdata = Some(&pair[1]),
+                        "ydata" => ydata = Some(&pair[1]),
+                        "zdata" => zdata = Some(&pair[1]),
+                        _ => remaining.extend_from_slice(pair),
                     }
-                    "ydata" => {
-                        ydata = Some(parse_series_data(
-                            &axes.extras.rulers[1].kind,
-                            &pair[1],
-                            "YData",
-                            cancel,
-                        )?)
+                }
+                if xdata.is_some() || ydata.is_some() || zdata.is_some() {
+                    replace_patch_data(&mut axes.series[index], xdata, ydata, zdata, cancel)?;
+                }
+            } else {
+                let mut xdata = None;
+                let mut ydata = None;
+                let mut zdata = None;
+                for pair in args.as_chunks::<2>().0 {
+                    match text(&pair[0])?.to_ascii_lowercase().as_str() {
+                        "xdata" => {
+                            xdata = Some(parse_series_data(
+                                &axes.extras.rulers[0].kind,
+                                &pair[1],
+                                "XData",
+                                cancel,
+                            )?)
+                        }
+                        "ydata" => {
+                            ydata = Some(parse_series_data(
+                                &axes.extras.rulers[1].kind,
+                                &pair[1],
+                                "YData",
+                                cancel,
+                            )?)
+                        }
+                        "zdata" => zdata = Some(real_vector(&pair[1], "ZData")?),
+                        _ => remaining.extend_from_slice(pair),
                     }
-                    "zdata" => zdata = Some(real_vector(&pair[1], "ZData")?),
-                    _ => remaining.extend_from_slice(pair),
                 }
-            }
-            if xdata.is_some() || ydata.is_some() {
-                replace_data(&mut axes.series[index], xdata, ydata, cancel)?;
-            }
-            if let Some(z) = zdata {
-                let series = &mut axes.series[index];
-                if !matches!(
-                    series.kind,
-                    crate::plot::PlotKind::Line | crate::plot::PlotKind::Scatter
-                ) {
-                    return Err("ZData belongs only to line and scatter objects".into());
+                if xdata.is_some() || ydata.is_some() {
+                    replace_data(&mut axes.series[index], xdata, ydata, cancel)?;
                 }
-                series.z = z.into();
-                if series.z.is_empty() {
-                    // Empty ZData makes the line 2-D again.
-                } else if series.z.len() != series.points.len() {
-                    return Err("ZData must have one value per XData/YData point; set them together with set(h, 'XData', x, 'YData', y, 'ZData', z)".into());
+                if let Some(z) = zdata {
+                    let series = &mut axes.series[index];
+                    if !matches!(
+                        series.kind,
+                        crate::plot::PlotKind::Line | crate::plot::PlotKind::Scatter
+                    ) {
+                        return Err("ZData belongs only to line and scatter objects".into());
+                    }
+                    series.z = z.into();
+                    if series.z.is_empty() {
+                        // Empty ZData makes the line 2-D again.
+                    } else if series.z.len() != series.points.len() {
+                        return Err("ZData must have one value per XData/YData point; set them together with set(h, 'XData', x, 'YData', y, 'ZData', z)".into());
+                    }
                 }
             }
         }
@@ -2786,6 +3078,137 @@ fn parse_series_data(
         crate::plot::RulerKind::Numeric => real_vector(value, what),
         _ => super::super::plot_time_axes::parse_ruler_values(kind, value, what, cancel),
     }
+}
+
+fn parse_patch_coord(
+    value: &Value,
+    name: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Matrix> {
+    let m = match value {
+        Value::Matrix(m) if !m.is_nd() => m.clone(),
+        Value::Logical(l) if !l.is_nd() => l.to_numeric(cancel)?,
+        _ => return Err(format!("Patch {name} requires a real numeric matrix")),
+    };
+    if m.rows() == 1 && m.cols() >= 3 {
+        m.reshape(m.cols(), 1)
+    } else {
+        Ok(m)
+    }
+}
+
+fn existing_patch_coord(series: &Series, axis: usize) -> Result<Matrix> {
+    let width = series
+        .patch
+        .ok_or("Patch has no polygon topology")?
+        .vertices_per_face();
+    let count = series.patch_face_count();
+    let mesh = series.indexed_patch.as_ref();
+    let mut values = Vec::with_capacity(series.points.len());
+    for face in 0..count {
+        let corners = mesh.map_or(Ok(width), |m| crate::plot::indexed_face_len(&m.faces, face))?;
+        for corner in 0..width {
+            let i = face * width + corner;
+            values.push(if corner >= corners {
+                f64::NAN
+            } else if axis == 2 {
+                series.z[i]
+            } else {
+                series.points.get(i).unwrap()[axis]
+            });
+        }
+    }
+    Matrix::from_column_vec(width, count, values)
+}
+
+/// Replace patch XData/YData(/ZData) and rebuild Faces/Vertices consistently
+/// (columns = faces, matching MATLAB).
+fn replace_patch_data(
+    series: &mut Series,
+    xdata: Option<&Value>,
+    ydata: Option<&Value>,
+    zdata: Option<&Value>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    crate::dsp::check_cancel(cancel)?;
+    let x = match xdata {
+        Some(v) => parse_patch_coord(v, "XData", cancel)?,
+        None => existing_patch_coord(series, 0)?,
+    };
+    let y = match ydata {
+        Some(v) => parse_patch_coord(v, "YData", cancel)?,
+        None => existing_patch_coord(series, 1)?,
+    };
+    let z = match zdata {
+        Some(v) => {
+            let m = parse_patch_coord(v, "ZData", cancel)?;
+            if m.is_empty() { None } else { Some(m) }
+        }
+        None => {
+            if series.z.is_empty() {
+                None
+            } else {
+                Some(existing_patch_coord(series, 2)?)
+            }
+        }
+    };
+    if x.rows() != y.rows() || x.cols() != y.cols() {
+        return Err("Patch XData and YData must have the same size".into());
+    }
+    if let Some(ref z) = z {
+        if z.rows() != x.rows() || z.cols() != x.cols() {
+            return Err("Patch ZData must match XData and YData shape".into());
+        }
+        if z.data().iter().any(|v| !v.is_finite()) {
+            return Err("Patch ZData must be finite".into());
+        }
+    }
+    let rebuilt = Series::patch_from_matrices(&x, &y, series.color, cancel)?;
+    series.points = rebuilt.points;
+    series.patch = rebuilt.patch;
+    if let Some(z) = z {
+        if series.points.patch().is_some() {
+            series.points = series.points.materialize(cancel)?.into();
+        }
+        series.z = z.data().to_vec().into();
+    } else {
+        series.z = std::sync::Arc::from([]);
+    }
+    if let Some(mesh) = &mut series.indexed_patch {
+        if series.points.patch().is_some() {
+            series.points = series.points.materialize(cancel)?.into();
+        }
+        let width = x.rows();
+        let count = x.cols();
+        let n = x.len();
+        let dims = if series.z.is_empty() { 2 } else { 3 };
+        let mut connectivity = Vec::with_capacity(n);
+        for c in 0..width {
+            for r in 0..count {
+                connectivity.push((r * width + c + 1) as f64);
+            }
+        }
+        let mut coordinates = Vec::with_capacity(n * dims);
+        coordinates.extend_from_slice(x.data());
+        coordinates.extend_from_slice(y.data());
+        if dims == 3 {
+            coordinates.extend_from_slice(&series.z);
+        }
+        mesh.faces = Matrix::from_column_vec(count, width, connectivity)?;
+        mesh.vertices = Matrix::from_column_vec(n, dims, coordinates)?;
+        mesh.normals = None;
+        mesh.mapped_with = None;
+        if let Some(colors) = &mesh.colors
+            && colors.len() != 1
+            && colors.len() != count
+            && colors.len() != n
+        {
+            mesh.colors = None;
+        }
+        series.face_colors = None;
+        series.face_edge_colors = None;
+    }
+    Ok(())
 }
 
 /// New XData/YData for one series. Both vectors keep one length; an implicit
@@ -2875,11 +3298,21 @@ pub(in crate::engine) fn plot_carry_over(
             kept.view = figure.axes.view;
             kept.palette_cycle = figure.axes.palette_cycle;
             kept.legend_state = None;
+            kept.extras.legend_title = None;
             kept.extras.legend_style = Default::default();
             kept.baselines.clear();
             figure.axes = kept;
         }
     }
+    plot_carry_over_held(figure, series)
+}
+
+/// Held-plot carry-over: routes new series to the active yyaxis side without
+/// needing a separate `previous` figure reference.
+pub(in crate::engine) fn plot_carry_over_held(
+    figure: &mut Figure,
+    series: &mut [Series],
+) -> Result<()> {
     let axes = &mut figure.axes;
     if let Some(yy) = &mut axes.extras.yy {
         let (color, side_explicit) = if yy.active_right {

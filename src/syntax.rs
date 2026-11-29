@@ -674,12 +674,50 @@ fn lex_scoped_tokens(
     Ok(tokens)
 }
 
+/// Expression nodes in one statement. This bounds parse memory (a node is a
+/// few dozen bytes); long generated code (Symbolic Math output) fits. Script
+/// text is also bounded at 100,000 tokens, which a statement reaches first.
+pub const MAX_STATEMENT_NODES: usize = 1_000_000;
+/// Parser recursion: nested parentheses and operands, each one parser frame.
+pub const MAX_EXPRESSION_NESTING: usize = 128;
+/// Height of one expression tree. Operator chains such as `a+b+c+...` build a
+/// left-leaning tree whose height grows with the chain without nesting the
+/// parser; tree walkers (drop, clone, analysis) recurse on it, so this bounds
+/// their stack. The evaluator walks arithmetic chains in a loop. Measured on
+/// Linux: a plain `x+x+...` chain costs about 40 bytes of stack per level in
+/// release and up to about 100 in the gate profile (10,000 levels overflowed
+/// a 1 MiB thread there). Windows gate-profile frames are larger: derived
+/// Clone overflowed 1 MiB at this height, so the binaries reserve an 8 MiB
+/// main stack on Windows too (build.rs). Generated sums of a few thousand
+/// terms fit. In the browser build the tree walkers run on the JS engine's
+/// stack (about 1 MB; Node needed ~0.4-0.7 MB for a 4,096-level chain and an
+/// overflow there poisons the wasm session), so wasm admits 1,024 levels.
+#[cfg(not(target_arch = "wasm32"))]
+pub const MAX_EXPRESSION_HEIGHT: usize = 4_096;
+#[cfg(target_arch = "wasm32")]
+pub const MAX_EXPRESSION_HEIGHT: usize = 1_024;
+
+fn height_error() -> String {
+    format!(
+        "Expression tree exceeds {MAX_EXPRESSION_HEIGHT} levels; split the statement into smaller statements"
+    )
+}
+
+fn statement_nodes_error() -> String {
+    format!(
+        "Statement exceeds {MAX_STATEMENT_NODES} expression nodes; split it into smaller statements"
+    )
+}
+
 struct Parser {
     tokens: Vec<Spanned>,
     pos: usize,
     depth: usize,
     matrix_depth: usize,
     nodes: usize,
+    /// Upper bound on the tree height of expressions finished inside the
+    /// current `expr` frame.
+    child_height: usize,
     error_byte: usize,
     source: std::sync::Arc<str>,
     /// Token indexes where whitespace acted as a matrix element separator.
@@ -802,15 +840,17 @@ impl Parser {
     fn expr(&mut self, min: u8) -> Result<Expr> {
         self.error_byte = self.tokens[self.pos].start;
         self.nodes += 1;
-        if self.nodes > 256 {
-            return Err(
-                "Statement exceeds 256 expression nodes; split it into smaller statements".into(),
-            );
+        if self.nodes > MAX_STATEMENT_NODES {
+            return Err(statement_nodes_error());
         }
         self.depth += 1;
-        if self.depth > 128 {
-            return Err("Expression nesting exceeds 128 levels".into());
+        if self.depth > MAX_EXPRESSION_NESTING {
+            return Err(format!(
+                "Expression nesting exceeds {MAX_EXPRESSION_NESTING} levels"
+            ));
         }
+        let outer_height = std::mem::take(&mut self.child_height);
+        let mut wraps = 0;
         let mut left = match self.take() {
             Token::Number(n) => Expr::Number(n),
             Token::Imaginary(n) => Expr::Imaginary(n),
@@ -876,9 +916,10 @@ impl Parser {
                     Token::Dot => {
                         self.take();
                         self.nodes += 1;
-                        if self.nodes > 256 {
-                            return Err("Statement exceeds 256 expression nodes".into());
+                        if self.nodes > MAX_STATEMENT_NODES {
+                            return Err(statement_nodes_error());
                         }
+                        self.wrap(&mut wraps)?;
                         left = match self.take() {
                             Token::Name(field) => Expr::Field(Box::new(left), field),
                             Token::LParen => {
@@ -906,11 +947,12 @@ impl Parser {
                         ) =>
                     {
                         self.nodes += 1;
-                        if self.nodes > 256 {
-                            return Err("Statement exceeds 256 expression nodes".into());
+                        if self.nodes > MAX_STATEMENT_NODES {
+                            return Err(statement_nodes_error());
                         }
                         let content = self.take() == Token::LBrace;
                         let args = self.arguments(content)?;
+                        self.wrap(&mut wraps)?;
                         left = if content {
                             Expr::Brace(Box::new(left), args)
                         } else {
@@ -929,8 +971,8 @@ impl Parser {
                 && self.tokens[self.pos].start == self.tokens[self.pos - 1].end
             {
                 self.nodes += 1;
-                if self.nodes > 256 {
-                    return Err("Statement exceeds 256 expression nodes".into());
+                if self.nodes > MAX_STATEMENT_NODES {
+                    return Err(statement_nodes_error());
                 }
                 self.take();
                 let old = self.matrix_depth;
@@ -947,15 +989,17 @@ impl Parser {
                 }
                 self.expect(Token::RParen)?;
                 self.matrix_depth = old;
+                self.wrap(&mut wraps)?;
                 left = Expr::Apply(Box::new(left), args);
                 continue;
             }
             if matches!(self.peek(), Token::Transpose | Token::NonConjugateTranspose) && min <= 40 {
                 self.nodes += 1;
-                if self.nodes > 256 {
-                    return Err("Statement exceeds 256 expression nodes".into());
+                if self.nodes > MAX_STATEMENT_NODES {
+                    return Err(statement_nodes_error());
                 }
                 let conjugate = self.take() == Token::Transpose;
+                self.wrap(&mut wraps)?;
                 left = if conjugate {
                     Expr::Transpose(Box::new(left))
                 } else {
@@ -1003,16 +1047,34 @@ impl Parser {
                 if *self.peek() == Token::Colon {
                     self.take();
                     let end = self.expr(11)?;
+                    self.wrap(&mut wraps)?;
                     left = Expr::Range(Box::new(left), Some(Box::new(right)), Box::new(end));
                 } else {
+                    self.wrap(&mut wraps)?;
                     left = Expr::Range(Box::new(left), None, Box::new(right));
                 }
             } else {
+                self.wrap(&mut wraps)?;
                 left = Expr::Binary(op, Box::new(left), Box::new(right));
             }
         }
         self.depth -= 1;
+        // The atom, every wrap of it and the tallest child expression.
+        let height = 1 + wraps + self.child_height;
+        if height > MAX_EXPRESSION_HEIGHT {
+            return Err(height_error());
+        }
+        self.child_height = outer_height.max(height);
         Ok(left)
+    }
+    /// Account one more node around `left` in the current `expr` frame and
+    /// reject the statement before its tree grows past the height bound.
+    fn wrap(&mut self, wraps: &mut usize) -> Result<()> {
+        *wraps += 1;
+        if 1 + *wraps + self.child_height > MAX_EXPRESSION_HEIGHT {
+            return Err(height_error());
+        }
+        Ok(())
     }
     /// Comma-separated arguments after an already consumed `(` or `{`.
     fn arguments(&mut self, content: bool) -> Result<Vec<Expr>> {
@@ -1044,8 +1106,8 @@ impl Parser {
                     };
                     self.take();
                     self.nodes += 1;
-                    if self.nodes > 256 {
-                        return Err("Statement exceeds 256 expression nodes; split it into smaller statements".into());
+                    if self.nodes > MAX_STATEMENT_NODES {
+                        return Err(statement_nodes_error());
                     }
                     args.push(Expr::NameValue(name));
                     if *self.peek() == Token::RParen {
@@ -1237,6 +1299,7 @@ pub fn parse_expression(source: &str) -> Result<Expr> {
         depth: 0,
         matrix_depth: 0,
         nodes: 0,
+        child_height: 0,
         error_byte: 0,
         source: source.into(),
         implicit_commas: Default::default(),
@@ -1287,6 +1350,7 @@ fn parse_scoped(
         depth: 0,
         matrix_depth: 0,
         nodes: 0,
+        child_height: 0,
         error_byte: 0,
         source: source.into(),
         implicit_commas: Default::default(),
@@ -1309,7 +1373,7 @@ fn parse_scoped(
     result.map_err(|message| Diagnostic::new(source, p.error_byte, message))
 }
 /// Flatten `s(2).a{3}` into its root variable and accessor chain.
-fn assignment_path(mut expr: Expr) -> Result<(String, Vec<PathStep>)> {
+pub(crate) fn assignment_path(mut expr: Expr) -> Result<(String, Vec<PathStep>)> {
     let mut steps = Vec::new();
     let root = loop {
         let subscripts = |args: &[Expr]| {
@@ -2006,5 +2070,52 @@ mod incomplete_tests {
         ] {
             assert!(!is_incomplete(src), "{src:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod node_limit_regression {
+    use super::*;
+
+    #[test]
+    fn flat_statement_over_node_cap_is_rejected() {
+        // The public lexer rejects 100,000 tokens first. Build the tokens for
+        // this otherwise valid flat statement directly to exercise the parser's
+        // independent, higher node guard without relaxing the lexer limit.
+        let source = format!("[{}]", vec!["1"; MAX_STATEMENT_NODES].join(","));
+        let mut tokens = Vec::with_capacity(source.len() + 1);
+        for (start, byte) in source.bytes().enumerate() {
+            let token = match byte {
+                b'[' => Token::LBracket,
+                b']' => Token::RBracket,
+                b',' => Token::Comma,
+                b'1' => Token::Number(1.),
+                _ => unreachable!(),
+            };
+            tokens.push(Spanned {
+                token,
+                start,
+                end: start + 1,
+            });
+        }
+        tokens.push(Spanned {
+            token: Token::Eof,
+            start: source.len(),
+            end: source.len(),
+        });
+        let mut parser = Parser {
+            tokens,
+            pos: 0,
+            depth: 0,
+            matrix_depth: 0,
+            nodes: 0,
+            child_height: 0,
+            error_byte: 0,
+            source: source.into(),
+            implicit_commas: Default::default(),
+        };
+        let error = parser.expr(0).unwrap_err();
+        assert_eq!(error, statement_nodes_error());
+        assert_eq!(parser.nodes, MAX_STATEMENT_NODES + 1);
     }
 }

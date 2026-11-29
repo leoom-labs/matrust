@@ -15,7 +15,7 @@ pub use baseline::{
 };
 pub mod coordinates;
 mod patch;
-pub use patch::{IndexedColor, IndexedPatch};
+pub use patch::{IndexedColor, IndexedPatch, gouraud_patch_tiles, gouraud_patch_triangle};
 mod points;
 pub use points::{PointFace, PointIter, SeriesPoints, WeakSeriesPoints};
 mod annotation;
@@ -26,7 +26,8 @@ pub use annotation::{
 pub use patch::{
     ClippedFace, FaceStyle, FaceStyles, MAX_INTERP_BANDS, MAX_INTERP_SERIES_BANDS, MAX_PATCH_FACES,
     MAX_PATCH_OBJECT_FACES, PatchFaces, VertexCData, clip_face_edge, clip_patch_face,
-    interp_band_limit, interp_triangle_bands, patch_screen_point,
+    indexed_face_len, interp_band_limit, interp_triangle_bands, patch_face_needs_triangulation,
+    patch_screen_point, triangulate_patch_face,
 };
 pub use textbox::{MAX_TEXTBOX_BYTES, MAX_TEXTBOXES, TextAlign, TextBox};
 mod complex_data;
@@ -126,10 +127,9 @@ pub(crate) fn axes_data_children(axes: &Axes) -> Vec<AxesDataChild> {
 }
 pub const MAX_POINTS: usize = 1_000_000;
 // Short traces also allocate series records and their shared storage headers.
-// Allow one point-budget's worth of scalar elements for that overhead.
-const SERIES_METADATA_ELEMENTS: usize =
-    (std::mem::size_of::<Series>() + 64).div_ceil(std::mem::size_of::<f64>());
-pub const MAX_PLOT_SERIES: usize = MAX_POINTS / SERIES_METADATA_ELEMENTS;
+// Size the series cap from the session memory budget while keeping a hard cap.
+const SERIES_METADATA_BYTES: usize = std::mem::size_of::<Series>() + 64;
+pub const MAX_PLOT_SERIES: usize = crate::session::MAX_SESSION_BYTES / SERIES_METADATA_BYTES;
 pub const COLORS: [[u8; 3]; 7] = [
     [0, 114, 189],
     [217, 83, 25],
@@ -197,7 +197,63 @@ pub enum FaceColorMode {
     None,
 }
 #[derive(Clone, Debug)]
+pub struct QuiverData {
+    pub x: std::sync::Arc<[f64]>,
+    pub y: std::sync::Arc<[f64]>,
+    pub z: Option<std::sync::Arc<[f64]>>,
+    pub u: Matrix,
+    pub v: Matrix,
+    pub w: Option<Matrix>,
+    pub auto_scale: bool,
+    pub auto_scale_factor: f64,
+    pub max_head_size: f64,
+    pub show_arrow_head: bool,
+    pub x_matrix: bool,
+    pub marker: Option<String>,
+    pub marker_identity: Option<crate::ObjectIdentity>,
+}
+impl QuiverData {
+    pub fn validate(&self) -> Result<()> {
+        let n = self.u.len();
+        if n > MAX_POINTS / 3
+            || self.x.len() != n
+            || self.y.len() != n
+            || self.v.len() != n
+            || self.w.as_ref().is_some_and(|m| m.len() != n)
+            || self.z.as_ref().is_some_and(|z| z.len() != n)
+            || self.w.is_some() != self.z.is_some()
+        {
+            return Err("Quiver coordinates and vectors must have the same bounded size".into());
+        }
+        if !self.auto_scale_factor.is_finite()
+            || self.auto_scale_factor < 0.
+            || !self.max_head_size.is_finite()
+            || self.max_head_size < 0.
+        {
+            return Err("Quiver scaling and head size must be finite and non-negative".into());
+        }
+        Ok(())
+    }
+    fn same_metadata(&self, other: &Self) -> bool {
+        self.auto_scale == other.auto_scale
+            && self.auto_scale_factor == other.auto_scale_factor
+            && self.max_head_size == other.max_head_size
+            && self.show_arrow_head == other.show_arrow_head
+            && self.marker == other.marker
+            && self.x_matrix == other.x_matrix
+            && self.u.dims() == other.u.dims()
+            && self.w.is_some() == other.w.is_some()
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Series {
+    pub(crate) tag: String,
+    pub(crate) user_data: Option<crate::engine::Value>,
+    pub(crate) handle_visibility: String,
+    pub(crate) lighting: crate::engine::graphics_handles::lighting::Lighting,
+    /// Source vectors and arrow policy; tessellated points retain Line compatibility.
+    pub quiver: Option<QuiverData>,
     /// Process-local identity; cloned snapshots retain it, decoded objects do not.
     pub identity: crate::ObjectIdentity,
     /// Latent chart-baseline token. Shared by an admitted Bar group, independent per Stem.
@@ -229,6 +285,7 @@ pub struct Series {
     /// Explicit stroke width in typographic points; None preserves legacy defaults.
     pub line_width: Option<f64>,
     pub markers: bool,
+    pub marker_indices: Option<std::sync::Arc<[usize]>>,
     pub marker_shape: Option<MarkerShape>,
     pub marker_size: Option<f64>,
     pub marker_filled: bool,
@@ -287,6 +344,11 @@ impl Series {
     /// kind, topology, style, identities and the complete resource ledger.
     pub fn with_points(points: SeriesPoints, kind: PlotKind) -> Self {
         Self {
+            tag: String::new(),
+            user_data: None,
+            handle_visibility: "on".into(),
+            lighting: Default::default(),
+            quiver: None,
             identity: crate::ObjectIdentity::default(),
             baseline_identity: crate::ObjectIdentity::default(),
             bar_baseline_visible: kind == PlotKind::Bar,
@@ -306,6 +368,7 @@ impl Series {
             pattern: LinePattern::Solid,
             line_width: None,
             markers: kind == PlotKind::Stem,
+            marker_indices: None,
             marker_shape: None,
             marker_size: None,
             marker_filled: false,
@@ -355,12 +418,20 @@ impl Series {
                 Err("Stored Patch coordinates require matching Patch topology".into())
             }
             (SeriesPoints::Dense(points), PlotKind::Patch, Some(faces)) => {
-                let expanded =
-                    coordinates::GeometryCost::dense_faces(points, faces.vertices_per_face())?;
                 if let Some(mesh) = &self.indexed_patch {
-                    mesh.geometry_cost(expanded, self.z.len())
+                    let width = faces.vertices_per_face();
+                    if width < 3
+                        || !points.len().is_multiple_of(width)
+                        || points.len() / width != mesh.faces.rows()
+                        || width != mesh.faces.cols()
+                    {
+                        return Err("Patch needs complete faces with at least three corners".into());
+                    }
+                    mesh.geometry_cost()
                 } else {
-                    Ok(expanded)
+                    let expanded =
+                        coordinates::GeometryCost::dense_faces(points, faces.vertices_per_face())?;
+                    expanded.with_additional_storage(self.z.len() * 8)
                 }
             }
             (_, PlotKind::Patch, None) | (_, _, Some(_)) => {
@@ -369,7 +440,12 @@ impl Series {
             (SeriesPoints::Dense(points), PlotKind::Bar, None) => {
                 coordinates::GeometryCost::bars(points)
             }
-            (SeriesPoints::Dense(points), _, None) => coordinates::GeometryCost::ordinary(points),
+            (SeriesPoints::Dense(points), _, None) => {
+                let source_bytes = self.quiver.as_ref().map_or(0, |q| {
+                    q.u.len() * (4 + 2 * usize::from(q.w.is_some())) * std::mem::size_of::<f64>()
+                });
+                coordinates::GeometryCost::ordinary(points)?.with_additional_storage(source_bytes)
+            }
         }
     }
     pub fn stem_baseline(&self, axis: AxisTransform) -> f64 {
@@ -481,7 +557,7 @@ impl Series {
             has_color = true;
         }
         if has_marker && !has_line && self.kind == PlotKind::Line {
-            self.kind = PlotKind::Scatter;
+            self.pattern = LinePattern::None;
         }
         Ok(())
     }
@@ -977,15 +1053,29 @@ impl Axes {
             .extras
             .automatic_color_limits()
             .unwrap_or([f64::INFINITY, f64::NEG_INFINITY]);
-        // Without contourslice levels the extras path decides alone, so
-        // indexed CData limits stay exact (no automatic rounding).
+        for mesh in self
+            .series
+            .iter()
+            .filter_map(|s| s.indexed_patch.as_ref())
+            .filter(|m| m.uses_colormap())
+        {
+            if let Some([lo, hi]) = mesh.color_range {
+                range = [range[0].min(lo), range[1].max(hi)];
+            }
+        }
         let mut any = false;
         for level in levels {
             range = [range[0].min(level), range[1].max(level)];
             any = true;
         }
         if !any {
-            return self.extras.color_limits();
+            return if range[0] < range[1] {
+                range
+            } else if range[0].is_finite() {
+                [range[0] - 1., range[0] + 1.]
+            } else {
+                self.extras.color_limits()
+            };
         }
         automatic_limits(range, AxisTransform::default())
     }
@@ -1036,6 +1126,9 @@ impl Axes {
             && self.series.len() == other.series.len()
             && self.series.iter().zip(&other.series).all(|(a, b)| {
                 a.label == b.label
+                    && match (&a.quiver, &b.quiver) {
+                        (None, None) => true, (Some(a), Some(b)) => a.same_metadata(b), _ => false,
+                    }
                     && a.kind == b.kind
                     && a.patch == b.patch
                     && a.slice_contour_level == b.slice_contour_level
@@ -1052,6 +1145,7 @@ impl Axes {
                     && a.marker_shape == b.marker_shape
                     && a.marker_size == b.marker_size
                     && a.markers == b.markers
+                    && a.marker_indices == b.marker_indices
                     && a.marker_filled == b.marker_filled
                     && a.visible == b.visible
                     && a.bar_width == b.bar_width
@@ -1097,32 +1191,7 @@ impl Axes {
             }
         }
         for s in &self.series {
-            s.validate_auto_palette()?;
-            s.validate_patch()?;
-            s.validate_face_edge()?;
-            s.validate_base_value()?;
-            if let Some(size) = s.marker_size {
-                validate_marker_size(size)?;
-            }
-            if let Some(width) = s.line_width {
-                validate_line_width(width)?;
-            }
-            s.validate_scatter()?;
-            if !s.bar_width.is_finite() || s.bar_width <= 0. || !s.bar_offset.is_finite() {
-                return Err("Invalid series geometry".into());
-            }
-            if s.kind == PlotKind::Bar
-                && (s.points.len() > 10000
-                    || !s.bar_width.is_finite()
-                    || s.bar_width <= 0.
-                    || !s.bar_offset.is_finite())
-            {
-                return Err("Invalid bar geometry or more than 10000 bars per series".into());
-            }
-            if s.label.len() > 4096 {
-                return Err("Series label exceeds 4096 bytes".into());
-            }
-            s.validate_z()?;
+            validate_series_item(s)?;
         }
         view3d::validate_view(self.view)?;
         if let Some(limits) = self.zlim {
@@ -1148,7 +1217,13 @@ impl Axes {
         }
         Ok(())
     }
-    pub fn add(&mut self, mut series: Vec<Series>) -> Result<()> {
+    pub fn add(&mut self, series: Vec<Series>) -> Result<()> {
+        self.add_with_baseline_rollback(series).map(|_| ())
+    }
+    pub(crate) fn add_with_baseline_rollback(
+        &mut self,
+        mut series: Vec<Series>,
+    ) -> Result<Option<(usize, usize)>> {
         for s in &series {
             s.validate_auto_palette()?;
             s.validate_patch()?;
@@ -1202,9 +1277,11 @@ impl Axes {
             }
             candidate.validate()?;
         }
-        if let Some((index, members)) = baseline_join {
+        let baseline_rollback = baseline_join.map(|(index, members)| {
+            let old_len = self.baselines[index].members.len();
             self.baselines[index].members.extend(members);
-        }
+            (index, old_len)
+        });
         if let Some(state) = &mut self.legend_state
             && state.auto_update
         {
@@ -1217,7 +1294,7 @@ impl Axes {
         }
         self.palette_cycle = cycle;
         self.series.extend(series);
-        Ok(())
+        Ok(baseline_rollback)
     }
     pub fn bounds(&self) -> ([f64; 2], [f64; 2]) {
         self.bounds_checked(&|| Ok(()))
@@ -1849,15 +1926,23 @@ pub fn series_from_matrices(x: Option<&Matrix>, y: &Matrix, kind: PlotKind) -> R
     let mut transpose_x = false;
     let scalar_x_row_y =
         kind == PlotKind::Bar && x.is_some_and(|x| x.len() == 1) && y.rows() == 1 && y.cols() > 1;
+    let scalar_pair = kind == PlotKind::Line
+        && x.is_some_and(|x| {
+            vector(x)
+                && vector(y)
+                && ((x.len() == 1 && y.len() > 1) || (y.len() == 1 && x.len() > 1))
+        });
     let (count, len) = if scalar_x_row_y {
         (y.cols(), 1)
+    } else if scalar_pair {
+        (x.unwrap().len().max(y.len()), 1)
     } else if vector(y) {
         (1, y.len())
     } else {
         (y.cols(), y.rows())
     };
     let (count, len) = if let Some(x) = x {
-        if scalar_x_row_y {
+        if scalar_x_row_y || scalar_pair {
             (count, len)
         } else if vector(x) {
             if x.len() == len {
@@ -1897,7 +1982,13 @@ pub fn series_from_matrices(x: Option<&Matrix>, y: &Matrix, kind: PlotKind) -> R
         let points: Vec<_> = (0..len)
             .map(|r| {
                 let a = x.map_or(r as f64 + 1., |m| {
-                    if vector(m) {
+                    if scalar_pair {
+                        if m.len() == 1 {
+                            m.data()[0]
+                        } else {
+                            m.data()[c]
+                        }
+                    } else if vector(m) {
                         m.data()[r]
                     } else if transpose_x {
                         m.get(c, r)
@@ -1907,6 +1998,12 @@ pub fn series_from_matrices(x: Option<&Matrix>, y: &Matrix, kind: PlotKind) -> R
                 });
                 let b = if scalar_x_row_y {
                     y.get(0, c)
+                } else if scalar_pair {
+                    if y.len() == 1 {
+                        y.data()[0]
+                    } else {
+                        y.data()[c]
+                    }
                 } else if vector(y) {
                     y.data()[r]
                 } else if transpose {
@@ -1953,6 +2050,25 @@ pub fn series_from_matrices(x: Option<&Matrix>, y: &Matrix, kind: PlotKind) -> R
 /// Default figure `[left bottom width height]` in pixels.
 pub const DEFAULT_FIGURE_POSITION: [f64; 4] = [100.0, 100.0, 960.0, 560.0];
 
+/// An enumerated graphics property value as MATLAB matches it: an exact
+/// case-insensitive match wins, otherwise a prefix of exactly one choice.
+/// Unknown, empty or ambiguous text gives None.
+pub fn match_choice<'a>(text: &str, choices: &[&'a str]) -> Option<&'a str> {
+    if text.is_empty() {
+        return None;
+    }
+    if let Some(exact) = choices.iter().find(|c| c.eq_ignore_ascii_case(text)) {
+        return Some(exact);
+    }
+    let mut hits = choices.iter().filter(|c| {
+        c.len() > text.len() && c.as_bytes()[..text.len()].eq_ignore_ascii_case(text.as_bytes())
+    });
+    match (hits.next(), hits.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    }
+}
+
 /// Coordinate units for `Figure.Position` / `OuterPosition` / `InnerPosition`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1972,7 +2088,15 @@ impl FigureUnits {
     pub const CHAR_CELL_PX: [f64; 2] = [5.0, 13.0];
 
     pub fn parse(s: &str) -> Result<Self> {
-        match s.to_ascii_lowercase().as_str() {
+        let choices = [
+            "pixels",
+            "normalized",
+            "inches",
+            "centimeters",
+            "points",
+            "characters",
+        ];
+        match match_choice(s, &choices).unwrap_or_default() {
             "pixels" => Ok(Self::Pixels),
             "normalized" => Ok(Self::Normalized),
             "inches" => Ok(Self::Inches),
@@ -2117,6 +2241,58 @@ pub struct Figure {
     pub resize: bool,
     /// Window presentation state.
     pub window_state: WindowState,
+    /// Figure NextPlot: what a high-level plot does to the figure first.
+    pub next_plot: FigureNextPlot,
+    /// Stored MATLAB print/paper properties (no effect on rendering).
+    pub paper: FigurePaper,
+}
+/// MATLAB figure print/paper properties (stored and queried; no effect on render).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FigurePaper {
+    pub paper_type: String,
+    pub paper_orientation: String,
+    pub paper_units: String,
+    pub paper_position: [f64; 4],
+    pub paper_position_mode: String,
+    pub paper_size: [f64; 2],
+}
+impl Default for FigurePaper {
+    fn default() -> Self {
+        Self {
+            paper_type: "usletter".into(),
+            paper_orientation: "portrait".into(),
+            paper_units: "inches".into(),
+            paper_position: [0.25, 2.5, 8.0, 6.0],
+            paper_position_mode: "auto".into(),
+            paper_size: [8.5, 11.0],
+        }
+    }
+}
+/// Figure `NextPlot`: `add` keeps the children, `replacechildren` clears them
+/// (clf) and `replace` also resets the figure (clf reset) before each plot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FigureNextPlot {
+    #[default]
+    Add,
+    Replace,
+    ReplaceChildren,
+}
+impl FigureNextPlot {
+    pub fn parse(s: &str) -> Result<Self> {
+        match match_choice(s, &["add", "replace", "replacechildren"]) {
+            Some("add") => Ok(Self::Add),
+            Some("replace") => Ok(Self::Replace),
+            Some("replacechildren") => Ok(Self::ReplaceChildren),
+            _ => Err("Figure NextPlot supports add, replace or replacechildren".into()),
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Replace => "replace",
+            Self::ReplaceChildren => "replacechildren",
+        }
+    }
 }
 impl Default for Figure {
     fn default() -> Self {
@@ -2142,6 +2318,8 @@ impl Default for Figure {
             visible: true,
             resize: true,
             window_state: WindowState::default(),
+            next_plot: FigureNextPlot::default(),
+            paper: FigurePaper::default(),
         }
     }
 }
@@ -2360,40 +2538,277 @@ impl Figure {
             .all_axes()
             .any(|(_, a)| a.placement.is_some() || a.legend_location.requires_extended_layout())
         {
-            let geometry = self.resolved_axes_geometry()?;
-            for (i, (_, a)) in geometry.iter().enumerate() {
-                for (_, b) in &geometry[..i] {
-                    if a.data.overlaps(b.data)
-                        || a.legend.is_some_and(|r| {
-                            r.overlaps(b.data) || b.legend.is_some_and(|s| r.overlaps(s))
-                        })
-                        || b.legend.is_some_and(|r| r.overlaps(a.data))
-                    {
-                        return Err("Resolved axes or outside legends overlap; edit the held layout boundaries".into());
+            self.validate_layout_overlap()?;
+        }
+        Ok(())
+    }
+    fn validate_layout_overlap(&self) -> Result<()> {
+        let geometry = self.resolved_axes_geometry()?;
+        let explicitly_placed: Vec<bool> = self
+            .all_axes()
+            .map(|(_, a)| a.placement.is_some())
+            .collect();
+        for (i, (_, a)) in geometry.iter().enumerate() {
+            for (j, (_, b)) in geometry[..i].iter().enumerate() {
+                if explicitly_placed[i] || explicitly_placed[j] {
+                    continue;
+                }
+                if a.data.overlaps(b.data)
+                    || a.legend.is_some_and(|r| {
+                        r.overlaps(b.data) || b.legend.is_some_and(|s| r.overlaps(s))
+                    })
+                    || b.legend.is_some_and(|r| r.overlaps(a.data))
+                {
+                    return Err(
+                        "Resolved axes or outside legends overlap; edit the held layout boundaries"
+                            .into(),
+                    );
+                }
+            }
+        }
+        let canvas = LegendRect::new([0., 0., 1., 1.]);
+        let original = self.normalized_axes_positions();
+        let held: Vec<_> = self
+            .all_axes()
+            .zip(original)
+            .map(|((_, a), (_, original))| {
+                let request = a.placement.map_or(original, |p| {
+                    if !p.imported_solved && p.constraint == PositionConstraint::OuterPosition {
+                        p.requested_outer
+                    } else {
+                        p.requested_inner
                     }
+                });
+                LegendRect::from_normalized(request, canvas)
+            })
+            .collect();
+        for (i, r) in held.iter().enumerate() {
+            if held[..i].iter().enumerate().any(|(j, other)| {
+                !explicitly_placed[i] && !explicitly_placed[j] && r.overlaps(*other)
+            }) {
+                return Err("Held axes layout allocations overlap".into());
+            }
+        }
+        Ok(())
+    }
+    fn other_axes_fingerprint(&self) -> (usize, usize) {
+        match &self.layout {
+            None => (0, 0),
+            Some(layout) => (
+                layout.others.len(),
+                layout.others.iter().map(|p| p.axes.series.len()).sum(),
+            ),
+        }
+    }
+    fn cached_append_totals(&self) -> Option<graphics_extras::AppendTotals> {
+        let totals = self.axes.extras.append_cache.0?;
+        let (other_axes_count, other_axes_series_len) = self.other_axes_fingerprint();
+        if totals.figure_key == self.identity.recovery_key()
+            && totals.axes_key == self.axes.identity.recovery_key()
+            && totals.axes_series_len == self.axes.series.len()
+            && totals.other_axes_count == other_axes_count
+            && totals.other_axes_series_len == other_axes_series_len
+            && totals.baselines_len == self.axes.baselines.len()
+        {
+            Some(totals)
+        } else {
+            None
+        }
+    }
+    /// Populate the incremental append cache after a full `validate()` succeeds.
+    pub(crate) fn refresh_append_cache(&mut self) {
+        let Ok(axes_ledger) = self.axes.geometry_ledger() else {
+            self.axes.extras.append_cache.0 = None;
+            return;
+        };
+        let figure_ledger = if self.layout.is_none() {
+            axes_ledger
+        } else {
+            match self.geometry_ledger() {
+                Ok(ledger) => ledger,
+                Err(_) => {
+                    self.axes.extras.append_cache.0 = None;
+                    return;
                 }
             }
-            let canvas = LegendRect::new([0., 0., 1., 1.]);
-            let original = self.normalized_axes_positions();
-            let held: Vec<_> = self
-                .all_axes()
-                .zip(original)
-                .map(|((_, a), (_, original))| {
-                    let request = a.placement.map_or(original, |p| {
-                        if !p.imported_solved && p.constraint == PositionConstraint::OuterPosition {
-                            p.requested_outer
-                        } else {
-                            p.requested_inner
-                        }
-                    });
-                    LegendRect::from_normalized(request, canvas)
-                })
-                .collect();
-            for (i, r) in held.iter().enumerate() {
-                if held[..i].iter().any(|other| r.overlaps(*other)) {
-                    return Err("Held axes layout allocations overlap".into());
+        };
+        let (other_axes_count, other_axes_series_len) = self.other_axes_fingerprint();
+        let shown_count = self.axes.series.iter().filter(|s| !s.legend_hidden).count();
+        let has_base_value = self.axes.series.iter().any(|s| s.base_value.is_some());
+        let has_extended_layout = self
+            .all_axes()
+            .any(|(_, a)| a.placement.is_some() || a.legend_location.requires_extended_layout());
+        self.axes.extras.append_cache.0 = Some(graphics_extras::AppendTotals {
+            figure_ledger,
+            axes_ledger,
+            shown_count,
+            has_base_value,
+            figure_key: self.identity.recovery_key(),
+            axes_key: self.axes.identity.recovery_key(),
+            axes_series_len: self.axes.series.len(),
+            other_axes_count,
+            other_axes_series_len,
+            baselines_len: self.axes.baselines.len(),
+            has_extended_layout,
+        });
+    }
+    /// Append `series` using running totals when the figure was already validated.
+    /// Returns `(used_cache, baseline_join_rollback)`.
+    pub(crate) fn add_incremental(
+        &mut self,
+        mut series: Vec<Series>,
+    ) -> Result<(bool, Option<(usize, usize)>)> {
+        let Some(mut totals) = self.cached_append_totals() else {
+            geometry_ledger(
+                self.all_axes()
+                    .flat_map(|(_, axes)| axes.series.iter())
+                    .chain(&series),
+            )?;
+            for s in &series {
+                s.validate_auto_palette()?;
+                s.validate_patch()?;
+                s.validate_face_edge()?;
+                s.validate_base_value()?;
+            }
+            let rollback = self.axes.add_with_baseline_rollback(series)?;
+            self.activate_tile();
+            return Ok((false, rollback));
+        };
+        let mut new_figure_ledger = totals.figure_ledger;
+        for s in &series {
+            new_figure_ledger.add(s.geometry_cost()?)?;
+        }
+        for s in &series {
+            s.validate_auto_palette()?;
+            s.validate_patch()?;
+            s.validate_face_edge()?;
+            s.validate_base_value()?;
+            s.validate_z()?;
+        }
+        let new_axes_ledger = if self.layout.is_none() {
+            new_figure_ledger
+        } else {
+            let mut ledger = totals.axes_ledger;
+            for s in &series {
+                ledger.add(s.geometry_cost()?)?;
+            }
+            ledger
+        };
+        let mut cycle = self.axes.palette_cycle;
+        if let Some(cycle) = cycle {
+            cycle.validate()?;
+        }
+        let mut shown = totals.shown_count;
+        let mut incoming_has_base_value = false;
+        let mut incoming_has_bar = false;
+        for (i, s) in series.iter_mut().enumerate() {
+            if s.base_value.is_some() {
+                incoming_has_base_value = true;
+            }
+            if s.kind == PlotKind::Bar {
+                incoming_has_bar = true;
+            } else if s.bar_baseline_visible {
+                return Err("Implicit Bar visibility requires a Bar series".into());
+            }
+            let index = self.axes.series.len() + i;
+            let retained_palette = s.auto_palette.is_some();
+            if let Some(cycle) = &mut cycle {
+                cycle.admit(s);
+            }
+            if !s.explicit_color && !retained_palette {
+                s.color = COLORS[index % COLORS.len()];
+            }
+            if !s.legend_hidden {
+                shown += 1;
+                if s.label.is_empty() {
+                    s.label = format!("data{shown}");
                 }
             }
+        }
+        let baseline_join = if incoming_has_bar {
+            self.axes.prepare_bar_baseline_join(&mut series)?
+        } else {
+            None
+        };
+        let baseline_rollback = baseline_join.map(|(index, members)| {
+            let old_len = self.axes.baselines[index].members.len();
+            self.axes.baselines[index].members.extend(members);
+            (index, old_len)
+        });
+        if let Some(state) = &mut self.axes.legend_state
+            && state.auto_update
+        {
+            state.members.extend(
+                series
+                    .iter()
+                    .filter(|s| !s.legend_hidden)
+                    .map(|s| s.identity.clone()),
+            );
+        }
+        self.axes.palette_cycle = cycle;
+        self.axes.series.extend(series);
+        self.activate_tile();
+        totals.figure_ledger = new_figure_ledger;
+        totals.axes_ledger = new_axes_ledger;
+        totals.shown_count = shown;
+        totals.has_base_value |= incoming_has_base_value;
+        totals.axes_series_len = self.axes.series.len();
+        totals.baselines_len = self.axes.baselines.len();
+        self.axes.extras.append_cache.0 = Some(totals);
+        Ok((true, baseline_rollback))
+    }
+    /// Incremental validation for series appended starting at `first` when the
+    /// figure was already validated and `add_incremental` hit the cache.
+    pub(crate) fn validate_incremental_append(&self, first: usize) -> Result<()> {
+        let Some(totals) = self.cached_append_totals() else {
+            return self.validate();
+        };
+        let added = self
+            .axes
+            .series
+            .get(first..)
+            .ok_or("Invalid new series range")?;
+        let mut added_has_bar = false;
+        for s in added {
+            if s.kind == PlotKind::Bar {
+                added_has_bar = true;
+            }
+            validate_series_item(s)?;
+        }
+        for ruler in &self.axes.extras.rulers {
+            ruler.validate()?;
+        }
+        if let Some(limits) = self.axes.extras.auto_clim
+            && !(limits[0].is_finite() && limits[1].is_finite() && limits[0] < limits[1])
+        {
+            return Err("CLim must be two finite increasing values".into());
+        }
+        if let Some(yy) = &self.axes.extras.yy
+            && yy.right.len() > MAX_PLOT_SERIES
+        {
+            return Err("Right y-axis exceeds series storage budget".into());
+        }
+        if self.axes.yscale == AxisScale::Log && totals.has_base_value {
+            let axis = self.axes.axis_transforms()[1];
+            if self
+                .axes
+                .series
+                .iter()
+                .any(|s| s.base_value.is_some_and(|v| !axis.accepts(v)))
+            {
+                return Err(
+                    "A logarithmic stem BaseValue must be nonzero and match the axes sign".into(),
+                );
+            }
+        }
+        if !self.axes.baselines.is_empty() || added_has_bar {
+            if self.axes.baselines.len() > MAX_BASELINES {
+                return Err("Axes exceeds 64 baseline objects".into());
+            }
+            self.axes.validate_baselines()?;
+        }
+        if totals.has_extended_layout {
+            self.validate_layout_overlap()?;
         }
         Ok(())
     }
@@ -2411,8 +2826,42 @@ impl Figure {
         }
         self.axes.add(series)?;
         self.activate_tile();
+        self.axes.extras.append_cache.0 = None;
         Ok(())
     }
+}
+
+fn validate_series_item(s: &Series) -> Result<()> {
+    if let Some(q) = &s.quiver {
+        q.validate()?;
+    }
+    s.validate_auto_palette()?;
+    s.validate_patch()?;
+    s.validate_face_edge()?;
+    s.validate_base_value()?;
+    if let Some(size) = s.marker_size {
+        validate_marker_size(size)?;
+    }
+    if let Some(width) = s.line_width {
+        validate_line_width(width)?;
+    }
+    s.validate_scatter()?;
+    if !s.bar_width.is_finite() || s.bar_width <= 0. || !s.bar_offset.is_finite() {
+        return Err("Invalid series geometry".into());
+    }
+    if s.kind == PlotKind::Bar
+        && (s.points.len() > 10000
+            || !s.bar_width.is_finite()
+            || s.bar_width <= 0.
+            || !s.bar_offset.is_finite())
+    {
+        return Err("Invalid bar geometry or more than 10000 bars per series".into());
+    }
+    if s.label.len() > 4096 {
+        return Err("Series label exceeds 4096 bytes".into());
+    }
+    s.validate_z()?;
+    Ok(())
 }
 
 fn geometry_ledger<'a>(

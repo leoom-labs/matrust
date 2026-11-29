@@ -5,6 +5,7 @@ use std::{borrow::Cow, fmt, sync::Arc};
 mod calculus;
 mod coordinate_proof;
 mod elementwise;
+pub(crate) use elementwise::kernel;
 mod median;
 mod product;
 pub use median::MedianAxis;
@@ -191,6 +192,10 @@ impl Matrix {
         let mut data = self.data().to_vec();
         data[col * self.rows() + row] = value;
         Self::from_column_vec(self.rows(), self.cols(), data)
+    }
+    /// Whether `write_unique` would write in place (storage not shared).
+    pub(crate) fn owns_storage(&mut self) -> bool {
+        Arc::get_mut(&mut self.storage).is_some()
     }
     /// A bounded, already-validated commit. Shared allocations are never mutated.
     pub(crate) fn write_unique(&mut self, changes: &[(usize, f64)]) -> bool {

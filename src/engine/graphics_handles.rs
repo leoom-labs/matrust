@@ -6,9 +6,12 @@ pub(super) use delete_lines::{graphics_delete_lines, remove_axes};
 pub(super) mod dot_syntax;
 mod find_objects;
 mod image_commands;
-pub(super) use dot_syntax::{gobj_bare, gobj_statement, plot_apply_color_order, plot_carry_over};
+pub(super) use dot_syntax::{
+    gobj_bare, gobj_statement, plot_apply_color_order, plot_carry_over, plot_carry_over_held,
+};
 mod indexed_mesh;
 mod legend_commands;
+pub(crate) mod lighting;
 mod object_commands;
 mod plot3d_commands;
 mod shapes_commands;
@@ -37,13 +40,24 @@ fn graphics_figures(engine: &Engine) -> impl Iterator<Item = (u32, &Figure)> {
 
 // Handle targeting selects an existing object; it must never manufacture a
 // subplot layout merely to select an already-active ordinary axes.
-fn select_live_axes(figure: &mut Figure, position: Position) -> Result<()> {
+pub(super) fn select_live_axes(figure: &mut Figure, position: Position) -> Result<()> {
     figure.validate()?;
     if !figure.all_axes().any(|(p, _)| p == position) {
         return Err("Graphics target axes is no longer live".into());
     }
     if figure.active_position() != position {
-        figure.select_subplot(position, false)?;
+        let layout = figure
+            .layout
+            .as_mut()
+            .ok_or("Graphics target axes is no longer live")?;
+        let index = layout
+            .others
+            .iter()
+            .position(|p| p.position == position)
+            .ok_or("Graphics target axes is no longer live")?;
+        std::mem::swap(&mut figure.axes, &mut layout.others[index].axes);
+        std::mem::swap(&mut layout.active, &mut layout.others[index].position);
+        layout.others.sort_by_key(|p| p.position);
     }
     Ok(())
 }
@@ -62,6 +76,310 @@ fn handle_or_root(value: &Value) -> Result<GraphicsHandle> {
         }
         _ => Err("Expected one typed graphics handle".into()),
     }
+}
+impl Engine {
+    fn resolve_numeric_handle(&self, id: f64) -> Option<GraphicsHandle> {
+        if id == 0.0 {
+            return Some(GraphicsHandle::root());
+        }
+        if !id.is_finite() || id >= 0.0 || id.fract() != 0.0 {
+            return None;
+        }
+        let order = (-id) as u64;
+        for (_, figure) in graphics_figures(self) {
+            if figure.identity.creation_order() == order {
+                return Some(GraphicsHandle::figure(&figure.identity));
+            }
+            if let Some(layout) = &figure.layout
+                && layout.identity.creation_order() == order
+            {
+                return Some(GraphicsHandle::tiled_layout(
+                    &figure.identity,
+                    &layout.identity,
+                ));
+            }
+            for tb in &figure.textboxes {
+                if tb.identity.creation_order() == order {
+                    return Some(GraphicsHandle::textbox(&figure.identity, &tb.identity));
+                }
+            }
+            for ann in &figure.annotations {
+                if ann.identity.creation_order() == order {
+                    return Some(GraphicsHandle::figure_object(
+                        &figure.identity,
+                        &ann.identity,
+                        GraphicsKind::Annotation,
+                    ));
+                }
+            }
+            for (_, axes) in figure.all_axes() {
+                if axes.identity.creation_order() == order {
+                    return Some(GraphicsHandle::axes(&figure.identity, &axes.identity));
+                }
+                for s in &axes.series {
+                    if s.identity.creation_order() == order {
+                        return Some(GraphicsHandle::series(
+                            &figure.identity,
+                            &axes.identity,
+                            &s.identity,
+                        ));
+                    }
+                }
+                for t in &axes.extras.texts {
+                    if t.identity.creation_order() == order {
+                        return Some(GraphicsHandle::axes_object(
+                            &figure.identity,
+                            &axes.identity,
+                            &t.identity,
+                            GraphicsKind::Text,
+                        ));
+                    }
+                }
+                for im in &axes.extras.images {
+                    if im.identity.creation_order() == order {
+                        return Some(GraphicsHandle::axes_object(
+                            &figure.identity,
+                            &axes.identity,
+                            &im.identity,
+                            GraphicsKind::Image,
+                        ));
+                    }
+                }
+                for cl in &axes.extras.constant_lines {
+                    if cl.identity.creation_order() == order {
+                        return Some(GraphicsHandle::axes_object(
+                            &figure.identity,
+                            &axes.identity,
+                            &cl.identity,
+                            GraphicsKind::ConstantLine,
+                        ));
+                    }
+                }
+                for r in &axes.extras.rectangles {
+                    if r.identity.creation_order() == order {
+                        return Some(GraphicsHandle::axes_object(
+                            &figure.identity,
+                            &axes.identity,
+                            &r.identity,
+                            GraphicsKind::Rectangle,
+                        ));
+                    }
+                }
+            }
+        }
+        None
+    }
+    fn resolve_numeric_handles(&self, m: &Matrix) -> Result<Option<GraphicsArray>> {
+        if m.len() > crate::script_containers::MAX_CELL_SLOTS {
+            return Err("Cell table exceeds 65536 slots or dimension bound".into());
+        }
+        let mut handles = Vec::with_capacity(m.len());
+        for (i, &v) in m.data().iter().enumerate() {
+            if i.is_multiple_of(1024) {
+                self.check_cancel()?;
+            }
+            let Some(h) = self.resolve_numeric_handle(v) else {
+                return Ok(None);
+            };
+            handles.push(Arc::new(h));
+        }
+        Ok(Some(GraphicsArray::from_shared(
+            m.rows(),
+            m.cols(),
+            handles,
+            &self.cancel,
+        )?))
+    }
+}
+/// Axes NextPlot as (hold, replace_children): add, replace, replacechildren
+/// or replaceall (which resets like replace), matched as MATLAB does.
+pub(in crate::engine) fn axes_next_plot(value: &Value) -> Result<(bool, bool)> {
+    let choices = ["add", "replace", "replacechildren", "replaceall"];
+    match crate::plot::match_choice(text(value)?, &choices) {
+        Some("add") => Ok((true, false)),
+        Some("replace" | "replaceall") => Ok((false, false)),
+        Some("replacechildren") => Ok((false, true)),
+        _ => Err("NextPlot supports add, replace, replacechildren or replaceall".into()),
+    }
+}
+pub(in crate::engine) fn axes_next_plot_name(axes: &crate::plot::Axes) -> &'static str {
+    if axes.hold {
+        "add"
+    } else if axes.extras.replace_children {
+        "replacechildren"
+    } else {
+        "replace"
+    }
+}
+/// High-level plotting commands that obey the current axes' NextPlot.
+const NEXT_PLOT_COMMANDS: &[&str] = &[
+    "plot",
+    "plot3",
+    "semilogx",
+    "semilogy",
+    "loglog",
+    "scatter",
+    "scatter3",
+    "bar",
+    "barh",
+    "bar3",
+    "stairs",
+    "stem",
+    "stem3",
+    "area",
+    "errorbar",
+    "histogram",
+    "pie",
+    "surf",
+    "surfc",
+    "surfl",
+    "mesh",
+    "meshc",
+    "meshz",
+    "waterfall",
+    "contour",
+    "contourf",
+    "contour3",
+    "pcolor",
+    "quiver",
+    "quiver3",
+    "image",
+    "imagesc",
+    "imshow",
+    "fill",
+    "fill3",
+    "trisurf",
+    "trimesh",
+    "triplot",
+    "fplot",
+    "fsurf",
+    "fmesh",
+    "fcontour",
+    "polarplot",
+    "compass",
+    "feather",
+];
+/// True when `name` is a builtin plot into the current axes whose NextPlot
+/// is 'replacechildren' (hold off).
+pub(in crate::engine) fn replaces_children(e: &mut Engine, name: &str, args: &[Value]) -> bool {
+    NEXT_PLOT_COMMANDS.contains(&name)
+        && !matches!(args.first(), Some(Value::Container(Array::Graphics(_))))
+        && e.figure.as_ref().is_some_and(|f| {
+            f.next_plot != crate::plot::FigureNextPlot::Add
+                || (!f.hold && f.axes.extras.replace_children)
+        })
+        && e.resolve_function(name).ok().flatten().is_none()
+}
+/// Run a high-level plot under the figure and axes NextPlot (MATLAB newplot).
+/// Figure replacechildren runs clf and replace runs clf reset (which, as in
+/// MATLAB, returns the figure to add). Axes replacechildren clears the
+/// children (as cla does, plus images), restarts the color order and plots as
+/// if held, so the axes properties survive; NextPlot stays replacechildren.
+/// Nested calls (a builtin dispatching to another) see add and do nothing.
+pub(in crate::engine) fn with_next_plot<T>(
+    e: &mut Engine,
+    name: &str,
+    args: &[Value],
+    out: &mut Execution,
+    plot: impl FnOnce(&mut Engine, &mut Execution) -> Result<T>,
+) -> Result<T> {
+    if !replaces_children(e, name, args) {
+        return plot(e, out);
+    }
+    let figure_next = e.figure.as_ref().map(|f| f.next_plot);
+    match figure_next {
+        Some(crate::plot::FigureNextPlot::ReplaceChildren) => {
+            e.call("clf", Vec::new(), out)?;
+        }
+        Some(crate::plot::FigureNextPlot::Replace) => {
+            e.call("clf", vec![Value::Text("reset".into())], out)?;
+        }
+        _ => {}
+    }
+    let held_axes = if e
+        .figure
+        .as_ref()
+        .is_some_and(|f| !f.hold && f.axes.extras.replace_children)
+    {
+        e.call("cla", Vec::new(), out)?;
+        e.figure.as_mut().map(|figure| {
+            figure.axes.extras.images.clear();
+            figure.axes.palette_cycle = figure
+                .axes
+                .palette_cycle
+                .map(crate::plot::PaletteCycle::reset);
+            figure.axes.hold = true;
+            figure.axes.identity.clone()
+        })
+    } else {
+        None
+    };
+    if let Some(figure) = e.figure.as_mut() {
+        figure.next_plot = crate::plot::FigureNextPlot::Add;
+    }
+    let result = plot(e, out);
+    for figure in e.figure.iter_mut().chain(e.other_figures.values_mut()) {
+        for axes in figure.all_axes_mut() {
+            if held_axes
+                .as_ref()
+                .is_some_and(|id| axes.identity.same_object(id))
+            {
+                axes.hold = false;
+                axes.extras.replace_children = true;
+            }
+        }
+    }
+    result
+}
+/// `gobjects`, `gobjects(n)`, `gobjects(m,n)`, `gobjects([m n])`: an array of
+/// graphics placeholders that indexed assignment later fills with handles.
+fn gobjects(args: &[Value], cancel: &std::sync::atomic::AtomicBool) -> Result<Value> {
+    let size = |v: &Value| -> Result<Vec<usize>> {
+        let Value::Matrix(m) = v else {
+            return Err("gobjects sizes must be nonnegative integers".into());
+        };
+        m.data()
+            .iter()
+            .map(|&x| {
+                if x.is_finite() && x >= 0. && x.fract() == 0. {
+                    Ok(x as usize)
+                } else {
+                    Err("gobjects sizes must be nonnegative integers".into())
+                }
+            })
+            .collect()
+    };
+    let (rows, cols) = match args {
+        [] => (0, 0),
+        [n] => match size(n)?.as_slice() {
+            [n] => (*n, *n),
+            [r, c] => (*r, *c),
+            _ => return Err("gobjects supports two-dimensional sizes".into()),
+        },
+        [r, c] => match (size(r)?.as_slice(), size(c)?.as_slice()) {
+            ([r], [c]) => (*r, *c),
+            _ => return Err("gobjects(m,n) requires scalar sizes".into()),
+        },
+        _ => return Err("Use gobjects, gobjects(n), gobjects(m,n) or gobjects([m n])".into()),
+    };
+    let count = rows
+        .checked_mul(cols)
+        .filter(|&n| n <= crate::script_containers::MAX_CELL_SLOTS)
+        .ok_or("gobjects size exceeds the graphics array limit")?;
+    if count == 0 {
+        return Ok(Value::Container(
+            GraphicsArray::empty_typed(rows, cols, "matlab.graphics.GraphicsPlaceholder", cancel)?
+                .into(),
+        ));
+    }
+    let placeholder = Arc::new(GraphicsHandle::placeholder());
+    Ok(Value::Container(
+        GraphicsArray::from_shared(rows, cols, vec![placeholder; count], cancel)?.into(),
+    ))
+}
+/// Axes Units: only normalized is stored; prefixes and case as MATLAB.
+fn axes_units_normalized(value: &Value) -> Result<bool> {
+    Ok(crate::plot::match_choice(text(value)?, &["normalized"]).is_some())
 }
 pub(super) fn text(value: &Value) -> Result<&str> {
     match value {
@@ -94,6 +412,181 @@ fn vector(value: &Value, n: usize) -> Result<Vec<f64>> {
     }
     Ok(a.data().to_vec())
 }
+const FIGURE_PROPERTIES: &[&str] = &[
+    "Name",
+    "Number",
+    "NumberTitle",
+    "Visible",
+    "Position",
+    "InnerPosition",
+    "OuterPosition",
+    "Units",
+    "Resize",
+    "WindowState",
+    "NextPlot",
+    "Color",
+    "Colormap",
+    "CurrentAxes",
+    "Theme",
+    "ThemeMode",
+    "ColorMode",
+    "InvertHardcopy",
+    "Type",
+    "Parent",
+    "Children",
+    "Tag",
+    "UserData",
+    "HandleVisibility",
+    "MenuBar",
+    "ToolBar",
+    "WindowStyle",
+    "PaperType",
+    "PaperOrientation",
+    "PaperUnits",
+    "PaperPosition",
+    "PaperPositionMode",
+    "PaperSize",
+    "Renderer",
+    "SizeChangedFcn",
+    "ResizeFcn",
+    "KeyPressFcn",
+    "KeyReleaseFcn",
+    "WindowButtonDownFcn",
+    "WindowButtonUpFcn",
+    "WindowButtonMotionFcn",
+    "WindowScrollWheelFcn",
+    "CloseRequestFcn",
+    "ButtonDownFcn",
+    "DeleteFcn",
+    "CreateFcn",
+];
+const AXES_PROPERTIES: &[&str] = &[
+    "XLim",
+    "YLim",
+    "ZLim",
+    "XLimMode",
+    "YLimMode",
+    "ZLimMode",
+    "XScale",
+    "YScale",
+    "ZScale",
+    "XDir",
+    "YDir",
+    "ZDir",
+    "Title",
+    "Subtitle",
+    "XLabel",
+    "YLabel",
+    "ZLabel",
+    "FontSize",
+    "FontName",
+    "FontWeight",
+    "ColorOrder",
+    "Colormap",
+    "CLim",
+    "CLimMode",
+    "Color",
+    "XColor",
+    "YColor",
+    "ZColor",
+    "GridColor",
+    "GridAlpha",
+    "XColorMode",
+    "YColorMode",
+    "GridColorMode",
+    "GridAlphaMode",
+    "XGrid",
+    "YGrid",
+    "ZGrid",
+    "Box",
+    "NextPlot",
+    "Position",
+    "InnerPosition",
+    "OuterPosition",
+    "PositionConstraint",
+    "ActivePositionProperty",
+    "Units",
+    "XTick",
+    "YTick",
+    "ZTick",
+    "XTickLabel",
+    "YTickLabel",
+    "ZTickLabel",
+    "XTickMode",
+    "YTickMode",
+    "ZTickMode",
+    "XTickLabelMode",
+    "YTickLabelMode",
+    "ZTickLabelMode",
+    "XTickLabelRotation",
+    "YTickLabelRotation",
+    "ZTickLabelRotation",
+    "TickDir",
+    "TickLength",
+    "Layer",
+    "XAxis",
+    "YAxis",
+    "ZAxis",
+    "TickLabelInterpreter",
+    "LineWidth",
+    "Legend",
+    "ColorScale",
+    "ALim",
+    "DataAspectRatio",
+    "DataAspectRatioMode",
+    "PlotBoxAspectRatio",
+    "PlotBoxAspectRatioMode",
+    "View",
+    "Layout",
+    "Type",
+    "Parent",
+    "Children",
+    "Visible",
+    "Tag",
+    "UserData",
+    "HandleVisibility",
+];
+fn canonical_property(kind: GraphicsKind, name: &str) -> Result<String> {
+    let names = match kind {
+        GraphicsKind::Figure => FIGURE_PROPERTIES,
+        GraphicsKind::Axes => AXES_PROPERTIES,
+        _ => return Ok(name.into()),
+    };
+    if let Some(exact) = names.iter().find(|n| n.eq_ignore_ascii_case(name)) {
+        return Ok((*exact).into());
+    }
+    let lower = name.to_ascii_lowercase();
+    let matches: Vec<_> = names
+        .iter()
+        .filter(|n| n.to_ascii_lowercase().starts_with(&lower))
+        .copied()
+        .collect();
+    match matches.as_slice() {
+        [only] if !name.is_empty() => Ok((*only).into()),
+        [] => Ok(name.into()),
+        _ => Err(format!(
+            "Ambiguous property '{name}': {}",
+            matches.join(", ")
+        )),
+    }
+}
+fn figure_callback(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "sizechangedfcn"
+            | "resizefcn"
+            | "keypressfcn"
+            | "keyreleasefcn"
+            | "windowbuttondownfcn"
+            | "windowbuttonupfcn"
+            | "windowbuttonmotionfcn"
+            | "windowscrollwheelfcn"
+            | "closerequestfcn"
+            | "buttondownfcn"
+            | "deletefcn"
+            | "createfcn"
+    )
+}
 fn figure_appearance(
     figure: &mut Figure,
     pair: &[Value; 2],
@@ -108,7 +601,7 @@ fn figure_appearance(
             figure.name = name.to_owned();
         }
         "inverthardcopy" => {
-            figure.invert_hardcopy = Some(match text(&pair[1])?.to_ascii_lowercase().as_str() {
+            figure.invert_hardcopy = Some(match crate::plot::match_choice(text(&pair[1])?, &["on", "off"]).unwrap_or_default() {
                 "on" => true,
                 "off" => false,
                 _ => return Err("InvertHardcopy supports on or off".into()),
@@ -144,14 +637,14 @@ fn figure_appearance(
             figure.units = crate::plot::FigureUnits::parse(text(&pair[1])?)?;
         }
         "numbertitle" => {
-            figure.number_title = match text(&pair[1])?.to_ascii_lowercase().as_str() {
+            figure.number_title = match crate::plot::match_choice(text(&pair[1])?, &["on", "off"]).unwrap_or_default() {
                 "on" => true,
                 "off" => false,
                 _ => return Err("NumberTitle supports on or off".into()),
             };
         }
         "resize" => {
-            figure.resize = match text(&pair[1])?.to_ascii_lowercase().as_str() {
+            figure.resize = match crate::plot::match_choice(text(&pair[1])?, &["on", "off"]).unwrap_or_default() {
                 "on" => true,
                 "off" => false,
                 _ => return Err("Resize supports on or off".into()),
@@ -160,8 +653,61 @@ fn figure_appearance(
         "windowstate" => {
             figure.window_state = crate::plot::WindowState::parse(text(&pair[1])?)?;
         }
+        "nextplot" => figure.next_plot = crate::plot::FigureNextPlot::parse(text(&pair[1])?)?,
+        "papertype" => {
+            const PAPER_TYPES: &[&str] = &[
+                "usletter", "uslegal", "a0", "a1", "a2", "a3", "a4", "a5",
+                "b0", "b1", "b2", "b3", "b4", "b5",
+                "arch-a", "arch-b", "arch-c", "arch-d", "arch-e",
+                "a", "b", "c", "d", "e", "tabloid", "<custom>",
+            ];
+            let s = text(&pair[1])?;
+            let matched = PAPER_TYPES
+                .iter()
+                .find(|t| t.eq_ignore_ascii_case(s))
+                .copied()
+                .ok_or_else(|| format!("Unsupported PaperType '{s}'"))?;
+            figure.paper.paper_type = matched.to_owned();
+        }
+        "paperorientation" => {
+            let s = text(&pair[1])?;
+            let matched = crate::plot::match_choice(s, &["portrait", "landscape", "rotated"])
+                .ok_or("PaperOrientation supports portrait, landscape or rotated")?;
+            figure.paper.paper_orientation = matched.to_owned();
+        }
+        "paperunits" => {
+            let s = text(&pair[1])?;
+            let matched =
+                crate::plot::match_choice(s, &["inches", "centimeters", "normalized", "points"])
+                    .ok_or("PaperUnits supports inches, centimeters, normalized or points")?;
+            figure.paper.paper_units = matched.to_owned();
+        }
+        "paperposition" => {
+            let v = vector(&pair[1], 4)?;
+            if v.iter().any(|x| !x.is_finite()) || v[2] < 0. || v[3] < 0. {
+                return Err(
+                    "PaperPosition requires 4 finite values with non-negative width and height"
+                        .into(),
+                );
+            }
+            figure.paper.paper_position = [v[0], v[1], v[2], v[3]];
+            figure.paper.paper_position_mode = "manual".to_owned();
+        }
+        "paperpositionmode" => {
+            let s = text(&pair[1])?;
+            let matched = crate::plot::match_choice(s, &["auto", "manual"])
+                .ok_or("PaperPositionMode supports auto or manual")?;
+            figure.paper.paper_position_mode = matched.to_owned();
+        }
+        "papersize" => {
+            let v = vector(&pair[1], 2)?;
+            if v.iter().any(|x| !x.is_finite() || *x <= 0.) {
+                return Err("PaperSize requires 2 positive finite values".into());
+            }
+            figure.paper.paper_size = [v[0], v[1]];
+        }
         _ => return Err(
-            "Figure supports Name, NumberTitle, Visible, Position, InnerPosition, OuterPosition, Units, Resize, WindowState, Color, Theme, ThemeMode, ColorMode and InvertHardcopy; unsupported properties are not discarded"
+            "Figure supports Name, NumberTitle, Visible, Position, InnerPosition, OuterPosition, Units, Resize, WindowState, NextPlot, Color, Theme, ThemeMode, ColorMode, InvertHardcopy and Paper* properties; unsupported properties are not discarded"
                 .into(),
         ),
     }
@@ -227,8 +773,12 @@ pub(super) fn heading_call(
     let mut color = None;
     let mut title = None;
     let mut font_size = None;
+    let mut font_name = None;
     let mut bold = None;
     let mut italic = None;
+    let mut rotation = None;
+    let mut horizontal = None;
+    let mut vertical = None;
     let mut normalized = engine.text_arguments(properties.to_vec())?;
     preserve_string_property_values(properties, &mut normalized);
     let properties = normalized.as_chunks::<2>().0;
@@ -236,13 +786,23 @@ pub(super) fn heading_call(
         for [key, value] in properties {
             match text(key)?.to_ascii_lowercase().as_str() {
                 "interpreter" => interpreter = Interpreter::parse(text(value)?)?,
-                "color" if !is_layout => color = Some(axes_rgb(value, cancel)?),
+                "color" => color = Some(dot_syntax::any_rgb(value, cancel)?),
                 "fontsize" => font_size = Some(dot_syntax::real_scalar(value, "FontSize")?),
+                "fontname" => font_name = Some(dot_syntax::parse_font_name(value)?),
                 "fontweight" => bold = Some(dot_syntax::text_font_weight(value)?),
                 "fontangle" => italic = Some(dot_syntax::text_font_angle(value)?),
+                "rotation" if !is_layout => {
+                    rotation = Some(dot_syntax::real_scalar(value, "Rotation")?)
+                }
+                "horizontalalignment" if !is_layout => {
+                    horizontal = Some(crate::plot::parse_horizontal(text(value)?)?)
+                }
+                "verticalalignment" if !is_layout => {
+                    vertical = Some(crate::plot::VerticalAlign::parse(text(value)?)?)
+                }
                 _ => {
                     return Err(
-                        "Title supports Interpreter, axes RGB Color, FontSize, FontWeight and FontAngle"
+                        "Title supports Interpreter, Color, FontSize, FontName, FontWeight and FontAngle"
                             .into(),
                     );
                 }
@@ -266,6 +826,7 @@ pub(super) fn heading_call(
         if is_title {
             subtitle.color = color.or(subtitle.color);
             subtitle.font_size = font_size.or(subtitle.font_size);
+            subtitle.font_name = font_name.clone().or_else(|| subtitle.font_name.clone());
             subtitle.bold = bold.unwrap_or(subtitle.bold);
             subtitle.italic = italic.unwrap_or(subtitle.italic);
         } else {
@@ -284,6 +845,10 @@ pub(super) fn heading_call(
             layout.title_style.font_size = font_size.or(layout.title_style.font_size);
             layout.title_style.bold = bold.or(layout.title_style.bold);
             layout.title_style.italic = italic.or(layout.title_style.italic);
+            layout.text_colors[0] = color.or(layout.text_colors[0]);
+            if font_name.is_some() {
+                layout.text_font_names[0] = font_name;
+            }
         }
         (
             GraphicsHandle::layout_text(&candidate.identity, &layout.title_identity),
@@ -298,8 +863,14 @@ pub(super) fn heading_call(
             axes.extras.title_style.font_size = font_size.or(axes.extras.title_style.font_size);
             axes.extras.title_style.bold = bold.or(axes.extras.title_style.bold);
             axes.extras.title_style.italic = italic.or(axes.extras.title_style.italic);
+            axes.extras.title_style.rotation = rotation.or(axes.extras.title_style.rotation);
+            axes.extras.title_style.horizontal = horizontal.or(axes.extras.title_style.horizontal);
+            axes.extras.title_style.vertical = vertical.or(axes.extras.title_style.vertical);
             if let Some(rgb) = color {
                 axes.colors.get_or_insert_with(Default::default).title = Some(rgb);
+            }
+            if font_name.is_some() {
+                axes.extras.label_font_names[0] = font_name;
             }
         }
         let text_handle = |identity| {
@@ -953,6 +1524,9 @@ impl Engine {
         if let Some(value) = self.gobj_call(name, args, out)? {
             return Ok(Some(value));
         }
+        if name == "gobjects" {
+            return gobjects(args, &self.cancel).map(Some);
+        }
         if matches!(name, "title" | "subtitle") {
             return heading_call(self, name, args, 1).map(|mut values| values.pop());
         }
@@ -973,6 +1547,7 @@ impl Engine {
                 | "ishold"
                 | "findobj"
                 | "findall"
+                | "uistack"
                 | "allchild"
                 | "patch"
                 | "xline"
@@ -1063,6 +1638,10 @@ impl Engine {
         }
         if name == "findall" {
             return find_objects::find_all(self, &args).map(Some);
+        }
+        if name == "uistack" {
+            uistack(self, &args)?;
+            return Ok(Some(Value::Void));
         }
         if name == "allchild" {
             return find_objects::all_children(self, &args).map(Some);
@@ -1234,7 +1813,9 @@ impl Engine {
             };
             for pair in properties.as_chunks::<2>().0 {
                 if text(&pair[0])?.eq_ignore_ascii_case("Visible") {
-                    let vis = match text(&pair[1])?.to_ascii_lowercase().as_str() {
+                    let vis = match crate::plot::match_choice(text(&pair[1])?, &["on", "off"])
+                        .unwrap_or_default()
+                    {
                         "on" => true,
                         "off" => false,
                         _ => return Err("Visible supports on or off".into()),
@@ -1286,7 +1867,7 @@ impl Engine {
             }
             let mut parent = self.current_figure;
             let mut position = [0.13, 0.11, 0.775, 0.815];
-            let mut hold: Option<bool> = None;
+            let mut hold: Option<(bool, bool)> = None;
             for pair in args.as_chunks::<2>().0 {
                 match text(&pair[0])?.to_ascii_lowercase().as_str() {
                     "parent" => {
@@ -1296,15 +1877,9 @@ impl Engine {
                         }
                         parent = self.locate_graphics(h)?.figure;
                     }
-                    "units" if text(&pair[1])?.eq_ignore_ascii_case("normalized") => {}
+                    "units" if axes_units_normalized(&pair[1])? => {}
                     "position" => position = vector(&pair[1], 4)?.try_into().unwrap(),
-                    "nextplot" => {
-                        hold = Some(match text(&pair[1])? {
-                            "add" => true,
-                            "replace" => false,
-                            _ => return Err("Axes NextPlot supports add or replace".into()),
-                        })
-                    }
+                    "nextplot" => hold = Some(axes_next_plot(&pair[1])?),
                     _ => return Err(
                         "Axes constructor supports Parent, normalized Units, Position and NextPlot"
                             .into(),
@@ -1339,8 +1914,9 @@ impl Engine {
             }
             figure.select_subplot(position, true)?;
             self.apply_axes_defaults(&mut figure)?;
-            if let Some(hold) = hold {
+            if let Some((hold, children)) = hold {
                 figure.axes.hold = hold;
+                figure.axes.extras.replace_children = children;
             }
             figure.validate()?;
             let result = GraphicsArray::scalar(
@@ -1353,23 +1929,46 @@ impl Engine {
             return Ok(Some(Value::Container(result.into())));
         }
         if matches!(name, "get" | "set") {
-            // Numeric matrices stay on the scalar path, which rejects them.
-            // Only an empty or multi-element typed handle array is a bulk set.
-            if name == "set"
-                && let Some(handles) = match args.first() {
-                    Some(Value::Container(Array::Graphics(handles))) if handles.len() != 1 => {
-                        Some(handles.clone())
-                    }
-                    _ => None,
+            let numeric_resolved = match args.first() {
+                Some(Value::Matrix(m))
+                    if !m.is_empty() && !(m.len() == 1 && m.data()[0] == 0.0) =>
+                {
+                    self.resolve_numeric_handles(m)?
                 }
-            {
-                self.set_many_graphics_properties(&handles, &args[1..])?;
-                return Ok(Some(Value::Void));
+                _ => None,
+            };
+            if name == "set" {
+                let handles_opt = match (args.first(), &numeric_resolved) {
+                    (Some(Value::Container(Array::Graphics(handles))), _) => Some(handles.clone()),
+                    (_, Some(handles)) => Some(handles.clone()),
+                    _ => None,
+                };
+                if let Some(handles) = handles_opt {
+                    if args.len() == 1 {
+                        for i in 0..handles.len() {
+                            let h = handles.get_linear(i)?;
+                            if h.kind() != GraphicsKind::Root {
+                                self.locate_graphics(h)?;
+                            }
+                        }
+                        return Ok(Some(Value::Void));
+                    }
+                    if handles.len() != 1 {
+                        self.set_many_graphics_properties(&handles, &args[1..])?;
+                        return Ok(Some(Value::Void));
+                    }
+                }
             }
-            let target = args
-                .first()
-                .ok_or("Graphics property operation requires a handle")?;
-            let h = handle_or_root(target)?;
+            let h = if let Some(resolved) = numeric_resolved
+                && resolved.len() == 1
+            {
+                resolved.scalar_handle()?.clone()
+            } else {
+                let target = args
+                    .first()
+                    .ok_or("Graphics property operation requires a handle")?;
+                handle_or_root(target)?
+            };
             if h.kind() == GraphicsKind::Root {
                 return if name == "get" {
                     self.get_root_property(&args[1..]).map(Some)
@@ -1419,6 +2018,8 @@ impl Engine {
                     | "xlim"
                     | "ylim"
                     | "axis"
+                    | "daspect"
+                    | "pbaspect"
                     | "xticks"
                     | "yticks"
                     | "zticks"
@@ -1436,30 +2037,49 @@ impl Engine {
                     | "zlabel"
                     | "zlim"
                     | "view"
+                    | "camproj"
             )
         {
             let h = handle(&args[0])?;
+            if h.kind() == GraphicsKind::Colorbar && name == "ylabel" {
+                if args.len() < 2 || !args.len().is_multiple_of(2) {
+                    return Err("ylabel requires a label and optional property/value pairs".into());
+                }
+                let located = self.locate_graphics(h)?;
+                let label =
+                    self.get_graphics_property(h, located, &[Value::Text("Label".into())])?;
+                let label_handle = handle(&label)?.clone();
+                let label_location = self.locate_graphics(&label_handle)?;
+                let mut pairs = vec![Value::Text("String".into()), args[1].clone()];
+                pairs.extend_from_slice(&args[2..]);
+                self.set_graphics_properties(&label_handle, label_location, &pairs)?;
+                return Ok(Some(label));
+            }
             if h.kind() == GraphicsKind::TiledLayout && matches!(name, "xlabel" | "ylabel") {
                 let located = self.locate_graphics(h)?;
                 let tail = &args[1..];
-                if tail.is_empty() || tail.len() > 11 || tail.len().is_multiple_of(2) {
+                if tail.is_empty() || tail.len() > 33 || tail.len().is_multiple_of(2) {
                     return Err(format!(
                         "{name} expects a label and optional Name,Value pairs after layout handle"
                     ));
                 }
                 let mut interpreter = crate::plot::text_markup::Interpreter::Tex;
                 let mut style = crate::plot::LabelStyle::default();
+                let mut color = None;
+                let mut font_name = None;
                 for pair in tail[1..].as_chunks::<2>().0 {
                     match text(&pair[0])?.to_ascii_lowercase().as_str() {
                         "interpreter" => {
                             interpreter =
                                 crate::plot::text_markup::Interpreter::parse(text(&pair[1])?)?;
                         }
+                        "color" => color = Some(dot_syntax::any_rgb(&pair[1], &self.cancel)?),
                         "fontsize" => {
                             let size = dot_syntax::real_scalar(&pair[1], "FontSize")?;
                             crate::plot::validate_font_size(size)?;
                             style.font_size = Some(size);
                         }
+                        "fontname" => font_name = Some(dot_syntax::parse_font_name(&pair[1])?),
                         "fontweight" => style.bold = Some(dot_syntax::text_font_weight(&pair[1])?),
                         "fontangle" => style.italic = Some(dot_syntax::text_font_angle(&pair[1])?),
                         _ => return Err("Unsupported layout text property".into()),
@@ -1478,6 +2098,10 @@ impl Engine {
                 target_style.font_size = style.font_size.or(target_style.font_size);
                 target_style.bold = style.bold.or(target_style.bold);
                 target_style.italic = style.italic.or(target_style.italic);
+                layout.text_colors[index] = color.or(layout.text_colors[index]);
+                if font_name.is_some() {
+                    layout.text_font_names[index] = font_name;
+                }
                 let identity = match name {
                     "xlabel" => {
                         layout.xlabel = label;
@@ -1570,6 +2194,36 @@ impl Engine {
         if args.len() != 1 {
             return Err("get initially requires one explicit property name".into());
         }
+        if h.kind() == GraphicsKind::Series {
+            let name = text(&args[0])?.to_ascii_lowercase();
+            if matches!(name.as_str(), "tag" | "userdata" | "handlevisibility") {
+                let figure = self.graphics_figure(located.figure)?;
+                let axes = figure
+                    .all_axes()
+                    .find(|(p, _)| Some(*p) == located.position)
+                    .ok_or("Axes no longer live")?
+                    .1;
+                let series = &axes.series[located.series.ok_or("Series no longer live")?];
+                return Ok(match name.as_str() {
+                    "tag" => Value::Text(series.tag.clone()),
+                    "handlevisibility" => Value::Text(series.handle_visibility.clone()),
+                    _ => series
+                        .user_data
+                        .clone()
+                        .unwrap_or(Value::Matrix(Matrix::filled(0, 0, 0.)?)),
+                });
+            }
+        }
+        let canonical = canonical_property(h.kind(), text(&args[0])?)?;
+        if h.kind() == GraphicsKind::Figure && figure_callback(&canonical) {
+            return Ok(self
+                .figure_callbacks
+                .get(&(h.object.recovery_key(), canonical.to_ascii_lowercase()))
+                .cloned()
+                .unwrap_or_else(|| Value::Text(String::new())));
+        }
+        let canonical_args = [Value::Text(canonical)];
+        let args = &canonical_args[..];
         if h.kind() == GraphicsKind::Axes
             && self.ui.is_uiaxes(&h.object)
             && let Ok(prop_name) = text(&args[0])
@@ -1645,6 +2299,21 @@ impl Engine {
                 "units" => string(figure.units.as_str()),
                 "resize" => string(if figure.resize { "on" } else { "off" }),
                 "windowstate" => string(figure.window_state.as_str()),
+                "nextplot" => string(figure.next_plot.as_str()),
+                "papertype" => string(&figure.paper.paper_type),
+                "paperorientation" => string(&figure.paper.paper_orientation),
+                "paperunits" => string(&figure.paper.paper_units),
+                "paperposition" => Ok(Value::Matrix(Matrix::from_column_slice(
+                    1,
+                    4,
+                    &figure.paper.paper_position,
+                )?)),
+                "paperpositionmode" => string(&figure.paper.paper_position_mode),
+                "papersize" => Ok(Value::Matrix(Matrix::from_column_slice(
+                    1,
+                    2,
+                    &figure.paper.paper_size,
+                )?)),
                 // Predeclared legacy compatibility default; this does not invert exports.
                 "inverthardcopy" => string(if figure.invert_hardcopy.unwrap_or(true) { "on" } else { "off" }),
                 "theme" => string(figure.resolve_appearance(self.graphics_theme_context).theme.as_str()),
@@ -1672,7 +2341,7 @@ impl Engine {
                     Ok(Value::Container(result.into()))
                 }
                 _ => Err(
-                    "Supported figure queries: Type, Number, CurrentAxes, Name, NumberTitle, Visible, Position, InnerPosition, OuterPosition, Units, Resize, WindowState, Color, Theme, ThemeMode, ColorMode and InvertHardcopy".into(),
+                    "Supported figure queries: Type, Number, CurrentAxes, Name, NumberTitle, Visible, Position, InnerPosition, OuterPosition, Units, Resize, WindowState, NextPlot, Color, Theme, ThemeMode, ColorMode and InvertHardcopy".into(),
                 ),
             };
         }
@@ -1692,8 +2361,20 @@ impl Engine {
         }
         if let Some(index) = located.series {
             let s = &axes.series[index];
-            if s.indexed_patch.is_some() && name == "edgecolor" && s.face_edge_colors.is_some() {
-                return string("flat");
+            if let Some(data) = &s.quiver
+                && let Some(value) = super::plots_compose::quiver_object::get(data, &name)
+            {
+                return Ok(value);
+            }
+            if let Some(mesh) = &s.indexed_patch
+                && name == "edgecolor"
+            {
+                if mesh.edge_mapped == Some(crate::plot::IndexedColor::Interp) {
+                    return string("interp");
+                }
+                if mesh.edge_mapped.is_some() || s.face_edge_colors.is_some() {
+                    return string("flat");
+                }
             }
             if matches!(
                 s.kind,
@@ -1771,14 +2452,15 @@ impl Engine {
             };
         }
         match name.as_str() {
-            "color" | "xcolor" | "ycolor" => {
+            "color" | "xcolor" | "ycolor" | "zcolor" => {
                 let stored = axes.colors.unwrap_or_default();
                 let resolved =
                     axes.resolve_colors(figure.resolve_appearance(self.graphics_theme_context));
                 let (rgb, fallback) = match name.as_str() {
                     "color" => (stored.background, resolved.background),
                     "xcolor" => (stored.x, resolved.x),
-                    _ => (stored.y, resolved.y),
+                    "ycolor" => (stored.y, resolved.y),
+                    _ => (stored.z, resolved.z),
                 };
                 Ok(Value::Matrix(Matrix::from_column_slice(
                     1,
@@ -1805,7 +2487,7 @@ impl Engine {
                     _ => string(grid.alpha_mode.as_str()),
                 }
             }
-            "nextplot" => string(if axes.hold { "add" } else { "replace" }),
+            "nextplot" => string(axes_next_plot_name(axes)),
             "xgrid" => string(if axes.xgrid { "on" } else { "off" }),
             "ygrid" => string(if axes.ygrid { "on" } else { "off" }),
             "xscale" => string(if axes.xscale == crate::plot::AxisScale::Log {
@@ -1857,6 +2539,15 @@ impl Engine {
                     &self.cancel,
                 )
             }
+            "dataaspectratio" => {
+                let ratio = axes.extras.data_aspect_ratio.unwrap_or([1.0, 1.0, 1.0]);
+                Ok(Value::Matrix(Matrix::from_column_slice(1, 3, &ratio)?))
+            }
+            "dataaspectratiomode" => string(if axes.extras.data_aspect_ratio_manual {
+                "manual"
+            } else {
+                "auto"
+            }),
             _ => Err("Unsupported axes property query".into()),
         }
     }
@@ -1876,8 +2567,8 @@ impl Engine {
         let mut legacy = None;
         for pair in args.as_chunks::<2>().0 {
             match text(&pair[0])?.to_ascii_lowercase().as_str() {
-                "color" | "xcolor" | "ycolor" | "gridcolor" | "gridalpha" | "xcolormode"
-                | "ycolormode" | "gridcolormode" | "gridalphamode" => {
+                "color" | "xcolor" | "ycolor" | "zcolor" | "gridcolor" | "gridalpha"
+                | "xcolormode" | "ycolormode" | "gridcolormode" | "gridalphamode" => {
                     set_axes_color(figure, pair, self.graphics_theme_context, &self.cancel)?;
                 }
                 "xgrid" | "ygrid" => {
@@ -1900,11 +2591,8 @@ impl Engine {
                     }
                 }
                 "nextplot" => {
-                    figure.axes.hold = match text(&pair[1])? {
-                        "add" => true,
-                        "replace" => false,
-                        _ => return Err("NextPlot supports add or replace".into()),
-                    }
+                    (figure.axes.hold, figure.axes.extras.replace_children) =
+                        axes_next_plot(&pair[1])?;
                 }
                 "xscale" | "yscale" => {
                     let scale = match text(&pair[1])? {
@@ -1947,7 +2635,7 @@ impl Engine {
                     let axes_id = figure.axes.identity.clone();
                     figure.sync_linked_axes(&axes_id, is_x, !is_x);
                 }
-                "units" if text(&pair[1])?.eq_ignore_ascii_case("normalized") => {}
+                "units" if axes_units_normalized(&pair[1])? => {}
                 "position" | "innerposition" => {
                     placement.requested_inner = vector(&pair[1], 4)?.try_into().unwrap();
                     change_placement = true;
@@ -1972,6 +2660,53 @@ impl Engine {
                         );
                     });
                     change_placement = true;
+                }
+                "dataaspectratio" => {
+                    let v = vector(&pair[1], 3)?;
+                    if v.iter().any(|x| !x.is_finite() || *x <= 0.0) {
+                        return Err(
+                            "DataAspectRatio must be a 3-element vector of positive finite values"
+                                .into(),
+                        );
+                    }
+                    figure.axes.extras.data_aspect_ratio = Some([v[0], v[1], v[2]]);
+                    figure.axes.extras.data_aspect_ratio_manual = true;
+                    figure.axes.extras.equal_aspect = (v[0] - v[1]).abs() <= 1e-12 * v[0].max(v[1]);
+                }
+                "dataaspectratiomode" => {
+                    let mode = crate::plot::match_choice(text(&pair[1])?, &["auto", "manual"])
+                        .ok_or("DataAspectRatioMode supports auto or manual")?;
+                    if mode == "auto" {
+                        figure.axes.extras.data_aspect_ratio = None;
+                        figure.axes.extras.data_aspect_ratio_manual = false;
+                        figure.axes.extras.equal_aspect = false;
+                    } else {
+                        figure.axes.extras.data_aspect_ratio_manual = true;
+                    }
+                }
+                "plotboxaspectratio" => {
+                    let v = vector(&pair[1], 3)?;
+                    if v.iter().any(|x| !x.is_finite() || *x <= 0.0) {
+                        return Err(
+                            "PlotBoxAspectRatio must be a 3-element vector of positive finite values"
+                                .into(),
+                        );
+                    }
+                    figure.axes.extras.plot_box_aspect_ratio = Some([v[0], v[1], v[2]]);
+                    figure.axes.extras.plot_box_aspect_ratio_manual = true;
+                    figure.axes.extras.square_plot_box =
+                        (v[0] - v[1]).abs() <= 1e-12 * v[0].max(v[1]);
+                }
+                "plotboxaspectratiomode" => {
+                    let mode = crate::plot::match_choice(text(&pair[1])?, &["auto", "manual"])
+                        .ok_or("PlotBoxAspectRatioMode supports auto or manual")?;
+                    if mode == "auto" {
+                        figure.axes.extras.plot_box_aspect_ratio = None;
+                        figure.axes.extras.plot_box_aspect_ratio_manual = false;
+                        figure.axes.extras.square_plot_box = false;
+                    } else {
+                        figure.axes.extras.plot_box_aspect_ratio_manual = true;
+                    }
                 }
                 _ => {
                     return Err(
@@ -2063,6 +2798,12 @@ impl Engine {
                 if let Some(defaults) = self.figure_defaults.get(&key) {
                     staged.figure_defaults.insert(key, defaults.clone());
                 }
+                staged.figure_callbacks.extend(
+                    self.figure_callbacks
+                        .iter()
+                        .filter(|((id, _), _)| *id == key)
+                        .map(|(k, v)| (k.clone(), v.clone())),
+                );
                 if self.hidden_figures.contains(&key) {
                     staged.hidden_figures.insert(key);
                 }
@@ -2089,6 +2830,14 @@ impl Engine {
         self.surf.publish_from(std::mem::take(&mut staged.surf));
         for (id, figure) in graphics_figures(&staged) {
             let key = figure.identity.recovery_key();
+            self.figure_callbacks.retain(|(id, _), _| *id != key);
+            self.figure_callbacks.extend(
+                staged
+                    .figure_callbacks
+                    .iter()
+                    .filter(|((id, _), _)| *id == key)
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
             match staged.figure_defaults.get(&key) {
                 Some(defaults) => {
                     self.figure_defaults.insert(key, defaults.clone());
@@ -2114,6 +2863,82 @@ impl Engine {
     ) -> Result<()> {
         if args.is_empty() || args.len() > 32 || !args.len().is_multiple_of(2) {
             return Err("set requires 1..16 property/value pairs".into());
+        }
+        if h.kind() == GraphicsKind::Series {
+            let mut rest = Vec::new();
+            let mut metadata = Vec::new();
+            for pair in args.as_chunks::<2>().0 {
+                let name = text(&pair[0])?.to_ascii_lowercase();
+                if matches!(name.as_str(), "tag" | "userdata" | "handlevisibility") {
+                    if name == "tag" && text(&pair[1])?.len() > 4096 {
+                        return Err("Tag exceeds 4096 bytes".into());
+                    }
+                    if name == "handlevisibility" {
+                        super::ui_components::HandleVisibility::parse(text(&pair[1])?)?;
+                    }
+                    metadata.push((name, pair[1].clone()));
+                } else {
+                    rest.extend_from_slice(pair);
+                }
+            }
+            if !metadata.is_empty() {
+                if !rest.is_empty() {
+                    self.set_graphics_properties(h, located, &rest)?;
+                }
+                let mut figure = self.graphics_figure(located.figure)?.clone();
+                let previous = figure.axes.identity.clone();
+                select_live_axes(&mut figure, located.position.ok_or("Axes no longer live")?)?;
+                let series = figure
+                    .axes
+                    .series
+                    .iter_mut()
+                    .find(|s| s.identity.same_object(&h.object))
+                    .ok_or("Series no longer live")?;
+                for (name, value) in metadata {
+                    match name.as_str() {
+                        "tag" => series.tag = text(&value)?.to_owned(),
+                        "handlevisibility" => {
+                            series.handle_visibility = text(&value)?.to_ascii_lowercase()
+                        }
+                        _ => series.user_data = Some(value),
+                    }
+                }
+                let position = figure
+                    .all_axes()
+                    .find(|(_, a)| a.identity.same_object(&previous))
+                    .ok_or("Axes no longer live")?
+                    .0;
+                select_live_axes(&mut figure, position)?;
+                self.publish_graphics_figure(located.figure, figure);
+                return Ok(());
+            }
+        }
+        if matches!(h.kind(), GraphicsKind::Figure | GraphicsKind::Axes) {
+            let mut normalized = Vec::with_capacity(args.len());
+            let mut callbacks = Vec::new();
+            let mut changed = false;
+            for pair in args.as_chunks::<2>().0 {
+                let raw = text(&pair[0])?;
+                let canonical = canonical_property(h.kind(), raw)?;
+                changed |= canonical != raw;
+                if h.kind() == GraphicsKind::Figure && figure_callback(&canonical) {
+                    super::ui_components::callbacks::parse_callback(self, &pair[1])?;
+                    callbacks.push((canonical.to_ascii_lowercase(), pair[1].clone()));
+                } else {
+                    normalized.push(Value::Text(canonical));
+                    normalized.push(pair[1].clone());
+                }
+            }
+            if changed || !callbacks.is_empty() {
+                if !normalized.is_empty() {
+                    self.set_graphics_properties(h, located, &normalized)?;
+                }
+                for (name, value) in callbacks {
+                    self.figure_callbacks
+                        .insert((h.object.recovery_key(), name), value);
+                }
+                return Ok(());
+            }
         }
         if h.kind() == GraphicsKind::Baseline {
             return self.set_baseline_properties(h, located, args);
@@ -2179,6 +3004,13 @@ impl Engine {
         let mut figure = self.graphics_figure(located.figure)?.clone();
         // Text, colorbar, colormap, yyaxis and data properties are applied to
         // the same candidate; the remaining pairs follow the original path.
+        if super::plots_compose::quiver_object::set(self, &mut figure, h, args)? {
+            figure.prepare_legend_layout()?;
+            figure.validate()?;
+            self.check_cancel()?;
+            self.publish_graphics_figure(located.figure, figure);
+            return Ok(());
+        }
         let ruler_sync = if h.kind() == GraphicsKind::NumericRuler {
             let has_limits = args.as_chunks::<2>().0.iter().any(|pair| {
                 matches!(
@@ -2245,7 +3077,9 @@ impl Engine {
                     continue;
                 }
                 if raw.eq_ignore_ascii_case("Visible") {
-                    let vis = match text(&pair[1])?.to_ascii_lowercase().as_str() {
+                    let vis = match crate::plot::match_choice(text(&pair[1])?, &["on", "off"])
+                        .unwrap_or_default()
+                    {
                         "on" => true,
                         "off" => false,
                         _ => return Err("Visible supports on or off".into()),
@@ -2278,7 +3112,7 @@ impl Engine {
                 ) {
                     self.set_chart_properties(&mut figure.axes, index, args)?;
                 } else if kind == crate::plot::PlotKind::Patch {
-                    object_commands::patch_properties(&mut figure.axes.series[index], args)?;
+                    object_commands::patch_properties(self, &mut figure.axes.series[index], args)?;
                 } else {
                     let (start, properties) =
                         super::plot_properties::Properties::parse(args, kind)?;
@@ -2358,7 +3192,11 @@ fn set_axes_color(
     let modern = !appearance.legacy;
     let colors = figure.axes.colors.get_or_insert_with(Default::default);
     if name == "color" {
-        colors.background = Some(axes_rgb(&pair[1], cancel)?);
+        colors.background = Some(dot_syntax::any_rgb(&pair[1], cancel)?);
+        return Ok(());
+    }
+    if name == "zcolor" {
+        colors.z = Some(dot_syntax::any_rgb(&pair[1], cancel)?);
         return Ok(());
     }
     let grid = colors
@@ -2366,7 +3204,7 @@ fn set_axes_color(
         .get_or_insert_with(|| AxesGridStyle::from_appearance(appearance, modern));
     match name.as_str() {
         "xcolor" | "ycolor" => {
-            let rgb = axes_rgb(&pair[1], cancel)?;
+            let rgb = dot_syntax::any_rgb(&pair[1], cancel)?;
             if name == "xcolor" {
                 colors.x = Some(rgb);
                 grid.x_mode = ColorMode::Manual;
@@ -2376,7 +3214,7 @@ fn set_axes_color(
             }
         }
         "gridcolor" => {
-            grid.color = axes_rgb(&pair[1], cancel)?;
+            grid.color = dot_syntax::any_rgb(&pair[1], cancel)?;
             grid.color_mode = ColorMode::Manual;
         }
         "gridalpha" => {
@@ -2431,6 +3269,98 @@ fn set_axes_color(
     }
     // Validate the complete candidate before the outer graphics transaction commits.
     AxesColors::validate(*colors)
+}
+
+fn uistack(engine: &mut Engine, args: &[Value]) -> Result<()> {
+    if args.is_empty() || args.len() > 3 {
+        return Err("uistack requires handles, direction and optional step".into());
+    }
+    let Value::Container(Array::Graphics(handles)) = &args[0] else {
+        return Err("uistack requires graphics handles".into());
+    };
+    let direction = match args.get(1) {
+        None => "top",
+        Some(Value::Text(s)) => s.as_str(),
+        _ => return Err("uistack direction must be top, bottom, up or down".into()),
+    };
+    if !matches!(direction, "top" | "bottom" | "up" | "down") {
+        return Err("uistack direction must be top, bottom, up or down".into());
+    }
+    let steps = match args.get(2) {
+        None => 1,
+        Some(Value::Matrix(m)) if matches!(direction, "up" | "down") => {
+            let n = m.as_scalar()?;
+            if !n.is_finite() || n < 0. || n.fract() != 0. {
+                return Err("uistack step must be a nonnegative integer".into());
+            }
+            n as usize
+        }
+        _ => return Err("uistack step is only valid for up or down".into()),
+    };
+    if handles.is_empty() {
+        return Ok(());
+    }
+    let first = handles.get_linear(0)?.clone();
+    if first.kind() != GraphicsKind::Series {
+        return Err("uistack requires axes children".into());
+    }
+    let location = engine.locate_graphics(&first)?;
+    let mut ids = Vec::new();
+    for i in 0..handles.len() {
+        let h = handles.get_linear(i)?;
+        let loc = engine.locate_graphics(h)?;
+        if h.kind() != GraphicsKind::Series
+            || loc.figure != location.figure
+            || loc.position != location.position
+        {
+            return Err("uistack handles must be siblings in one axes".into());
+        }
+        if !ids
+            .iter()
+            .any(|id: &crate::ObjectIdentity| id.same_object(&h.object))
+        {
+            ids.push(h.object.clone());
+        }
+    }
+    let axes_handle = GraphicsHandle::axes(
+        &first.figure,
+        first
+            .axes
+            .as_ref()
+            .ok_or("uistack requires axes children")?,
+    );
+    engine.with_axes(&axes_handle, |e| {
+        let series = &mut e
+            .figure
+            .as_mut()
+            .ok_or("uistack requires an axes")?
+            .axes
+            .series;
+        let selected = |s: &crate::plot::Series| ids.iter().any(|id| id.same_object(&s.identity));
+        match direction {
+            "top" => series.sort_by_key(|s| selected(s)),
+            "bottom" => series.sort_by_key(|s| !selected(s)),
+            "up" => {
+                for _ in 0..steps.min(series.len()) {
+                    for i in (0..series.len().saturating_sub(1)).rev() {
+                        if selected(&series[i]) && !selected(&series[i + 1]) {
+                            series.swap(i, i + 1);
+                        }
+                    }
+                }
+            }
+            _ => {
+                for _ in 0..steps.min(series.len()) {
+                    for i in 1..series.len() {
+                        if selected(&series[i]) && !selected(&series[i - 1]) {
+                            series.swap(i, i - 1);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

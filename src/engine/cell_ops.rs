@@ -11,7 +11,18 @@ enum CelOutputTarget<'a> {
     Variable(&'a str),
     Paren(&'a str, &'a [crate::syntax::Expr]),
     Slots(&'a str, Option<&'a str>, Vec<usize>),
+    Path(String, Vec<crate::syntax::PathStep>),
     Ignore,
+}
+
+/// Exactly a 0x0 double `[]`, which MATLAB converts on field or brace assignment.
+fn cel_is_empty_double(array: &Array) -> bool {
+    matches!(array, Array::Numeric(m) if m.rows() == 0 && m.cols() == 0)
+}
+
+/// The 1x1 struct with no fields that `[r.a, r.b] = f()` starts from when `r` is undefined.
+fn cel_undefined_struct(cancel: &std::sync::atomic::AtomicBool) -> Result<Array> {
+    Ok(StructArray::from_slots(1, 1, Vec::new(), Vec::new(), cancel)?.into())
 }
 
 impl Engine {
@@ -95,13 +106,7 @@ impl Engine {
         if rows > MAX || cols > MAX || n > MAX || n.saturating_mul(fields) > MAX {
             return Err("Container shape exceeds 65536 slots".into());
         }
-        if self
-            .evaluated_elements
-            .saturating_add(n.saturating_mul(fields.max(1) + 1))
-            > 32 * 1024 * 1024
-        {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+        self.preflight_elements(n.saturating_mul(fields.max(1) + 1))?;
         Ok(n)
     }
 
@@ -659,6 +664,8 @@ impl Engine {
         if args.is_empty() {
             return Err("Container indexing requires one or two subscripts".into());
         }
+        // A 0x0 double [] receiving `x{k} = v` becomes a cell, as in MATLAB.
+        let old = old.filter(|a| !(content && cel_is_empty_double(a)));
         let has_end = content || field_end || old.is_some();
         let create = old.is_none() && !content && !matches!(value, Array::Cell(_));
         let old = match old {
@@ -1627,16 +1634,74 @@ impl Engine {
         deletion: bool,
         out: &mut Execution,
     ) -> Result<Array> {
-        let old = current.ok_or("Cell contents reference from a non-cell array object")?;
+        // MATLAB: `X{k}(i,j) = v` / `X{k}.f = v` on an undefined X or a 0x0 double []
+        // makes X a cell, and a slot past the end grows it (the new X{k} starts missing).
+        let old = match current {
+            Some(a) if cel_is_empty_double(&a) => None,
+            other => other,
+        };
+        let Some(old) = old else {
+            let child = self.assign_step(None, rest, value, deletion, out)?;
+            return self.cel_assign(None, args, true, child, false, out);
+        };
         let Array::Cell(c) = &old else {
             return Err("Cell contents reference from a non-cell array object".into());
         };
-        let (_, positions) = self.container_positions(&old, args, out)?;
-        if positions.len() != 1 {
+        // One slot, as a linear position; a slot past the end grows the cell below
+        // (container_positions would reject it). Preserve scalar subscripts for
+        // growth writeback so side effects and `end` are evaluated only once.
+        let (count, position, evaluated) = match args {
+            [first] => {
+                let (i, _) = self.cel_subscript(first, c.len(), MAX, out)?;
+                (
+                    i.len(),
+                    (i.len() == 1).then(|| i.at(0)),
+                    (i.len() == 1).then(|| vec![crate::syntax::Expr::Number((i.at(0) + 1) as f64)]),
+                )
+            }
+            [first, second] => {
+                let (i, _) = self.cel_subscript(first, c.rows(), MAX, out)?;
+                let (j, _) = self.cel_subscript(second, c.cols(), MAX, out)?;
+                let single = i.len() == 1 && j.len() == 1;
+                let position = single.then(|| {
+                    if i.at(0) >= c.rows() || j.at(0) >= c.cols() {
+                        usize::MAX
+                    } else {
+                        i.at(0) + j.at(0) * c.rows()
+                    }
+                });
+                (
+                    i.len().saturating_mul(j.len()),
+                    position,
+                    single.then(|| {
+                        vec![
+                            crate::syntax::Expr::Number((i.at(0) + 1) as f64),
+                            crate::syntax::Expr::Number((j.at(0) + 1) as f64),
+                        ]
+                    }),
+                )
+            }
+            _ => {
+                let (_, positions) = self.container_positions(&old, args, out)?;
+                (positions.len(), positions.first().copied(), None)
+            }
+        };
+        let Some(position) = position.filter(|_| count == 1) else {
             return Err(format!(
-                "Expected one output from a curly brace or dot indexing expression, but there were {} results.",
-                positions.len()
+                "Expected one output from a curly brace or dot indexing expression, but there were {count} results."
             ));
+        };
+        let positions = [position];
+        if positions[0] >= c.len() {
+            let child = self.assign_step(None, rest, value, deletion, out)?;
+            return self.cel_assign(
+                Some(old),
+                evaluated.as_deref().unwrap_or(args),
+                true,
+                child,
+                false,
+                out,
+            );
         }
         let child = c.get_linear(positions[0])?.as_ref().clone();
         let child = self.assign_step(Some(child), rest, value, deletion, out)?;
@@ -1672,10 +1737,26 @@ impl Engine {
                     let (name, args) = match base.as_ref() {
                         Expr::Name(name) => (name, None),
                         Expr::Call(name, args) => (name, Some(args)),
-                        _ => return Err("Comma-separated field assignment requires a struct variable.".into()),
+                        _ => {
+                            let (name, steps) =
+                                crate::syntax::assignment_path(target.as_ref().unwrap().clone())?;
+                            if targets.len() >= 32 {
+                                return Err(
+                                    "At most 32 outputs can be assigned in one statement".into()
+                                );
+                            }
+                            resolved.push(CelOutputTarget::Path(name, steps));
+                            targets.push(Some(String::new()));
+                            continue;
+                        }
                     };
-                    let Some(old @ Array::Struct(_)) = self.array(name) else {
-                        return Err("Attempt to reference field of non-structure array".into());
+                    // An undefined `r` in `[r.a, r.b] = f()` becomes a 1x1 struct.
+                    let old = match self.array(name) {
+                        None if args.is_none() => cel_undefined_struct(&self.cancel)?,
+                        Some(old @ Array::Struct(_)) => old,
+                        _ => {
+                            return Err("Attempt to reference field of non-structure array".into());
+                        }
                     };
                     // Object properties keep the access rules of `obj.p = v`.
                     self.cls_check_settable(&old, field, out)?;
@@ -1694,7 +1775,10 @@ impl Engine {
                     CelOutputTarget::Slots(name, None, self.container_positions(&old, args, out)?.1)
                 }
                 None => CelOutputTarget::Ignore,
-                _ => return Err("Only direct struct fields or cell contents are supported in a comma-separated assignment.".into()),
+                Some(expr) => {
+                    let (name, steps) = crate::syntax::assignment_path(expr.clone())?;
+                    CelOutputTarget::Path(name, steps)
+                }
             };
             let count = match &target {
                 CelOutputTarget::Slots(_, _, positions) => positions.len(),
@@ -1719,18 +1803,24 @@ impl Engine {
                 CelOutputTarget::Variable(name)
                 | CelOutputTarget::Paren(name, _)
                 | CelOutputTarget::Slots(name, _, _) => *name,
+                CelOutputTarget::Path(name, _) => name.as_str(),
                 CelOutputTarget::Ignore => {
                     values.next();
                     continue;
                 }
-            };
-            Self::validate_workspace_name(name)?;
-            let old = updates.get(name).cloned().or_else(|| self.array(name));
+            }
+            .to_owned();
+            Self::validate_workspace_name(&name)?;
+            let old = updates.get(&name).cloned().or_else(|| self.array(&name));
             let updated = match target {
                 CelOutputTarget::Variable(_) => self.assigned_array(values.next().unwrap())?,
                 CelOutputTarget::Paren(_, args) => {
                     let value = self.assigned_array(values.next().unwrap())?;
                     self.assign_step(old, &[PathStep::Paren(args.to_vec())], value, false, out)?
+                }
+                CelOutputTarget::Path(_, steps) => {
+                    let value = self.assigned_array(values.next().unwrap())?;
+                    self.assign_step(old, &steps, value, false, out)?
                 }
                 CelOutputTarget::Slots(_, field, positions) => {
                     let values = values
@@ -1738,35 +1828,34 @@ impl Engine {
                         .take(positions.len())
                         .map(|v| v.array(&self.cancel))
                         .collect::<Result<Vec<_>>>()?;
-                    self.cel_assign_output_slots(
-                        old.ok_or("Undefined container variable")?,
-                        field,
-                        positions,
-                        values,
-                        out,
-                    )?
+                    let old = match (old, field) {
+                        (Some(old), _) => old,
+                        (None, Some(_)) => cel_undefined_struct(&self.cancel)?,
+                        (None, None) => return Err("Undefined container variable".into()),
+                    };
+                    self.cel_assign_output_slots(old, field, positions, values, out)?
                 }
                 CelOutputTarget::Ignore => unreachable!(),
             };
-            if !updates.contains_key(name) {
-                names.push(name);
+            if !updates.contains_key(&name) {
+                names.push(name.clone());
             }
-            updates.insert(name.to_owned(), updated);
+            updates.insert(name, updated);
         }
         if names.len() == 1 {
-            let name = names[0];
+            let name = &names[0];
             return self.assign_workspace_array(name, updates.remove(name).unwrap(), quiet, out);
         }
         self.merge_workspace(updates)?;
         if !quiet {
             for name in names {
-                let array = self.array(name).unwrap();
+                let array = self.array(&name).unwrap();
                 // A user object shows through its class (its disp method).
                 if super::classdef::is_object(&array) {
-                    self.cls_echo(name, &array, out)?;
+                    self.cls_echo(&name, &array, out)?;
                     continue;
                 }
-                let text = self.display_text(name, &array)?;
+                let text = self.display_text(&name, &array)?;
                 self.emit(out, text)?;
             }
         }

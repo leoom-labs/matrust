@@ -9,6 +9,7 @@ use crate::{Array, CellArray, Matrix, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub(in crate::engine) mod delaunay3;
 mod hull3;
 pub(in crate::engine) mod triangulation;
 
@@ -374,11 +375,26 @@ fn connectivity(m: usize, rows: impl IntoIterator<Item = [usize; 3]>) -> Result<
     Matrix::from_column_vec(m, 3, data)
 }
 
+fn connectivity4(m: usize, rows: impl IntoIterator<Item = [u32; 4]>) -> Result<Matrix> {
+    let mut data = vec![0.; m * 4];
+    for (i, r) in rows.into_iter().enumerate() {
+        for k in 0..4 {
+            data[k * m + i] = (r[k] as usize + 1) as f64;
+        }
+    }
+    Matrix::from_column_vec(m, 4, data)
+}
+
 fn rows_value(rows: &[[usize; 3]]) -> Result<Value> {
     Ok(Value::Matrix(connectivity(
         rows.len(),
         rows.iter().copied(),
     )?))
+}
+
+fn rows4_value(rows: impl ExactSizeIterator<Item = [u32; 4]>) -> Result<Value> {
+    let m = rows.len();
+    Ok(Value::Matrix(connectivity4(m, rows)?))
 }
 
 /// Unique points: the index of each point's first occurrence, in order.
@@ -530,6 +546,30 @@ impl Engine {
         Ok(Some((d, rows)))
     }
 
+    /// The Delaunay tetrahedralization of 3-D points (first occurrences only);
+    /// `None` when fewer than four unique points or all points are coplanar.
+    pub(in crate::engine) fn sc2_triangulate3(
+        &self,
+        pts: &[delaunay3::P3],
+    ) -> Result<Option<delaunay3::Delaunay3>> {
+        if pts
+            .iter()
+            .any(|p| !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite())
+        {
+            return Err("Data points must be finite.".into());
+        }
+        let (unique, _) = delaunay3::first_occurrences3(pts);
+        let scratch = 16 * pts.len();
+        self.preflight_elements(scratch)?;
+        let memory = crate::engine::limits::memory_units(&self.limits);
+        let evaluation = self.limits.evaluation_units.map_or(usize::MAX, |limit| {
+            limit.saturating_sub(self.evaluated_elements)
+        });
+        let budget = memory.min(evaluation).saturating_sub(scratch) / 16;
+        let arena_limit = (16 * unique.len().max(1)).min(budget).max(16);
+        delaunay3::Delaunay3::build_bounded(pts.to_vec(), &unique, self, arena_limit)
+    }
+
     // -- delaunay / delaunayn ---------------------------------------------
 
     pub(super) fn sc2_delaunay(&mut self, args: &[Value]) -> Result<Value> {
@@ -542,7 +582,12 @@ impl Engine {
                     3 if p.rows < 4 => {
                         return Err("At least four input points must be provided to define a tetrahedral mesh.".into());
                     }
-                    3 => return Err(format!("delaunay of three-dimensional points: {NO_ND}")),
+                    3 => {
+                        let pts3: Vec<delaunay3::P3> = (0..p.rows)
+                            .map(|r| [p.at(r, 0), p.at(r, 1), p.at(r, 2)])
+                            .collect();
+                        return self.sc2_delaunay3_value(&pts3);
+                    }
                     _ => return Err("The input must be a matrix with two or three columns.".into()),
                 }
             }
@@ -557,7 +602,27 @@ impl Engine {
                 }
                 x.data.iter().zip(&y.data).map(|(a, b)| [*a, *b]).collect()
             }
-            3 => return Err(format!("delaunay of three-dimensional points: {NO_ND}")),
+            3 => {
+                let x = self.sc2_points(&args[0], "X")?;
+                let y = self.sc2_points(&args[1], "Y")?;
+                let z = self.sc2_points(&args[2], "Z")?;
+                if x.len() != y.len() || x.len() != z.len() {
+                    return Err("Data point coordinates have inconsistent dimension.".into());
+                }
+                if x.len() > MAX_POINTS {
+                    return Err(format!("delaunay supports up to {MAX_POINTS} points"));
+                }
+                if x.len() < 4 {
+                    return Err(
+                        "At least four input points must be provided to define a tetrahedral mesh."
+                            .into(),
+                    );
+                }
+                let pts3: Vec<delaunay3::P3> = (0..x.len())
+                    .map(|i| [x.data[i], y.data[i], z.data[i]])
+                    .collect();
+                return self.sc2_delaunay3_value(&pts3);
+            }
             _ => return Err("Too many input arguments.".into()),
         };
         self.charge(pts.len().saturating_mul(6))?;
@@ -565,6 +630,17 @@ impl Engine {
             Some((_, rows)) => rows_value(&rows),
             None => Err(
                 "Error computing the Delaunay triangulation. The points may be collinear.".into(),
+            ),
+        }
+    }
+
+    fn sc2_delaunay3_value(&mut self, pts: &[delaunay3::P3]) -> Result<Value> {
+        self.charge(pts.len().saturating_mul(8))?;
+        match self.sc2_triangulate3(pts)? {
+            Some(d) => rows4_value(d.real_tets().iter().map(|t| t.v)),
+            None => Err(
+                "Error computing the Delaunay triangulation. The points may be coplanar or collinear."
+                    .into(),
             ),
         }
     }
@@ -613,9 +689,37 @@ impl Engine {
                     ),
                 }
             }
+            3 => {
+                let pts: Vec<delaunay3::P3> = (0..x.rows)
+                    .map(|r| [x.at(r, 0), x.at(r, 1), x.at(r, 2)])
+                    .collect();
+                if pts
+                    .iter()
+                    .any(|p| !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite())
+                {
+                    return Err("Data points must be finite.".into());
+                }
+                let (unique, _) = delaunay3::first_occurrences3(&pts);
+                if unique.len() < 4 {
+                    return Err("Not enough unique points specified.".into());
+                }
+                match self.sc2_triangulate3(&pts)? {
+                    Some(d) => rows4_value(d.real_tets().iter().map(|t| t.v)),
+                    None if unique.len() == 4 => rows4_value(std::iter::once([
+                        unique[0] as u32,
+                        unique[1] as u32,
+                        unique[2] as u32,
+                        unique[3] as u32,
+                    ])),
+                    None => Err(
+                        "Error computing the Delaunay triangulation. The points may be coplanar or collinear."
+                            .into(),
+                    ),
+                }
+            }
             0 => Err("Not enough unique points specified.".into()),
             _ => Err(format!(
-                "delaunayn of points in three or more dimensions: {NO_ND}"
+                "delaunayn of points in four or more dimensions: {NO_ND}"
             )),
         }
     }

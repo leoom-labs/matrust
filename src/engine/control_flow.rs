@@ -13,7 +13,7 @@ pub(super) enum Flow {
     Return,
 }
 
-enum IterationValues {
+pub(super) enum IterationValues {
     Range {
         start: f64,
         step: f64,
@@ -23,7 +23,7 @@ enum IterationValues {
     Array(Array),
 }
 impl IterationValues {
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         match self {
             Self::Range { count, .. } => *count,
             Self::Array(a) => {
@@ -35,13 +35,13 @@ impl IterationValues {
             }
         }
     }
-    fn bytes(&self) -> usize {
+    pub(super) fn bytes(&self) -> usize {
         match self {
             Self::Range { .. } => 0,
             Self::Array(a) => a.retained_bytes(),
         }
     }
-    fn column(&self, i: usize, engine: &Engine) -> Result<Value> {
+    pub(super) fn column(&self, i: usize, engine: &Engine) -> Result<Value> {
         match self {
             Self::Range { start, step, character, .. } => {
                 let value = start + *step * i as f64;
@@ -111,7 +111,7 @@ impl IterationValues {
             }
         }
     }
-    fn empty(&self, engine: &Engine) -> Result<Value> {
+    pub(super) fn empty(&self, engine: &Engine) -> Result<Value> {
         match self {
             Self::Range {
                 character: true, ..
@@ -120,6 +120,53 @@ impl IterationValues {
             Self::Array(a) => Ok(a.clone().into()),
         }
     }
+}
+
+/// Shared loop-header evaluation for the AST and the slot CFG.
+pub(super) fn iteration_values(
+    engine: &mut Engine,
+    values: &Expr,
+    out: &mut Execution,
+) -> Result<IterationValues> {
+    Ok(if let Expr::Range(start, step, stop) = values {
+        let (first, step, last) = engine.range_operands(start, step.as_deref(), stop, None, out)?;
+        if super::datetime_fns::is_dt(&first)
+            || super::datetime_fns::is_dt(&last)
+            || step.as_ref().is_some_and(super::datetime_fns::is_dt)
+        {
+            // A datetime/duration range: iterate its columns.
+            IterationValues::Array(engine.dtm_range(first, step, last)?.array(&engine.cancel)?)
+        } else if super::indexing::typed_range_operands(&first, step.as_ref(), &last) {
+            IterationValues::Array(
+                engine
+                    .typed_range(first, step, last)?
+                    .array(&engine.cancel)?,
+            )
+        } else {
+            let (start, step, count, character) = engine.range_scalars(first, step, last)?;
+            engine.charge(count)?;
+            IterationValues::Range {
+                start,
+                step,
+                count,
+                character,
+            }
+        }
+    } else {
+        let a = engine.eval(values, None, out)?.array(&engine.cancel)?;
+        if !matches!(
+            a,
+            Array::Typed(_)
+                | Array::Str(_)
+                | Array::Categorical(_)
+                | Array::Datetime(_)
+                | Array::Duration(_)
+                | Array::Sparse(_)
+        ) {
+            a.require_numeric_array()?;
+        }
+        IterationValues::Array(a.without_coordinate_facts(&engine.cancel)?)
+    })
 }
 
 impl Engine {
@@ -193,7 +240,7 @@ impl Engine {
         }
         Ok(())
     }
-    fn truth(&self, value: &Value) -> Result<bool> {
+    pub(super) fn truth(&self, value: &Value) -> Result<bool> {
         let view = value.view(&self.cancel)?;
         let a = view.as_ref();
         if a.is_empty() {
@@ -219,7 +266,7 @@ impl Engine {
         }
         Ok(true)
     }
-    fn condition_value(
+    pub(super) fn condition_value(
         &mut self,
         expr: &Expr,
         keyword: &str,
@@ -366,24 +413,36 @@ impl Engine {
                             other => return Ok(other),
                         }
                     }
-                    StatementKind::While { condition, body } => loop {
-                        self.control_step(statement.span.start, byte)?;
-                        let truth = match scalar_loops::condition(self, condition)? {
-                            Some(truth) => truth,
-                            None => {
-                                let value = self.condition_value(condition, "while", out)?;
-                                self.truth(&value)?
+                    StatementKind::While { condition, body } => {
+                        if super::slot_loops::run_while(
+                            self,
+                            condition,
+                            body,
+                            statement.span.start,
+                            byte,
+                            out,
+                        )? {
+                            return Ok(Flow::Next);
+                        }
+                        loop {
+                            self.control_step(statement.span.start, byte)?;
+                            let truth = match scalar_loops::condition(self, condition)? {
+                                Some(truth) => truth,
+                                None => {
+                                    let value = self.condition_value(condition, "while", out)?;
+                                    self.truth(&value)?
+                                }
+                            };
+                            if !truth {
+                                break;
                             }
-                        };
-                        if !truth {
-                            break;
+                            match self.execute_statements(body, byte, out)? {
+                                Flow::Break => break,
+                                Flow::Return => return Ok(Flow::Return),
+                                _ => (),
+                            }
                         }
-                        match self.execute_statements(body, byte, out)? {
-                            Flow::Break => break,
-                            Flow::Return => return Ok(Flow::Return),
-                            _ => (),
-                        }
-                    },
+                    }
                     StatementKind::SerialBlock { arguments, body } => {
                         for expr in arguments {
                             // Evaluate for side effects/errors, without publishing ans.
@@ -395,51 +454,7 @@ impl Engine {
                         }
                     }
                     StatementKind::For { name, values, body } => {
-                        let values = if let Expr::Range(start, step, stop) = values {
-                            let (first, step, last) =
-                                self.range_operands(start, step.as_deref(), stop, None, out)?;
-                            if super::datetime_fns::is_dt(&first)
-                                || super::datetime_fns::is_dt(&last)
-                                || step.as_ref().is_some_and(super::datetime_fns::is_dt)
-                            {
-                                // A datetime/duration range: iterate its columns.
-                                IterationValues::Array(
-                                    self.dtm_range(first, step, last)?.array(&self.cancel)?,
-                                )
-                            } else if super::indexing::typed_range_operands(
-                                &first,
-                                step.as_ref(),
-                                &last,
-                            ) {
-                                IterationValues::Array(
-                                    self.typed_range(first, step, last)?.array(&self.cancel)?,
-                                )
-                            } else {
-                                let (start, step, count, character) =
-                                    self.range_scalars(first, step, last)?;
-                                self.charge(count)?;
-                                IterationValues::Range {
-                                    start,
-                                    step,
-                                    count,
-                                    character,
-                                }
-                            }
-                        } else {
-                            let a = self.eval(values, None, out)?.array(&self.cancel)?;
-                            if !matches!(
-                                a,
-                                Array::Typed(_)
-                                    | Array::Str(_)
-                                    | Array::Categorical(_)
-                                    | Array::Datetime(_)
-                                    | Array::Duration(_)
-                                    | Array::Sparse(_)
-                            ) {
-                                a.require_numeric_array()?;
-                            }
-                            IterationValues::Array(a.without_coordinate_facts(&self.cancel)?)
-                        };
+                        let values = iteration_values(self, values, out)?;
                         let retained = values.bytes();
                         if let Some(max) = self.limits.loop_bytes
                             && self.loop_bytes.saturating_add(retained) > max
@@ -477,7 +492,11 @@ impl Engine {
         Ok(Flow::Next)
     }
     #[inline]
-    fn execute_evaluate_statement(&mut self, e: &Evaluation, out: &mut Execution) -> Result<()> {
+    pub(super) fn execute_evaluate_statement(
+        &mut self,
+        e: &Evaluation,
+        out: &mut Execution,
+    ) -> Result<()> {
         if self.lg3_eval_active() && self.functions.lng.nested_frame().is_some() {
             nested::check_eval_targets(self, e)?;
         }
@@ -513,7 +532,7 @@ impl Engine {
         self.file_diagnostic = None;
         Ok(())
     }
-    fn probe_location(&self, byte: usize) -> (String, usize) {
+    pub(super) fn probe_location(&self, byte: usize) -> (String, usize) {
         if let Some(program) = self.functions.active_program() {
             let file_name = program
                 .path
@@ -577,6 +596,9 @@ impl Engine {
     ) -> Result<Flow> {
         if self.lg3_eval_active() {
             nested::check_write(self, name)?;
+        }
+        if super::slot_loops::run_for(self, name, values, body, at, byte, out)? {
+            return Ok(Flow::Next);
         }
         if values.count() == 0 {
             self.assign_workspace_array(name, values.empty(self)?.array(&self.cancel)?, true, out)?;

@@ -8,11 +8,9 @@
 use super::{Engine, Execution, Value, indexing::Indices};
 use crate::{
     Array, LogicalMatrix, Matrix, Result,
-    function_handle::FunctionHandle,
     sparse::{self, Rows, SparseMatrix},
     syntax::{AnonymousFunction, Expr, Token},
 };
-use std::sync::Arc;
 
 /// Functions that handle sparse arguments themselves (or, for disp, display,
 /// whos and save, receive them unchanged).
@@ -89,6 +87,12 @@ pub(super) const SPARSE_AWARE: &[&str] = &[
     "and",
     "or",
     "not",
+    "eq",
+    "ne",
+    "lt",
+    "le",
+    "gt",
+    "ge",
     "transpose",
     "ctranspose",
     "uminus",
@@ -96,6 +100,10 @@ pub(super) const SPARSE_AWARE: &[&str] = &[
     "kron",
     "ichol",
     "ilu",
+    "diag",
+    "tril",
+    "triu",
+    "blkdiag",
 ];
 /// Handled for full input too.
 const CONSTRUCTORS: &[&str] = &[
@@ -119,6 +127,11 @@ const CONSTRUCTORS: &[&str] = &[
 /// The normal implementation shows or stores the sparse value itself;
 /// decomposition rejects it rather than keep a full copy.
 const PASS_THROUGH: &[&str] = &["disp", "display", "whos", "save", "decomposition"];
+/// Builders and readers of structs and cells: they store or hand back their
+/// value arguments as they are (containers keep `Array::Sparse` and count it
+/// by its stored entries), and their name and size arguments are never
+/// sparse in valid calls, so a sparse value is never converted to full here.
+const CONTAINER_VALUES: &[&str] = &["struct", "setfield", "deal", "cell2struct", "struct2cell"];
 const TEMP_PREFIX: &str = "\u{1}sparse_argument_";
 
 /// Per-engine sparse settings.
@@ -301,13 +314,7 @@ fn operate(
         body: Expr::Binary(op, name("a"), name("b")),
         text: "@(a,b)a op b".into(),
     };
-    let handle = FunctionHandle::anonymous(Arc::new(function), Vec::new());
-    let mut values = engine.call_handle(&handle, vec![a, b], 1, None, out)?;
-    Ok(if values.is_empty() {
-        Value::Void
-    } else {
-        values.remove(0)
-    })
+    engine.hnd_operator(&function, a, b, out)
 }
 fn operator_name(op: &Token) -> &'static str {
     match op {
@@ -343,9 +350,44 @@ pub(super) fn binary(
         operate(engine, op.clone(), a, b, out)
     };
     if matches!(a, Value::Complex(_)) || matches!(b, Value::Complex(_)) {
-        return Err(format!(
-            "{name}: complex values with sparse arrays are not supported yet"
-        ));
+        if *op == Token::Star {
+            match (&a, &b) {
+                (Value::Container(Array::Sparse(s)), Value::Complex(f)) if !f.is_nd() => {
+                    let shape = if s.numel() == 1 {
+                        (f.rows(), f.cols())
+                    } else if f.data().len() == 1 {
+                        (s.rows(), s.cols())
+                    } else {
+                        (s.rows(), f.cols())
+                    };
+                    engine.preflight_elements(
+                        crate::ComplexMatrix::checked_len(shape.0, shape.1)?.saturating_mul(2),
+                    )?;
+                    return Ok(Value::Complex(s.matmul_complex(f, &cancel)?));
+                }
+                (Value::Complex(f), Value::Container(Array::Sparse(s))) if !f.is_nd() => {
+                    let shape = if s.numel() == 1 {
+                        (f.rows(), f.cols())
+                    } else if f.data().len() == 1 {
+                        (s.rows(), s.cols())
+                    } else {
+                        (f.rows(), s.cols())
+                    };
+                    engine.preflight_elements(
+                        crate::ComplexMatrix::checked_len(shape.0, shape.1)?.saturating_mul(2),
+                    )?;
+                    return Ok(Value::Complex(SparseMatrix::complex_matmul(f, s, &cancel)?));
+                }
+                _ => {}
+            }
+        }
+        if *op == Token::Backslash
+            && as_sparse(&a).is_some()
+            && let Some(v) = super::sparse_solve::divide_complex_rhs(engine, &a, &b, out)?
+        {
+            return Ok(v);
+        }
+        return dense_fallback(engine, a, b, out);
     }
     let (sa, sb) = (as_sparse(&a).cloned(), as_sparse(&b).cloned());
     // Operands other than full double/logical take the full path.
@@ -380,7 +422,11 @@ pub(super) fn binary(
                 (Some(_), None) | (None, Some(_)) if matrix && (a_scalar || b_scalar) => {
                     return dense_fallback(engine, a, b, out);
                 }
-                (Some(x), Some(y)) if matrix => x.matmul(y, &cancel)?,
+                (Some(x), Some(y)) if matrix => x.matmul_with_budget(
+                    y,
+                    Some(super::limits::memory_bytes(&engine.limits)),
+                    &cancel,
+                )?,
                 (Some(x), Some(y)) if da == db => x.times_sparse(y)?,
                 (Some(x), None) if matrix => {
                     let f = real_full(engine, &b).unwrap()?;
@@ -519,6 +565,54 @@ pub(super) fn logical_binary(
             return Ok(Ok(wrap(result)));
         }
     }
+    if matches!(
+        op,
+        Token::Equal
+            | Token::NotEqual
+            | Token::Less
+            | Token::LessEqual
+            | Token::Greater
+            | Token::GreaterEqual
+    ) {
+        let is_real_scalar = |v: &Value| match v {
+            Value::Matrix(m) => m.len() == 1,
+            Value::Logical(m) => m.len() == 1,
+            Value::Container(Array::Sparse(s)) => (s.rows(), s.cols()) == (1, 1),
+            _ => false,
+        };
+        let cmp = |a: f64, b: f64| match op {
+            Token::Equal => a == b,
+            Token::NotEqual => a != b,
+            Token::Less => a < b,
+            Token::LessEqual => a <= b,
+            Token::Greater => a > b,
+            Token::GreaterEqual => a >= b,
+            _ => unreachable!(),
+        };
+        let name = match op {
+            Token::Equal => "eq",
+            Token::NotEqual => "ne",
+            Token::Less => "lt",
+            Token::LessEqual => "le",
+            Token::Greater => "gt",
+            _ => "ge",
+        };
+        match (&left, &right) {
+            (Value::Container(Array::Sparse(s)), other) if is_real_scalar(other) => {
+                let k = scalar(engine, name, other)?;
+                if !cmp(0., k) {
+                    return Ok(Ok(wrap(s.map(|v| f64::from(u8::from(cmp(v, k))), true))));
+                }
+            }
+            (other, Value::Container(Array::Sparse(s))) if is_real_scalar(other) => {
+                let k = scalar(engine, name, other)?;
+                if !cmp(k, 0.) {
+                    return Ok(Ok(wrap(s.map(|v| f64::from(u8::from(cmp(k, v))), true))));
+                }
+            }
+            _ => {}
+        }
+    }
     let name = match op {
         Token::And => "and",
         Token::Or => "or",
@@ -605,7 +699,10 @@ pub(super) fn call(
         };
     }
     // Iterative solvers take sparse A, M1 and M2 as they are.
-    if PASS_THROUGH.contains(&name) || super::iter_solvers::slv_is_solver(name) {
+    if PASS_THROUGH.contains(&name)
+        || CONTAINER_VALUES.contains(&name)
+        || super::iter_solvers::slv_is_solver(name)
+    {
         return Ok(Err(args));
     }
     if (SPARSE_AWARE.contains(&name) || CONSTRUCTORS.contains(&name))
@@ -666,7 +763,8 @@ fn named_may_yield_sparse(engine: &mut Engine, name: &str, args: &[Expr]) -> boo
     if !matches!(engine.resolve_function(name), Ok(None)) {
         return true;
     }
-    SPARSE_AWARE.contains(&name) && args.iter().any(|a| may_yield_sparse(engine, a))
+    (SPARSE_AWARE.contains(&name) || matches!(name, "deal" | "repmat"))
+        && args.iter().any(|a| may_yield_sparse(engine, a))
 }
 
 /// True when evaluating `e` may call a user function or a function handle.
@@ -709,8 +807,8 @@ pub(super) fn outputs(
         return Ok(None);
     };
     // The regular dispatcher evaluates single outputs and rejects excessive
-    // output counts. Let its expression path handle num2cell's sparse input.
-    if name == "num2cell" {
+    // output counts. Let their expression paths handle sparse input.
+    if matches!(name.as_str(), "num2cell" | "repmat") {
         return Ok(None);
     }
     // The hidden-argument call below names only hidden variables: dispatch it normally.
@@ -750,7 +848,10 @@ pub(super) fn outputs(
     {
         return Ok(Some(outputs));
     }
-    if values.iter().any(is_sparse) && !super::iter_solvers::slv_is_solver(name) {
+    if values.iter().any(is_sparse)
+        && !super::iter_solvers::slv_is_solver(name)
+        && !CONTAINER_VALUES.contains(&name.as_str())
+    {
         values = full_arguments(engine, name, values)?;
     }
     let mut names = Vec::with_capacity(values.len());
@@ -870,6 +971,17 @@ fn builtin(
             engine.sparse.seen = true;
             spdiags(engine, args)?
         }
+        "blkdiag" => {
+            let blocks = args
+                .iter()
+                .map(|v| to_sparse(engine, name, v))
+                .collect::<Result<Vec<_>>>()?;
+            if blocks.len() == 1 {
+                args[0].clone()
+            } else {
+                wrap(blkdiag(engine, &blocks)?)
+            }
+        }
         "kron" => {
             arity(&[2])?;
             let a = to_sparse(engine, name, &args[0])?;
@@ -974,6 +1086,30 @@ fn builtin(
                 ("transpose" | "ctranspose", 1) => transpose(&s)?,
                 ("uminus", 1) => unary(&s, true),
                 ("uplus", 1) => unary(&s, false),
+                ("diag" | "tril" | "triu", 1 | 2) => {
+                    let k = diagonal_offset(engine, name, args)?;
+                    wrap(if name == "diag" {
+                        let (rows, cols) = (s.rows(), s.cols());
+                        if rows != 0 || cols != 0 {
+                            let shift = usize::try_from(k.unsigned_abs())
+                                .map_err(|_| "Diagonal dimensions overflow")?;
+                            let (out_cols, max_nnz) = if rows == 1 || cols == 1 {
+                                (
+                                    (if rows == 1 { cols } else { rows })
+                                        .checked_add(shift)
+                                        .ok_or("Diagonal dimensions overflow")?,
+                                    s.nnz(),
+                                )
+                            } else {
+                                (1, s.nnz().min(rows.min(cols)))
+                            };
+                            preflight_csc(engine, out_cols, max_nnz)?;
+                        }
+                        s.diagonal(k, &engine.cancel)?
+                    } else {
+                        s.triangular(k, name == "triu", &engine.cancel)?
+                    })
+                }
                 _ => return sparse_later_argument(engine, name, args, out),
             }
         }
@@ -1009,6 +1145,19 @@ fn spfun(engine: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Val
     Ok(wrap(b.finish()))
 }
 
+/// Offset `k` of `diag(S,k)`, `tril(S,k)` and `triu(S,k)`: 0 when absent,
+/// otherwise a real integer scalar bounded like the full functions' offset.
+fn diagonal_offset(engine: &Engine, name: &str, args: &[Value]) -> Result<i64> {
+    let Some(arg) = args.get(1) else {
+        return Ok(0);
+    };
+    let k = scalar(engine, name, arg)?;
+    if !k.is_finite() || k.fract() != 0. || k.abs() > crate::matrix::MAX_ELEMENTS as f64 {
+        return Err("Diagonal offset must be a bounded signed integer".into());
+    }
+    Ok(k as i64)
+}
+
 /// Builtins whose sparse argument may come after the first one.
 fn sparse_later_argument(
     engine: &mut Engine,
@@ -1039,8 +1188,17 @@ fn sparse_later_argument(
         return binary(engine, &op, a, b, out).map(Some);
     }
     Ok(Some(match name {
-        "and" if args.len() == 2 => {
-            match logical_binary(engine, &Token::And, args[0].clone(), args[1].clone())? {
+        "and" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" if args.len() == 2 => {
+            let tok = match name {
+                "and" => Token::And,
+                "eq" => Token::Equal,
+                "ne" => Token::NotEqual,
+                "lt" => Token::Less,
+                "le" => Token::LessEqual,
+                "gt" => Token::Greater,
+                _ => Token::GreaterEqual,
+            };
+            match logical_binary(engine, &tok, args[0].clone(), args[1].clone())? {
                 Ok(v) => v,
                 Err(_) => return Ok(None),
             }
@@ -1192,8 +1350,8 @@ fn construct(engine: &mut Engine, args: &[Value]) -> Result<Value> {
             };
             let i = subscripts(engine, &args[0], given.map(|g| g.0))?;
             let j = subscripts(engine, &args[1], given.map(|g| g.1))?;
-            let len = i.len().max(j.len()).max(v.len());
             let lens = [i.len(), j.len(), v.len()];
+            let len = lens.iter().copied().find(|&n| n != 1).unwrap_or(1);
             if lens.iter().any(|&n| n != len && n != 1) {
                 return Err(
                     "sparse: index and value vectors must have the same length (or length 1)"
@@ -1206,7 +1364,7 @@ fn construct(engine: &mut Engine, args: &[Value]) -> Result<Value> {
                     sparse::MAX_NNZ
                 ));
             }
-            let empty = lens.contains(&0);
+            let empty = len == 0;
             let (m, n) = given.unwrap_or_else(|| {
                 if empty {
                     (0, 0)
@@ -1595,6 +1753,112 @@ fn is_full_range(indices: &Indices, bound: usize) -> bool {
     indices.len() == bound && indices.contiguous() == Some(0)
 }
 
+/// Inverse subscript lookup. Ranges stay compact; repeated explicit indices
+/// retain their last position, including when the last RHS entry is zero.
+struct AssignmentIndex<'a> {
+    indices: &'a Indices,
+    sorted: Vec<(usize, usize)>,
+}
+impl<'a> AssignmentIndex<'a> {
+    fn new(indices: &'a Indices, engine: &Engine) -> Result<Self> {
+        let mut sorted = Vec::new();
+        if matches!(indices, Indices::Explicit(_) | Indices::Mask(_, _)) {
+            engine.preflight_elements(indices.len().saturating_mul(2))?;
+            sorted.reserve_exact(indices.len());
+            for p in 0..indices.len() {
+                if p.is_multiple_of(8192) {
+                    engine.check_cancel()?;
+                }
+                sorted.push((indices.at(p), p));
+            }
+            sorted.sort_unstable();
+        }
+        engine.check_cancel()?;
+        Ok(Self { indices, sorted })
+    }
+    fn last(&self, index: usize) -> Option<usize> {
+        let (start, step, len) = match self.indices {
+            Indices::Stride { start, step, len } => (*start, *step, *len),
+            Indices::LogicalStride { start, len, .. } => (*start, 1, *len),
+            _ => {
+                let end = self.sorted.partition_point(|&(i, _)| i <= index);
+                return end.checked_sub(1).and_then(|p| {
+                    let (i, last) = self.sorted[p];
+                    (i == index).then_some(last)
+                });
+            }
+        };
+        if step == 0 {
+            return (index == start).then(|| len.checked_sub(1)).flatten();
+        }
+        let delta = if step > 0 {
+            index.checked_sub(start)?
+        } else {
+            start.checked_sub(index)?
+        };
+        let step = step.unsigned_abs();
+        let p = delta / step;
+        (delta.is_multiple_of(step) && p < len).then_some(p)
+    }
+    fn extent(&self) -> usize {
+        if let Some(&(index, _)) = self.sorted.last() {
+            index + 1
+        } else if self.indices.len() > 0 {
+            self.indices
+                .at(0)
+                .max(self.indices.at(self.indices.len() - 1))
+                + 1
+        } else {
+            0
+        }
+    }
+}
+
+/// Sparse RHS and scalar-zero block writes depend on CSC storage, not numel.
+fn assign_sparse_block(
+    engine: &Engine,
+    s: &SparseMatrix,
+    rows: &Indices,
+    cols: &Indices,
+    rhs: Option<&SparseMatrix>,
+) -> Result<SparseMatrix> {
+    let ri = AssignmentIndex::new(rows, engine)?;
+    let ci = AssignmentIndex::new(cols, engine)?;
+    let (m, n) = (s.rows().max(ri.extent()), s.cols().max(ci.extent()));
+    sparse::check_shape(m, n, 0)?;
+    let mut writes = Vec::new();
+    if let Some(rhs) = rhs {
+        engine.preflight_elements(rhs.nnz().saturating_mul(3))?;
+        writes.reserve_exact(rhs.nnz());
+        for (k, (r, c, v)) in rhs.entries().enumerate() {
+            if k.is_multiple_of(8192) {
+                engine.check_cancel()?;
+            }
+            let p = c * rhs.rows() + r;
+            if s.is_logical() && v.is_nan() {
+                return Err(sparse::NAN_TO_LOGICAL.into());
+            }
+            let (i, j) = (p % rows.len(), p / rows.len());
+            let (r, c) = (rows.at(i), cols.at(j));
+            if ri.last(r) == Some(i) && ci.last(c) == Some(j) {
+                writes.push((r, c, v));
+            }
+        }
+    }
+    let keep = |r, c| ri.last(r).is_none() || ci.last(c).is_none();
+    let mut retained = 0usize;
+    for (k, (r, c, _)) in s.entries().enumerate() {
+        if k.is_multiple_of(8192) {
+            engine.check_cancel()?;
+        }
+        retained += usize::from(keep(r, c));
+    }
+    let count = retained.saturating_add(writes.len());
+    sparse::check_shape(m, n, count as u64)?;
+    preflight_csc(engine, n, count)?;
+    s.with_filtered_writes(m, n, &mut writes, keep, &engine.cancel)
+}
+
 /// `S(i,j)`, `S(k)`, `S(:)`, masks and `end`: sparse results.
 pub(super) fn index(
     engine: &mut Engine,
@@ -1700,24 +1964,33 @@ pub(super) fn assign(
             Box::new(move |p| data.data()[p])
         }
     };
-    let vlen = vr * vc;
+    let vlen = vr
+        .checked_mul(vc)
+        .ok_or("sparse: RHS dimensions overflow")?;
     let mut writes: Vec<(usize, usize, f64)> = Vec::new();
     let check_count = |count: usize| -> Result<()> {
         if vlen != 1 && count != vlen {
             return Err("Indexed assignment requires matching element counts or a scalar".into());
         }
+        Ok(())
+    };
+    let check_dense_count = |engine: &Engine, count: usize| -> Result<()> {
+        check_count(count)?;
         if count as u64 > sparse::MAX_NNZ {
             return Err(format!(
                 "sparse: assignment of more than {} elements is not supported",
                 sparse::MAX_NNZ
             ));
         }
-        Ok(())
+        engine.preflight_elements(count.saturating_mul(3))
     };
     let (new_m, new_n) = if args.len() == 2 {
         let (rows, _) = engine.subscript_with_limit(&args[0], Some(m), row_limit, out)?;
         let (cols, _) = engine.subscript_with_limit(&args[1], Some(n), col_limit, out)?;
-        let count = rows.len().saturating_mul(cols.len());
+        let count = rows
+            .len()
+            .checked_mul(cols.len())
+            .ok_or("sparse: block dimensions overflow")?;
         check_count(count)?;
         if vlen != 1 && count != 0 {
             let selected: Vec<_> = [rows.len(), cols.len()]
@@ -1729,6 +2002,12 @@ pub(super) fn assign(
                 return Err("Subscripted assignment dimensions must agree".into());
             }
         }
+        let sparse_rhs = as_sparse(&value).filter(|_| vlen != 1);
+        if sparse_rhs.is_some() || (vlen == 1 && rhs(0) == 0.) {
+            let result = assign_sparse_block(engine, &s, &rows, &cols, sparse_rhs)?;
+            return engine.assign_workspace_array(name, Array::Sparse(result), quiet, out);
+        }
+        check_dense_count(engine, count)?;
         let (rl, cl) = (index_list(&rows), index_list(&cols));
         let mut p = 0;
         for &c in &cl {
@@ -1746,7 +2025,7 @@ pub(super) fn assign(
         let numel = usize::try_from(s.numel())
             .map_err(|_| "sparse: too many elements to index linearly")?;
         let (indices, _) = engine.subscript_with_limit(&args[0], Some(numel), row_limit, out)?;
-        check_count(indices.len())?;
+        check_dense_count(engine, indices.len())?;
         let list = index_list(&indices);
         let extent = list.iter().map(|k| k + 1).max().unwrap_or(0);
         let shape = if extent > numel {
@@ -1786,6 +2065,49 @@ pub(super) fn whos_class(a: &Array) -> Option<&'static str> {
         Array::Sparse(_) => Some("double (sparse)"),
         _ => None,
     }
+}
+
+/// Check the peak CSC builder storage in 8-byte budget units before reserving it.
+pub(super) fn preflight_csc(engine: &Engine, cols: usize, nnz: usize) -> Result<()> {
+    let bytes = cols
+        .saturating_add(1)
+        .saturating_mul(std::mem::size_of::<usize>())
+        .saturating_add(
+            nnz.saturating_mul(std::mem::size_of::<usize>() + std::mem::size_of::<f64>()),
+        );
+    engine.preflight_elements(bytes.div_ceil(8))
+}
+
+/// `blkdiag` with at least one sparse block: the stored entries of each block
+/// shifted onto the diagonal, never a full copy. The zero padding is double, so
+/// the result is double, as for full input.
+fn blkdiag(engine: &Engine, blocks: &[SparseMatrix]) -> Result<SparseMatrix> {
+    let rows = blocks
+        .iter()
+        .try_fold(0usize, |n, b| n.checked_add(b.rows()))
+        .ok_or("Matrix size overflow")?;
+    let cols = blocks
+        .iter()
+        .try_fold(0usize, |n, b| n.checked_add(b.cols()))
+        .ok_or("Matrix size overflow")?;
+    let nnz = blocks.iter().map(|b| b.nnz() as u64).sum::<u64>();
+    sparse::check_shape(rows, cols, nnz)?;
+    preflight_csc(engine, cols, nnz as usize)?;
+    let mut out = sparse::Builder::new(rows, cols, false, nnz as usize)?;
+    let mut offset = 0;
+    for block in blocks {
+        for c in 0..block.cols() {
+            if c % 4096 == 0 {
+                engine.check_cancel()?;
+            }
+            for k in block.column(c) {
+                out.push(offset + block.rowidx()[k], block.value(k))?;
+            }
+            out.end_column();
+        }
+        offset += block.rows();
+    }
+    Ok(out.finish())
 }
 
 /// `kron(A, B)` with a sparse operand: sparse, O(nnz(A)*nnz(B)).

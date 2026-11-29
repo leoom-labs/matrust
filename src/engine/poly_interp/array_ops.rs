@@ -267,6 +267,26 @@ impl Engine {
             .get(1)
             .map(|v| positive_integer(v, name, "the dimension"))
             .transpose()?;
+        if args[0].is_nd() {
+            let dims = args[0].dims();
+            let shifts: Vec<f64> = dims
+                .iter()
+                .enumerate()
+                .map(|(i, &n)| {
+                    if dim.is_none_or(|d| d == i + 1) {
+                        if name == "fftshift" {
+                            (n / 2) as f64
+                        } else {
+                            (n - n / 2) as f64
+                        }
+                    } else {
+                        0.
+                    }
+                })
+                .collect();
+            let shifts = Value::Matrix(crate::Matrix::from_column_vec(1, shifts.len(), shifts)?);
+            return super::super::nd::circshift(self, &[args[0].clone(), shifts]);
+        }
         let (rows, cols) = match &args[0] {
             Value::Matrix(a) => (a.rows(), a.cols()),
             Value::Logical(a) => (a.rows(), a.cols()),

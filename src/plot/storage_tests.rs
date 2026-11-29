@@ -162,12 +162,19 @@ fn maximum_two_bank_bundle_replay_native_reopen_and_second_export_retain_real_co
         for (a, b) in source.series.iter().zip(&alias.series) {
             assert!(a.points.same_storage(&b.points));
         }
-        // Resource admission remains atomic at the exact envelope.
+        // Resource admission remains atomic at the exact envelope: general faces
+        // add FACE_SOURCE_UNITS each to the source budget, so fill that headroom + 1.
+        let headroom = crate::plot::coordinates::MAX_SOURCE_UNITS
+            + crate::plot::coordinates::FACE_SOURCE_UNITS * cost.general_faces()
+            - cost.source_units();
         let original = second.clone();
         let mut rejected = second;
         assert!(
             rejected
-                .add(vec![Series::new(vec![[1., 1.]], PlotKind::Line)])
+                .add(vec![Series::new(
+                    vec![[1., 1.]; headroom + 1],
+                    PlotKind::Line
+                )])
                 .is_err()
         );
         assert!(rejected.same_snapshot(&original));

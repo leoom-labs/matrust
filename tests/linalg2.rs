@@ -196,6 +196,114 @@ fn chol_forms() {
 }
 
 #[test]
+fn chol_large_spd_upper_and_lower() {
+    let e = run(
+        "n=200; i=(1:n)'; j=1:n; B=sin(i*1.3+j*0.7)+0.5*cos(i.*j*0.017); A=B'*B+n*eye(n); \
+         [R,pu]=chol(A); [L,pl]=chol(A,'lower'); \
+         erru=norm(R'*R-A,'fro')/norm(A,'fro'); errl=norm(L*L'-A,'fro')/norm(A,'fro');",
+    );
+    assert_eq!(scalar(&e, "pu"), 0.0);
+    assert_eq!(scalar(&e, "pl"), 0.0);
+    assert!(
+        scalar(&e, "erru") <= 1e-13,
+        "upper rel err {}",
+        scalar(&e, "erru")
+    );
+    assert!(
+        scalar(&e, "errl") <= 1e-13,
+        "lower rel err {}",
+        scalar(&e, "errl")
+    );
+    let r = &e.variables["R"];
+    let l = &e.variables["L"];
+    assert_eq!((r.rows(), r.cols()), (200, 200));
+    assert_eq!((l.rows(), l.cols()), (200, 200));
+    let rd = r.data();
+    let ld = l.data();
+    for j in 0..200 {
+        assert!(rd[j * 200 + j] > 0.0, "R diag {j} not positive");
+        assert!(ld[j * 200 + j] > 0.0, "L diag {j} not positive");
+        for i in (j + 1)..200 {
+            assert_eq!(rd[j * 200 + i], 0.0, "R not upper at ({i},{j})");
+            assert_eq!(ld[i * 200 + j], 0.0, "L not lower at ({j},{i})");
+        }
+    }
+}
+
+#[test]
+fn chol_large_partial_factor_bitwise() {
+    fn ref_chol(a: &Matrix, lower: bool) -> (Vec<f64>, usize, usize) {
+        let n = a.rows();
+        let src = if lower { a.transpose() } else { a.clone() };
+        let s = src.data();
+        let mut r = vec![0.0; n * n];
+        let mut fail = 0usize;
+        'cols: for j in 0..n {
+            for i in 0..j {
+                let dot: f64 = (0..i).map(|k| r[i * n + k] * r[j * n + k]).sum();
+                r[j * n + i] = (s[j * n + i] - dot) / r[i * n + i];
+            }
+            let d = s[j * n + j] - (0..j).map(|k| r[j * n + k].powi(2)).sum::<f64>();
+            if d.is_nan() || d <= 0.0 {
+                fail = j + 1;
+                break 'cols;
+            }
+            r[j * n + j] = d.sqrt();
+        }
+        let size = if fail > 0 { fail - 1 } else { n };
+        let mut out = vec![0.0; size * size];
+        for j in 0..size {
+            for i in 0..=j {
+                if lower {
+                    out[i * size + j] = r[j * n + i];
+                } else {
+                    out[j * size + i] = r[j * n + i];
+                }
+            }
+        }
+        (out, size, fail)
+    }
+
+    let setup = "n=30; i=(1:n)'; j=1:n; B=sin(i*1.1+j*0.9); A=B'*B+n*eye(n); A(25,25)=-1;";
+    let e = run(&format!("{setup} [R,pu]=chol(A); [L,pl]=chol(A,'lower');"));
+    assert!(fail(&format!("{setup} chol(A);")).ends_with("Matrix must be positive definite."));
+    let a = &e.variables["A"];
+    for (name, p_name, lower) in [("R", "pu", false), ("L", "pl", true)] {
+        let (want, size, want_p) = ref_chol(a, lower);
+        assert_eq!(want_p, 25);
+        assert_eq!(scalar(&e, p_name), 25.0);
+        let got = &e.variables[name];
+        assert_eq!((got.rows(), got.cols()), (size, size));
+        for (idx, (g, w)) in got.data().iter().zip(&want).enumerate() {
+            assert_eq!(
+                g.to_bits(),
+                w.to_bits(),
+                "{name} mismatch at {idx}: {g} vs {w}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chol_large_nonsymmetric_reads_only_triangle() {
+    let e = run(
+        "n=40; i=(1:n)'; j=1:n; B=sin(i*0.8+j*1.2); S=B'*B+n*eye(n); \
+         Au=S+tril(ones(n),-1)*1e6; Au(30,5)=NaN; \
+         Al=S+triu(ones(n),1)*1e6; Al(5,30)=NaN; \
+         Ru1=chol(Au); Ru2=chol(triu(Au)+triu(Au,1)'); \
+         Ll1=chol(Al,'lower'); Ll2=chol(tril(Al)+tril(Al,-1)','lower');",
+    );
+    for (a, b) in [("Ru1", "Ru2"), ("Ll1", "Ll2")] {
+        let ma = &e.variables[a];
+        let mb = &e.variables[b];
+        assert_eq!((ma.rows(), ma.cols()), (mb.rows(), mb.cols()));
+        for (idx, (x, y)) in ma.data().iter().zip(mb.data()).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "{a} vs {b} at {idx}: {x} vs {y}");
+        }
+    }
+}
+
+#[test]
 fn svd_based_functions() {
     let e = run(&format!(
         "{A}P=pinv(B); Q=pinv([1 2;2 4]); Z=pinv(zeros(2,3)); T=pinv([1 2;2 4],10);"
@@ -332,6 +440,228 @@ fn divide_functions_and_arity() {
     assert!(fail("lu()").ends_with("Not enough input arguments."));
     assert!(fail("[a,b,c,d]=lu(1)").ends_with("Too many output arguments."));
     assert!(fail("lu('a')").contains("char"));
+}
+
+// NumPy lstsq / SciPy pivoted-QR reference generator is retained in
+// docs/tasks/corpus-r4-f1b-rectangula-261635-notes.md (tool/ is read-only for this task).
+#[test]
+fn rectangular_divide_real_and_multiple_rhs() {
+    let mut e = Engine::default();
+    let out = e
+        .execute(
+            "A=[1 2;3 4;5 7]; B=[2 1;-1 3;4 2]; x=A\\B; y=mldivide(A,B); \
+         z=B.'/A.'; w=mrdivide(B.',A.'); u=[1 0 2;0 3 1]\\[5;6];",
+        )
+        .unwrap();
+    assert!(out.output.is_empty());
+    for name in ["x", "y"] {
+        values(&e, name, (2, 2), &[-61. / 14., 3.5, 4. / 7., 0.], 2e-13);
+    }
+    for name in ["z", "w"] {
+        values(&e, name, (2, 2), &[-61. / 14., 4. / 7., 3.5, 0.], 2e-13);
+    }
+    values(&e, "u", (3, 1), &[0., 7. / 6., 2.5], 2e-14);
+    // A single RHS and a badly conditioned full-rank system must use QR,
+    // without squaring the condition number through normal equations.
+    let e = run("x=[1 2;3 4;5 7]\\[2;-1;4]; y=[1 1;0 1e-10;0 0]\\[2;1e-10;0];");
+    values(&e, "x", (2, 1), &[-61. / 14., 3.5], 2e-13);
+    values(&e, "y", (2, 1), &[1., 1.], 2e-13);
+}
+
+#[test]
+fn rectangular_divide_rank_basic_solution_and_warning_state() {
+    let mut e = Engine::default();
+    let out = e
+        .execute(
+            "A=[1 2 0;2 4 1;3 6 0;4 8 1]; b=[1;0;3;2]; x=A\\b; \
+         normal=norm(A'*(A*x-b)); [msg,id]=lastwarn(); \
+         ok=double(strcmp(msg,'Rank deficient, rank = 2, tol = 7.105427e-15.') && \
+            strcmp(id,'MATLAB:rankDeficientMatrix'));",
+        )
+        .unwrap();
+    assert_eq!(
+        out.output,
+        ["Warning: Rank deficient, rank = 2, tol = 7.105427e-15."]
+    );
+    values(&e, "x", (3, 1), &[0., 0.5, -2.], 2e-14);
+    assert_eq!(e.variables["x"].data()[0], 0.);
+    assert!(scalar(&e, "normal") < 1e-12);
+    assert_eq!(scalar(&e, "ok"), 1.);
+    let out = e.execute("multi=A\\[b 2*b];").unwrap();
+    assert_eq!(out.output.len(), 1);
+    values(&e, "multi", (3, 2), &[0., 0.5, -2., 0., 1., -4.], 2e-14);
+    assert_eq!(e.variables["multi"].data()[3], 0.);
+    e.execute("warning('off','MATLAB:rankDeficientMatrix');")
+        .unwrap();
+    assert!(e.execute("y=mldivide(A,b);").unwrap().output.is_empty());
+    values(&e, "y", (3, 1), &[0., 0.5, -2.], 2e-14);
+    e.execute("warning('on','MATLAB:rankDeficientMatrix');")
+        .unwrap();
+    let out = e.execute("z=zeros(4,3)\\ones(4,2);").unwrap();
+    assert_eq!(
+        out.output,
+        ["Warning: Rank deficient, rank = 0, tol = 1.976263e-323."]
+    );
+    values(&e, "z", (3, 2), &[0.; 6], 0.);
+    // Distinguish eps(R11) from eps*R11 and the complex 10x cutoff.
+    let out = e.execute("v=[1.5 0;0 8e-16;0 0]\\[1.5;8e-16;0];").unwrap();
+    assert!(out.output.is_empty());
+    values(&e, "v", (2, 1), &[1., 1.], 1e-14);
+}
+
+#[test]
+fn rectangular_divide_complex_and_right_transpose() {
+    let mut e = Engine::default();
+    let out = e
+        .execute(
+            "A=[1+1i 2;0 1-1i;2 -1i]; B=[1+2i 2;3 1i;-1i 4-1i]; \
+         x=A\\B; y=mldivide(A,B); z=B.'/A.'; w=mrdivide(B.',A.'); \
+         err=norm(A'*(A*x-B)); same=norm(y-x)+norm(z-x.')+norm(w-x.'); \
+         mixed=[1 2;3 4;5 7]\\[2i;-1i;4i]; \
+         realrhs=A\\[1;3;0]; \
+         basic=[1 0 2i;0 3 1]\\[5i;6];",
+        )
+        .unwrap();
+    assert!(out.output.is_empty());
+    let want = [
+        (-19. / 22., 3. / 22.),
+        (13. / 11., 16. / 11.),
+        (21. / 11., -1.),
+        (-6. / 11., -1. / 11.),
+    ];
+    let x = &e.complex_variables["x"];
+    assert_eq!((x.rows(), x.cols()), (2, 2));
+    for (got, (re, im)) in x.data().iter().zip(want) {
+        assert!(
+            (got.re - re).abs() < 2e-13 && (got.im - im).abs() < 2e-13,
+            "{got}"
+        );
+    }
+    assert!(scalar(&e, "err") < 1e-12);
+    assert!(scalar(&e, "same") < 1e-12);
+    // This particular basic solution is real, so it narrows to a real matrix.
+    assert!(!e.complex_variables.contains_key("basic"));
+    values(&e, "basic", (3, 1), &[0., 7. / 6., 2.5], 1e-14);
+    let mixed = &e.complex_variables["mixed"];
+    assert!((mixed.data()[0].im + 61. / 14.).abs() < 2e-13);
+    assert!((mixed.data()[1].im - 3.5).abs() < 2e-13);
+    let realrhs = &e.complex_variables["realrhs"];
+    for (got, (re, im)) in realrhs
+        .data()
+        .iter()
+        .zip([(-15. / 22., 7. / 22.), (12. / 11., 8. / 11.)])
+    {
+        assert!(
+            (got.re - re).abs() < 2e-13 && (got.im - im).abs() < 2e-13,
+            "{got}"
+        );
+    }
+    // The fixture's complex cutoff is 10*max(m,n)*eps*abs(R11).
+    let out = e
+        .execute("v=[1.5i 0;0 8e-16i;0 0]\\[1.5i;8e-16i;0];")
+        .unwrap();
+    assert_eq!(
+        out.output,
+        ["Warning: Rank deficient, rank = 1, tol =  9.992007e-15."]
+    );
+    values(&e, "v", (2, 1), &[1., 0.], 1e-14);
+    let out = e.execute("x=[1 1i;2 2i;3 3i]\\[1;2;3];").unwrap();
+    assert_eq!(
+        out.output,
+        ["Warning: Rank deficient, rank = 1, tol =  2.492445e-14."]
+    );
+    values(&e, "x", (2, 1), &[1., 0.], 1e-14);
+    e.execute("warning('off','MATLAB:rankDeficientMatrix');")
+        .unwrap();
+    assert!(
+        e.execute("x=[1 1i;2 2i;3 3i]\\[1;2;3];")
+            .unwrap()
+            .output
+            .is_empty()
+    );
+}
+
+#[test]
+fn rectangular_divide_empty_and_row_mismatch() {
+    let e = run("a=zeros(0,3)\\zeros(0,2); b=zeros(3,0)\\ones(3,2); \
+         c=ones(3,2)\\zeros(3,0); d=zeros(2,0)/zeros(3,0); \
+         z=complex(zeros(0,3))\\zeros(0,2); w=complex(zeros(3,0))\\ones(3,2);");
+    for name in ["a", "z"] {
+        values(&e, name, (3, 2), &[0.; 6], 0.);
+    }
+    for name in ["b", "w"] {
+        values(&e, name, (0, 2), &[], 0.);
+    }
+    values(&e, "c", (2, 0), &[], 0.);
+    values(&e, "d", (2, 3), &[0.; 6], 0.);
+    for code in [
+        "x=ones(3,2)\\ones(2,1);",
+        "x=mldivide(ones(3,2),ones(2,1));",
+        "x=complex(ones(3,2))\\ones(2,1);",
+        "x=zeros(0,3)\\ones(1,2);",
+        "x=ones(2,4)/ones(2,3);",
+    ] {
+        assert!(fail(code).contains("row dimensions must agree"), "{code}");
+    }
+    for (code, message) in [
+        ("x=zeros(1,9000)\\zeros(1,9000);", "element limit"),
+        (
+            "x=complex(zeros(1,9000))\\zeros(1,9000);",
+            "128 MiB payload limit",
+        ),
+    ] {
+        let error = fail(code);
+        assert!(error.contains(message), "{code}: {error}");
+    }
+}
+
+#[test]
+fn rectangular_divide_sparse_dense_fallback_and_cap() {
+    let mut e = Engine::default();
+    let out = e
+        .execute(
+            "A=[1 2;3 4;5 7]; b=[2;-1;4]; x=sparse(A)\\b; \
+         y=full(sparse(A)\\sparse(b)); z=b.'/sparse(A.'); \
+         mixed=sparse(A)\\(1i*b); under=sparse([1 0 2;0 3 1])\\[5;6];",
+        )
+        .unwrap();
+    assert!(out.output.is_empty());
+    for name in ["x", "y"] {
+        values(&e, name, (2, 1), &[-61. / 14., 3.5], 2e-13);
+    }
+    values(&e, "z", (1, 2), &[-61. / 14., 3.5], 2e-13);
+    values(&e, "under", (3, 1), &[0., 7. / 6., 2.5], 1e-14);
+    assert!((e.complex_variables["mixed"].data()[1].im - 3.5).abs() < 2e-13);
+    e.set_sparse_full_limit(5);
+    let error = e.execute("x=sparse(A)\\b;").unwrap_err();
+    assert!(
+        error.contains("more than 5 elements cannot be converted to full"),
+        "{error}"
+    );
+}
+
+#[test]
+fn rectangular_divide_nonfinite_warning_policy() {
+    let warning = "Warning: Matrix is singular, close to singular or badly scaled. Results may be inaccurate. RCOND = NaN.";
+    for code in [
+        "x=[NaN 1;1 2;2 3]\\[1;2;3];",
+        "x=[Inf 1;1 2;2 3]\\[1;2;3];",
+        "x=complex([NaN 1;1 2;2 3])\\[1;2;3];",
+    ] {
+        let mut e = Engine::default();
+        assert_eq!(e.execute(code).unwrap().output, [warning]);
+        e.execute("warning('off','MATLAB:illConditionedMatrix');")
+            .unwrap();
+        assert!(e.execute(code).unwrap().output.is_empty());
+    }
+    let mut e = Engine::default();
+    assert!(
+        e.execute("x=[1 2;3 4;5 7]\\[NaN;1;2];")
+            .unwrap()
+            .output
+            .is_empty()
+    );
+    assert!(e.variables["x"].data().iter().all(|v| v.is_nan()));
 }
 
 #[test]
@@ -851,4 +1181,22 @@ fn decomposition_banded_keeps_the_square_solve_singular_policy() {
         };
         assert_eq!(bits("x"), bits("y"), "{a}");
     }
+}
+
+#[test]
+fn chol_factors_above_the_general_dense_work_limit() {
+    // 1700^3 is over the general 1600-square limit; chol's blocked path allows it.
+    let mut e = Engine::default();
+    e.execute("A = 4*eye(1700); A(2,1) = 1; A(1,2) = 1; [R,p] = chol(A);")
+        .unwrap();
+    assert_eq!(e.variables["p"].data(), &[0.0]);
+    let r = e.variables["R"].data();
+    assert_eq!(r.len(), 1700 * 1700);
+    assert_eq!(r[0], 2.0);
+    assert_eq!(r[1700], 0.5);
+    let err = e
+        .execute("B = eye(4200); chol(B);")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("dense work limit"), "{err}");
 }

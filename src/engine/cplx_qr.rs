@@ -9,10 +9,7 @@ use crate::{Array, Complex64, ComplexMatrix, Matrix, Result};
 use nalgebra::DMatrix;
 use std::sync::atomic::Ordering;
 
-const BUDGET: usize = 32 * 1024 * 1024;
 const MAX_WORK: f64 = 4.3e9;
-const BUDGET_ERROR: &str =
-    "Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps";
 
 /// Householder QR of an m x n matrix as LAPACK zgeqr2, or with column pivoting
 /// as zlaqp2 (the norm downdate of the real `linalg2_qr`) when `pivot`.
@@ -128,10 +125,7 @@ impl Engine {
         let units = ComplexMatrix::checked_len(m, n)?
             .saturating_add(outputs)
             .saturating_mul(2);
-        if self.evaluated_elements.saturating_add(units) > BUDGET {
-            return Err(BUDGET_ERROR.into());
-        }
-        Ok(())
+        self.preflight_elements(units)
     }
 
     /// A complex result; all-zero imaginary parts narrow to real as MATLAB's
@@ -385,7 +379,7 @@ impl Engine {
         // The reference's complex rank tolerance is ten times the real one
         // (cplx1 case 48: tol = 2.492445e-14 for |R(1,1)| = sqrt(14), 3x2).
         let tol = 10. * m.max(n) as f64 * f64::EPSILON * r0;
-        let rank = (0..k).take_while(|&i| cabs(qr.h.at(i, i)) > tol).count();
+        let rank = (0..k).filter(|&i| cabs(qr.h.at(i, i)) > tol).count();
         if rank > 0 {
             // Q'*b by the reflectors (zunm2r), as the reference's solve applies them
             // (cplx1 case 39 differs in the last digit with an explicit Q).
@@ -446,34 +440,58 @@ impl Engine {
         } else {
             a.cols() == b.cols()
         };
-        if divisor.len() == 1 || divisor.rows() == divisor.cols() || !agree {
+        if divisor.len() == 1 || divisor.rows() == divisor.cols() {
             return Ok(None);
+        }
+        if !agree {
+            return Err("Linear system row dimensions must agree".into());
         }
         let (m, n, p) = if backslash {
             (a.rows(), a.cols(), b.cols())
         } else {
             (b.cols(), b.rows(), a.rows())
         };
+        let rhs_units = ComplexMatrix::checked_len(m.max(n), p)?.saturating_mul(3);
+        if m == 0 || n == 0 || p == 0 {
+            self.preflight_elements(rhs_units.saturating_mul(2))?;
+            let x = CMat::zeros(n, p);
+            return self
+                .cxl_qr_value(if backslash { x } else { cxl_transpose(&x) })
+                .map(Some);
+        }
         self.cxl_bounds(
             m,
             n,
-            ComplexMatrix::checked_len(m.max(n), p)?.saturating_mul(3),
+            rhs_units.saturating_add(m.saturating_mul(n).saturating_mul(2)),
         )?;
         let (lhs, rhs) = if backslash {
             (cxl_cmat(&a), cxl_cmat(&b))
         } else {
             (cxl_transpose(&cxl_cmat(&b)), cxl_transpose(&cxl_cmat(&a)))
         };
-        let (x, rank, tol) = self.cxl_least_squares(lhs, &rhs)?;
-        if rank < m.min(n) {
-            self.emit(
-                out,
-                format!(
-                    "Warning: Rank deficient, rank = {rank}, tol = {:>13}.",
-                    crate::display_format::exponent(tol, 6)
-                ),
-            )?;
-        }
+        let x = if lhs
+            .data
+            .iter()
+            .any(|z| !z.re.is_finite() || !z.im.is_finite())
+        {
+            self.lax_rcond_warning(f64::NAN, out)?;
+            let mut x = CMat::zeros(n, p);
+            x.data.fill(Complex64::new(f64::NAN, f64::NAN));
+            x
+        } else {
+            let (x, rank, tol) = self.cxl_least_squares(lhs, &rhs)?;
+            if rank < m.min(n) {
+                self.lax_identified_warning(
+                    "MATLAB:rankDeficientMatrix",
+                    &format!(
+                        "Rank deficient, rank = {rank}, tol = {:>13}.",
+                        crate::display_format::exponent(tol, 6)
+                    ),
+                    out,
+                )?;
+            }
+            x
+        };
         let x = if backslash { x } else { cxl_transpose(&x) };
         self.cxl_qr_value(x).map(Some)
     }

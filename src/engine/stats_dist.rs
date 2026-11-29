@@ -10,6 +10,7 @@ use super::{Engine, Value};
 use crate::{Matrix, Result};
 
 pub(super) mod families;
+mod mvn;
 
 use families::{ALL, Family, WalkCache};
 
@@ -48,15 +49,19 @@ fn split_name(name: &str) -> Option<(Family, Op)> {
 
 const GENERIC: &[&str] = &["pdf", "cdf", "icdf", "random"];
 const FITS: &[&str] = &["normfit", "expfit"];
+const MVN: &[&str] = &["mvnpdf", "mvncdf", "mvnrnd"];
 
 /// Every name this module serves (for completion and `exist`).
 pub(super) fn stats_dist_handles(name: &str) -> bool {
-    split_name(name).is_some() || GENERIC.contains(&name) || FITS.contains(&name)
+    split_name(name).is_some()
+        || GENERIC.contains(&name)
+        || FITS.contains(&name)
+        || MVN.contains(&name)
 }
 
 /// Functions with more than one output.
 pub(super) fn stats_dist_has_outputs(name: &str) -> bool {
-    FITS.contains(&name)
+    FITS.contains(&name) || matches!(name, "mvncdf" | "mvnrnd")
 }
 
 /// The family named in pdf/cdf/icdf/random, case-insensitively, by its
@@ -172,8 +177,17 @@ impl Engine {
         if FITS.contains(&name) {
             return self.stats_dist_fit(name, &args, count.max(1));
         }
+        if name == "mvncdf" {
+            return mvn::mvncdf(self, &args, count.max(1));
+        }
+        if name == "mvnrnd" {
+            return mvn::mvnrnd(self, &args, count.max(1));
+        }
         if count > 1 {
             return Err(format!("{name} does not support {count} outputs"));
+        }
+        if name == "mvnpdf" {
+            return Ok(vec![Value::Matrix(mvn::mvnpdf(self, &args)?)]);
         }
         let value = if let Some((family, op)) = split_name(name) {
             self.stats_dist_family(name, family, op, &args)?

@@ -953,7 +953,7 @@ fn som_plots_are_editable_graphics() {
     }
     run(
         &mut e,
-        "f=plotsompos(n,x); a=findobj(f,'Type','axes'); p=get(a,'Children'); data=0; neurons=0; for k=1:numel(p); label=get(p(k),'DisplayName'); if strcmp(label,'Data'); assert(strcmp(get(p(k),'Type'),'scatter') && isequal(get(p(k),'XData'),x(1,:))); data=data+1; elseif strcmp(label,'Neuron'); assert(numel(get(p(k),'XData'))==6); neurons=neurons+1; end; end; assert(data==1 && neurons==1); f=plotsomtop(n); assert(numel(findobj(f,'Type','line','DisplayName','NeuronOutline'))==1); f=plotsomnc(n); assert(numel(findobj(f,'Type','line','DisplayName','Neighbor'))==1); f=plotsomnd(n); assert(numel(findobj(f,'Type','line','DisplayName','Neighbor'))==1); f=plotsomplanes(n); assert(numel(findobj(f,'Type','axes'))==2);",
+        "f=plotsompos(n,x); a=findobj(f,'Type','axes'); p=get(a,'Children'); data=0; neurons=0; for k=1:numel(p); label=get(p(k),'DisplayName'); if strcmp(label,'Data'); assert(strcmp(get(p(k),'Type'),'line') && isequal(get(p(k),'XData'),x(1,:))); data=data+1; elseif strcmp(label,'Neuron'); assert(numel(get(p(k),'XData'))==6); neurons=neurons+1; end; end; assert(data==1 && neurons==1); f=plotsomtop(n); assert(numel(findobj(f,'Type','line','DisplayName','NeuronOutline'))==1); f=plotsomnc(n); assert(numel(findobj(f,'Type','line','DisplayName','Neighbor'))==1); f=plotsomnd(n); assert(numel(findobj(f,'Type','line','DisplayName','Neighbor'))==1); f=plotsomplanes(n); assert(numel(findobj(f,'Type','axes'))==2);",
     );
 }
 

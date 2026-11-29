@@ -93,17 +93,16 @@ fn invalid_patch_and_textbox_properties_leave_graph_and_aliases_unchanged() {
     let before = e.figure.clone().unwrap();
     let workspace = e.workspace();
     for command in [
-        "patch(a,'XData',[0;1;2;0],'YData',[0;0;1;2],'FaceColor',[1 0 0],'EdgeColor','none');",
-        "patch(a,'XData',[0;1;0],'YData',[0;0;1],'FaceColor',[1 0 0]);",
+        "patch(a,'XData',[0;1],'YData',[0;0],'FaceColor',[1 0 0],'EdgeColor','none');",
+        "patch(a,'XData',[0;1;0],'YData',[0;0;1],'FaceColor','unknown-patch-color');",
         "patch(a,'Parent',a,'XData',[0;1;0],'YData',[0;0;1],'FaceColor',[1 0 0],'EdgeColor','none');",
         "patch(a,'XData',[0;1;0],'YData',[0;0;1],'FaceColor',[1 0 0],'EdgeColor','none','Marker','o');",
-        "annotation(f,'textbox',[0 0 .5 .1],'String','no implicit TeX');",
-        "annotation(f,'textbox',[0 0 .5 .1],'Interpreter','none','EdgeColor','black');",
+        "annotation(f,'textbox',[0 0 .5 .1],'Interpreter','none','EdgeColor','red');",
         "set(t,'String','not published','FontSize',201);",
-        "set(t,'Color',[0 1 0],'Interpreter','tex');",
-        "set(p,'FaceColor',[0 1 0],'EdgeColor','interp');",
-        "set(p,'XData',[0;1;0]);",
-        "set(t,'Position',[0 0 2 .5]);",
+        "set(t,'Color',[0 1 0],'Interpreter','invalid');",
+        "set(p,'FaceColor',[0 1 0],'EdgeColor','unknown-patch-edge');",
+        "set(p,'XData',[0;1]);",
+        "set(t,'Position',[0 0 -0.2 .5]);",
     ] {
         assert!(e.execute(command).is_err(), "{command}");
         assert!(
@@ -380,4 +379,383 @@ fn indexed_hidden_fill_does_not_steal_a_neighbors_quarter_alpha() {
             }
         }
     }
+}
+
+#[test]
+fn round_3_indexed_patch_takes_per_vertex_cdata_with_three_column_vertices() {
+    // varFEM tool/showsolution.m: the solution as the z column and the colour.
+    let mut e = Engine::default();
+    e.execute(
+        "node=[0 0;1 0;0 1]; elem=[1 2 3]; u=[0;1;2]; \
+         h = patch('Faces',elem,'Vertices',[node u],'FaceColor','interp','CData',u); \
+         fc = get(h,'FaceColor'); v = get(h,'Vertices'); c = get(h,'FaceVertexCData');",
+    )
+    .unwrap();
+    assert_eq!(text(&e, "fc"), "interp");
+    let v = &e.variables["v"];
+    assert_eq!((v.rows(), v.cols()), (3, 3));
+    assert_eq!(v.data()[6..], [0., 1., 2.]);
+    assert_eq!(e.variables["c"].data(), [0., 1., 2.]);
+    // Indexed CData retains its documented column form; malformed
+    // coordinate CData remains an atomic error.
+    for bad in [
+        "patch([0 1 0],[0 0 1],'r','CData',[1 2 3 4])",
+        "patch('Faces',[1 2 3],'Vertices',[0 0;1 0;0 1],'FaceColor','interp','CData',[1 2 3])",
+    ] {
+        assert!(e.execute(bad).is_err(), "{bad}");
+    }
+}
+
+fn patch_same_matrix(left: &Matrix, right: &Matrix) {
+    assert_eq!((left.rows(), left.cols()), (right.rows(), right.cols()));
+    assert_eq!(left.data(), right.data());
+}
+
+#[test]
+fn patch_polygons_shapes_padding_defaults_and_roundtrips() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::default();
+    e.set_file_directory(dir.path()).unwrap();
+    e.execute("F=[1 2 3 NaN NaN;1 2 3 4 5];V=[0 0;2 0;2 1;1 2;0 1];p=patch('Faces',F,'Vertices',V,'FaceColor','r');ff=get(p,'Faces');vv=get(p,'Vertices');xx=get(p,'XData');ec=get(p,'EdgeColor');").unwrap();
+    assert_eq!((e.variables["ff"].rows(), e.variables["ff"].cols()), (2, 5));
+    assert!(e.variables["ff"].get(0, 3).is_nan());
+    patch_same_matrix(&e.variables["vv"], &e.variables["V"]);
+    assert_eq!((e.variables["xx"].rows(), e.variables["xx"].cols()), (5, 2));
+    assert!(e.variables["xx"].get(3, 0).is_nan());
+    assert_eq!(e.variables["ec"].data(), [0.; 3]);
+    let figure = e.figure.clone().unwrap();
+    assert_eq!(figure.series[0].patch_face_count(), 2);
+    assert_eq!(figure.svg().matches("<polygon fill=\"#ff0000\"").count(), 4);
+    #[cfg(feature = "plot-export")]
+    for extension in ["svg", "eps", "pdf", "png"] {
+        if extension == "eps" {
+            matrust::export::export_eps_with_cancel(
+                &figure,
+                &dir.path().join("polygons.eps"),
+                matrust::plot::Canvas::default(),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        } else {
+            e.execute(&format!("exportgraphics(gcf,'polygons.{extension}');"))
+                .unwrap();
+        }
+        assert!(
+            std::fs::metadata(dir.path().join(format!("polygons.{extension}")))
+                .unwrap()
+                .len()
+                > 100
+        );
+    }
+    for extension in ["mfig", "fig"] {
+        let path = dir.path().join(format!("polygons.{extension}"));
+        files::save_figure(&path, &figure).unwrap();
+        let decoded = files::load_figure(&path).unwrap();
+        let m = decoded.series[0].indexed_patch.as_ref().unwrap();
+        assert_eq!((m.faces.rows(), m.faces.cols()), (2, 5));
+        assert!(m.faces.get(0, 3).is_nan());
+        patch_same_matrix(&m.vertices, &e.variables["V"]);
+        assert_eq!(decoded.svg(), figure.svg(), "{extension}");
+    }
+    let script = files::matlab_plot_script(&figure, &AtomicBool::new(false)).unwrap();
+    let mut replay = Engine::default();
+    replay.execute(&script).unwrap();
+    let mesh = replay.figure.as_ref().unwrap().series[0]
+        .indexed_patch
+        .as_ref()
+        .unwrap();
+    assert!(mesh.faces.get(0, 3).is_nan());
+    patch_same_matrix(&mesh.vertices, &e.variables["V"]);
+    e.execute("figure; q=patch('XData',[0 2 2 1 1 0],'YData',[0 0 1 1 2 2],'FaceColor','g');x=get(q,'XData');v=get(q,'Vertices');f=get(q,'Faces');ec=get(q,'EdgeColor');").unwrap();
+    assert_eq!((e.variables["x"].rows(), e.variables["x"].cols()), (6, 1));
+    assert_eq!(e.variables["ec"].data(), [0.; 3]);
+    assert_eq!((e.variables["v"].rows(), e.variables["v"].cols()), (6, 2));
+    assert_eq!((e.variables["f"].rows(), e.variables["f"].cols()), (1, 6));
+    e.execute("figure;patch([0 1 2 1],[1 0 1 2],'b');").unwrap();
+    e.execute("figure;patch([0 1 2 1],[1 0 1 2],[0 0 1]);")
+        .unwrap();
+    assert_eq!(e.figure.as_ref().unwrap().series[0].color, [0, 0, 255]);
+}
+
+#[test]
+fn patch_numeric_colors_flat_interp_clim_and_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    for (c, mode) in [
+        ("2", "flat"),
+        ("[0 5]", "flat"),
+        ("[0;1;2;3;4]", "interp"),
+        ("[0 1;1 2;2 3;3 4;4 5]", "interp"),
+    ] {
+        let mut e = Engine::default();
+        e.execute(&format!("X=[0 3;2 5;2 5;1 4;0 3];Y=[0 0;0 0;1 1;2 2;1 1];p=patch(X,Y,{c});fc=get(p,'FaceColor');colormap([1 0 0;0 1 0;0 0 1]);caxis([0 5]);")).unwrap();
+        assert_eq!(text(&e, "fc"), mode);
+        let before = e.figure.clone().unwrap();
+        if c == "[0 5]" {
+            assert_eq!(
+                before.series[0].face_colors.as_deref().unwrap(),
+                [[255, 0, 0], [0, 0, 255]]
+            );
+        }
+        assert!(!before.svg().is_empty());
+        if mode == "interp" {
+            let svg = before.svg();
+            assert!(
+                svg.matches("<polygon fill=").count() > 8,
+                "Gouraud tiles must retain varying vertex colors"
+            );
+        }
+        for extension in ["mfig", "fig"] {
+            let path = dir.path().join(format!("color.{extension}"));
+            files::save_figure(&path, &before).unwrap();
+            let after = files::load_figure(&path).unwrap();
+            patch_same_matrix(
+                after.series[0]
+                    .indexed_patch
+                    .as_ref()
+                    .unwrap()
+                    .colors
+                    .as_ref()
+                    .unwrap(),
+                before.series[0]
+                    .indexed_patch
+                    .as_ref()
+                    .unwrap()
+                    .colors
+                    .as_ref()
+                    .unwrap(),
+            );
+            assert_eq!(after.svg(), before.svg(), "{mode} {extension}");
+        }
+        let script = files::matlab_plot_script(&before, &AtomicBool::new(false)).unwrap();
+        let mut replay = Engine::default();
+        replay.execute(&script).unwrap();
+        patch_same_matrix(
+            replay.figure.as_ref().unwrap().series[0]
+                .indexed_patch
+                .as_ref()
+                .unwrap()
+                .colors
+                .as_ref()
+                .unwrap(),
+            before.series[0]
+                .indexed_patch
+                .as_ref()
+                .unwrap()
+                .colors
+                .as_ref()
+                .unwrap(),
+        );
+        e.execute("caxis([-5 5]);").unwrap();
+        assert_ne!(e.figure.as_ref().unwrap().svg(), before.svg());
+    }
+    let mut e = Engine::default();
+    e.execute("p=patch([0 2 2 1 0],[0 0 1 2 1],[0 2 4 5 2],[0 1 2 3 4]);view(3);")
+        .unwrap();
+    let display = matrust::plot::view3d::display_view(&e.figure.as_ref().unwrap().axes);
+    assert!(display.series[0].patch_corner_values(0).is_some());
+    assert!(!e.figure.as_ref().unwrap().svg().is_empty());
+    for extension in ["mfig", "fig"] {
+        let path = dir.path().join(format!("three-d.{extension}"));
+        files::save_figure(&path, e.figure.as_ref().unwrap()).unwrap();
+        let after = files::load_figure(&path).unwrap();
+        assert_eq!(after.series[0].z, e.figure.as_ref().unwrap().series[0].z);
+        assert_eq!(after.series[0].patch.unwrap().vertices_per_face(), 5);
+        assert_eq!(
+            after.axes.color_limits(),
+            e.figure.as_ref().unwrap().axes.color_limits()
+        );
+    }
+    e.execute("patch([3 4 3],[0 0 1],[0 0 0],10);").unwrap();
+    let mixed = matrust::plot::view3d::display_view(&e.figure.as_ref().unwrap().axes);
+    assert!(
+        (0..mixed.series[0].patch_face_count())
+            .any(|face| mixed.series[0].patch_corner_values(face).is_some())
+    );
+    assert!(
+        (0..mixed.series[0].patch_face_count())
+            .any(|face| mixed.series[0].patch_corner_values(face).is_none())
+    );
+    let path = dir.path().join("mixed.fig");
+    files::save_figure(&path, e.figure.as_ref().unwrap()).unwrap();
+    let mixed_after = files::load_figure(&path).unwrap();
+    assert_eq!(
+        mixed_after.axes.color_limits(),
+        e.figure.as_ref().unwrap().axes.color_limits()
+    );
+    assert_eq!(
+        mixed_after.series[0].face_colors,
+        e.figure.as_ref().unwrap().series[0].face_colors
+    );
+    let mut triangle = Engine::default();
+    triangle
+        .execute("patch([0 1 0],[0 0 1],[0;1;2]); colormap([1 0 0;0 0 1]); caxis([0 2]);")
+        .unwrap();
+    let svg = triangle.figure.as_ref().unwrap().svg();
+    assert!(
+        svg.matches("<polygon fill=").count() > 8,
+        "Gouraud tiles must retain varying vertex colors"
+    );
+    assert!(
+        e.execute("patch([0 1 0],[0 0 1],'unknown-patch-color')")
+            .unwrap_err()
+            .contains("Unsupported color name")
+    );
+}
+
+#[test]
+fn patch_interp_constructor_set_and_exchange_retain_vertex_colors_and_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let map = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    for create in [
+        "p=patch([0;2;0],[0;0;2],[0;1;2],[0;1;2],'FaceColor','interp','EdgeColor','interp');",
+        "p=patch('Faces',[1 2 3],'Vertices',[0 0 0;2 0 1;0 2 2],'FaceVertexCData',[0;1;2],'FaceColor','interp','EdgeColor','interp');",
+        "p=patch('Faces',[1 2 3],'Vertices',[0 0 0;2 0 1;0 2 2]);set(p,'FaceColor','interp','EdgeColor','interp','FaceVertexCData',[0;1;2]);",
+        "p=patch('XData',[0;2;0],'YData',[0;0;2],'ZData',[0;1;2],'CData',[0;1;2],'FaceColor','interp','EdgeColor','interp');",
+        "p=patch([0;2;0],[0;0;2],'r');set(p,'CData',[0;1;2],'FaceColor','interp','EdgeColor','interp');",
+    ] {
+        let mut e = Engine::default();
+        e.execute(&format!("{create}colormap([1 0 0;0 1 0;0 0 1]);caxis([0 2]);fc=get(p,'FaceColor');ec=get(p,'EdgeColor');cd=get(p,'FaceVertexCData');")).unwrap();
+        assert_eq!(text(&e, "fc"), "interp");
+        assert_eq!(text(&e, "ec"), "interp");
+        assert_eq!(e.variables["cd"].data(), &[0., 1., 2.]);
+        let figure = e.figure.clone().unwrap();
+        let source = &figure.series[0];
+        assert!(source.patch_gouraud(0));
+        assert_eq!(
+            source.patch_edge_colors(0).unwrap(),
+            vec![[255, 0, 0], [0, 255, 0], [0, 0, 255]]
+        );
+        let display = matrust::plot::view3d::display_view(&figure.axes);
+        let drawn = &display.series[0];
+        assert!(drawn.patch_gouraud(0));
+        assert_eq!(drawn.patch_corner_values(0).unwrap(), vec![0., 1., 2.]);
+        assert_eq!(drawn.patch_edge_colors(0), source.patch_edge_colors(0));
+        let svg = figure.svg();
+        for hex in ["#ff0000", "#00ff00", "#0000ff"] {
+            assert!(
+                svg.contains(&format!("stroke=\"{hex}\"")),
+                "start-vertex outline {hex}"
+            );
+        }
+        for extension in ["fig", "mfig"] {
+            let path = dir.path().join(format!("interp.{extension}"));
+            files::save_figure(&path, &figure).unwrap();
+            let decoded = files::load_figure(&path).unwrap();
+            assert_eq!(decoded.svg(), svg, "{create}: {extension}");
+            let mesh = decoded.series[0].indexed_patch.as_ref().unwrap();
+            assert_eq!(mesh.edge_mapped, Some(matrust::plot::IndexedColor::Interp));
+            assert!(decoded.series[0].patch_gouraud(0));
+        }
+        let script = files::matlab_plot_script(&figure, &AtomicBool::new(false)).unwrap();
+        let mut replay = Engine::default();
+        replay.execute(&script).unwrap();
+        assert_eq!(
+            replay.figure.as_ref().unwrap().series[0].patch_edge_colors(0),
+            source.patch_edge_colors(0)
+        );
+        assert!(replay.figure.as_ref().unwrap().series[0].patch_gouraud(0));
+        // The two color vertices flanking the viewport cut must retain their
+        // interpolated RGB, not the palette row of an interpolated scalar.
+        let clipped = matrust::plot::gouraud_patch_triangle(
+            [[0., 0.], [2., 0.], [0., 2.]],
+            [0., 1., 2.],
+            [0., 1., 0., 2.],
+            &map,
+            [0., 2.],
+        );
+        assert!(
+            clipped
+                .iter()
+                .any(|v| v.point == [1., 0.] && v.rgb == [127.5, 127.5, 0.])
+        );
+        let points = source.points.clone();
+        e.execute("set(p,'CData',[2;1;0]);caxis([0 4]);").unwrap();
+        assert!(points.same_storage(&e.figure.as_ref().unwrap().series[0].points));
+        assert_ne!(
+            e.figure.as_ref().unwrap().series[0].patch_edge_colors(0),
+            source.patch_edge_colors(0)
+        );
+    }
+}
+
+#[test]
+fn patch_defaults_and_rgb_rows_are_independent_of_face_dimensions() {
+    let mut e = Engine::default();
+    e.execute("a=gca;p=patch('XData',[0;1;0],'YData',[0;0;1]);fc=get(p,'FaceColor');ec=get(p,'EdgeColor');").unwrap();
+    assert_eq!(e.variables["fc"].data(), [0.; 3]);
+    assert_eq!(e.variables["ec"].data(), [0.; 3]);
+    for (x, y, z) in [
+        ("[0;1;0]", "[0;0;1]", "[0;0;0]"),
+        ("[0 2 4;1 3 5;0 2 4]", "[0 0 0;0 0 0;1 1 1]", "zeros(3,3)"),
+        ("[0;1;1;0;0]", "[0;0;1;1;0]", "zeros(5,1)"),
+    ] {
+        for c in ["[1 0 0]", "'r'"] {
+            e.execute(&format!(
+                "p=patch(a,{x},{y},{z},{c});fc=get(p,'FaceColor');"
+            ))
+            .unwrap();
+            assert_eq!(e.variables["fc"].data(), [1., 0., 0.]);
+            assert_eq!(
+                e.figure.as_ref().unwrap().series.last().unwrap().color,
+                [255, 0, 0]
+            );
+        }
+    }
+    let before = e.figure.clone().unwrap();
+    for invalid in ["[1 0 2]", "'unknown-patch-color'"] {
+        assert!(
+            e.execute(&format!("patch(a,[0;1;0],[0;0;1],[0;0;0],{invalid});"))
+                .is_err()
+        );
+        assert!(before.same_snapshot(e.figure.as_ref().unwrap()));
+    }
+}
+
+#[test]
+fn textbox_defaults_to_tex_and_outline() {
+    let mut e = Engine::default();
+    e.execute("t=annotation('textbox',[0 0 .5 .1],'String','\\alpha');i=get(t,'Interpreter');")
+        .unwrap();
+    let svg = e.figure.as_ref().unwrap().svg();
+    assert!(svg.contains("α") && svg.contains("stroke=\"black\""));
+}
+
+#[test]
+fn patch_set_xdata_ydata_zdata_rebuilds_faces_and_vertices() {
+    let mut e = Engine::default();
+    // Single-face row-vector update (animate_quarter_car pattern).
+    e.execute(
+        "ax = gca; \
+         h = patch(ax, [0 1 1 0], [0 0 1 1], [0.5 0.5 0.5], 'EdgeColor', 'k'); \
+         set(h, 'XData', [2 4 4 2], 'YData', [1 1 3 3]); \
+         vx = get(h, 'XData'); vy = get(h, 'YData'); v = get(h, 'Vertices'); f = get(h, 'Faces');",
+    )
+    .unwrap();
+    assert_eq!(e.variables["vx"].data(), &[2., 4., 4., 2.]);
+    assert_eq!(e.variables["vy"].data(), &[1., 1., 3., 3.]);
+    assert_eq!(e.variables["v"].rows(), 4);
+    assert_eq!(e.variables["v"].cols(), 2);
+    assert_eq!(e.variables["v"].data(), &[2., 4., 4., 2., 1., 1., 3., 3.]);
+    assert_eq!(e.variables["f"].rows(), 1);
+    assert_eq!(e.variables["f"].cols(), 4);
+    assert_eq!(e.variables["f"].data(), &[1., 2., 3., 4.]);
+    // Multi-face matrix update (columns = faces) with ZData on an indexed patch.
+    e.execute(
+        "p = patch('Faces', [1 2 3], 'Vertices', [0 0; 1 0; 0 1]); \
+         set(p, 'XData', [0 2; 1 3; 0 2], 'YData', [0 0; 0 0; 1 1], 'ZData', [1 4; 2 5; 3 6]); \
+         v2 = get(p, 'Vertices'); f2 = get(p, 'Faces');",
+    )
+    .unwrap();
+    assert_eq!((e.variables["v2"].rows(), e.variables["v2"].cols()), (6, 3));
+    assert_eq!((e.variables["f2"].rows(), e.variables["f2"].cols()), (2, 3));
+    assert_eq!(e.variables["f2"].data(), &[1., 4., 2., 5., 3., 6.]);
+    // Size mismatch stays an error.
+    assert!(
+        e.execute("set(h, 'XData', [0 1 1], 'YData', [0 0 1 1]);")
+            .is_err()
+    );
+    assert!(
+        e.execute("set(p, 'XData', [0; 1; 0], 'YData', [0; 0; 1], 'ZData', [0; 1]);")
+            .is_err()
+    );
 }

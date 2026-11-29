@@ -811,3 +811,46 @@ fn listing_deleting_reading_and_renaming_details() {
             .any(|f| f.unwrap().file_name() == "C.dat")
     );
 }
+
+#[test]
+fn verbatim_local_paths_read_and_network_paths_stay_refused() {
+    let dir = folder();
+    let mut e = Engine::default();
+    for path in [
+        "\\\\server\\share\\a.txt",
+        "\\\\?\\UNC\\server\\a.txt",
+        "//server/a.txt",
+    ] {
+        let error = e
+            .execute(&format!("fileread('{path}')"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Network paths"), "{path}: {error}");
+    }
+    let error = e
+        .execute("fileread('\\\\?\\C:\\no-such-dir\\a.txt')")
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("Network paths"), "{error}");
+    std::fs::write(dir.path().join("config.txt"), "local").unwrap();
+    // Windows canonical paths (mfilename('fullpath')) carry the \\?\ prefix but are local.
+    #[cfg(windows)]
+    {
+        let verbatim = format!(
+            "\\\\?\\{}",
+            dir.path()
+                .canonicalize()
+                .unwrap()
+                .join("config.txt")
+                .to_string_lossy()
+                .trim_start_matches("\\\\?\\")
+        );
+        assert_eq!(
+            console(
+                &mut e,
+                &format!("disp(fileread('{}'))", verbatim.replace('\'', "''"))
+            ),
+            "local\n"
+        );
+    }
+}

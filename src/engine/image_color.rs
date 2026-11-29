@@ -23,6 +23,7 @@ pub(super) fn handles(name: &str) -> bool {
             | "imoverlay"
             | "boundarymask"
             | "impixel"
+            | "rgb2ind"
     )
 }
 
@@ -35,7 +36,7 @@ pub(super) fn call(
 ) -> Result<Vec<Value>> {
     e.check_cancel()?;
     let max = match name {
-        "multithresh" | "imquantize" => 2,
+        "multithresh" | "imquantize" | "rgb2ind" => 2,
         "impixel" => 3,
         _ => 1,
     };
@@ -51,6 +52,7 @@ pub(super) fn call(
         "labeloverlay" | "imoverlay" => vec![overlay(e, name, a)?],
         "boundarymask" => vec![boundary(e, a)?],
         "impixel" => pixels(e, a, count)?,
+        "rgb2ind" => basic::rgb2ind::rgb2ind(e, a, count)?,
         _ => unreachable!(),
     };
     e.check_cancel()?;

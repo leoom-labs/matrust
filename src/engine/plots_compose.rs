@@ -10,10 +10,14 @@
 //! `line` and `animatedline` add to the current axes whatever `hold` says.
 use super::{Engine, Execution, Value};
 use crate::{Array, GraphicsKind, Matrix, ObjectIdentity, Result};
+pub(super) mod quiver_object;
+mod stream;
 
 pub(super) const NAMES: &[&str] = &[
     "line",
     "quiver",
+    "streamline",
+    "stream2",
     "quiver3",
     "fsurf",
     "fimplicit",
@@ -22,6 +26,12 @@ pub(super) const NAMES: &[&str] = &[
     "getpoints",
     "clearpoints",
     "print",
+    "spy",
+    "getframe",
+    "setappdata",
+    "getappdata",
+    "isappdata",
+    "rmappdata",
 ];
 
 pub(super) fn handles(name: &str) -> bool {
@@ -30,18 +40,23 @@ pub(super) fn handles(name: &str) -> bool {
 
 /// Names a statement runs without showing a result.
 pub(super) fn statement(name: &str) -> bool {
-    handles(name) && name != "getpoints"
+    handles(name) && !matches!(name, "getpoints" | "getframe" | "getappdata" | "isappdata")
 }
 
 /// Commands without an output value.
 pub(super) fn no_output(name: &str) -> bool {
-    matches!(name, "addpoints" | "clearpoints" | "print")
+    matches!(
+        name,
+        "addpoints" | "clearpoints" | "print" | "setappdata" | "rmappdata"
+    )
 }
 
 /// MaximumNumPoints of live animated lines, bounded like the chart records.
 #[derive(Clone, Default)]
 pub(crate) struct ComposeState {
     animated: Vec<(crate::GraphicsHandle, usize)>,
+    appdata: std::collections::BTreeMap<u64, std::collections::BTreeMap<String, Value>>,
+    appdata_handles: std::collections::BTreeMap<u64, crate::GraphicsHandle>,
 }
 const MAX_ANIMATED: usize = 1024;
 const DEFAULT_MAX_POINTS: usize = crate::plot::MAX_POINTS;
@@ -53,10 +68,22 @@ pub(super) fn call(
     count: usize,
     out: &mut Execution,
 ) -> Result<Vec<Value>> {
+    super::graphics_handles::with_next_plot(e, name, args, out, |e, out| {
+        call_composed(e, name, args, count, out)
+    })
+}
+
+fn call_composed(
+    e: &mut Engine,
+    name: &str,
+    args: &[Value],
+    count: usize,
+    out: &mut Execution,
+) -> Result<Vec<Value>> {
     e.check_cancel()?;
     let max = match name {
         "getpoints" => 3,
-        "addpoints" | "clearpoints" | "print" => 0,
+        "addpoints" | "clearpoints" | "print" | "setappdata" | "rmappdata" => 0,
         _ => 1,
     };
     if count > max {
@@ -66,13 +93,27 @@ pub(super) fn call(
             _ => format!("{name} returns at most {max} outputs"),
         });
     }
+    let original_value = args.get(2).cloned().unwrap_or(Value::Void);
     let mut args = e.text_arguments(args.to_vec())?;
+    if name == "setappdata" && args.len() == 3 {
+        args[2] = original_value.clone();
+    }
     // Every figure and the selection: a failed call (also after a leading
     // axes handle switched the current figure) leaves them as they were.
     let old = Snapshot::of(e);
     let result = (|| {
-        if !matches!(name, "addpoints" | "getpoints" | "clearpoints" | "print")
-            && let Some(Value::Container(Array::Graphics(h))) = args.first()
+        if !matches!(
+            name,
+            "addpoints"
+                | "getpoints"
+                | "clearpoints"
+                | "print"
+                | "getframe"
+                | "setappdata"
+                | "getappdata"
+                | "isappdata"
+                | "rmappdata"
+        ) && let Some(Value::Container(Array::Graphics(h))) = args.first()
             && h.len() == 1
             && h.scalar_handle()?.kind() == GraphicsKind::Axes
         {
@@ -141,7 +182,9 @@ fn dispatch(
     out: &mut Execution,
 ) -> Result<Vec<Value>> {
     match name {
+        "setappdata" | "getappdata" | "isappdata" | "rmappdata" => appdata(e, name, args),
         "line" => line(e, args, out),
+        "streamline" | "stream2" => stream::call(e, name, args, out),
         "quiver" => quiver(e, args, false, out),
         "quiver3" => quiver(e, args, true, out),
         "fsurf" => fsurf(e, args, out),
@@ -151,8 +194,297 @@ fn dispatch(
         "getpoints" => getpoints(e, args, count.max(1), out),
         "clearpoints" => clearpoints(e, args, out).map(|()| Vec::new()),
         "print" => print(e, args, out).map(|()| Vec::new()),
+        "spy" => spy(e, args, out),
+        "getframe" => getframe(e, args, out),
         _ => Err(format!("{name} is not a composed plot builtin")),
     }
+}
+
+fn appdata(e: &mut Engine, name: &str, args: &[Value]) -> Result<Vec<Value>> {
+    let expected = match name {
+        "setappdata" => 3,
+        "getappdata" if args.len() == 1 => 1,
+        _ => 2,
+    };
+    if args.len() != expected {
+        return Err(format!("{name}: invalid number of arguments"));
+    }
+    let key = match &args[0] {
+        Value::Matrix(m) if m.len() == 1 && m.as_scalar().ok() == Some(0.) => 0,
+        _ => {
+            let h = super::graphics_handles::handle(&args[0])?;
+            if h.kind() == GraphicsKind::Root {
+                0
+            } else {
+                e.locate_graphics(h)?;
+                h.object.creation_order()
+            }
+        }
+    };
+    let field = if args.len() > 1 {
+        let field = text(&args[1]).ok_or("Application data name must be text")?;
+        if field.is_empty()
+            || field.len() > 63
+            || !field.chars().next().unwrap().is_ascii_alphabetic()
+            || !field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return Err("Invalid application data field".into());
+        }
+        Some(field.to_owned())
+    } else {
+        None
+    };
+    match name {
+        "setappdata" => {
+            if e.compose.appdata.len() >= 4096 {
+                let stale: Vec<_> = e
+                    .compose
+                    .appdata_handles
+                    .iter()
+                    .filter_map(|(&key, h)| e.locate_graphics(h).is_err().then_some(key))
+                    .collect();
+                for key in stale {
+                    e.compose.appdata.remove(&key);
+                    e.compose.appdata_handles.remove(&key);
+                }
+            }
+            if e.compose.appdata.len() >= 4096 && !e.compose.appdata.contains_key(&key) {
+                return Err("Application data object limit exceeded".into());
+            }
+            let entries = e.compose.appdata.entry(key).or_default();
+            if entries.len() >= 1024 && !entries.contains_key(field.as_ref().unwrap()) {
+                return Err("Application data limit exceeded".into());
+            }
+            entries.insert(field.unwrap(), args[2].clone());
+            if key != 0 {
+                e.compose
+                    .appdata_handles
+                    .insert(key, super::graphics_handles::handle(&args[0])?.clone());
+            }
+            Ok(vec![])
+        }
+        "rmappdata" => {
+            if e.compose
+                .appdata
+                .get_mut(&key)
+                .and_then(|v| v.remove(field.as_ref().unwrap()))
+                .is_none()
+            {
+                return Err("Invalid application data field".into());
+            }
+            Ok(vec![])
+        }
+        "isappdata" => Ok(vec![Value::Logical(crate::LogicalMatrix::scalar(
+            e.compose
+                .appdata
+                .get(&key)
+                .is_some_and(|v| v.contains_key(field.as_ref().unwrap())),
+        ))]),
+        _ if field.is_some() => Ok(vec![
+            e.compose
+                .appdata
+                .get(&key)
+                .and_then(|v| v.get(field.as_ref().unwrap()))
+                .cloned()
+                .unwrap_or(Value::Matrix(Matrix::filled(0, 0, 0.)?)),
+        ]),
+        _ => {
+            let entries = e.compose.appdata.get(&key);
+            let mut fields = Vec::new();
+            let mut slots = Vec::new();
+            if let Some(entries) = entries {
+                for (k, v) in entries {
+                    fields.push(k.clone());
+                    slots.push(std::sync::Arc::new(v.clone().array(&e.cancel)?));
+                }
+            }
+            Ok(vec![Value::Container(Array::Struct(
+                crate::StructArray::from_slots(1, 1, fields, slots, &e.cancel)?,
+            ))])
+        }
+    }
+}
+
+fn getframe(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Vec<Value>> {
+    if args.len() > 1 {
+        return Err("getframe: expected a figure or axes handle".into());
+    }
+    let target = if let Some(target) = args.first() {
+        target.clone()
+    } else {
+        e.call("gca", vec![], out)?
+    };
+    let Value::Container(Array::Graphics(handles)) = &target else {
+        return Err("getframe: expected a figure or axes handle".into());
+    };
+    if !matches!(
+        handles.scalar_handle()?.kind(),
+        GraphicsKind::Figure | GraphicsKind::Axes
+    ) {
+        return Err("getframe: expected a figure or axes handle".into());
+    }
+    let (figure, axes) = e.export_graphics_target(&target)?;
+    #[cfg(feature = "plot-export")]
+    {
+        use crate::typed_array::{TypedArray, TypedData};
+        use std::sync::Arc;
+        let [_, _, fw, fh] = figure.position_pixels();
+        let (w, h) = (fw.round() as u32, fh.round() as u32);
+        let image = crate::export::render_figure_with_cancel(figure, w, h, &e.cancel)?;
+        let rect = if let Some(position) = axes {
+            figure
+                .resolved_axes_positions()?
+                .into_iter()
+                .find(|(p, _)| *p == position)
+                .map(|(_, r)| r)
+                .ok_or("getframe: axes no longer exists")?
+        } else {
+            [0., 0., 1., 1.]
+        };
+        let x0 = (rect[0] * f64::from(w)).round().clamp(0., f64::from(w)) as u32;
+        let y0 = ((1. - rect[1] - rect[3]) * f64::from(h))
+            .round()
+            .clamp(0., f64::from(h)) as u32;
+        if x0 >= w || y0 >= h {
+            return Err("getframe: axes is outside the figure".into());
+        }
+        let cw = (rect[2] * f64::from(w))
+            .round()
+            .clamp(1., f64::from(w - x0)) as u32;
+        let ch = (rect[3] * f64::from(h))
+            .round()
+            .clamp(1., f64::from(h - y0)) as u32;
+        e.preflight_elements(cw as usize * ch as usize * 3)?;
+        let mut data = Vec::with_capacity(cw as usize * ch as usize * 3);
+        for channel in 0..3 {
+            for x in x0..x0 + cw {
+                e.check_cancel()?;
+                for y in y0..y0 + ch {
+                    data.push(image.get_pixel(x, y)[channel]);
+                }
+            }
+        }
+        let cdata =
+            TypedArray::checked(ch as usize, cw as usize * 3, TypedData::Uint8(data.into()))?
+                .with_dims(&[ch as usize, cw as usize, 3])?;
+        let slots = vec![
+            Arc::new(Array::Typed(cdata)),
+            Arc::new(Array::Numeric(Matrix::filled(0, 0, 0.)?)),
+        ];
+        Ok(vec![Value::Container(Array::Struct(
+            crate::StructArray::from_slots(
+                1,
+                1,
+                vec!["cdata".into(), "colormap".into()],
+                slots,
+                &e.cancel,
+            )?,
+        ))])
+    }
+    #[cfg(not(feature = "plot-export"))]
+    {
+        let _ = (figure, axes);
+        Err("getframe requires the plot-export feature".into())
+    }
+}
+
+fn spy(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Vec<Value>> {
+    if args.is_empty() || args.len() > 2 {
+        return Err("Use spy(S), spy(S, markerspec), or spy(S, markersize)".into());
+    }
+    let mut x = Vec::new();
+    let mut y = Vec::new();
+    let (rows, cols) = if let Value::Container(Array::Sparse(s)) = &args[0] {
+        if s.nnz() > crate::plot::MAX_POINTS {
+            return Err("spy: too many nonzero entries".into());
+        }
+        for (i, (r, c, value)) in s.entries().enumerate() {
+            if i.is_multiple_of(8192) {
+                e.check_cancel()?;
+            }
+            if value != 0. {
+                x.push((c + 1) as f64);
+                y.push((r + 1) as f64);
+            }
+        }
+        (s.rows(), s.cols())
+    } else {
+        let m = numeric(e, &args[0], "spy")?;
+        if m.ndims() != 2 {
+            return Err("spy: input must be a matrix".into());
+        }
+        for c in 0..m.cols() {
+            e.check_cancel()?;
+            for r in 0..m.rows() {
+                if r.is_multiple_of(8192) {
+                    e.check_cancel()?;
+                }
+                if m.get(r, c) != 0. {
+                    if x.len() >= crate::plot::MAX_POINTS {
+                        return Err("spy: too many nonzero entries".into());
+                    }
+                    x.push((c + 1) as f64);
+                    y.push((r + 1) as f64);
+                }
+            }
+        }
+        (m.rows(), m.cols())
+    };
+    e.preflight_elements(2 * x.len())?;
+    let mut plot_args = vec![row(&x)?, row(&y)?];
+    match args.get(1) {
+        None => plot_args.push(Value::Text(".".into())),
+        Some(Value::Text(s)) => plot_args.push(Value::Text(s.clone())),
+        Some(v) => {
+            let size = numeric(e, v, "spy")?.as_scalar()?;
+            if !size.is_finite() || size <= 0. {
+                return Err("spy: marker size must be positive and finite".into());
+            }
+            plot_args.extend([
+                Value::Text(".".into()),
+                Value::Text("MarkerSize".into()),
+                v.clone(),
+            ]);
+        }
+    }
+    let h = e.call("plot", plot_args, out)?;
+    let marker = e.call("get", vec![h.clone(), Value::Text("Marker".into())], out)?;
+    if e.text_value(marker)?.eq_ignore_ascii_case("none") {
+        e.call(
+            "set",
+            vec![
+                h.clone(),
+                Value::Text("Marker".into()),
+                Value::Text(".".into()),
+            ],
+            out,
+        )?;
+    }
+    let kind = e.call("get", vec![h.clone(), Value::Text("Type".into())], out)?;
+    if !e.text_value(kind)?.eq_ignore_ascii_case("scatter") {
+        e.call(
+            "set",
+            vec![
+                h.clone(),
+                Value::Text("LineStyle".into()),
+                Value::Text("none".into()),
+            ],
+            out,
+        )?;
+    }
+    e.call("axis", vec![Value::Text("ij".into())], out)?;
+    e.call("axis", vec![Value::Text("equal".into())], out)?;
+    e.call(
+        "axis",
+        vec![row(&[0., cols as f64 + 1., 0., rows as f64 + 1.])?],
+        out,
+    )?;
+    e.call(
+        "xlabel",
+        vec![Value::Text(format!("nz = {}", x.len()))],
+        out,
+    )?;
+    Ok(vec![h])
 }
 
 // ------------------------------------------------------------- helpers
@@ -196,7 +528,11 @@ fn column(values: &[f64]) -> Result<Value> {
 }
 
 fn is_vector(m: &Matrix) -> bool {
-    m.rows() <= 1 || m.cols() <= 1
+    !m.is_nd() && (m.rows() <= 1 || m.cols() <= 1)
+}
+
+fn same_size(a: &Matrix, b: &Matrix) -> bool {
+    a.dims() == b.dims() || (is_vector(a) && is_vector(b) && a.len() == b.len())
 }
 
 fn on_off(v: &Value, who: &str, what: &str) -> Result<bool> {
@@ -262,6 +598,7 @@ fn line(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Vec<Value
         _ => return Err("Use line(x,y), line(x,y,z) or line('XData',x,'YData',y,...)".into()),
     };
     let mut props = Vec::new();
+    let mut parent = None;
     for pair in rest.chunks(2) {
         let name = text(&pair[0]).ok_or("line: property names must be text")?;
         let slot = match name.to_ascii_lowercase().as_str() {
@@ -269,7 +606,10 @@ fn line(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Vec<Value
             "ydata" => Some(1),
             "zdata" => Some(2),
             "parent" => {
-                return Err("line: 'Parent' is not supported yet; select the axes first".into());
+                if parent.replace(pair[1].clone()).is_some() {
+                    return Err("line: duplicate Parent".into());
+                }
+                continue;
             }
             _ => None,
         };
@@ -289,9 +629,37 @@ fn line(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Vec<Value
     }
     call_args.extend(props);
     let command = if three { "plot3" } else { "plot" };
-    let h = held(e, |e| {
-        e.graphics_call_with_line_defaults(command, call_args, out, true)
-    })?;
+    let h = if let Some(parent) = parent {
+        let h = super::graphics_handles::handle(&parent)?.clone();
+        if h.kind() != crate::GraphicsKind::Axes {
+            return Err("line: Parent must be an axes handle".into());
+        }
+        let old_id = e.current_figure;
+        let old_axes = e
+            .figure
+            .as_ref()
+            .map(|f| crate::GraphicsHandle::axes(&f.identity, &f.axes.identity));
+        let result = e.with_axes(&h, |e| {
+            held(e, |e| {
+                e.graphics_call_with_line_defaults(command, call_args, out, true)
+            })
+        });
+        if result.is_ok()
+            && let Some(old_axes) = old_axes
+        {
+            let old_position = e
+                .locate_graphics(&old_axes)?
+                .position
+                .ok_or("Previous axes no longer exists")?;
+            e.select_figure(old_id)?;
+            super::graphics_handles::select_live_axes(e.figure.as_mut().unwrap(), old_position)?;
+        }
+        result?
+    } else {
+        held(e, |e| {
+            e.graphics_call_with_line_defaults(command, call_args, out, true)
+        })?
+    };
     Ok(vec![h])
 }
 
@@ -305,6 +673,7 @@ const QUIVER_NAMES: &[&str] = &[
     "Color",
     "LineStyle",
     "LineWidth",
+    "Marker",
     "DisplayName",
     "Visible",
     "Alignment",
@@ -312,7 +681,7 @@ const QUIVER_NAMES: &[&str] = &[
 
 /// `quiver(U,V)`, `quiver(X,Y,U,V)`, `quiver3(Z,U,V,W)`,
 /// `quiver3(X,Y,Z,U,V,W)`, then an optional scale (0 = none), LineSpec and
-/// Name,Value pairs. Returns one line handle holding shafts and heads.
+/// Name,Value pairs. Returns a Quiver backed by the existing arrow geometry.
 fn quiver(e: &mut Engine, args: &[Value], three: bool, out: &mut Execution) -> Result<Vec<Value>> {
     let who = if three { "quiver3" } else { "quiver" };
     let (positional, rest) = split_at_names(args, QUIVER_NAMES);
@@ -335,7 +704,7 @@ fn quiver(e: &mut Engine, args: &[Value], three: bool, out: &mut Execution) -> R
     }
     // A marker in the LineSpec marks the arrow bases and hides the heads
     // (Octave 10.3; MATLAB documents markers at the bases).
-    let (spec, marker) = match spec {
+    let (spec, mut marker) = match spec {
         Some(spec) => {
             let (line, marker) = split_marker(&spec);
             (Some(line), marker)
@@ -386,6 +755,17 @@ fn quiver(e: &mut Engine, args: &[Value], three: bool, out: &mut Execution) -> R
                 }
             }
             "showarrowhead" => arrows = on_off(&pair[1], who, "ShowArrowHead")?,
+            "marker" => {
+                let (_, properties) =
+                    super::plot_properties::Properties::parse(pair, crate::plot::PlotKind::Line)?;
+                let mut probe = crate::plot::Series::new(Vec::new(), crate::plot::PlotKind::Line);
+                properties.apply(
+                    std::slice::from_mut(&mut probe),
+                    crate::plot::PlotKind::Line,
+                )?;
+                let value = text(&pair[1]).ok_or("Marker must be text")?;
+                marker = (!value.eq_ignore_ascii_case("none")).then(|| value.to_owned());
+            }
             "alignment" => {
                 if !text(&pair[1]).is_some_and(|t| t.eq_ignore_ascii_case("tail")) {
                     return Err(format!("{who}: only Alignment 'tail' is supported yet"));
@@ -401,7 +781,7 @@ fn quiver(e: &mut Engine, args: &[Value], three: bool, out: &mut Execution) -> R
         (lead.to_vec(), vecs.to_vec())
     };
     let shape = (vectors[0].rows(), vectors[0].cols());
-    if vectors.iter().any(|m| m.len() != vectors[0].len()) {
+    if vectors.iter().any(|m| !same_size(m, &vectors[0])) {
         return Err(format!(
             "{who}: U, V{} must be the same size",
             if three { " and W" } else { "" }
@@ -425,12 +805,17 @@ fn quiver(e: &mut Engine, args: &[Value], three: bool, out: &mut Execution) -> R
             (x, y, None, !is_vector(&vectors[0]))
         }
         (true, [z]) => {
+            if z.len() != 1 && !same_size(z, &vectors[0]) {
+                return Err(format!(
+                    "{who}: the coordinates and the vectors must be the same size"
+                ));
+            }
             let (x, y) = grid(shape.0, shape.1);
             (x, y, Some(z.data().to_vec()), !is_vector(&vectors[0]))
         }
         (_, [x, y, rest @ ..]) => {
             let u = &vectors[0];
-            let (x, y, matrix) = if is_vector(x) && is_vector(y) && !is_vector(u) {
+            let (x, y, matrix) = if is_vector(x) && is_vector(y) && !is_vector(u) && !u.is_nd() {
                 // Vectors along a matrix: meshgrid(x, y).
                 if x.len() != u.cols() || y.len() != u.rows() {
                     return Err(format!(
@@ -447,8 +832,21 @@ fn quiver(e: &mut Engine, args: &[Value], three: bool, out: &mut Execution) -> R
                 }
                 (gx, gy, true)
             } else {
+                if !same_size(x, u) || !same_size(y, u) {
+                    return Err(format!(
+                        "{who}: the coordinates and the vectors must be the same size"
+                    ));
+                }
                 (x.data().to_vec(), y.data().to_vec(), !is_vector(x))
             };
+            if let Some(zm) = rest.first()
+                && zm.len() != 1
+                && !same_size(zm, u)
+            {
+                return Err(format!(
+                    "{who}: the coordinates and the vectors must be the same size"
+                ));
+            }
             (x, y, rest.first().map(|z| z.data().to_vec()), matrix)
         }
         _ => unreachable!("argument count checked"),
@@ -463,9 +861,85 @@ fn quiver(e: &mut Engine, args: &[Value], three: bool, out: &mut Execution) -> R
             "{who}: the coordinates and the vectors must have the same number of elements"
         ));
     }
-    let u = vectors[0].data();
-    let v = vectors[1].data();
-    let w = vectors.get(2).map(|m| m.data());
+    let data = crate::plot::QuiverData {
+        x: x.clone().into(),
+        y: y.clone().into(),
+        z: z.clone().map(Into::into),
+        u: vectors[0].clone(),
+        v: vectors[1].clone(),
+        w: vectors.get(2).cloned(),
+        auto_scale: auto,
+        auto_scale_factor: scale,
+        max_head_size: head,
+        show_arrow_head: arrows,
+        x_matrix,
+        marker: marker.clone(),
+        marker_identity: None,
+    };
+    let (px, py, pz) = quiver_geometry(&data, &e.cancel)?;
+    let mut call_args = vec![column(&px)?, column(&py)?];
+    if three {
+        call_args.push(column(&pz)?);
+    }
+    if let Some(spec) = spec.filter(|s| !s.is_empty()) {
+        call_args.push(Value::Text(spec));
+    }
+    call_args.extend(pass);
+    let command = if three { "plot3" } else { "plot" };
+    let h = e.call(command, call_args, out)?;
+    if let Some(marker) = marker {
+        let color = e.call("get", vec![h.clone(), Value::Text("Color".into())], out)?;
+        let mut base = vec![column(&x)?, column(&y)?];
+        if three {
+            base.push(column(z.as_deref().unwrap_or(&[]))?);
+        }
+        base.extend([
+            Value::Text("LineStyle".into()),
+            Value::Text("none".into()),
+            Value::Text("Marker".into()),
+            Value::Text(marker),
+            Value::Text("Color".into()),
+            color,
+        ]);
+        held(e, |e| e.call(command, base, out))?;
+    }
+    let handle = super::graphics_handles::handle(&h)?;
+    let mut data = data;
+    let figure_id = e.locate_graphics(handle)?.figure;
+    let mut figure = e.graphics_figure(figure_id)?.clone();
+    if data.marker.is_some() {
+        data.marker_identity = figure.axes.series.last().map(|s| s.identity.clone());
+    }
+    let series = figure
+        .axes
+        .series
+        .iter_mut()
+        .find(|s| s.identity.same_object(&handle.object))
+        .ok_or("Quiver series no longer exists")?;
+    series.quiver = Some(data);
+    e.publish_graphics_figure(figure_id, figure);
+    Ok(vec![h])
+}
+
+pub(super) fn quiver_geometry(
+    data: &crate::plot::QuiverData,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+    data.validate()?;
+    let x = &data.x;
+    let y = &data.y;
+    let z = &data.z;
+    let count = data.u.len();
+    let three = data.w.is_some();
+    let shape = (data.u.rows(), data.u.cols());
+    let x_matrix = data.x_matrix;
+    let auto = data.auto_scale;
+    let scale = data.auto_scale_factor;
+    let head = data.max_head_size;
+    let arrows = data.show_arrow_head;
+    let u = data.u.data();
+    let v = data.v.data();
+    let w = data.w.as_ref().map(|m| m.data());
     // Octave's autoscale: s = factor * |grid spacing| / longest vector.
     let len = (0..count)
         .map(|k| {
@@ -476,11 +950,22 @@ fn quiver(e: &mut Engine, args: &[Value], three: bool, out: &mut Execution) -> R
         .fold(0., f64::max);
     let mut s = 1.;
     if auto && len > 0. && scale != 0. {
-        let (nx, ny) = if x_matrix {
-            (shape.1 as f64, shape.0 as f64)
+        let (nx, ny, nz) = if data.u.is_nd() {
+            let d = data.u.dims();
+            (
+                d.get(1).copied().unwrap_or(1).max(1) as f64,
+                d.first().copied().unwrap_or(1).max(1) as f64,
+                d.get(2).copied().unwrap_or(1).max(1) as f64,
+            )
+        } else if x_matrix {
+            (
+                shape.1 as f64,
+                shape.0 as f64,
+                (shape.1.max(shape.0)) as f64,
+            )
         } else {
             let n = (count as f64).sqrt();
-            (n, n)
+            (n, n, n)
         };
         let range = |d: &[f64]| {
             let (lo, hi) = d
@@ -491,25 +976,28 @@ fn quiver(e: &mut Engine, args: &[Value], three: bool, out: &mut Execution) -> R
                 });
             if hi >= lo { hi - lo } else { 0. }
         };
-        let dx = range(&x) / nx;
-        let dy = range(&y) / ny;
-        let dz = z.as_ref().map_or(0., |z| range(z) / nx.max(ny));
+        let dx = range(x) / nx;
+        let dy = range(y) / ny;
+        let dz = z.as_ref().map_or(0., |z| range(z) / nz);
         let sd = (dx * dx + dy * dy + dz * dz).sqrt() / len;
         s = if sd != 0. { scale * sd } else { scale };
     }
     // Octave normalizes MaxHeadSize 0.2 to an arrowhead 1/3 of the arrow.
     let arrow = head / (0.2 * 3.);
-    let arrows = arrows && marker.is_none();
+    let arrows = arrows && data.marker.is_none();
     let per = if arrows { 7 } else { 3 };
     if count.saturating_mul(per) > crate::plot::MAX_POINTS {
         return Err(format!(
-            "{who}: {count} arrows exceed the figure's point limit"
+            "quiver: {count} arrows exceed the figure point limit"
         ));
     }
     let mut px = Vec::with_capacity(count * per);
     let mut py = Vec::with_capacity(count * per);
     let mut pz = Vec::with_capacity(if three { count * per } else { 0 });
     for k in 0..count {
+        if k.is_multiple_of(4096) {
+            crate::dsp::check_cancel(cancel)?;
+        }
         let (uu, vv) = (s * u[k], s * v[k]);
         let ww = w.map_or(0., |w| s * w[k]);
         let z0 = z.as_ref().map_or(0., |z| z[k]);
@@ -537,33 +1025,7 @@ fn quiver(e: &mut Engine, args: &[Value], three: bool, out: &mut Execution) -> R
             }
         }
     }
-    let mut call_args = vec![column(&px)?, column(&py)?];
-    if three {
-        call_args.push(column(&pz)?);
-    }
-    if let Some(spec) = spec.filter(|s| !s.is_empty()) {
-        call_args.push(Value::Text(spec));
-    }
-    call_args.extend(pass);
-    let command = if three { "plot3" } else { "plot" };
-    let h = e.call(command, call_args, out)?;
-    if let Some(marker) = marker {
-        let color = e.call("get", vec![h.clone(), Value::Text("Color".into())], out)?;
-        let mut base = vec![column(&x)?, column(&y)?];
-        if three {
-            base.push(column(z.as_deref().unwrap_or(&[]))?);
-        }
-        base.extend([
-            Value::Text("LineStyle".into()),
-            Value::Text("none".into()),
-            Value::Text("Marker".into()),
-            Value::Text(marker),
-            Value::Text("Color".into()),
-            color,
-        ]);
-        held(e, |e| e.call(command, base, out))?;
-    }
-    Ok(vec![h])
+    Ok((px, py, pz))
 }
 
 /// A LineSpec without its marker, and the marker.

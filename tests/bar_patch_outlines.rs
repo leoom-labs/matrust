@@ -49,7 +49,7 @@ fn public_bar_patch_properties_replay_with_separate_colors_and_atomic_errors() {
     let before = e.figure.as_ref().unwrap().clone();
     for call in [
         "set(h,'FaceColor',[0 1 0],'EdgeColor','flat');",
-        "set(p,'EdgeColor','interp');",
+        "set(p,'EdgeColor','unknown-patch-edge');",
         "set(h,'EdgeColor',[1 0 0],'LineWidth',NaN);",
         "plot(a,[1 2],[3 4],'EdgeColor',[1 0 0]);",
     ] {

@@ -338,6 +338,9 @@ impl Engine {
             .lng_contents()
             .map(|a| Value::from(a.as_ref().clone()))
             .collect();
+        let dims = a.dims().into_owned();
+        let is_2d = dims.len() <= 2;
+        let is_vector_or_empty = a.is_empty() || (is_2d && (dims[0] == 1 || dims[1] == 1));
         let mut i = 0;
         while i < list.len() {
             self.check_cancel()?;
@@ -399,52 +402,61 @@ impl Engine {
                     "real".into(),
                     "expectedReal",
                 ),
-                "scalar" => (a.len() == 1, "a scalar".into(), "expectedScalar"),
+                "scalar" => (is_2d && a.len() == 1, "a scalar".into(), "expectedScalar"),
                 "vector" => (
-                    a.rows() == 1 || a.cols() == 1,
+                    is_2d && (dims[0] == 1 || dims[1] == 1),
                     "a vector".into(),
                     "expectedVector",
                 ),
-                "row" => (a.rows() == 1, "a row vector".into(), "expectedRow"),
-                "column" => (a.cols() == 1, "a column vector".into(), "expectedColumn"),
+                "row" => (is_2d && dims[0] == 1, "a row vector".into(), "expectedRow"),
+                "column" => (
+                    is_2d && dims[1] == 1,
+                    "a column vector".into(),
+                    "expectedColumn",
+                ),
                 "nonempty" => (!a.is_empty(), "nonempty".into(), "expectedNonempty"),
-                // Arrays here are two-dimensional and never sparse.
-                "2d" => (true, "two-dimensional".into(), "expected2D"),
-                "3d" => (true, "three-dimensional".into(), "expected3D"),
+                "2d" => (is_2d, "two-dimensional".into(), "expected2D"),
+                "3d" => (dims.len() <= 3, "three-dimensional".into(), "expected3D"),
                 "nonsparse" => (true, "nonsparse".into(), "expectedNonsparse"),
-                "square" => (a.rows() == a.cols(), "square".into(), "expectedSquare"),
-                "diag" => (self.lng_diagonal(&a)?, "diagonal".into(), "expectedDiag"),
+                "square" => (
+                    is_2d && dims[0] == dims[1],
+                    "square".into(),
+                    "expectedSquare",
+                ),
+                "diag" => (
+                    is_2d && self.lng_diagonal(&a)?,
+                    "diagonal".into(),
+                    "expectedDiag",
+                ),
                 "increasing" => (
-                    self.lng_ordered(&a, |o| o.is_lt())?,
+                    is_vector_or_empty && self.lng_ordered(&a, |o| o.is_lt())?,
                     "increasing valued".into(),
                     "expectedIncreasing",
                 ),
                 "decreasing" => (
-                    self.lng_ordered(&a, |o| o.is_gt())?,
+                    is_vector_or_empty && self.lng_ordered(&a, |o| o.is_gt())?,
                     "decreasing valued".into(),
                     "expectedDecreasing",
                 ),
                 "nondecreasing" => (
-                    self.lng_ordered(&a, |o| o.is_le())?,
+                    is_vector_or_empty && self.lng_ordered(&a, |o| o.is_le())?,
                     "nondecreasing valued".into(),
                     "expectedNondecreasing",
                 ),
                 "nonincreasing" => (
-                    self.lng_ordered(&a, |o| o.is_ge())?,
+                    is_vector_or_empty && self.lng_ordered(&a, |o| o.is_ge())?,
                     "nonincreasing valued".into(),
                     "expectedNonincreasing",
                 ),
                 "size" => {
                     let expected = list.get(i).ok_or(FEW)?.clone().matrix(&self.cancel)?;
                     i += 1;
-                    let shape = [a.rows() as f64, a.cols() as f64];
-                    let valid = expected
-                        .data()
-                        .iter()
-                        .enumerate()
-                        .all(|(j, n)| n.is_nan() || *n == *shape.get(j).unwrap_or(&1.));
-                    let desc = expected
-                        .data()
+                    let exp = expected.data();
+                    let valid = dims.len() <= exp.len()
+                        && exp.iter().enumerate().all(|(j, n)| {
+                            n.is_nan() || *n == dims.get(j).copied().unwrap_or(1) as f64
+                        });
+                    let desc = exp
                         .iter()
                         .map(|n| {
                             if n.is_nan() {
@@ -455,13 +467,14 @@ impl Engine {
                         })
                         .collect::<Vec<_>>()
                         .join("x");
+                    let actual_desc = dims
+                        .iter()
+                        .map(usize::to_string)
+                        .collect::<Vec<_>>()
+                        .join("x");
                     (
                         valid,
-                        format!(
-                            "of size {desc} when it is actually size {}x{}",
-                            a.rows(),
-                            a.cols()
-                        ),
+                        format!("of size {desc} when it is actually size {actual_desc}"),
                         "incorrectSize",
                     )
                 }
@@ -483,14 +496,14 @@ impl Engine {
                 "numel" | "nrows" | "ncols" | "ndims" => {
                     let n = self.lng_scalar(list.get(i).ok_or(FEW)?)?;
                     i += 1;
-                    let (actual, what, id) = match attr.as_str() {
-                        "numel" => (a.len(), "elements", "incorrectNumel"),
-                        "nrows" => (a.rows(), "rows", "incorrectNumrows"),
-                        "ncols" => (a.cols(), "columns", "incorrectNumcols"),
-                        _ => (2, "dimensions", "incorrectNumdims"),
+                    let (valid, what, id) = match attr.as_str() {
+                        "numel" => (a.len() as f64 == n, "elements", "incorrectNumel"),
+                        "nrows" => (is_2d && dims[0] as f64 == n, "rows", "incorrectNumrows"),
+                        "ncols" => (is_2d && dims[1] as f64 == n, "columns", "incorrectNumcols"),
+                        _ => (dims.len() as f64 == n, "dimensions", "incorrectNumdims"),
                     };
                     (
-                        actual as f64 == n,
+                        valid,
                         format!("an array with number of {what} equal to {n}"),
                         id,
                     )
@@ -2470,4 +2483,10 @@ impl Engine {
         }
         Ok(text)
     }
+}
+
+/// Slot locals must not detach a retained global/persistent binding.
+pub(super) fn slot_bound(engine: &Engine, name: &str) -> bool {
+    engine.functions.lng.context.globals.contains(name)
+        || engine.functions.lng.context.persistent.contains(name)
 }

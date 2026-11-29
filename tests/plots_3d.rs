@@ -696,7 +696,7 @@ fn a_crafted_mrfig_with_z_where_a_series_cannot_carry_it_is_rejected() {
     // Bars, a dense Patch and a Line without z payload fail cleanly too.
     for (source, expect) in [
         ("bar([1 2 3]);", "z samples belong only to"),
-        ("fill([0 1 1], [0 0 1], 'r');", "z samples belong only to"),
+        ("fill([0 1 1], [0 0 1], 'r');", "truncated"),
         ("plot([1 2 3]);", "truncated"),
     ] {
         let figure = run(source);
@@ -761,4 +761,15 @@ fn a_2d_figure_with_only_the_z_grid_off_saves_the_same_bytes() {
     files::save_figure(&a, &plain).unwrap();
     files::save_figure(&b, &z_off).unwrap();
     assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+}
+
+#[test]
+fn camproj_property_round_trip() {
+    let mut e = Engine::default();
+    e.execute("ax=gca; assert(strcmp(camproj,'orthographic')); camproj('perspective'); assert(strcmp(camproj(ax),'perspective')); assert(strcmp(ax.Projection,'perspective')); set(ax,'Projection','orthographic'); assert(strcmp(get(ax,'Projection'),'orthographic')); ax.Projection='perspective'; assert(strcmp(camproj,'perspective')); camproj(ax,'orthographic'); assert(strcmp(ax.Projection,'orthographic'));").unwrap();
+    let err = e.execute("camproj('invalid')").unwrap_err().to_string();
+    assert!(
+        err.contains("orthographic") && err.contains("perspective"),
+        "{err}"
+    );
 }

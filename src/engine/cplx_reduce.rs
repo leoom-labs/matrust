@@ -793,13 +793,8 @@ impl Engine {
         if at < args.len() {
             return Err(TOO_MANY.into());
         }
-        let outputs = z
-            .len()
-            .checked_mul(2 + usize::from(want_indices))
-            .and_then(|n| self.evaluated_elements.checked_add(n));
-        if outputs.is_none_or(|n| n > 32 * 1024 * 1024) {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+        let units = z.len().saturating_mul(2 + usize::from(want_indices));
+        self.preflight_elements(units)?;
         let data = z.data();
         let keys = self.cxr_keys(data)?;
         let mut sorted = data.to_vec();
@@ -896,14 +891,12 @@ impl Engine {
         // The real path's preflights: evaluation budget (output plus the key
         // table, and the index column when asked), then the row x key work bound.
         let rows = z.rows();
-        let outputs = z
+        let units = z
             .len()
             .checked_mul(2)
             .and_then(|n| n.checked_add(if want_indices { rows } else { 0 }))
-            .and_then(|n| self.evaluated_elements.checked_add(n));
-        if outputs.is_none_or(|n| n > 32 * 1024 * 1024) {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+            .unwrap_or(usize::MAX);
+        self.preflight_elements(units)?;
         if rows > 1 {
             let levels = usize::BITS as usize - (rows - 1).leading_zeros() as usize;
             if rows
@@ -935,6 +928,7 @@ impl Engine {
     /// C narrows to real; ia and ic are columns.
     pub(super) fn cxr_unique(&self, args: &[Value], outputs: [bool; 3]) -> Result<Vec<Value>> {
         let (mut by_rows, mut stable, mut last) = (false, false, false);
+        let (mut legacy, mut first_given) = (false, false);
         for value in &args[1..] {
             let text = match value {
                 Value::Text(_) | Value::QuotedString(_) | Value::Container(Array::Character(_)) => {
@@ -951,14 +945,17 @@ impl Engine {
                 "rows" => by_rows = true,
                 "stable" => stable = true,
                 "sorted" => stable = false,
-                "first" => last = false,
+                "first" => (last, first_given) = (false, true),
                 "last" => last = true,
-                "legacy" => {
-                    return Err("unique: 'legacy' is not supported for complex input".into());
-                }
+                "legacy" => legacy = true,
                 other => return Err(format!("unique: unknown option '{other}'")),
             }
         }
+        if legacy && stable {
+            return Err("unique: cannot specify 'stable' with 'legacy'".into());
+        }
+        // Legacy (R2012b and earlier): last occurrence unless 'first'.
+        last |= legacy && !first_given;
         let z = complex_arg(&args[0]);
         let (rows, cols) = (z.rows(), z.cols());
         self.check_cancel()?;
@@ -966,15 +963,13 @@ impl Engine {
         // Match unique_call's conservative requested-output preflight, before
         // allocating keys or index scratch. Ignored outputs cost zero. A complex
         // element is two allocation units (Value::allocation_units).
-        if z.len()
+        let units = z
+            .len()
             .checked_mul(2 * usize::from(outputs[0]))
             .and_then(|n| n.checked_add(if outputs[1] { items } else { 0 }))
             .and_then(|n| n.checked_add(if outputs[2] { items } else { 0 }))
-            .and_then(|n| self.evaluated_elements.checked_add(n))
-            .is_none_or(|n| n > 32 * 1024 * 1024)
-        {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+            .unwrap_or(usize::MAX);
+        self.preflight_elements(units)?;
         let data = z.data();
         // Items are elements, or rows with 'rows'; each group lists its items.
         let (items, order) = if by_rows {
@@ -1039,7 +1034,13 @@ impl Engine {
         } else {
             empty()?
         };
-        let column = |v: Vec<f64>| Matrix::from_column_vec(v.len(), 1, v).map(Value::Matrix);
+        // Legacy: ia/ic are rows for row-vector input, else columns.
+        let legacy_row = legacy && !by_rows && rows == 1;
+        let column = |v: Vec<f64>| {
+            let n = v.len();
+            let (r, c) = if legacy_row { (1, n) } else { (n, 1) };
+            Matrix::from_column_vec(r, c, v).map(Value::Matrix)
+        };
         let first = if outputs[1] {
             column(picked.iter().map(|&i| (i + 1) as f64).collect())?
         } else {

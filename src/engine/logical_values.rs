@@ -373,15 +373,36 @@ impl Engine {
             }
             "isnan" | "isinf" | "isfinite" => {
                 arity(name, args, &[1])?;
-                Value::Logical(L::predicate(
-                    args[0].view(&self.cancel)?.as_ref(),
-                    match name {
-                        "isnan" => Predicate::IsNan,
-                        "isinf" => Predicate::IsInfinite,
-                        _ => Predicate::IsFinite,
-                    },
-                    &self.cancel,
-                )?)
+                if let Value::Complex(z) = &args[0] {
+                    self.preflight_elements(z.len())?;
+                    let mut data = Vec::with_capacity(z.len());
+                    for (i, c) in z.data().iter().enumerate() {
+                        if i % 4096 == 0 {
+                            self.check_cancel()?;
+                        }
+                        let flag = match name {
+                            "isnan" => c.re.is_nan() || c.im.is_nan(),
+                            "isinf" => {
+                                (c.re.is_infinite() || c.im.is_infinite())
+                                    && !c.re.is_nan()
+                                    && !c.im.is_nan()
+                            }
+                            _ => c.re.is_finite() && c.im.is_finite(),
+                        };
+                        data.push(u8::from(flag));
+                    }
+                    Value::Logical(L::from_column_vec(z.rows(), z.cols(), data, &self.cancel)?)
+                } else {
+                    Value::Logical(L::predicate(
+                        args[0].view(&self.cancel)?.as_ref(),
+                        match name {
+                            "isnan" => Predicate::IsNan,
+                            "isinf" => Predicate::IsInfinite,
+                            _ => Predicate::IsFinite,
+                        },
+                        &self.cancel,
+                    )?)
+                }
             }
             "not" => {
                 arity(name, args, &[1])?;

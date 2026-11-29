@@ -33,6 +33,22 @@ mod control_flow;
 mod corpus_r2fix_c;
 #[path = "../corpus_r2fix_d.rs"]
 mod corpus_r2fix_d;
+#[path = "../corpus_r3fix.rs"]
+mod corpus_r3fix;
+#[path = "../corpus_r3fix2.rs"]
+mod corpus_r3fix2;
+#[path = "../corpus_r3g.rs"]
+mod corpus_r3g;
+#[path = "../corpus_r3l.rs"]
+mod corpus_r3l;
+#[path = "../corpus_r3m.rs"]
+mod corpus_r3m;
+#[path = "../corpus_r3n.rs"]
+mod corpus_r3n;
+#[path = "../corpus_r3o.rs"]
+mod corpus_r3o;
+#[path = "../corpus_r3p.rs"]
+mod corpus_r3p;
 #[path = "../display_format.rs"]
 mod display_format;
 #[path = "../elementwise.rs"]

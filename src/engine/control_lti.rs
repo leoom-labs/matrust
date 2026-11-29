@@ -26,10 +26,10 @@ mod mimo;
 pub(super) use mimo::{evalfr, frequency_coefficients, index, io_shape};
 mod properties;
 use properties::{
-    apply_options, copy_metadata, delay_check, joined_states, names_check, property_name,
-    props_decode, public_properties, replace_properties,
+    apply_options, copy_metadata, delay_check, joined_states, names_check, props_decode,
+    public_properties, replace_properties,
 };
-pub(super) use properties::{lti_set_options, private_property, property_facade};
+pub(super) use properties::{lti_set_options, private_property, property_facade, property_name};
 
 const TAG: &str = "MatRustLTI";
 const MAX_DEGREE: usize = 256;
@@ -41,7 +41,7 @@ pub(super) const NAMES: &[&str] = &[
     "pidstd", "issiso",
 ];
 pub(super) fn data_name(n: &str) -> bool {
-    matches!(n, "tfdata" | "zpkdata" | "ssdata" | "damp" | "pade")
+    matches!(n, "tfdata" | "zpkdata" | "ssdata" | "damp" | "pade" | "c2d")
 }
 pub(super) fn class(a: &Array) -> Option<&'static str> {
     let Array::Struct(s) = a else { return None };
@@ -1031,9 +1031,10 @@ impl Engine {
                 );
             }
         };
-        if private_property(&name) || s.field_index(&name).is_none() {
+        if private_property(&name) {
             return Err(format!("Unknown or private LTI property '{name}'"));
         }
+        let name = property_name(s, &name)?;
         let old = field(s, &name)?;
         let replacement = self.assign_step(Some(old), rest, value.clone(), deletion, out)?;
         if pid_kind(a).is_some() {
@@ -1758,6 +1759,18 @@ impl Engine {
         inverse: bool,
         out: &mut Execution,
     ) -> Result<Lti> {
+        self.ctl_sample_with_map(s, ts, method, inverse, false, out)
+            .map(|(sampled, _)| sampled)
+    }
+    fn ctl_sample_with_map(
+        &mut self,
+        s: &Lti,
+        ts: f64,
+        method: &str,
+        inverse: bool,
+        want_map: bool,
+        out: &mut Execution,
+    ) -> Result<(Lti, Option<Matrix>)> {
         if !ts.is_finite() || ts <= 0. {
             return Err("Sampling interval must be positive and finite".into());
         }
@@ -1772,7 +1785,17 @@ impl Engine {
                 "Use c2d methods 'zoh', 'tustin', 'foh', or d2c methods 'zoh', 'tustin'".into(),
             );
         }
+        if want_map && s.kind() != "ss" {
+            return Err(
+                "c2d: second output G is only supported for state-space (ss) models".into(),
+            );
+        }
         if s.has_internal_delays() {
+            if want_map {
+                return Err(
+                    "c2d: second output G is not supported for models with internal delays".into(),
+                );
+            }
             let mut paths = delays::full_paths(s)
                 .iter()
                 .map(|path| self.ctl_sample(path, ts, method, inverse, out))
@@ -1792,12 +1815,13 @@ impl Engine {
             }
             let mut result = delays::direct_sum(self, paths, if inverse { 0. } else { ts })?;
             delays::keep_outer_properties(&mut result, s);
-            return Ok(result);
+            return Ok((result, None));
         }
         let (a, b, c, d) = self.ctl_ss(s, out)?;
         let n = a.rows();
         let m = b.cols();
         let eye = Matrix::identity(n, n)?;
+        let mut foh_b1 = None;
         let model =
             if n == 0 {
                 Model::Ss(a, b, c, d)
@@ -1895,9 +1919,23 @@ impl Engine {
                     let b1 = submatrix(&exp, 0, n + m, n, m)?;
                     let bd = b0.coordinate_subtract(&b1)?.coordinate_add(&ad.mul(&b1)?)?;
                     let dd = d.coordinate_add(&c.mul(&b1)?)?;
+                    if want_map {
+                        foh_b1 = Some(b1);
+                    }
                     ss_model(ad, bd, c, dd)?
                 }
             };
+        // Initial-condition map G: xd[0] = G * [x(0); u(0)].
+        // For causal FOH, xd[k] = x(k*Ts) - b1*u[k], so G = [I, -b1].
+        let map = if want_map {
+            let input_block = match foh_b1 {
+                Some(b1) => b1.map(|x| -x),
+                None => Matrix::filled(n, m, 0.)?,
+            };
+            Some(block(vec![vec![eye, input_block]])?)
+        } else {
+            None
+        };
         let mut sampled = Lti {
             model,
             ts: if inverse { 0. } else { ts },
@@ -1923,7 +1961,7 @@ impl Engine {
         }
         delay_check(&sampled)?;
         self.check_cancel()?;
-        self.ctl_convert(&sampled, s.kind(), out)
+        Ok((self.ctl_convert(&sampled, s.kind(), out)?, map))
     }
 }
 fn submatrix(a: &Matrix, r: usize, c: usize, n: usize, m: usize) -> Result<Matrix> {
@@ -1949,6 +1987,40 @@ impl Engine {
     ) -> Result<Vec<Value>> {
         if name == "pade" {
             return lti_pade(self, args, count, out);
+        }
+        if name == "c2d" {
+            if !(1..=2).contains(&count) {
+                return Err(format!("c2d does not support {count} outputs"));
+            }
+            if args.len() < 2 || !args.first().is_some_and(is_lti) {
+                return Err("c2d: expected an LTI model and valid options".into());
+            }
+            let s = get_lti(self, &args[0])?;
+            let ts = scalar(&args[1])?;
+            let method = args
+                .get(2)
+                .and_then(|v| text(v).ok())
+                .filter(|method| matches!(method.as_str(), "zoh" | "tustin" | "foh"));
+            let options = &args[2 + usize::from(method.is_some())..];
+            if options.len() == 1 {
+                return Err(
+                    "Use c2d methods 'zoh', 'tustin', or 'foh', and property name-value pairs"
+                        .into(),
+                );
+            }
+            let (result, map) = self.ctl_sample_with_map(
+                &s,
+                ts,
+                method.as_deref().unwrap_or("zoh"),
+                false,
+                count == 2,
+                out,
+            )?;
+            let encoded = encode(self, &apply_options(self, "c2d", result, options)?)?;
+            return Ok(match map {
+                Some(g) => vec![encoded, Value::Matrix(g)],
+                None => vec![encoded],
+            });
         }
         let max = match name {
             "tfdata" | "damp" => 3,
@@ -2137,7 +2209,6 @@ impl Engine {
                 | "zero"
                 | "dcgain"
                 | "minreal"
-                | "c2d"
                 | "d2c"
                 | "isstable"
                 | "order"
@@ -2147,7 +2218,6 @@ impl Engine {
         }
         let (min, max) = match name {
             "isa" => (2, 2),
-            "c2d" => (2, usize::MAX),
             "d2c" | "minreal" => (1, 2),
             _ => (1, 1),
         };
@@ -2244,23 +2314,6 @@ impl Engine {
                     out,
                 )?;
                 encode(self, &result)?
-            }
-            "c2d" => {
-                let ts = scalar(&args[1])?;
-                let method = args
-                    .get(2)
-                    .and_then(|v| text(v).ok())
-                    .filter(|method| matches!(method.as_str(), "zoh" | "tustin" | "foh"));
-                let options = &args[2 + usize::from(method.is_some())..];
-                if options.len() == 1 {
-                    return Err(
-                        "Use c2d methods 'zoh', 'tustin', or 'foh', and property name-value pairs"
-                            .into(),
-                    );
-                }
-                let result =
-                    self.ctl_sample(&s, ts, method.as_deref().unwrap_or("zoh"), false, out)?;
-                encode(self, &apply_options(self, "c2d", result, options)?)?
             }
             "d2c" => {
                 let method = if args.len() == 2 {

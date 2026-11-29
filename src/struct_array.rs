@@ -2,14 +2,13 @@
 //! objects; replacing an element or field copies slot pointers, never payloads.
 use crate::{
     Array, Matrix, Result,
-    containers::{SLOT, checked_totals, contribution, metadata_checkpoint},
+    containers::{LIMIT, SLOT, checked_totals, contribution, metadata_checkpoint},
     script_containers::MAX_CELL_SLOTS,
 };
 use std::sync::{Arc, atomic::AtomicBool};
 
 pub const MAX_FIELDS: usize = 1024;
 pub const MAX_FIELD_NAME: usize = 63;
-const LIMIT: usize = 256 * 1024 * 1024;
 
 /// MATLAB `isvarname` for ASCII names, within `namelengthmax`.
 pub fn valid_field_name(name: &str) -> bool {
@@ -133,7 +132,10 @@ impl StructArray {
             // Optional coordinate facts are dropped once; a second oversize
             // result is a real limit error.
             if !may_strip {
-                return Err("Struct value exceeds 256 MiB retained storage".into());
+                return Err(format!(
+                    "Struct value exceeds {} MiB retained storage",
+                    LIMIT >> 20
+                ));
             }
             let slots = crate::array::coordinate_retention::strip_slots(slots, cancel)?;
             return Self::from_slots_inner(rows, cols, names, slots, false, cancel);

@@ -890,9 +890,13 @@ impl Engine {
         {
             // Script text of a named document. A function file keeps only its
             // function frame (the branch below).
-            self.lg3_document_script(Arc::from(source), |engine| {
+            let result = self.lg3_document_script(Arc::from(source), |engine| {
                 engine.execute_statements(&statements, byte, out)
-            })?;
+            });
+            // This statement Vec is about to be dropped. Its address-keyed
+            // plans may not survive and match a later allocation at that address.
+            self.slot_plans.clear_sourceless();
+            result?;
             return Ok(());
         }
         let program = Arc::new(Program::new(Arc::from(source), statements, None));
@@ -1607,7 +1611,11 @@ impl Engine {
             statements,
             Some(path.clone()),
         ));
-        if let Some(index) = program.primary {
+        // MATLAB binds a .m file by its file name; native .mr files keep the
+        // strict check so a misnamed one is reported, not run under another name.
+        if path.extension().is_some_and(|e| e == "mr")
+            && let Some(index) = program.primary
+        {
             let StatementKind::Function(first) = &program.statements[index].kind else {
                 unreachable!()
             };
@@ -2093,13 +2101,9 @@ impl Engine {
                 complex: caller_complex,
                 containers: caller_containers,
             },
-            format!(
-                "{}::{}",
-                program
-                    .path
-                    .as_ref()
-                    .map_or_else(String::new, |p| p.display().to_string()),
-                nested_name.as_deref().unwrap_or(&function.name)
+            frame_label(
+                program.path.as_deref(),
+                nested_name.as_deref().unwrap_or(&function.name),
             ),
             input_names,
         );
@@ -2230,4 +2234,38 @@ impl Engine {
         self.note_wrapped(&raw);
         wrapped
     }
+}
+
+/// Conservative, read-only lowering check. Existing resolver caches and file
+/// existence are inspected; no error is raised and no dead code is parsed.
+pub(super) fn slot_unshadowed(engine: &Engine, name: &str) -> bool {
+    engine.check_function_input(name).is_ok()
+        && engine.functions.imports.is_empty()
+        && engine.functions.file_local_function(name).is_none()
+        && !engine
+            .functions
+            .files
+            .get(name)
+            .is_some_and(Option::is_some)
+        && !engine
+            .functions
+            .private
+            .values()
+            .any(|folder| folder.names.get(name).is_some_and(Option::is_some))
+        && engine.prv_files(name).is_empty()
+        && engine.spath_files(name, false).is_empty()
+}
+
+/// `path::name` of a running function (empty path for text run without a
+/// file), built in one allocation: it is made on every call.
+fn frame_label(path: Option<&Path>, name: &str) -> String {
+    use std::fmt::Write;
+    let path_len = path.map_or(0, |p| p.as_os_str().len());
+    let mut label = String::with_capacity(path_len + 2 + name.len());
+    if let Some(path) = path {
+        let _ = write!(label, "{}", path.display());
+    }
+    label.push_str("::");
+    label.push_str(name);
+    label
 }

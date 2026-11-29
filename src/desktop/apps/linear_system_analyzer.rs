@@ -1861,7 +1861,7 @@ impl LinearSystemAnalyzer {
                         out("x");
                         if siso {
                             code.push_str(&format!(
-                                "[app_v, app_i] = max({p}_y(:, 1)); {p}_pk = [{p}_x(app_i), app_v];\n"
+                                "[app_v, app_i] = max({p}_y(:)); {p}_pk = [{p}_x(app_i), app_v];\n"
                             ));
                             out("pk");
                         }

@@ -582,13 +582,18 @@ fn patch_after_a_large_surface_or_contourf_counts_only_patch_object_faces() {
 fn bounds_error_before_anything_is_built() {
     let e = error("surf(zeros(1001, 1000));");
     assert!(e.contains("Z exceeds 1000000 elements"), "{e}");
-    let e = error("mesh(zeros(400, 300));");
-    assert!(e.contains("100000 patch faces"), "{e}");
+    // The face count cap is 2,000,000 per figure (the geometry ledger guards
+    // memory); meshes past the former 100,000-face cap draw.
     let mut engine = Engine::default();
-    engine.execute("surf(zeros(250)); hold on;").unwrap();
+    engine.execute("mesh(zeros(400, 300));").unwrap();
+    engine
+        .execute("figure; surf(zeros(250)); hold on; surf(ones(250));")
+        .unwrap();
     let before = engine.figure.clone().unwrap();
-    let e = engine.execute("surf(ones(250));").unwrap_err();
-    assert!(e.contains("100000 patch faces"), "{e}");
+    let e = engine
+        .execute("trisurf(ones(2000001, 3), [0 1 0], [0 0 1], [0 0 0]);")
+        .unwrap_err();
+    assert!(e.contains("2000000 patch faces"), "{e}");
     assert!(before.same_snapshot(engine.figure.as_ref().unwrap()));
     for (source, expect) in [
         ("surf([1 2 3]);", "at least 2-by-2"),
@@ -975,15 +980,15 @@ fn low_level_surface_pending_axes_defaults() {
 }
 
 #[test]
-fn low_level_surface_lighting_property_is_surface_only() {
+fn low_level_surface_and_patch_lighting_properties() {
     let mut e = engine(
-        "s=surface([1 2;3 4]); hold on; q=patch([0 1 0],[0 0 1],'r'); assert(isprop(s,'FaceLighting')); assert(~isprop(q,'FaceLighting'));",
+        "s=surface([1 2;3 4]); hold on; q=patch([0 1 0],[0 0 1],'r'); assert(isprop(s,'FaceLighting')); assert(isprop(q,'FaceLighting'));",
     );
     assert_eq!(text(&mut e, "get(s,'FaceLighting')"), "flat");
     e.execute("set(s,'FaceLighting','phong');").unwrap();
     assert_eq!(text(&mut e, "get(s,'FaceLighting')"), "phong");
-    assert!(e.execute("get(q,'FaceLighting');").is_err());
-    assert!(e.execute("set(q,'FaceLighting','phong');").is_err());
+    e.execute("q.FaceLighting='gouraud'; set(q,'EdgeLighting','flat','BackFaceLighting','lit','AmbientStrength',0.2,'DiffuseStrength',0.4,'SpecularStrength',0.5,'SpecularExponent',5,'SpecularColorReflectance',0.7); assert(strcmp(q.FaceLighting,'gouraud')); assert(strcmp(get(q,'EdgeLighting'),'flat')); assert(q.SpecularExponent==5); set(s,'AmbientStrength',0.4); assert(s.AmbientStrength==0.4);").unwrap();
+    assert!(e.execute("q.SpecularExponent=0;").is_err());
     assert!(
         e.execute("s.FaceLighting='invalid';")
             .unwrap_err()

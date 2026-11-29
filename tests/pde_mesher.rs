@@ -472,3 +472,207 @@ fn bad_options_are_rejected() {
         assert!(err.contains(msg), "{err}");
     }
 }
+
+fn check_legacy_pet(g: &Matrix, p: &Matrix, e: &Matrix, t: &Matrix, hmax: f64) -> f64 {
+    assert_eq!(p.rows(), 2, "p must be 2 x np");
+    assert_eq!(e.rows(), 7, "e must be 7 x ne");
+    assert_eq!(t.rows(), 4, "t must be 4 x nt");
+    let np = p.cols();
+    let ne = e.cols();
+    let nt = t.cols();
+    assert!(np >= 3 && ne >= 3 && nt >= 1);
+
+    let pt = |idx1: f64| -> [f64; 2] {
+        let i = (idx1 as usize) - 1;
+        assert!(i < np, "vertex index {idx1} out of range 1..={np}");
+        [p.get(0, i), p.get(1, i)]
+    };
+
+    let mut total_area = 0.0;
+    let mut longest = 0.0_f64;
+    for j in 0..nt {
+        let a = pt(t.get(0, j));
+        let b = pt(t.get(1, j));
+        let c = pt(t.get(2, j));
+        let area = cross(sub(b, a), sub(c, a)) / 2.0;
+        assert!(area > 0.0, "triangle {j} non-positive area {area}");
+        total_area += area;
+        longest = longest
+            .max(len(sub(b, a)))
+            .max(len(sub(c, b)))
+            .max(len(sub(a, c)));
+        assert!(t.get(3, j) >= 1.0, "triangle {j} subdomain {}", t.get(3, j));
+    }
+    assert!(
+        longest <= 1.5 * hmax,
+        "max edge {longest} exceeds 1.5*hmax ({})",
+        1.5 * hmax
+    );
+
+    // Every e column lies on its corresponding geometry edge in g.
+    for j in 0..ne {
+        let a = pt(e.get(0, j));
+        let b = pt(e.get(1, j));
+        let s0 = e.get(2, j);
+        let s1 = e.get(3, j);
+        assert!((0.0..=1.0).contains(&s0) && (0.0..=1.0).contains(&s1) && s0 < s1);
+        let edge_id = e.get(4, j) as usize;
+        assert!(edge_id >= 1 && edge_id <= g.cols());
+        let da = curve_distance(g, edge_id - 1, a);
+        let db = curve_distance(g, edge_id - 1, b);
+        assert!(
+            da <= 1e-11 && db <= 1e-11,
+            "boundary edge {j} (g col {edge_id}) off curve: da={da}, db={db}"
+        );
+    }
+    total_area
+}
+
+#[test]
+fn initmesh_and_refinemesh_unit_square() {
+    let mut eng = Engine::default();
+    let src = r#"
+        g = [2 2 2 2;
+             0 1 1 0;
+             1 1 0 0;
+             0 0 1 1;
+             0 1 1 0;
+             1 1 1 1;
+             0 0 0 0];
+        [p, e, t] = initmesh(g, 'Hmax', 0.25, 'Hgrad', 1.3, 'Jiggle', 'mean', 'MesherVersion', 'R2013a');
+        u = (3*p(1,:) - 2*p(2,:) + 5)';
+        [p2, e2, t2, u2] = refinemesh(g, p, e, t, u);
+    "#;
+    eng.execute(src).unwrap_or_else(|e| panic!("{e}"));
+    let g = &eng.variables["g"];
+    let p = &eng.variables["p"];
+    let e = &eng.variables["e"];
+    let t = &eng.variables["t"];
+    let p2 = &eng.variables["p2"];
+    let e2 = &eng.variables["e2"];
+    let t2 = &eng.variables["t2"];
+    let u2 = &eng.variables["u2"];
+
+    let area1 = check_legacy_pet(g, p, e, t, 0.25);
+    assert!((area1 - 1.0).abs() < 1e-12, "unit square area {area1}");
+
+    let area2 = check_legacy_pet(g, p2, e2, t2, 0.125);
+    assert_eq!(t2.cols(), 4 * t.cols());
+    assert_eq!(e2.cols(), 2 * e.cols());
+    assert!((area2 - 1.0).abs() < 1e-12, "refined square area {area2}");
+
+    // Linear function u is reproduced exactly at every refined node.
+    assert_eq!(u2.rows(), p2.cols());
+    assert_eq!(u2.cols(), 1);
+    for i in 0..p2.cols() {
+        let expected = 3.0 * p2.get(0, i) - 2.0 * p2.get(1, i) + 5.0;
+        assert!(
+            (u2.get(i, 0) - expected).abs() < 1e-12,
+            "u2[{i}] = {}, expected {expected}",
+            u2.get(i, 0)
+        );
+    }
+}
+
+#[test]
+fn initmesh_and_refinemesh_ellipse() {
+    let mut eng = Engine::default();
+    let src = r#"
+        a = 2; b = 1;
+        g = [4  4  4  4;
+             a  0 -a  0;
+             0 -a  0  a;
+             0  b  0 -b;
+             b  0 -b  0;
+             1  1  1  1;
+             0  0  0  0;
+             0  0  0  0;
+             0  0  0  0;
+             a  a  a  a;
+             b  b  b  b;
+             0  0  0  0];
+        [p, e, t] = initmesh(g, 'hmax', 0.3);
+        [p2, e2, t2] = refinemesh(g, p, e, t);
+    "#;
+    eng.execute(src).unwrap_or_else(|e| panic!("{e}"));
+    let g = &eng.variables["g"];
+    let p = &eng.variables["p"];
+    let e = &eng.variables["e"];
+    let t = &eng.variables["t"];
+    let p2 = &eng.variables["p2"];
+    let e2 = &eng.variables["e2"];
+    let t2 = &eng.variables["t2"];
+
+    let exact_area = PI * 2.0 * 1.0;
+    let area1 = check_legacy_pet(g, p, e, t, 0.3);
+    assert!(
+        (area1 - exact_area).abs() < 0.05,
+        "ellipse area1={area1}, exact={exact_area}"
+    );
+
+    let area2 = check_legacy_pet(g, p2, e2, t2, 0.15);
+    assert_eq!(t2.cols(), 4 * t.cols());
+    assert_eq!(e2.cols(), 2 * e.cols());
+    // Curved midpoints on the ellipse bring the area closer to pi*a*b.
+    assert!(
+        (area2 - exact_area).abs() < (area1 - exact_area).abs(),
+        "refined ellipse area2={area2} should be closer to {exact_area} than area1={area1}"
+    );
+}
+
+#[test]
+fn pde_interpolant_linear_exact_and_nan_outside() {
+    let mut eng = Engine::default();
+    let src = r#"
+        g = [2 2 2 2;
+             0 1 1 0;
+             1 1 0 0;
+             0 0 1 1;
+             0 1 1 0;
+             1 1 1 1;
+             0 0 0 0];
+        [p, e, t] = initmesh(g, 'Hmax', 0.25);
+        u1 = (3*p(1,:) - 2*p(2,:) + 5)';
+        u2 = (-p(1,:) + 4*p(2,:) - 1)';
+        u = [u1, u2];
+        F = pdeInterpolant(p, t, u);
+        F3 = pdeInterpolant(p, t(1:3,:), u1);
+        % Deterministic interior and exterior query points.
+        xq = [0.13; 0.47; 0.81; 0.29; 0.63; 0.50; -0.1; 1.2; 0.5];
+        yq = [0.22; 0.73; 0.19; 0.58; 0.84; 0.50;  0.5; 0.5; 1.5];
+        v_fn = evaluate(F, xq, yq);
+        v_meth = F.evaluate(xq, yq);
+        v_pts = evaluate(F, [xq'; yq']);
+        v3 = F3.evaluate(xq, yq);
+    "#;
+    eng.execute(src).unwrap_or_else(|e| panic!("{e}"));
+    let xq = &eng.variables["xq"];
+    let yq = &eng.variables["yq"];
+    let v_fn = &eng.variables["v_fn"];
+    let v_meth = &eng.variables["v_meth"];
+    let v_pts = &eng.variables["v_pts"];
+    let v3 = &eng.variables["v3"];
+
+    assert_eq!(v_fn.rows(), 9);
+    assert_eq!(v_fn.cols(), 2);
+    assert_eq!(v3.rows(), 9);
+    assert_eq!(v3.cols(), 1);
+
+    for i in 0..6 {
+        let x = xq.get(i, 0);
+        let y = yq.get(i, 0);
+        let e1 = 3.0 * x - 2.0 * y + 5.0;
+        let e2 = -x + 4.0 * y - 1.0;
+        assert!((v_fn.get(i, 0) - e1).abs() < 1e-12);
+        assert!((v_fn.get(i, 1) - e2).abs() < 1e-12);
+        assert!((v_meth.get(i, 0) - e1).abs() < 1e-12);
+        assert!((v_pts.get(i, 1) - e2).abs() < 1e-12);
+        assert!((v3.get(i, 0) - e1).abs() < 1e-12);
+    }
+    for i in 6..9 {
+        assert!(v_fn.get(i, 0).is_nan() && v_fn.get(i, 1).is_nan());
+        assert!(v_meth.get(i, 0).is_nan() && v_meth.get(i, 1).is_nan());
+        assert!(v_pts.get(i, 0).is_nan() && v_pts.get(i, 1).is_nan());
+        assert!(v3.get(i, 0).is_nan());
+    }
+}

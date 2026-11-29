@@ -344,7 +344,7 @@ impl Editor {
         }
         ui.add_space(8.);
         let caption = egui::WidgetText::from(
-            "Selected data box is blue; outer allocations are gray outlines and outside legends are gold. Overlapping allocations cannot be applied."
+            "Selected data box is blue; outer allocations are gray outlines and outside legends are gold. Axes may overlap; sizes must be positive."
         ).into_galley(ui, Some(egui::TextWrapMode::Wrap), ui.available_width(), egui::TextStyle::Small);
         let width = ui.available_width().min(500.);
         let remaining = viewport_height
@@ -996,12 +996,12 @@ mod tests {
             ],
         );
         assert_eq!(editor.position[2], "0.7");
-        editor.position = ["0", "0", "1", "1"].map(str::to_owned);
+        editor.position = ["0", "0", "0", "1"].map(str::to_owned);
         assert!(matches!(
             click(&mut editor, &ctx, "Apply changes"),
             Action::None
         ));
-        assert!(editor.error.as_ref().unwrap().contains("overlap"));
+        assert!(editor.error.as_ref().unwrap().contains("width/height"));
         assert!(!editor.saving);
         click(&mut editor, &ctx, "Reset position");
         assert_eq!(editor.position, editor.initial_position);

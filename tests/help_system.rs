@@ -1373,6 +1373,7 @@ const FUNCTIONS_SINCE_V012: &[&str] = &[
     "import",
     "slice",
     "contourslice",
+    "coneplot",
     "volshow",
     "sliceViewer",
     "orthosliceViewer",
@@ -1706,6 +1707,19 @@ const FUNCTIONS_SINCE_V012: &[&str] = &[
     "trisurf",
     "vertexAttachments",
     "voronoi",
+    "optimget",
+    "winter",
+    "spring",
+    "summer",
+    "autumn",
+    "pink",
+    "lines",
+    "white",
+    "colorcube",
+    "prism",
+    "flag",
+    "gobjects",
+    "cameratoolbar",
 ];
 
 /// Command-line app launchers added since v0.1.2.

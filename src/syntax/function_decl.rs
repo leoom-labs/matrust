@@ -15,8 +15,8 @@ pub(super) fn parse_function(p: &mut Parser) -> Result<FunctionDefinition> {
         p.take();
         while *p.peek() != Token::RBracket {
             outputs.push(name(p)?);
-            if outputs.len() > 32 {
-                return Err("A function supports at most 32 outputs".into());
+            if outputs.len() > 4096 {
+                return Err("A function supports at most 4096 outputs".into());
             }
             if *p.peek() == Token::Comma {
                 p.take();
@@ -51,8 +51,8 @@ pub(super) fn parse_function(p: &mut Parser) -> Result<FunctionDefinition> {
             } else {
                 Some(name(p)?)
             });
-            if inputs.len() > 32 {
-                return Err("A function supports at most 32 inputs".into());
+            if inputs.len() > 4096 {
+                return Err("A function supports at most 4096 inputs".into());
             }
             if *p.peek() == Token::RParen {
                 break;

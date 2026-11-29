@@ -682,7 +682,7 @@ pub(super) fn values(
                 all.push(column(x)?);
             }
             let args = c.order.iter().map(|&k| all[k].clone()).collect();
-            let mut v = e.call_handle(&c.handle, args, 1, None, out)?;
+            let mut v = e.hnd_call_transient(&c.handle, args, 1, out)?;
             if v.is_empty() {
                 return Err("The model function returned no value".into());
             }
@@ -745,7 +745,7 @@ pub(super) fn linear_basis(
                 for x in xs {
                     args.push(column(x)?);
                 }
-                let mut v = e.call_handle(h, args, 1, None, out)?;
+                let mut v = e.hnd_call_transient(h, args, 1, out)?;
                 if v.is_empty() {
                     return Err("A linear model term returned no value".into());
                 }

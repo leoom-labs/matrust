@@ -117,6 +117,20 @@ fn fit_label_for_size(label: &str, width: f64, font_size: f32) -> Cow<'_, str> {
     Cow::Borrowed(label)
 }
 
+fn title_height(axes: &Axes) -> f64 {
+    axes.extras
+        .legend_title
+        .as_ref()
+        .filter(|t| t.visible && !t.string.is_empty())
+        .map_or(0., |t| {
+            t.font_size
+                * f64::from(super::svg::EXPORT_PX_PER_POINT)
+                * 1.3
+                * t.string.lines().count().max(1) as f64
+                + 4.
+        })
+}
+
 pub(super) fn extent(axes: &Axes, available: [f64; 2]) -> Option<[f64; 2]> {
     let count = axes.legend_entries().count();
     if !axes.legend || count == 0 || available.iter().any(|v| !v.is_finite() || *v <= 0.) {
@@ -126,7 +140,7 @@ pub(super) fn extent(axes: &Axes, available: [f64; 2]) -> Option<[f64; 2]> {
         .extras
         .legend_style
         .export_font_size_pixels(12., super::svg::EXPORT_PX_PER_POINT);
-    let layout = Layout::with_options(
+    let mut layout = Layout::with_options(
         count,
         available[0],
         available[1],
@@ -134,9 +148,13 @@ pub(super) fn extent(axes: &Axes, available: [f64; 2]) -> Option<[f64; 2]> {
         axes.extras.legend_orientation,
         legend_font_size,
     );
+    let title_height = title_height(axes);
+    layout.scale = layout
+        .scale
+        .min(available[1] / (layout.height() + title_height));
     Some([
         layout.width() * layout.scale,
-        layout.height() * layout.scale,
+        (layout.height() + title_height) * layout.scale,
     ])
 }
 
@@ -173,7 +191,7 @@ pub(super) fn draw(
     let legend_font_size =
         legend_style.export_font_size_pixels(12., super::svg::EXPORT_PX_PER_POINT);
     let legend_style_attrs = super::svg::style_attrs(legend_style);
-    let layout = Layout::with_options(
+    let mut layout = Layout::with_options(
         entries.len(),
         placement.map_or(width, |r| r.width()),
         placement.map_or(height, |r| r.height()),
@@ -181,13 +199,21 @@ pub(super) fn draw(
         axes.extras.legend_orientation,
         legend_font_size,
     );
+    let title_height = title_height(axes);
+    layout.scale = layout
+        .scale
+        .min(placement.map_or(height, |r| r.height()) / (layout.height() + title_height));
     let [horizontal, vertical] = location.alignment();
     let left = placement.map_or_else(
         || axis_left + inset_x + (width - layout.width() * layout.scale).max(0.) * horizontal,
         |r| r.left,
     );
     let top = placement.map_or_else(
-        || axis_top + inset_y + (height - layout.height() * layout.scale).max(0.) * vertical,
+        || {
+            axis_top
+                + inset_y
+                + (height - (layout.height() + title_height) * layout.scale).max(0.) * vertical
+        },
         |r| r.top,
     );
     let transform = if layout.scale < 1. {
@@ -201,12 +227,17 @@ pub(super) fn draw(
     } else {
         String::new()
     };
-    let background = if appearance.legend_background == [255; 3] {
+    let legend_colors = axes.legend_colors();
+    let background = if legend_colors.background_none {
+        String::from("none")
+    } else if appearance.legend_background == [255; 3] {
         String::from("white")
     } else {
         color_hex(appearance.legend_background)
     };
-    let border = if appearance.legend_border == [170; 3] {
+    let border = if legend_colors.border_none {
+        String::from("none")
+    } else if appearance.legend_border == [170; 3] {
         String::from("#aaa")
     } else {
         color_hex(appearance.legend_border)
@@ -220,12 +251,41 @@ pub(super) fn draw(
             svg,
             "<rect x=\"{left}\" y=\"{top}\" width=\"{}\" height=\"{}\" fill=\"{background}\" stroke=\"{border}\"/>",
             layout.width(),
-            layout.height()
+            layout.height() + title_height
+        );
+    }
+    if title_height > 0. {
+        let t = axes.extras.legend_title.as_ref().unwrap();
+        let font_size = (t.font_size * f64::from(super::svg::EXPORT_PX_PER_POINT)) as f32;
+        let color = t.color.map_or_else(
+            || color_hex(appearance.text),
+            |rgb| color_hex(rgb.map(|v| (v * 255.).round() as u8)),
+        );
+        let markup = super::SvgMarkup::new_with_style(
+            &t.string,
+            t.interpreter,
+            font_size,
+            super::TextAlign::Center,
+            t.bold,
+            t.italic,
+        );
+        let x = left + layout.width() / 2.;
+        let y = top + f64::from(font_size) + 3.;
+        let weight = if t.bold { "bold" } else { "normal" };
+        let style = if t.italic { "italic" } else { "normal" };
+        markup.write(
+            svg,
+            format_args!(r#" x="{x}" y="{y}""#),
+            [x, top + 3.],
+            super::TextAlign::Center,
+            format_args!(r#" fill="{color}" font-size="{font_size}" text-anchor="middle" font-weight="{weight}" font-style="{style}""#),
+            &color,
         );
     }
     let pitch_extra = (layout.row_pitch - 22.) / 2.;
     for (i, (index, series)) in entries.into_iter().enumerate() {
-        let y = top + 20. + pitch_extra + (i / layout.columns) as f64 * layout.row_pitch;
+        let y =
+            top + title_height + 20. + pitch_extra + (i / layout.columns) as f64 * layout.row_pitch;
         let x = left + 10. + (i % layout.columns) as f64 * layout.column_width;
         let color = color_hex(if series.visible {
             appearance.series_color(series)

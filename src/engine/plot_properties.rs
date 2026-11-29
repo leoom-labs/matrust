@@ -21,12 +21,14 @@ enum CData {
 }
 #[derive(Default)]
 pub(super) struct Properties {
+    pub(super) deferred: Vec<Value>,
     width: Option<f64>,
     group_width: Option<f64>,
     bar_width: Option<f64>,
     bar_layout: Option<BarLayout>,
     marker: Option<Option<crate::plot::MarkerShape>>,
     marker_size: Option<f64>,
+    marker_indices: Option<Arc<[usize]>>,
     size_data: Option<SizeData>,
     color: Option<[u8; 3]>,
     cdata: Option<CData>,
@@ -97,20 +99,23 @@ impl Properties {
                     }
                     result.base_value = Some(value);
                 }
-                "markerfacecolor" if kind == PlotKind::Scatter => {
-                    result.marker_face = Some(parse_marker_color(&pair[1], true)?);
-                }
                 "markerfacecolor" if kind != PlotKind::Bar => {
-                    result.marker_face = Some(
-                        if matches!(&pair[1], Value::Text(s) if s.eq_ignore_ascii_case("none")) {
-                            MarkerColor::None
-                        } else {
-                            MarkerColor::Rgb(color(&pair[1])?)
-                        },
-                    );
+                    let mc = parse_marker_color(&pair[1], true)?;
+                    if kind != PlotKind::Scatter && mc == MarkerColor::Flat {
+                        return Err(
+                            "MarkerFaceColor 'flat' is supported for scatter plots only".into()
+                        );
+                    }
+                    result.marker_face = Some(mc);
                 }
-                "markeredgecolor" if kind == PlotKind::Scatter => {
-                    result.marker_edge = Some(parse_marker_color(&pair[1], false)?);
+                "markeredgecolor" if kind != PlotKind::Bar => {
+                    let mc = parse_marker_color(&pair[1], kind != PlotKind::Scatter)?;
+                    if kind != PlotKind::Scatter && mc == MarkerColor::Flat {
+                        return Err(
+                            "MarkerEdgeColor 'flat' is supported for scatter plots only".into()
+                        );
+                    }
+                    result.marker_edge = Some(mc);
                 }
                 "markerfacealpha" if kind == PlotKind::Scatter => {
                     let Value::Matrix(value) = &pair[1] else {
@@ -221,6 +226,30 @@ impl Properties {
                         return Err("Scatter Marker none is not supported".into());
                     }
                 }
+                "markerindices" if kind == PlotKind::Line => {
+                    let Value::Matrix(value) = &pair[1] else {
+                        return Err(
+                            "MarkerIndices requires a vector of positive integer indices".into(),
+                        );
+                    };
+                    if (value.rows() > 1 && value.cols() > 1)
+                        || value.len() > crate::plot::MAX_POINTS
+                    {
+                        return Err("MarkerIndices requires a bounded vector".into());
+                    }
+                    let mut indices = Vec::with_capacity(value.len());
+                    for &v in value.data() {
+                        if !v.is_finite()
+                            || v < 1.
+                            || v.fract() != 0.
+                            || v > crate::plot::MAX_POINTS as f64
+                        {
+                            return Err("MarkerIndices requires positive integer indices".into());
+                        }
+                        indices.push(v as usize);
+                    }
+                    result.marker_indices = Some(indices.into());
+                }
                 "markersize" if kind != PlotKind::Bar && kind != PlotKind::Scatter => {
                     let Value::Matrix(value) = &pair[1] else {
                         return Err("MarkerSize requires a numeric scalar".into());
@@ -251,6 +280,15 @@ impl Properties {
                         Value::Matrix(value) if value.as_scalar()? == 0. => false,
                         _ => return Err("Visible requires on, off, 1 or 0".into()),
                     });
+                }
+                "showbaseline" if matches!(kind, PlotKind::Bar | PlotKind::Stem) => {
+                    result.deferred.extend_from_slice(pair);
+                }
+                "basevalue" if kind == PlotKind::Bar => {
+                    result.deferred.extend_from_slice(pair);
+                }
+                "tag" | "userdata" | "xdata" | "ydata" | "zdata" => {
+                    result.deferred.extend_from_slice(pair);
                 }
                 _ => return Err(format!("Unsupported plot property '{name}' for {kind:?}")),
             }
@@ -453,6 +491,12 @@ impl Properties {
     }
     fn apply_style(&self, series: &mut [Series], kind: PlotKind) -> Result<()> {
         for s in series {
+            if let Some(indices) = &self.marker_indices {
+                if indices.iter().any(|&i| i > s.points.len()) {
+                    return Err("MarkerIndices exceeds the number of points".into());
+                }
+                s.marker_indices = Some(indices.clone());
+            }
             if let Some(edge) = self.face_edge {
                 s.face_edge_color = edge;
             }
@@ -566,28 +610,19 @@ impl Properties {
                 }
             }
             if let Some(fill) = self.marker_face {
-                if s.kind == PlotKind::Scatter {
-                    s.marker_face_color = fill;
-                    s.marker_filled = !matches!(fill, MarkerColor::None);
-                } else {
-                    if let MarkerColor::Rgb(color) = fill
-                        && (!s.explicit_color || color != s.color)
-                    {
-                        return Err("MarkerFaceColor currently supports none or an explicitly selected matching series color; independent/automatic fill colors are unsupported".into());
-                    }
-                    s.marker_filled = !matches!(fill, MarkerColor::None);
-                }
+                // Lines keep the compact v0.1.3 form for 'none' and a fill equal to
+                // the explicit line colour, so replayed scripts keep the N/P/Q formats.
+                let compact = s.kind != PlotKind::Scatter
+                    && match fill {
+                        MarkerColor::None => true,
+                        MarkerColor::Rgb(c) => s.explicit_color && c == s.color,
+                        _ => false,
+                    };
+                s.marker_face_color = if compact { MarkerColor::Default } else { fill };
+                s.marker_filled = !matches!(fill, MarkerColor::None);
             }
             if let Some(edge) = self.marker_edge {
                 s.marker_edge_color = edge;
-                if s.kind != PlotKind::Scatter
-                    && let MarkerColor::Rgb(rgb) = edge
-                    && s.scatter_cdata.is_none()
-                    && self.cdata.is_none()
-                {
-                    s.color = rgb;
-                    s.explicit_color = true;
-                }
             }
             if let Some(alpha) = self.marker_face_alpha {
                 s.marker_face_alpha = Some(alpha);
@@ -747,6 +782,22 @@ fn parse_cdata(value: &Value) -> Result<CData> {
     }
     Err("CData requires an RGB triplet, n-by-3 RGB matrix, or n-element vector".into())
 }
+/// Incremental version of `refresh_scatter_clim`: skips scanning existing
+/// series when none of the newly appended series carry indexed/flat CData.
+pub(crate) fn refresh_scatter_clim_incremental(axes: &mut crate::plot::Axes, first: usize) {
+    let needs_refresh = axes.series.get(first..).is_some_and(|added| {
+        added.iter().any(|s| {
+            matches!(s.scatter_cdata, Some(ScatterCData::Indexed(_)))
+                || (s.kind == PlotKind::Patch
+                    && s.face_color_mode == FaceColorMode::Flat
+                    && (s.patch_cdata.is_some() || s.patch_vertex_cdata.is_some()))
+        })
+    });
+    if needs_refresh {
+        refresh_scatter_clim(axes);
+    }
+}
+
 /// Recompute the automatic CLim from any Scatter series with indexed CData,
 /// keeping `axes.extras.clim` unset so `CLimMode` stays `'auto'`.
 pub(crate) fn refresh_scatter_clim(axes: &mut crate::plot::Axes) {

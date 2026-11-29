@@ -450,7 +450,14 @@ impl Engine {
         if text.is_empty() || text.len() > 32768 || text.contains('\0') {
             return Err("Filename is empty, oversized or contains NUL".into());
         }
-        if text.contains("://") || text.starts_with("\\\\") || text.starts_with("//") {
+        // `\\?\C:\...` is a local verbatim path (Windows canonical paths, e.g. mfilename('fullpath')), not UNC.
+        let verbatim_local = text.strip_prefix("\\\\?\\").is_some_and(|rest| {
+            let b = rest.as_bytes();
+            b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+        });
+        if text.contains("://")
+            || (!verbatim_local && (text.starts_with("\\\\") || text.starts_with("//")))
+        {
             return Err("Network paths and URLs are not supported yet".into());
         }
         self.file_path(text, "")

@@ -72,14 +72,14 @@ pub(super) fn mod_value(x: f64, y: f64) -> f64 {
 }
 
 /// x - fix(x./y).*y, with the same exact remainder and round-off rule as mod.
-fn rem_value(x: f64, y: f64) -> f64 {
+pub(super) fn rem_value(x: f64, y: f64) -> f64 {
     if y == 0. || !x.is_finite() || !y.is_finite() {
         return f64::NAN;
     }
     if within_roundoff(x, y) { 0. } else { x % y }
 }
 
-fn sign_value(x: f64) -> f64 {
+pub(super) fn sign_value(x: f64) -> f64 {
     if x.is_nan() {
         f64::NAN
     } else if x > 0. {

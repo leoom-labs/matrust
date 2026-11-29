@@ -668,6 +668,17 @@ impl Engine {
         if !any_typed {
             return Ok(Err(args));
         }
+        // accumarray with integer or single SUBS/SZ only: those are positions
+        // and a size, so the double VAL path (real or complex) decides the class.
+        if name == "accumarray"
+            && args
+                .iter()
+                .enumerate()
+                .all(|(i, v)| i == 0 || i == 2 || !is_typed(v))
+        {
+            let args = args.into_iter().map(demote).collect::<Result<Vec<_>>>()?;
+            return Ok(Err(args));
+        }
         if KEEP_ARGS.contains(&name) || super::core_more::elementwise_operator(name).is_some() {
             return Ok(Err(args));
         }

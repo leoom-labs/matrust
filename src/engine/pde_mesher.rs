@@ -68,6 +68,20 @@ pub struct TriMesh {
     pub node_vertex: Vec<bool>,
 }
 
+/// One boundary or interface edge piece in the output mesh (0-based node
+/// indices `a`, `b`, parameter range `[s0, s1]` in `[0, 1]` along the 1-based
+/// geometry edge `edge`, and `left`/`right` subdomain labels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BoundaryEdge {
+    pub a: usize,
+    pub b: usize,
+    pub s0: f64,
+    pub s1: f64,
+    pub edge: usize,
+    pub left: usize,
+    pub right: usize,
+}
+
 /// Test hook: meshes the geometry of a decomposed geometry matrix.
 #[doc(hidden)]
 pub fn pde_mesh_from_dl(dl: &Matrix, opts: &MeshOpts) -> Result<TriMesh> {
@@ -75,6 +89,13 @@ pub fn pde_mesh_from_dl(dl: &Matrix, opts: &MeshOpts) -> Result<TriMesh> {
 }
 
 pub(crate) fn mesh(g: &Geometry2, opts: &MeshOpts) -> Result<TriMesh> {
+    mesh_with_edges(g, opts).map(|(m, _)| m)
+}
+
+pub(crate) fn mesh_with_edges(
+    g: &Geometry2,
+    opts: &MeshOpts,
+) -> Result<(TriMesh, Vec<BoundaryEdge>)> {
     let MeshOpts {
         hmax, hmin, hgrad, ..
     } = *opts;
@@ -923,7 +944,7 @@ impl Refiner<'_> {
 // ---------------------------------------------------------------------------
 // Output and step 5 (quadratic midside nodes).
 
-fn output(m: &Cdt, g: &Geometry2, quadratic: bool) -> TriMesh {
+fn output(m: &Cdt, g: &Geometry2, quadratic: bool) -> (TriMesh, Vec<BoundaryEdge>) {
     let mut map = vec![NONE; m.pts.len()];
     let mut nodes = Vec::new();
     let mut node_edge = Vec::new();
@@ -947,7 +968,7 @@ fn output(m: &Cdt, g: &Geometry2, quadratic: bool) -> TriMesh {
         } else {
             m.vedge[v]
         };
-        node_edge.push((e != NONE).then_some(e + 1));
+        node_edge.push((e != NONE).then(|| e + 1));
         node_vertex.push(m.vcorner[v]);
     }
     for t in 0..m.tv.len() {
@@ -956,6 +977,22 @@ fn output(m: &Cdt, g: &Geometry2, quadratic: bool) -> TriMesh {
             tri_face.push(m.face[t]);
         }
     }
+    let mut edges: Vec<BoundaryEdge> = m
+        .segs
+        .iter()
+        .map(|seg| {
+            let ge = &g.edges[seg.edge];
+            BoundaryEdge {
+                a: map[seg.a],
+                b: map[seg.b],
+                s0: seg.s0,
+                s1: seg.s1,
+                edge: seg.edge + 1,
+                left: ge.left,
+                right: ge.right,
+            }
+        })
+        .collect();
     // Every inserted vertex is a domain vertex, but compact in case one is not.
     let mut used = vec![false; nodes.len()];
     for t in &tris {
@@ -972,15 +1009,21 @@ fn output(m: &Cdt, g: &Geometry2, quadratic: bool) -> TriMesh {
         node_vertex,
     };
     if used.iter().any(|&u| !u) {
-        compact(&mut mesh, &used);
+        compact(&mut mesh, &used, &mut edges);
     }
+    edges.sort_by(|x, y| {
+        x.edge
+            .cmp(&y.edge)
+            .then_with(|| x.s0.total_cmp(&y.s0))
+            .then_with(|| x.s1.total_cmp(&y.s1))
+    });
     if quadratic {
         add_midside(&mut mesh, m, &map, g);
     }
-    mesh
+    (mesh, edges)
 }
 
-fn compact(mesh: &mut TriMesh, used: &[bool]) {
+fn compact(mesh: &mut TriMesh, used: &[bool], edges: &mut Vec<BoundaryEdge>) {
     let mut map = vec![NONE; used.len()];
     let mut n = 0;
     for (v, &u) in used.iter().enumerate() {
@@ -998,6 +1041,15 @@ fn compact(mesh: &mut TriMesh, used: &[bool]) {
     for t in &mut mesh.tris {
         *t = t.map(|v| map[v]);
     }
+    edges.retain_mut(|e| {
+        if used[e.a] && used[e.b] {
+            e.a = map[e.a];
+            e.b = map[e.b];
+            true
+        } else {
+            false
+        }
+    });
 }
 
 fn add_midside(mesh: &mut TriMesh, m: &Cdt, map: &[usize], g: &Geometry2) {

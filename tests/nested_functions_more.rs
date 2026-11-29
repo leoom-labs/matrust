@@ -254,3 +254,132 @@ assert(load_static(true)==40 && load_static(false)==60);",
     )
     .unwrap();
 }
+
+#[test]
+fn r5l1b_recursive_and_returned_anonymous_handles_keep_their_captures() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(
+        dir.path(),
+        "r5l1b_helper",
+        "function y = r5l1b_helper(self, n, b)\nif n == 0\n    y = b;\nelse\n    y = n * self(self, n - 1, b + 0);\nend\nend\n",
+    );
+    fixture(
+        dir.path(),
+        "r5l1b_mk",
+        "function h = r5l1b_mk(k)\nh = @(x) x * k;\nend\n",
+    );
+    let mut e = workspace(dir.path());
+    e.execute(
+        "base = 10; fact = @(self, n, b) r5l1b_helper(self, n, base);
+         assert(fact(fact, 5, 0) == 1200);
+         assert(fact(fact, 0, 0) == 10);
+         assert(exist('n', 'var') == 0 && exist('self', 'var') == 0);
+         h3 = r5l1b_mk(3); h4 = r5l1b_mk(4);
+         assert(h3(2) == 6 && h4(2) == 8 && h3(5) == 15 && h4(5) == 20);
+         a = 2; f = @(x) x + a; g = @(x) f(x) * a;
+         assert(g(3) == 10); a = 100; assert(g(3) == 10 && f(1) == 3);
+         t = true; z = 1i; m = @(x) x + double(t) + z;
+         for k = 1:3, assert(m(k) == k + 1 + 1i); end",
+    )
+    .unwrap();
+}
+
+#[test]
+fn r5l1b_large_capture_called_ten_thousand_times() {
+    let mut e = Engine::default();
+    e.execute(
+        "M = reshape(1:250000, 500, 500); h = @(i) M(i, i) + sum(M(:, 1));
+         s = 0;
+         for k = 1:10000, s = s + h(mod(k - 1, 500) + 1); end
+         assert(s == 2502505000);
+         assert(isequal(M, reshape(1:250000, 500, 500)));
+         M(1, 1) = -1; assert(h(1) == 125251);",
+    )
+    .unwrap();
+}
+
+#[test]
+fn r5l1b_errors_inside_handles_leave_later_calls_their_captures() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(
+        dir.path(),
+        "r5l1b_bad_if_neg",
+        "function y = r5l1b_bad_if_neg(x)\nif x < 0\n    error('neg:x', 'negative %d', x);\nend\ny = x;\nend\n",
+    );
+    let mut e = workspace(dir.path());
+    e.execute(
+        "c = 5; h = @(x) c + r5l1b_bad_if_neg(x);
+         t = 0; errs = 0; msg = '';
+         for k = -3:3
+             try
+                 t = t + h(k);
+             catch err
+                 errs = errs + 1; msg = err.message;
+             end
+         end
+         assert(errs == 3 && t == 26 && strcmp(msg, 'negative -1'));
+         assert(h(10) == 15 && exist('x', 'var') == 0);
+         v = [1 2]; h2 = @(v) v(10) + c;
+         for k = 1:3
+             try, h2(v); catch, end
+             assert(h2(1:10) == 15);
+         end",
+    )
+    .unwrap();
+}
+
+#[test]
+fn r5l1b_nested_function_workspace_is_shared_through_handles() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(
+        dir.path(),
+        "r5l1b_share",
+        "function [a, b] = r5l1b_share()\ntotal = 0;\nh = @(v) add(v);\nfor k = 1:4\n    h(k);\nend\na = total;\ng = @() total * 2;\nb = g();\n    function add(v)\n        total = total + v;\n    end\nend\n",
+    );
+    let mut e = workspace(dir.path());
+    e.execute("[a, b] = r5l1b_share(); assert(a == 10 && b == 20); [a, b] = r5l1b_share(); assert(a == 10 && b == 20);")
+        .unwrap();
+}
+
+#[test]
+fn r5l1b_assignin_caller_nargin_persistent_and_global_through_handles() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture(
+        dir.path(),
+        "r5l1b_poke",
+        "function r = r5l1b_poke()\nassignin('caller', 'c', 1000);\nassignin('caller', 'fresh', 1);\nr = 0;\nend\n",
+    );
+    fixture(
+        dir.path(),
+        "r5l1b_count",
+        "function [a, b] = r5l1b_count(varargin)\na = nargin;\nb = nargout;\nend\n",
+    );
+    fixture(
+        dir.path(),
+        "r5l1b_counter",
+        "function n = r5l1b_counter()\npersistent c\nif isempty(c)\n    c = 0;\nend\nc = c + 1;\nn = c;\nend\n",
+    );
+    fixture(
+        dir.path(),
+        "r5l1b_readg",
+        "function y = r5l1b_readg()\nglobal G\ny = G;\nend\n",
+    );
+    let mut e = workspace(dir.path());
+    e.execute(
+        "c = 5; hp = @() r5l1b_poke() + c;
+         r1 = hp(); r2 = hp(); r3 = hp();
+         assert(r1 == 1000 && isequal(r1, r2) && isequal(r2, r3));
+         assert(c == 5 && exist('fresh', 'var') == 0);
+         hq = @(x) x + c; assert(hq(1) == 6);
+         hc = @(varargin) r5l1b_count(varargin{:});
+         [p, q] = hc(1, 2, 3); assert(p == 3 && q == 2);
+         p = hc(); assert(p == 0);
+         hn = @() r5l1b_counter();
+         for k = 1:5, v = hn(); end
+         assert(v == 5);
+         global G
+         G = 7; hg = @(x) x + r5l1b_readg();
+         assert(hg(1) == 8); G = 9; assert(hg(1) == 10);",
+    )
+    .unwrap();
+}

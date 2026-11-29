@@ -1648,3 +1648,15 @@ fn fix14e_warning_sparse_reordered_roundtrip_handle_and_vecnorm() {
     };
     assert!((v2 - 4.0).abs() <= 1e-11, "expected ~4, got {v2}");
 }
+
+#[test]
+fn bsxfun_nd_expands_builtin_and_callback_once() {
+    let mut e = Engine::default();
+    e.execute("a=reshape(1:6,2,1,3); b=reshape([10 20],1,2,1); x=bsxfun(@plus,a,b); y=bsxfun(@(p,q) p+q,a,b); z=bsxfun(@mtimes,a,b); assert(isequal(size(x),[2 2 3])); assert(isequal(x,y)); assert(isequal(z,bsxfun(@times,a,b))); assert(isequal(x(:,:,2),[13 23;14 24]));").unwrap();
+    assert!(
+        e.execute("bsxfun(@plus,zeros(2,2,2),zeros(3,2,2));")
+            .is_err()
+    );
+    let error = e.execute("bsxfun(@(p,q) (p+q)',a,b);").unwrap_err();
+    assert!(error.contains("Invalid output dimensions."), "{error}");
+}

@@ -31,11 +31,7 @@ fn position_edit_preserves_all_samples_and_roundtrips_without_overlap_deletion()
         }
     }
     let snapshot = f.clone();
-    for invalid in [
-        [0., 0., 1., 1.],
-        [-0.1, 0., 0.5, 0.5],
-        [0., 0., f64::NAN, 0.5],
-    ] {
+    for invalid in [[0., 0., 0., 0.5], [0., 0., f64::NAN, 0.5]] {
         assert!(f.reposition_axes(invalid).is_err());
         assert!(f.same_snapshot(&snapshot));
     }
@@ -89,4 +85,54 @@ fn geometry_conversion_matches_fig_and_handles_single_empty_and_minimum_boxes() 
     expected.sort();
     actual.sort();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn normalized_position_extending_past_unit_box_is_accepted_and_nonpositive_rejected() {
+    let mut e = Engine::default();
+    e.execute(
+        "h1 = axes; plot(1:3); \
+         set(h1, 'Units', 'normalized', 'Position', [0.06 0.01 0.5 1]); \
+         p1 = get(h1, 'Position');",
+    )
+    .unwrap();
+    assert_eq!(e.variables["p1"].data(), &[0.06, 0.01, 0.5, 1.]);
+    e.execute("set(h1, 'Position', [-0.1 0.01 0.5 1]); p1n = get(h1, 'Position');")
+        .unwrap();
+    assert_eq!(e.variables["p1n"].data(), &[-0.1, 0.01, 0.5, 1.]);
+    let svg = e.figure.as_ref().unwrap().svg();
+    assert!(svg.contains("<svg "));
+    // Non-positive width/height and non-finite positions stay errors.
+    assert!(e.execute("set(h1, 'Position', [0.1 0.1 0 0.5]);").is_err());
+    assert!(
+        e.execute("set(h1, 'Position', [0.1 0.1 0.5 -0.2]);")
+            .is_err()
+    );
+    assert!(
+        e.execute("set(h1, 'Position', [NaN 0.1 0.5 0.5]);")
+            .is_err()
+    );
+}
+
+#[test]
+fn overlapping_position_edits_keep_axes_and_invalid_dimensions_error() {
+    let mut e = Engine::default();
+    e.execute("a=subplot(1,2,1); b=subplot(1,2,2); set(a,'Position',[0 0 1 1]); set(b,'OuterPosition',[0 0 1 1]);").unwrap();
+    assert_eq!(e.figure.as_ref().unwrap().all_axes().count(), 2);
+    assert!(e.execute("set(a,'Position',[0 0 -1 1]);").is_err());
+}
+
+#[test]
+fn coincident_positions_keep_handle_targets_distinct() {
+    let mut e = Engine::default();
+    e.execute("a=subplot(1,2,1); plot(a,1:3); b=subplot(1,2,2); plot(b,4:6); p=[0.1 0.1 0.7 0.7]; set(a,'Position',p); set(b,'Position',p); plot(a,1:9); set(a,'XLim',[0 10]); nb=numel(get(b,'Children')); lb=get(b,'XLim'); na=numel(get(a,'Children')); la=get(a,'XLim');").unwrap();
+    let f = e.figure.as_ref().unwrap();
+    assert_eq!(f.all_axes().count(), 2);
+    let series: Vec<_> = f
+        .all_axes()
+        .map(|(_, a)| a.series[0].points.len())
+        .collect();
+    assert!(series.contains(&9) && series.contains(&3));
+    e.execute("assert(na==1 && nb==1); assert(isequal(la,[0 10])); assert(~isequal(lb,la)); ha=get(a,'Children'); hb=get(b,'Children'); ya=get(ha,'YData'); yb=get(hb,'YData'); assert(isequal(ya(:),(1:9)')); assert(isequal(yb(:),(4:6)'));")
+        .unwrap();
 }

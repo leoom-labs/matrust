@@ -425,24 +425,72 @@ pub(super) fn encode(
             };
             match series.kind {
                 PlotKind::Patch => {
-                    let width = series.patch.ok_or(fmt::Error)?.vertices_per_face();
-                    let (x, y) = if coordinates.is_some() {
-                        (
-                            "[mr_x1 mr_x2 mr_x3 mr_x4].'".to_owned(),
-                            "[mr_y1 mr_y2 mr_y3 mr_y4].'".to_owned(),
-                        )
+                    if let Some(mesh) = &series.indexed_patch {
+                        let matrix = |m: &crate::Matrix| {
+                            format!("reshape({}, {}, {})", vector(m.data()), m.rows(), m.cols())
+                        };
+                        let mode = match mesh.face_color {
+                            crate::plot::IndexedColor::Rgb(c) => {
+                                vector(&c.map(|v| f64::from(v) / 255.))
+                            }
+                            crate::plot::IndexedColor::Flat => "'flat'".into(),
+                            crate::plot::IndexedColor::Interp => "'interp'".into(),
+                            crate::plot::IndexedColor::None => "'none'".into(),
+                        };
+                        if mesh.positional {
+                            let width = series.patch.ok_or(fmt::Error)?.vertices_per_face();
+                            let z = if series.z.is_empty() {
+                                String::new()
+                            } else {
+                                format!(",'ZData',reshape({}, {width}, [])", vector(&series.z))
+                            };
+                            let cdata = mesh
+                                .colors
+                                .as_ref()
+                                .map_or(String::new(), |c| format!(",'CData',{}", matrix(c)));
+                            writeln!(
+                                out,
+                                "mr_h = patch('Parent',mr_ax{id},'XData',reshape(mr_x,{width},[]),'YData',reshape(mr_y,{width},[]){z}{cdata},'FaceColor',{},'EdgeColor','none');",
+                                mode
+                            )?;
+                        } else {
+                            let cdata = mesh.colors.as_ref().map_or(String::new(), |c| {
+                                format!(",'FaceVertexCData',{}", matrix(c))
+                            });
+                            writeln!(
+                                out,
+                                "mr_h = patch('Parent',mr_ax{id},'Faces',{},'Vertices',{}{cdata},'FaceColor',{},'EdgeColor','none');",
+                                matrix(&mesh.faces),
+                                matrix(&mesh.vertices),
+                                mode
+                            )?;
+                        }
                     } else {
-                        (
-                            format!("reshape(mr_x,{width},[])"),
-                            format!("reshape(mr_y,{width},[])"),
-                        )
-                    };
-                    writeln!(
-                        out,
-                        "mr_h = patch('Parent',mr_ax{id},'XData',{x},'YData',{y},'FaceColor',{},'EdgeColor','none');",
-                        rgb
-                    )?;
+                        let width = series.patch.ok_or(fmt::Error)?.vertices_per_face();
+                        let (x, y) = if coordinates.is_some() {
+                            (
+                                "[mr_x1 mr_x2 mr_x3 mr_x4].'".to_owned(),
+                                "[mr_y1 mr_y2 mr_y3 mr_y4].'".to_owned(),
+                            )
+                        } else {
+                            (
+                                format!("reshape(mr_x,{width},[])"),
+                                format!("reshape(mr_y,{width},[])"),
+                            )
+                        };
+                        let z = if series.z.is_empty() {
+                            String::new()
+                        } else {
+                            format!(",'ZData',reshape({}, {width}, [])", vector(&series.z))
+                        };
+                        writeln!(
+                            out,
+                            "mr_h = patch('Parent',mr_ax{id},'XData',{x},'YData',{y}{z},'FaceColor',{},'EdgeColor','none');",
+                            rgb
+                        )?;
+                    }
                 }
+
                 PlotKind::Bar if bar_member.is_some() => {
                     let (member, _) = bar_member.unwrap();
                     let face_color = match series.face_color_mode {
@@ -649,11 +697,27 @@ pub(super) fn encode(
                     || "'none'".into(),
                     |rgb| vector(&rgb.map(|v| f64::from(v) / 255.)),
                 );
+                let edge = match series.indexed_patch.as_ref().and_then(|m| m.edge_mapped) {
+                    Some(crate::plot::IndexedColor::Interp) => "'interp'".to_owned(),
+                    Some(crate::plot::IndexedColor::Flat) => "'flat'".to_owned(),
+                    _ => edge,
+                };
                 writeln!(
                     out,
                     "set(mr_h,'EdgeColor',{edge},'LineStyle','{pattern}','LineWidth',{});",
                     number(series.line_width.unwrap_or(0.5))
                 )?;
+            }
+            if series.kind == PlotKind::Patch {
+                if let Some(a) = series.face_alpha {
+                    writeln!(out, "set(mr_h,'FaceAlpha',{});", number(a))?;
+                }
+                if let Some(a) = series.edge_alpha {
+                    writeln!(out, "set(mr_h,'EdgeAlpha',{});", number(a))?;
+                }
+                if series.face_color_none {
+                    writeln!(out, "set(mr_h,'FaceColor','none');")?;
+                }
             }
             if !matches!(series.kind, PlotKind::Bar | PlotKind::Patch)
                 && series.kind != PlotKind::Scatter
@@ -1108,9 +1172,14 @@ pub(super) fn encode(
         }
         writeln!(
             out,
-            "annotation(mr_figure,'textbox',{},'String',{},'Interpreter','none','EdgeColor','none','HorizontalAlignment','{}','FontWeight','{}','FontSize',{},'Color',{},'Visible','{}');",
+            "annotation(mr_figure,'textbox',{},'String',{},'Interpreter','{}','EdgeColor',{},'HorizontalAlignment','{}','FontWeight','{}','FontSize',{},'Color',{},'Visible','{}');",
             vector(&textbox.position),
             literal(&textbox.text)?,
+            match textbox.interpreter {
+                crate::plot::text_markup::Interpreter::None => "none",
+                _ => "tex",
+            },
+            if textbox.edge { "[0 0 0]" } else { "'none'" },
             match textbox.horizontal {
                 crate::plot::TextAlign::Left => "left",
                 crate::plot::TextAlign::Center => "center",

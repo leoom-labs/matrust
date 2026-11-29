@@ -50,12 +50,7 @@ impl Engine {
                 _ => return Err("Invalid median dimension or option".into()),
             }
         };
-        let outputs = self
-            .evaluated_elements
-            .checked_add(input.median_output_len(axis)?);
-        if outputs.is_none_or(|n| n > 32 * 1024 * 1024) {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+        self.preflight_elements(input.median_output_len(axis)?)?;
         Ok(Value::Matrix(input.median(axis, omit_nan, &self.cancel)?))
     }
 }

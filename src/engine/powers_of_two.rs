@@ -20,13 +20,7 @@ impl Engine {
         } else {
             input.len()
         };
-        if self
-            .evaluated_elements
-            .checked_add(len)
-            .is_none_or(|n| n > 32 * 1024 * 1024)
-        {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+        self.preflight_elements(len)?;
         let output = match (name, exponent) {
             ("nextpow2", None) => array::nextpow2(input, &self.cancel)?,
             ("pow2", None) => array::pow2(input, &self.cancel)?,

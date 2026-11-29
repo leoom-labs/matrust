@@ -839,11 +839,11 @@ impl Engine {
                 );
             }
         }
-        if args
-            .get(numeric)
-            .and_then(text_of)
-            .is_some_and(|m| m.eq_ignore_ascii_case("cubic"))
-        {
+        if args.get(numeric).and_then(text_of).is_some_and(|m| {
+            m.strip_prefix('*')
+                .unwrap_or(m)
+                .eq_ignore_ascii_case("cubic")
+        }) {
             self.cxp_warning(
                 "MATLAB:interp1:UsePCHIP",
                 "INTERP1(...,'CUBIC') will change in a future release. Use INTERP1(...,'PCHIP') instead.",

@@ -303,11 +303,21 @@ fn volume_iso_mapped_patch_recolors_rendered_triangles() {
     e.execute("colormap(hot);").unwrap();
     assert_ne!(fill(&e), original);
     e.execute("colormap([1 0 0;0 0 1]);").unwrap();
-    assert_eq!(fill(&e), "#5500aa");
+    // First Gouraud export tile: red weight 1-2/(3*16), blue 2/(3*16).
+    // Octave .crew/p1a-reference.m gives round(255*[46/48 0 2/48])=[244 0 11].
+    assert_eq!(fill(&e), "#f4000b");
+    assert!(e.figure.as_ref().unwrap().series[0].patch_gouraud(0));
+    let svg = e.figure.as_ref().unwrap().svg();
+    let distinct: std::collections::BTreeSet<_> = svg
+        .split("<polygon fill=\"")
+        .skip(1)
+        .map(|p| p.split('"').next().unwrap())
+        .collect();
+    assert!(distinct.len() > 8, "interp must vary across the triangle");
     e.execute("caxis([0 4]);").unwrap();
     assert_eq!(fill(&e), "#ff0000");
     e.execute("clim('auto');").unwrap();
-    assert_eq!(fill(&e), "#5500aa");
+    assert_eq!(fill(&e), "#f4000b");
     e.execute("p.FaceColor='flat';").unwrap();
     assert_eq!(fill(&e), "#ff0000");
     e.execute("ax=gca; ax.CLim=[-2 0];").unwrap();

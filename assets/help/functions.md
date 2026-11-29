@@ -78,10 +78,14 @@ Syntax: axis equal
 Syntax: axis image
 Syntax: axis ij
 Syntax: axis off
-Sets both axis ranges, or returns them to automatic limits. axis equal makes one data unit as long in x as in y (widening the shorter range); axis image does the same with tight limits; axis normal turns that off. axis ij puts y = 0 at the top (images use it), axis xy restores it. axis off hides the frame, ticks and axis labels; axis on shows them. Several words combine: axis equal tight.
+Syntax: axis manual
+Syntax: axis(ax, ...)
+Syntax: axis(limits, option, ...)
+Sets both axis ranges, or returns them to automatic limits. axis equal makes one data unit as long in x as in y (widening the shorter range); axis image does the same with tight limits; axis square makes the plot box square; axis normal and axis fill turn these off. axis manual freezes the limits shown now. axis ij puts y = 0 at the top (images use it), axis xy restores it. axis off hides the frame, ticks and axis labels; axis on shows them. axis vis3d is accepted. Several arguments combine and apply left to right: axis equal tight, axis([0 1 0 1], 'square').
 Example: axis([0 10 -1 1])   % x from 0 to 10, y from -1 to 1
 Example: plot([0 1], [0 2]); axis equal
-Differences from MATLAB: axis equal widens the limits instead of shrinking the plot box; square, fill, vis3d and manual are rejected.
+Example: plot(1:3); axis manual; hold on; plot(1:10); xlim   % [1 3]
+Differences from MATLAB: axis equal widens the limits instead of shrinking the plot box; axis fill behaves like axis normal and axis vis3d changes nothing, since views are not rotated interactively.
 
 ## bar
 Bar plot.
@@ -1114,6 +1118,15 @@ Example: plot(1:3); h = gca; isgraphics(h)   % true
 Example: isgraphics(0)   % true
 Differences from MATLAB: Not checked against MATLAB yet. No type argument.
 
+## gobjects
+Array of graphics placeholders.
+Syntax: h = gobjects(n)
+Syntax: h = gobjects(m, n)
+Syntax: h = gobjects(sz)
+Returns an n-by-n, m-by-n or sz-sized array of empty graphics placeholders (gobjects(0) and gobjects with no input give 0-by-0) to preallocate before storing handles in it. Placeholders are not valid handles, so isgraphics is false for them until a handle is assigned.
+Example: h = gobjects(2, 1); h(1) = plot(1:3); isgraphics(h)   % [1; 0]
+Differences from MATLAB: Only two-dimensional sizes.
+
 ## ishghandle
 True for Handle Graphics object handles.
 Syntax: tf = ishghandle(h)
@@ -1407,7 +1420,7 @@ Show a legend.
 Syntax: legend
 Syntax: legend('sin', 'cos')
 Syntax: legend('sin', 'cos', 'Location', 'northeast')
-Labels are given in series order, one per series. Interpreter defaults to tex; none draws source text literally and latex renders a $...$ / $$...$$ math subset. 'on' and 'off' show or hide it. Location accepts the eight compass points, outside variants, 'best' and 'bestoutside'. Supports NumColumns (positive integer, row-major), Orientation ('vertical' or 'horizontal'), Box ('on' or 'off'), Color, TextColor and EdgeColor.
+A legend handle exposes Title as a text handle; h.Title.String edits its heading, with FontWeight, FontSize, Color, Interpreter and Visible properties. Labels are given in series order, one per series. Interpreter defaults to tex; none draws source text literally and latex renders a $...$ / $$...$$ math subset. 'on' and 'off' show or hide it. Location accepts the eight compass points, outside variants, 'best' and 'bestoutside'. Supports NumColumns (positive integer, row-major), Orientation ('vertical' or 'horizontal'), Box ('on' or 'off'), Color (color name, RGB or 'none'), TextColor (color name or RGB) and EdgeColor (color name, RGB or 'none').
 Example: plot(1:3,1:3); hold on; plot(1:3,[3 2 1]); legend('sin','cos')   % labels both series
 Differences from MATLAB: The label count must equal the series count. Some graphics-handle forms are limited.
 
@@ -1742,12 +1755,13 @@ Syntax: p = patch('XData', x, 'YData', y, 'FaceColor', color, 'EdgeColor', edge)
 Syntax: p = patch(ax, ...)
 Syntax: p = patch(s)
 Syntax: p = patch('Faces', f, 'Vertices', v, 'FaceVertexCData', c)
-Draws triangles or axis-aligned quadrilaterals with corners (x, y) in the given axes or current axes. Supports color letters/names/RGB or 'none', plus FaceAlpha, EdgeColor, EdgeAlpha, LineStyle, LineWidth, DisplayName and Visible.
+Draws triangles or axis-aligned quadrilaterals with corners (x, y) in the given axes or current axes. Supports color letters/names/RGB or 'none', plus FaceAlpha, EdgeColor, EdgeAlpha, LineStyle, LineWidth, DisplayName and Visible. XData, YData and ZData can be updated with set(p, ...) to rebuild Faces and Vertices.
+Patch and surface support FaceLighting, EdgeLighting, BackFaceLighting, AmbientStrength, DiffuseStrength, SpecularStrength, SpecularExponent and SpecularColorReflectance through get/set and dot syntax.
 An isosurface or isocaps struct defines indexed 3-D triangles. Faces contain one-based vertex indices and FaceVertexCData, when supplied, contains a scalar per vertex. Indexed faces and edges default to black. Use FaceColor 'flat' or 'interp' to map FaceVertexCData through the axes colormap and color limits.
 Example: a = gca; p = patch(a, 'XData', [0;1;0], 'YData', [0;0;1], 'FaceColor', [1 0 0], 'EdgeColor', 'none'); get(p, 'Type')   % 'patch'
 Example: p = patch('Faces',[1 2 3],'Vertices',[0 0 1;1 0 1;0 1 2],'FaceVertexCData',[0;.5;1],'FaceColor','interp'); view(3);
 Example: p = patch([0 1 1], [0 0 1], 'g', 'FaceAlpha', 0.3); p.FaceAlpha   % 0.3
-Differences from MATLAB: patch(x,y,c) supports triangles and axis-aligned quadrilaterals. The XData/YData name-value form requires explicit FaceColor and EdgeColor. Indexed faces must be triangles, Vertices must have three columns, and FaceVertexCData supports one scalar per vertex. Interpolated faces use one averaged color per triangle.
+Differences from MATLAB: Lighting properties are stored but do not affect rendering. patch(x,y,c) supports triangles and axis-aligned quadrilaterals. The XData/YData name-value form requires explicit FaceColor and EdgeColor. Indexed faces must be triangles, Vertices must have three columns, and FaceVertexCData supports one scalar per vertex. Interpolated faces use one averaged color per triangle.
 
 ## phasez
 Unwrapped phase response of a digital filter, in radians.
@@ -1778,7 +1792,7 @@ Syntax: plot(x1, y1, style1, x2, y2, style2)
 Syntax: plot(x, y, 'LineWidth', 2, 'Color', 'red')
 Draws y against x in the current figure. With one input, x is 1, 2, 3, ...
 style is a short text such as 'r--o' (color, line style, marker).
-Name-value pairs at the end apply to the new lines.
+Name-value pairs at the end apply to the new lines, including Tag and UserData.
 Use hold on to add lines instead of replacing them.
 Complex Z in plot(Z) draws real(Z) against imag(Z).
 Supports datetime, duration, and categorical coordinate arrays (also in line, scatter, bar, area, stairs, and stem).
@@ -1962,7 +1976,7 @@ Syntax: rng('shuffle')
 Syntax: s = rng
 Syntax: s = rng(...)
 Syntax: rng(s)
-Controls the shared rand, randn, randi and randperm stream. Supported generators are 'twister' (default, MT19937), 'philox' (Philox4x32-10) and 'combRecursive' (MRG32k3a). Seed must be an integer from 0 to 2^32-1. 'default' selects 'twister' with seed 0; 'shuffle' derives a seed from the current time. s = rng returns a struct with Type, Seed and State (625x1 uint32 for 'twister'); s = rng(...) returns the previous settings; rng(s) restores the saved state.
+Controls the shared rand, randn, randi and randperm stream. Supported generators are 'twister' (default, MT19937), 'philox' (Philox4x32-10) and 'combRecursive' (MRG32k3a, also accepted as 'mrg32k3a'). Seed must be an integer from 0 to 2^32-1, inclusive. 'mt19937ar' is accepted as an alias for 'twister'. 'default' selects 'twister' with seed 0; 'shuffle' derives a seed from the current time. s = rng returns a struct with Type, Seed and State (625x1 uint32 for 'twister'); s = rng(...) returns the previous settings; rng(s) restores the saved state.
 Example: s=rng; a=rand(1,2); rng(s); b=rand(1,2); isequal(a,b)   % 1
 Differences from MATLAB: 'simdTwister', 'v4', 'v5uniform' and 'v5normal' are not supported. No claim that doubles match MATLAB bit-for-bit for 'philox', 'combRecursive', or randn.
 
@@ -2665,6 +2679,15 @@ Return the first largest element index of each column.
 Syntax: indices = vec2ind(v)
 Example: vec2ind([1 0;0 1])
 
+## camproj
+Set or query the axes projection type.
+Syntax: p = camproj
+Syntax: camproj('perspective')
+Syntax: camproj(ax, p)
+The default is 'orthographic'; the other accepted value is 'perspective'. This sets the axes Projection property.
+Example: camproj('perspective'); p = camproj
+Differences from MATLAB: The projection property is stored, but rendering remains orthographic.
+
 ## view
 Viewpoint of the axes.
 Syntax: view(az, el)
@@ -3271,7 +3294,7 @@ Solve a linear system, A\B.
 Syntax: X = mldivide(A, B)
 Same as the operator A\B.
 Example: mldivide([2 0; 0 4], [2; 4])   % [1; 1]
-Sparse A: see sparse (Results); MATLAB tries LDL' before LU for symmetric indefinite sparse A, and its sparse LU memory is bounded here only by available memory (the factorization cannot be cancelled while it runs).
+Sparse A: see sparse (Results); MATLAB's sparse LU memory is bounded here only by available memory (the factorization cannot be cancelled while it runs).
 Differences from MATLAB: square A only, as for the operator; a singular A
 raises an error. Complex input: a scalar A divides B elementwise; a square A is solved by LU (triangular A by substitution) with MATLAB's singular and RCOND warnings; rectangular complex systems are not implemented yet.
 
@@ -3839,12 +3862,15 @@ Example: F = griddedInterpolant([0 1], [0 2]); F(0.5)   % 1
 Differences from MATLAB: 2-D uses ndgrid layout and supports linear/nearest only; GridVectors is read-only.
 
 ## scatteredInterpolant
-Handle object for two-dimensional scattered-data interpolation.
+Handle object for two- or three-dimensional scattered-data interpolation.
+Syntax: F = scatteredInterpolant(P, v)
 Syntax: F = scatteredInterpolant(x, y, v)
-Syntax: F = scatteredInterpolant(x, y, v, method, extrapolationMethod)
-Call F(xq, yq). Linear Delaunay-barycentric and nearest methods are available; Points, Values, Method and ExtrapolationMethod are properties.
+Syntax: F = scatteredInterpolant(x, y, z, v)
+Syntax: F = scatteredInterpolant(..., method, extrapolationMethod)
+Call F(Pq), F(xq, yq), or F(xq, yq, zq). Linear Delaunay-barycentric and nearest methods are available; Points, Values (alias V), Method and ExtrapolationMethod are properties.
 Example: F = scatteredInterpolant([0 1 0], [0 0 1], [0 1 2]); F(0.25, 0.25)   % 0.75
-Differences from MATLAB: only 2-D is supported; natural-neighbour interpolation and mutable Points are not supported yet. Up to 200000 points are supported.
+Example: F = scatteredInterpolant([0 0 0; 1 0 0; 0 1 0; 0 0 1], [0; 1; 2; 3]); F([0.25 0.25 0.25])   % 1.5
+Differences from MATLAB: natural-neighbour interpolation and mutable Points are not supported yet. Up to 200000 points are supported.
 
 ## fzero
 Root of a scalar function.
@@ -4346,7 +4372,7 @@ Syntax: Y = fftshift(X)
 Syntax: Y = fftshift(X, dim)
 Each shifted dimension of length n is rotated by floor(n/2) positions.
 Example: fftshift([1 2 3 4 5])   % [4 5 1 2 3]
-Differences from MATLAB: real, logical and complex 2-D arrays only.
+Works on N-D arrays: every dimension, or only dimension dim.
 
 ## ifftshift
 Undo fftshift.
@@ -4354,7 +4380,7 @@ Syntax: Y = ifftshift(X)
 Syntax: Y = ifftshift(X, dim)
 Each shifted dimension of length n is rotated by ceil(n/2) positions.
 Example: ifftshift([1 2 3 4 5])   % [3 4 5 1 2]
-Differences from MATLAB: real, logical and complex 2-D arrays only.
+Works on N-D arrays: every dimension, or only dimension dim.
 
 ## mode
 Most frequent value.
@@ -4953,13 +4979,13 @@ Syntax: A = accumarray(subs, val)
 Syntax: A = accumarray(subs, val, sz)
 Syntax: A = accumarray(subs, val, sz, fun)
 Syntax: A = accumarray(subs, val, sz, fun, fillval)
-subs is a column of positive integers (or an N-by-2 array of row/column subscripts);
+subs is a column of positive integers or an N-by-D matrix of subscripts;
 val is one value per row of subs, or a scalar. fun combines each group: 'sum' (default),
 'max', 'min' or 'prod'. Positions with no value get fillval (0 by default).
 max and min ignore NaN. sz may be [] to use max(subs); for a column subs it must be [n 1].
 Example: accumarray([1;2;4;2;4], [101;102;103;104;105])   % [101; 206; 0; 208]
-Differences from MATLAB: fun is given as text ('max'), since function handles do not exist
-yet; no other functions, no cell subs, no sparse output, at most two subscript columns.
+fun also accepts function handles.
+Differences from MATLAB: no N-D cell output, no cell subs; sparse output has at most two dimensions.
 
 ## isequal
 Test arrays for equality.
@@ -5996,6 +6022,38 @@ Syntax: R = normrnd(MU, SIGMA, [m n ...])
 Draws from the normal distribution with mean MU (default 0) and standard deviation SIGMA > 0 (default 1). Without a size the result has the common size of the parameters; with one, non-scalar parameters must have that size. Invalid parameters give NaN.
 Example: rng(0); normrnd(0, 1, 1, 3)
 Differences from MATLAB: draws use the session's Mersenne Twister stream, so rng(seed) makes them reproducible; for a given seed the numbers follow the same distribution as MATLAB's but are not the same numbers (normrnd and unifrnd use the same numbers as randn and rand).
+
+## mvnpdf
+Multivariate normal probability density function.
+Syntax: y = mvnpdf(X)
+Syntax: y = mvnpdf(X, MU)
+Syntax: y = mvnpdf(X, MU, SIGMA)
+Evaluates the d-dimensional normal density at each row of the n-by-d matrix X, returning an n-by-1 column vector. MU is a 1-by-d row vector or an n-by-d matrix (default zeros(1, d)). SIGMA is a d-by-d symmetric positive definite covariance matrix or a 1-by-d row vector of positive diagonal variances (default eye(d)).
+Example: mvnpdf([0 0; 1 0], [0 0], [1 0.5; 0.5 2])
+Example: mvnpdf([0 0], [0 0], [1 2])
+Differences from MATLAB: 3-D covariance arrays (d-by-d-by-n) are not supported yet.
+
+## mvncdf
+Multivariate normal cumulative distribution function.
+Syntax: y = mvncdf(X)
+Syntax: y = mvncdf(X, MU)
+Syntax: y = mvncdf(X, MU, SIGMA)
+Syntax: y = mvncdf(XL, XU, MU, SIGMA)
+Syntax: [y, err] = mvncdf(..., OPTIONS)
+Computes the d-dimensional normal cumulative probability P(XL <= Z <= XU) (with XL = -Inf when omitted) for each row of X (or XL and XU), returning n-by-1 column vectors. MU is a 1-by-d or n-by-d mean (default zeros(1, d)), SIGMA is a d-by-d symmetric positive definite covariance matrix (default eye(d)), and OPTIONS is a statset-like struct whose TolFun (default 1e-4) and MaxFunEvals fields control the d >= 4 accuracy and evaluation budget. Supported for d up to 25: d = 1 uses normcdf, d = 2 uses Drezner-Wesolowsky/Genz bivariate quadrature, d = 3 uses Genz trivariate quadrature, and d >= 4 uses Genz's separation-of-variables randomized quasi-Monte-Carlo estimate with a fixed seed (deterministic output).
+Example: mvncdf([0 0], [0 0], [1 0.5; 0.5 1])
+Example: [p, err] = mvncdf([-1 -1], [1 1], [0 0], [1 0.5; 0.5 1])
+Differences from MATLAB: for d >= 4 the quasi-Monte-Carlo estimate uses a fixed internal seed (so results are deterministic and independent of rng), and only the TolFun and MaxFunEvals fields of OPTIONS are used.
+
+## mvnrnd
+Multivariate normal random numbers.
+Syntax: R = mvnrnd(MU, SIGMA)
+Syntax: R = mvnrnd(MU, SIGMA, N)
+Syntax: [R, T] = mvnrnd(MU, SIGMA, N)
+Draws random vectors from the d-dimensional multivariate normal distribution with mean MU (1-by-d, d-by-1, or n-by-d) and covariance SIGMA (d-by-d, 1-by-d diagonal variances, or d-by-d-by-n 3-D covariance array). Returns an n-by-d matrix R = MU + randn(n, d) * T where T satisfies T' * T = SIGMA (upper-triangular Cholesky factor for strictly positive definite SIGMA, with a symmetric eigendecomposition fallback for positive semi-definite SIGMA).
+Example: rng(0); mvnrnd([1 2], [2 0.5; 0.5 1], 4)
+Example: rng(0); [R, T] = mvnrnd([0 0], [1 1; 1 1], 3)
+Differences from MATLAB: draws use the session's Mersenne Twister stream (randn), so rng(seed) makes them reproducible; for rank-deficient positive semi-definite SIGMA, T is d-by-d (padded with zero rows) rather than rank-by-d.
 
 ## unifpdf
 Continuous uniform probability density function.
@@ -7431,6 +7489,20 @@ Example: opts = optimset('TolX', 1e-8); opts.TolX   % 1.0000e-08
 Differences from MATLAB: the structure holds only the options that were set,
 not MATLAB's full list of optimization options, and names are not checked.
 
+## optimget
+Read one option from an optimization options structure.
+Syntax: value = optimget(options, 'Name')
+Syntax: value = optimget(options, 'Name', default)
+Syntax: value = optimget(options, 'Name', defaults, 'fast')
+Returns the option if it is set and nonempty, else default ([] when omitted).
+Name matches a field in any case, or a unique prefix of an optimset option.
+With 'fast', defaults is a structure and an unset option reads defaults.Name.
+Example: optimget(optimset('TolX', 1e-8), 'tolx')   % 1.0000e-08
+Example: optimget(optimset(), 'MaxIter', 200)   % 200
+Example: optimget(struct('Display', []), 'Display', struct('Display', 'off'), 'fast')   % 'off'
+Differences from MATLAB: an unrecognized name returns default instead of an
+error.
+
 ## optimplotx
 Plot current point as a bar chart during optimization.
 Syntax: stop = optimplotx(x, optimValues, state)
@@ -8749,22 +8821,26 @@ Example: f=[tempname(pwd) '.tif']; imwrite(uint16(magic(3)), f); A=imread(f); de
 Differences from MATLAB: GIF and the other formats are not supported yet, nor interlaced PNG, multi-page TIFF, CMYK or 12-bit JPEG, or the 'Index', 'Frames' and 'PixelRegion' options. JPEG, BMP and TIFF need the desktop build. A 1-bit BMP or TIFF is read as uint8 (MATLAB returns logical).
 
 ## imwrite
-Write a PNG, JPEG, BMP or TIFF image.
+Write a PNG, JPEG, BMP, TIFF or GIF image.
 Syntax: imwrite(A, filename)
 Syntax: imwrite(X, map, filename, fmt, 'BitDepth', d, 'Alpha', alpha)
 Syntax: imwrite(A, filename, 'Quality', q)
-Writes grayscale M-by-N or truecolor M-by-N-by-3 images (double, single, logical, uint8, uint16) and indexed images with a colormap. Doubles map 0..1 to the full range (NaN and values above 1 give the maximum, as MATLAB does). PNG: BitDepth 1, 2, 4, 8 or 16 for gray, 8 or 16 for RGB; 'Alpha' adds an alpha channel; other text parameters become PNG text chunks. JPEG: 8-bit baseline, 'Quality' 0..100 (default 75); uint16 data is scaled to 8 bits. BMP: 8-bit gray (with a gray palette), 24-bit RGB, or 8-bit indexed with the colormap. TIFF: uncompressed 8-bit, or 16-bit for uint16 data. The format comes from the extension or fmt.
+Syntax: imwrite(X, map, filename, 'gif', 'LoopCount', Inf, 'DelayTime', s, 'WriteMode', 'append')
+Writes grayscale M-by-N or truecolor M-by-N-by-3 images (double, single, logical, uint8, uint16) and indexed images with a colormap. Doubles map 0..1 to the full range (NaN and values above 1 give the maximum, as MATLAB does). PNG: BitDepth 1, 2, 4, 8 or 16 for gray, 8 or 16 for RGB; 'Alpha' adds an alpha channel; other text parameters become PNG text chunks. JPEG: 8-bit baseline, 'Quality' 0..100 (default 75); uint16 data is scaled to 8 bits. BMP: 8-bit gray (with a gray palette), 24-bit RGB, or 8-bit indexed with the colormap. TIFF: uncompressed 8-bit, or 16-bit for uint16 data. GIF: GIF89a with LZW compression; X is uint8 or logical (zero-based) or double (one-based) with a colormap of 1 to 256 colours (padded to a power of 2). 'LoopCount' (Inf or 0..65535; Inf loops forever) adds a NETSCAPE2.0 block to the first frame; 'DelayTime' is in seconds (0..655.35, stored in hundredths, rounded); 'DisposalMethod' is 'doNotSpecify' (default), 'leaveInPlace', 'restoreBG' or 'restorePrevious'; 'WriteMode' 'append' adds a frame with its own colour table to an existing GIF of matching logical screen size (a missing file is created; reading is bounded by 256 MiB). The parent folder must be writable; a Windows viewer holding the file can make append fail, and a killed process may leave a temp file. The format comes from the extension or fmt.
 Example: f=[tempname(pwd) '.png']; imwrite([0 0.5 1], f); A=imread(f); delete(f); A   % [0 128 255] uint8
 Example: f=[tempname(pwd) '.jpg']; imwrite(uint8(repmat(0:10:250, 8, 1)), f, 'Quality', 90); A=imread(f); delete(f); size(A)   % [8 26]
-Differences from MATLAB: GIF and the other formats are not supported yet, nor the PNG Transparency, Background and Gamma parameters, lossless or 12-bit JPEG, TIFF compression, the other JPEG, BMP and TIFF parameters, or writing several TIFF pages. Logical data is written to BMP and TIFF as 8-bit 0/255 (MATLAB writes 1-bit images). JPEG, BMP and TIFF need the desktop build.
+Example: f=[tempname(pwd) '.gif']; imwrite(uint8([0 1; 2 3]), [0 0 0; 1 0 0; 0 1 0; 0 0 1], f, 'LoopCount', Inf, 'DelayTime', 0.1); i=imfinfo(f); delete(f); i.DelayTime   % 10
+Differences from MATLAB: truecolor GIF and GIF without a colormap (use rgb2ind first), GIF frames whose size differs from the logical screen, the GIF 'TransparentColor', 'BackgroundColor', 'Comment', 'Location' and 'ScreenSize' parameters and the other formats (PBM, PCX, ...) are not supported yet, nor the PNG Transparency, Background and Gamma parameters, lossless or 12-bit JPEG, TIFF compression, the other JPEG, BMP and TIFF parameters, or writing several TIFF pages. 'WriteMode' 'append' creates a missing file. Concurrent writers to the same GIF file are unsupported (no CAS). Logical data is written to BMP and TIFF as 8-bit 0/255 (MATLAB writes 1-bit images). JPEG, BMP and TIFF need the desktop build.
 
 ## imfinfo
 Information about an image file.
 Syntax: info = imfinfo(filename)
 Syntax: info = imfinfo(filename, fmt)
 Every format gives Filename, FileModDate, FileSize, Format ('png', 'jpg', 'bmp' or 'tif'), FormatVersion, Width, Height, BitDepth (bits per pixel over all samples), ColorType ('grayscale', 'truecolor' or 'indexed') and FormatSignature. PNG adds MATLAB's PNG field set (Colormap, InterlaceType, Transparency, text fields, ...; [] when absent); JPEG adds NumberOfSamples, CodingMethod, CodingProcess and Comment; BMP adds NumColormapEntries, Colormap and CompressionType; TIFF adds ByteOrder, BitsPerSample and SamplesPerPixel. Headers are read directly, so imfinfo works in every build.
+GIF gives a K-by-1 struct array, one element per frame (reading is bounded by 256 MiB), with Format 'GIF', FormatVersion ('89a' or '87a'), Width and Height of the logical screen, BitDepth (bits of the frame's colour table), ColorType 'indexed', FormatSignature, BackgroundColor and TransparentColor (one-based indices, [] when absent), AspectRatio, ColorTable, Interlaced ('yes' or 'no'), DelayTime (hundredths of a second), DisposalMethod, LoopCount (on every element: Inf for loop forever, [] when the file has no loop block) and Left and Top (one-based).
 Example: f=[tempname(pwd) '.png']; imwrite(uint8(magic(4)), f); i=imfinfo(f); delete(f); i.ColorType   % grayscale
-Differences from MATLAB: BMP and TIFF return the subset of fields listed above (MATLAB has many more, for TIFF one struct per page); GIF and the other formats are not supported yet.
+Example: f=[tempname(pwd) '.gif']; imwrite(uint8([0 1]), [0 0 0; 1 1 1], f, 'DelayTime', 0.25); imwrite(uint8([1 0]), [0 0 0; 1 1 1], f, 'WriteMode', 'append', 'DelayTime', 0.5); i=imfinfo(f); delete(f); [i.DelayTime]   % [25 50]
+Differences from MATLAB: BMP and TIFF return the subset of fields listed above (MATLAB has many more, for TIFF one struct per page); GIF returns the fields listed above (MATLAB also reports comment and other extension data); PBM, PCX and the other formats are not supported yet.
 
 ## im2double
 Convert an image to double precision.
@@ -8834,6 +8910,18 @@ Looks up each index of the 2-D image X in the c-by-3 colormap and returns an M-b
 Example: ind2rgb(uint8([0 2]), [0 0 0; 0.5 0.5 0.5; 1 0 0])   % 1x2x3, second pixel red
 Example: ind2rgb([1 9], gray(2))   % 9 is clipped to 2 (white)
 Differences from MATLAB: non-integer or NaN indices are an error.
+
+## rgb2ind
+Convert an RGB image to an indexed image.
+Syntax: [X, map] = rgb2ind(RGB, n)
+Syntax: X = rgb2ind(RGB, map)
+Syntax: [X, map] = rgb2ind(RGB, tol)
+Syntax: [X, map] = rgb2ind(RGB, n, 'nodither')
+RGB is an M-by-N-by-3 double, single, uint8 or uint16 image. With n (1 to 65536 colours) an image with at most n distinct colours is reproduced exactly: map holds its distinct colours in ascending (R, G, B) order. Otherwise map comes from deterministic median cut (Heckbert 1982: the colour box with the longest side is split at its pixel-weighted median until there are n boxes; each entry is the weighted mean of its box) and every pixel takes the nearest entry. With a c-by-3 colormap each pixel takes the nearest colour (Euclidean distance in RGB, the first one on ties). With 0 < tol < 1 the image is quantized uniformly to floor(1/tol)+1 levels per channel and map holds the colours used (at most 65536). X is zero-based: uint8 when map has at most 256 colours, otherwise uint16; map is double in [0, 1].
+Example: [X, map] = rgb2ind(uint8(cat(3, [255 0; 0 255], [0 255; 0 255], [0 0; 255 255])), 4); X   % [2 1; 0 3] uint8
+Example: X = rgb2ind(cat(3, [0.1 0.9], [0.1 0.8], [0.2 0.9]), [0 0 0; 1 1 1])   % [0 1] uint8
+Example: [X, map] = rgb2ind(cat(3, [0 0.3 1], [0 0.3 1], [0 0.3 1]), 0.5); map   % [0 0 0; 0.5 0.5 0.5; 1 1 1]
+Differences from MATLAB: 'dither' is accepted but maps without dithering, like 'nodither'. MATLAB's quantizer for n colours is minimum variance quantization, so for images with more than n colours the map (and its order) differs; the rgb2ind(R, G, B, ...) form is not supported.
 
 ## imresize
 Resize an image.
@@ -9959,21 +10047,23 @@ Returns the field, or the default (or []) when it is unset.
 Example: ddeget(ddeset('RelTol', 1e-4), 'RelTol')   % 1.0000e-04
 
 ## fftn
-N-dimensional discrete Fourier transform of a vector or matrix.
+N-dimensional discrete Fourier transform of a real or complex array.
 Syntax: Y = fftn(X)
-Syntax: Y = fftn(X, [m n])
-Transforms along both dimensions. A size vector pads with zeros or truncates first. Real input gives the Hermitian result of a real-to-complex transform; a result whose imaginary parts are all zero is real. Single input gives a single result.
+Syntax: Y = fftn(X, sz)
+Transforms along every dimension of X (including N-D arrays). A size vector sz pads with zeros or truncates along each dimension before transforming. A result whose imaginary parts are all zero is real. Real single input gives a single result.
 Example: fftn([1 2; 3 4])   % [10 -2; -4 0]
-Differences from MATLAB: MatRust has no N-D arrays: a size vector may not have entries other than 1 beyond the second. Integer input is rejected as in MATLAB. Lengths up to 4 reproduce MATLAB's rounding; longer dimensions use MatRust's fft, whose last-digit rounding is not FFTW's.
+Example: size(fftn(ones(2, 2, 2)))   % [2 2 2]
+Differences from MATLAB: Integer input is rejected as in MATLAB; complex single results are not supported yet. 2-D lengths up to 4 reproduce MATLAB's rounding; longer and N-D transforms use successive 1-D calls to MatRust's fft.
 
 ## ifftn
-N-dimensional inverse discrete Fourier transform of a vector or matrix.
+N-dimensional inverse discrete Fourier transform of a real or complex array.
 Syntax: X = ifftn(Y)
-Syntax: X = ifftn(Y, [m n])
+Syntax: X = ifftn(Y, sz)
 Syntax: X = ifftn(..., 'symmetric')
-Transforms back along both dimensions and divides by the number of elements. Conjugate-symmetric input, or the 'symmetric' flag, gives a real result.
+Transforms back along every dimension (including N-D arrays) and divides by the number of elements. Conjugate-symmetric input, or the 'symmetric' flag, gives a real result.
 Example: ifftn([10 -2; -4 0])   % [1 2; 3 4]
-Differences from MATLAB: Two-dimensional arrays only (no N-D arrays). 'symmetric' reads the first half of the spectrum (along dimension 1, or along the length of a vector) and rebuilds the rest by conjugate symmetry, as the MATLAB documentation describes.
+Example: isequal(ifftn(fftn(reshape(1:8, 2, 2, 2))), reshape(1:8, 2, 2, 2))   % true
+Differences from MATLAB: 'symmetric' reads the first half of the spectrum along the first non-singleton dimension and rebuilds the rest by conjugate symmetry, as the MATLAB documentation describes.
 
 ## convn
 N-dimensional convolution of vectors and matrices.
@@ -10025,16 +10115,17 @@ Example: interp3(ones(3, 3, 3), 1.5, 1.5, 1.5)   % 1
 Differences from MATLAB: Grids must be increasing. Cubic uses a spline on nonuniform grids and supports two-point axes. Queries must have equal sizes. Spline uses the same outside fill as the other methods.
 
 ## interpn
-Interpolation on a one- or two-dimensional grid in ndgrid layout.
+Interpolation on a grid in ndgrid layout.
 Syntax: Vq = interpn(X, V, Xq)
 Syntax: Vq = interpn(X1, X2, V, Y1, Y2)
 Syntax: Vq = interpn(V, Y1, Y2)
+Syntax: Vq = interpn(X1, ..., Xn, V, Y1, ..., Yn)
 Syntax: Vq = interpn(V, ntimes)
 Syntax: Vq = interpn(..., method, extrapval)
-method is 'linear' (default), 'nearest', 'cubic', 'spline' or 'pchip'. Points outside the grid get extrapval (NaN by default). interpn(V, ntimes) refines the grid ntimes times between the points (once when ntimes is omitted). Query arrays of different shapes that are vectors are expanded as grid vectors.
+method is 'linear' (default), 'nearest', 'cubic', 'spline' or 'pchip'; N-D data supports linear and nearest, optionally prefixed by '*'. Points outside the grid get extrapval (NaN by default). interpn(V, ntimes) refines the grid ntimes times between the points (once when ntimes is omitted). Query arrays of different shapes that are vectors are expanded as grid vectors.
 Example: interpn([1 2 3], [10 20 30], 2.5)   % 25
 Example: interpn(magic(3), 1.5, 2.5)   % 4.7500
-Differences from MATLAB: One- and two-dimensional grids only (no N-D arrays). 'cubic' on a non-uniform grid uses 'spline' (not checked against MATLAB).
+Differences from MATLAB: N-D refinement and N-D cubic, spline, and pchip are not supported. 'cubic' on a non-uniform grid uses 'spline' (not checked against MATLAB).
 
 ## griddata
 Interpolate scattered two-dimensional data.
@@ -10055,20 +10146,23 @@ Example: griddatan([0 0; 1 0; 0 1], [1; 2; 3], [0.2 0.2])   % 1.6000
 Differences from MATLAB: Two-column (two-dimensional) points only.
 
 ## delaunay
-Delaunay triangulation of two-dimensional points.
+Delaunay triangulation of two- or three-dimensional points.
 Syntax: T = delaunay(x, y)
+Syntax: T = delaunay(x, y, z)
 Syntax: T = delaunay(P)
-Each row of T holds the indices of one triangle, counter-clockwise. Duplicate points are used once. Four co-circular points are split as MATLAB splits them.
+In 2-D each row of T holds the indices of one counter-clockwise triangle; in 3-D each row holds one positively oriented tetrahedron. Duplicate points are used once. Co-circular and co-spherical points are split deterministically.
 Example: delaunay([0 1 0], [0 0 1])   % [1 2 3]
-Differences from MATLAB: The rows come in a different order, and start at a different vertex, than MATLAB's; the set of triangles and their orientation match MATLAB. Three-dimensional points are not supported.
+Example: size(delaunay([0 0 0; 1 0 0; 0 1 0; 0 0 1]))   % [1 4]
+Differences from MATLAB: Row order and starting vertex can differ from MATLAB; the set of simplices and their orientation match MATLAB.
 
 ## delaunayn
 Delaunay triangulation of points given as rows.
 Syntax: T = delaunayn(X)
 Syntax: T = delaunayn(X, options)
-X has one or two columns. Qhull options are accepted and ignored. Three collinear points give the single row [1 2 3], as in MATLAB.
+X has one, two, or three columns. Qhull options are accepted and ignored. Three collinear 2-D points or four coplanar 3-D points give one flat simplex, as in MATLAB.
 Example: delaunayn([0 0; 1 0; 0 1])   % [1 2 3]
-Differences from MATLAB: Points in three or more dimensions are not supported. Rows are ordered by their vertex indices; MATLAB's Qhull order can differ, with the same triangles.
+Example: size(delaunayn([0 0 0; 1 0 0; 0 1 0; 0 0 1]))   % [1 4]
+Differences from MATLAB: Points in four or more dimensions are not supported. Rows are ordered by their vertex indices; MATLAB's Qhull order can differ, with the same simplices.
 
 ## convhull
 Convex hull of two- or three-dimensional points.
@@ -10106,24 +10200,41 @@ t holds the first row of T whose simplex contains each row of XI (NaN outside) a
 Example: tsearchn([0 0; 1 0; 0 1], [1 2 3], [0.25 0.25])   % 1
 Differences from MATLAB: none known for these forms.
 
+## triangulation
+Construct a triangulation from connectivity and 2-D or 3-D points.
+Syntax: TR = triangulation(T, P)
+
+## freeBoundary
+Return the facets belonging to exactly one triangle or tetrahedron.
+Syntax: F = freeBoundary(TR); [F, P] = freeBoundary(TR)
+With two outputs, F indexes the compacted boundary points P.
+
+## circumcenter
+Return the circumcenters and optionally radii of triangulation simplices.
+Syntax: C = circumcenter(TR); [C, r] = circumcenter(TR, ID)
+
 ## delaunayTriangulation
-Create a two-dimensional Delaunay triangulation object.
+Create a two- or three-dimensional Delaunay triangulation object.
 Syntax: DT = delaunayTriangulation(P)
 Syntax: DT = delaunayTriangulation(x, y)
-Points stores the unique sites in first-occurrence order. ConnectivityList stores one triangle per row as indices into Points. Constraints is empty. Use DT(i,j) to index the connectivity list and size(DT) to get its dimensions. Only unconstrained 2-D inputs are supported.
+Syntax: DT = delaunayTriangulation(x, y, z)
+Points stores the unique sites in first-occurrence order (emitting a warning if duplicates were removed). ConnectivityList stores one triangle (2-D) or positively oriented tetrahedron (3-D) per row as indices into Points. Constraints is empty. Use DT(i,j) to index the connectivity list and size(DT) to get its dimensions. Only unconstrained 2-D and 3-D inputs are supported.
 Example: DT = delaunayTriangulation([0 0; 1 0; 0 1]); DT.ConnectivityList
+Example: DT = delaunayTriangulation([0 0 0; 1 0 0; 0 1 0; 0 0 1]); size(DT)
 
 ## pointLocation
-Find the triangle containing each query point.
+Find the triangle or tetrahedron containing each query point.
 Syntax: [ID, B] = pointLocation(DT, Q)
-Each row of Q contains an x and y coordinate. ID indexes the rows of DT.ConnectivityList. B contains the barycentric weights in that row's vertex order. Outside points return NaN in both outputs.
+Each row of Q contains a 2-D or 3-D query point. ID indexes the rows of DT.ConnectivityList. B contains the barycentric weights in that row's vertex order. Outside points return NaN in both outputs.
 Example: DT = delaunayTriangulation([0 0; 1 0; 0 1]); [id, b] = pointLocation(DT, [0.25 0.25])
+Example: DT = delaunayTriangulation([0 0 0; 1 0 0; 0 1 0; 0 0 1]); [id, b] = pointLocation(DT, [0.25 0.25 0.25])
 
 ## nearestNeighbor
 Find the closest triangulation vertex to each query point.
 Syntax: [ID, D] = nearestNeighbor(DT, Q)
-Each row of Q contains an x and y coordinate. ID indexes the rows of DT.Points and D contains Euclidean distances.
+Each row of Q contains a 2-D or 3-D query point. ID indexes the rows of DT.Points and D contains Euclidean distances.
 Example: DT = delaunayTriangulation([0 0; 1 0; 0 1]); [id, d] = nearestNeighbor(DT, [0.1 0.2])
+Example: DT = delaunayTriangulation([0 0 0; 1 0 0; 0 1 0; 0 0 1]); [id, d] = nearestNeighbor(DT, [0.1 0.1 0.1])
 
 ## edges
 List the unique edges of a Delaunay triangulation.
@@ -10132,22 +10243,23 @@ Each row of E contains two indices into DT.Points.
 Example: DT = delaunayTriangulation([0 0; 1 0; 0 1]); edges(DT)
 
 ## neighbors
-Find the neighboring triangles of a Delaunay triangulation.
+Find the neighboring triangles or tetrahedra of a Delaunay triangulation.
 Syntax: N = neighbors(DT)
-N(i,j) gives the triangle across the edge opposite vertex j of triangle i. Boundary edges have NaN neighbors.
+N(i,j) gives the simplex across the facet opposite vertex j of simplex i. Boundary facets have NaN neighbors.
 Example: DT = delaunayTriangulation([0 0; 1 0; 1 1; 0 1]); neighbors(DT)
 
 ## convexHull
 Find the boundary of a Delaunay triangulation.
 Syntax: K = convexHull(DT)
-Syntax: [K, A] = convexHull(DT)
-K is a closed counterclockwise sequence of indices into DT.Points and A is the enclosed area.
+Syntax: [K, V] = convexHull(DT)
+In 2-D, K is a closed counterclockwise sequence of indices into DT.Points and V is the enclosed area. In 3-D, K is an M-by-3 matrix of outward boundary triangles and V is the enclosed volume.
 Example: DT = delaunayTriangulation([0 0; 1 0; 0 1]); [k, a] = convexHull(DT)
+Example: DT = delaunayTriangulation([0 0 0; 1 0 0; 0 1 0; 0 0 1]); [k, v] = convexHull(DT)
 
 ## vertexAttachments
-List the triangles attached to each vertex of a Delaunay triangulation.
+List the simplices attached to each vertex of a Delaunay triangulation.
 Syntax: C = vertexAttachments(DT)
-C is a column cell array with one cell per point. Cell i is a row of ascending indices into DT.ConnectivityList for the triangles that use point i.
+C is a column cell array with one cell per point. Cell i is a row of ascending indices into DT.ConnectivityList for the triangles or tetrahedra that use point i.
 Example: DT = delaunayTriangulation([0 0; 4 0; 1 3; 1.5 1]); C = vertexAttachments(DT)
 
 ## voronoi
@@ -10656,9 +10768,12 @@ using orthogonal projections.
 
 ## c2d
 Convert a continuous LTI model to sampled time.
-Syntax: R = c2d(sys, Ts); R = c2d(sys, Ts, method)
+Syntax: R = c2d(sys, Ts); R = c2d(sys, Ts, method); [R, G] = c2d(sys, Ts, method)
 
 `R=c2d(sys,Ts[,method])`; method is 'zoh' (default), 'tustin', or 'foh'.
+For state-space (`ss`) models, `[R, G] = c2d(sys, Ts[, method])` also returns
+the initial-condition map `G` (`nx x (nx+nu)`) such that `xd[0] = G*[x(0); u(0)]`
+(`[eye(nx) zeros(nx,nu)]` for `'zoh'`/`'tustin'`, `[eye(nx) -b1]` for `'foh'`).
 Ts must be positive and finite. Zero-order hold uses the exponential of
 [A*Ts B*Ts; 0 0]. First-order hold integrates a linear input over each
 interval and returns a causal state-coordinate realization. Tustin uses
@@ -11009,32 +11124,32 @@ Differences from MATLAB: Thresholds are fixed at 10%-90% and 2%. Only the listed
 ## bode
 Magnitude and unwrapped phase of an LTI frequency response.
 Syntax: [mag,phase,w] = bode(sys[,w])
-Syntax: bode(sys1,sys2,...[,w])
-mag is absolute amplitude and phase is unwrapped degrees. MIMO arrays have dimensions outputs by inputs by frequencies. SISO samples are returned as frequency columns. Without outputs, plots magnitude in dB above phase with logarithmic frequency, one pair of axes per I/O pair. Several systems overlay. Continuous evaluation uses s=j*w; discrete evaluation uses z=exp(j*w*Ts), with w in radians per model time unit. State-space evaluation reduces A to Hessenberg form once, then solves each shifted system without inversion; Rational models use polynomial evaluation for each channel. Transport delays contribute -w*tau radians, where tau is the total delay in seconds.
+Syntax: bode(sys1[,LineSpec1],sys2[,LineSpec2],...[,w][,Name,Value,...])
+mag is absolute amplitude and phase is unwrapped degrees. Returned arrays have dimensions outputs by inputs by frequencies (1x1xN for SISO). Without outputs, plots magnitude in dB above phase with logarithmic frequency, one pair of axes per I/O pair. Several systems overlay with optional per-system LineSpec strings, an optional frequency vector or {wmin,wmax} range, and trailing line Name/Value pairs applied to every line. Continuous evaluation uses s=j*w; discrete evaluation uses z=exp(j*w*Ts), with w in radians per model time unit. State-space evaluation reduces A to Hessenberg form once, then solves each shifted system without inversion; Rational models use polynomial evaluation for each channel. Transport delays contribute -w*tau radians, where tau is the total delay in seconds.
 Automatic frequency: 1000 logarithmic points from one decade below floor(log10(smallest pole/zero magnitude above 1e-10)) to one decade above ceil(log10(largest magnitude)); if no finite scales above 1e-10 exist use 0.01..100. Discrete scales are abs(log(z))/Ts; the upper endpoint is always exactly pi/Ts, evaluated at z=-1, and the lower endpoint is at least two decades below it. MIMO models use pole scales only. Explicit w is a strictly increasing nonnegative real vector of at most 10000 points; discrete frequencies cannot exceed pi/Ts.
 Models with zero inputs or zero outputs are rejected with an error; at least one input and one output are required.
 Example: G=tf(1,[1 0.4 1]); [mag,phase,w]=bode(G,logspace(-2,2,50))
 Example: G=tf(1,[1 1]); bode(G)
-Differences from MATLAB: SISO responses are frequency columns. Automatic grids and plots differ. No plot-option objects or model arrays.
+Differences from MATLAB: Automatic grids and plots differ. No plot-option objects or model arrays.
 
 ## nyquist
 Real and imaginary frequency response of an LTI model.
 Syntax: [re,im,w] = nyquist(sys[,w])
 Syntax: nyquist(sys1,sys2,...[,w])
-MIMO arrays have dimensions outputs by inputs by frequencies. SISO samples are returned as frequency columns. Without outputs, draws one axes per I/O pair, a dashed conjugate mirror and a marker at -1. Several systems overlay. Continuous frequencies evaluate s=j*w; discrete frequencies evaluate z=exp(j*w*Ts).
+Returned arrays have dimensions outputs by inputs by frequencies (1x1xN for SISO). Without outputs, draws one axes per I/O pair, a dashed conjugate mirror and a marker at -1. Several systems overlay. Continuous frequencies evaluate s=j*w; discrete frequencies evaluate z=exp(j*w*Ts).
 Automatic frequency uses 1000 log points, one decade below the rounded-down smallest pole/zero magnitude above 1e-10 through one decade above the rounded-up largest magnitude, or 0.01..100 if no finite scales above 1e-10 exist. MIMO uses poles only. Discrete scales use abs(log(z))/Ts; the upper endpoint is always exactly pi/Ts, evaluated at z=-1, with the lower endpoint at least two decades below it. Explicit frequencies must be increasing, nonnegative and at most 10000 points (at most pi/Ts for discrete models).
 Models with zero inputs or zero outputs are rejected with an error; at least one input and one output are required.
 Example: G=tf(1,[1 0.4 1]); [re,im,w]=nyquist(G,logspace(-2,2,50))
-Differences from MATLAB: No contour indentation around imaginary-axis poles; exact poles are rejected. SISO responses are frequency columns. The mirror is drawn for real-coefficient models.
+Differences from MATLAB: No contour indentation around imaginary-axis poles; exact poles are rejected. The mirror is drawn for real-coefficient models.
 
 ## freqresp
 Evaluate a frequency grid and return complex LTI responses.
 Syntax: H = freqresp(sys,w)
-MIMO arrays have dimensions outputs by inputs by frequencies. SISO samples are returned as frequency columns. Continuous models evaluate s=j*w and discrete models evaluate z=exp(j*w*Ts). State-space models use one Hessenberg reduction followed by a pivoted solve per frequency. Exact poles are rejected.
+Returned arrays have dimensions outputs by inputs by frequencies (1x1xN for SISO). Continuous models evaluate s=j*w and discrete models evaluate z=exp(j*w*Ts). State-space models use one Hessenberg reduction followed by a pivoted solve per frequency. Exact poles are rejected.
 No automatic frequency grid: supply an increasing nonnegative vector of 1..10000 finite frequencies in radians per model time unit; discrete frequencies must not exceed pi/Ts. bode and nyquist provide automatic grids based on pole/zero decades.
 Models with zero inputs or zero outputs are rejected with an error; at least one input and one output are required.
 Example: G=tf(1,[1 1]); H=freqresp(G,[0 1 10])
-Differences from MATLAB: SISO responses are frequency columns. Frequency units and multidimensional model arrays are unsupported.
+Differences from MATLAB: Frequency units and multidimensional model arrays are unsupported.
 
 ## evalfr
 Evaluate an LTI model at one complex-plane point.
@@ -11821,7 +11936,7 @@ Syntax: colormap name
 Syntax: colormap(map)
 Syntax: colormap(target, map)
 Syntax: map = colormap
-name is one of viridis, parula, gray, hot, cool, jet, hsv, bone, copper or default; map is an n-by-3 matrix of RGB values in [0,1]. With a figure (or no) target the map applies to every axes of the figure; with an axes handle only to that axes. colormap with no arguments returns the current map, 256 rows by default.
+name is one of viridis, parula, gray, hot, cool, jet, hsv, bone, copper, winter, spring, summer, autumn, pink, lines, white, colorcube, prism, flag or default; map is an n-by-3 matrix of RGB values in [0,1]. With a figure (or no) target the map applies to every axes of the figure; with an axes handle only to that axes. colormap with no arguments returns the current map, 256 rows by default.
 Example: colormap('hot'); m = colormap; size(m)   % [256 3]
 Example: colormap(gray(8)); m = colormap; m(end,:)   % [1 1 1]
 Differences from MATLAB: The default map is viridis (van der Walt and Smith, CC0), not parula; the name parula gives viridis too. colormap(...) only returns a value in the no-argument form.
@@ -11919,6 +12034,15 @@ In the desktop app a running script refreshes its figures and UI windows when dr
 Example: h = plot(1:3); h.YData = [3 2 1]; drawnow
 Differences from MATLAB: limitrate is accepted and behaves like plain drawnow; nocallbacks, update, and expose skip callback draining but do not rate-limit or defer rendering.
 
+## cameratoolbar
+Accept MATLAB camera toolbar calls; MatRust has no camera toolbar.
+Syntax: cameratoolbar
+Syntax: cameratoolbar(mode)
+Syntax: h = cameratoolbar
+Every form, including cameratoolbar('show'), cameratoolbar('hide') and cameratoolbar('SetMode', mode), does nothing. With an output it returns an empty double [].
+Example: h = cameratoolbar   % []
+Differences from MATLAB: No toolbar is shown and no camera mode is set; the handle output is always [].
+
 ## ishandle
 True for valid graphics handles or open figure numbers.
 Syntax: tf = ishandle(h)
@@ -11989,6 +12113,76 @@ Black-to-copper colormap.
 Syntax: map = copper(n)
 Rows rise linearly from black with the channel ratios 1.25 : 0.7812 : 0.4975, clipped at 1 (256 rows by default).
 Example: m = copper(5); m(1,:)   % [0 0 0]
+Differences from MATLAB: none known.
+
+## winter
+Blue-to-green colormap.
+Syntax: map = winter(n)
+Row k is [0 t 1-t/2] with t rising linearly from 0 to 1 (256 rows by default).
+Example: winter(3)   % [0 0 1; 0 0.5 0.75; 0 1 0.5]
+Differences from MATLAB: none known.
+
+## spring
+Magenta-to-yellow colormap.
+Syntax: map = spring(n)
+Row k is [1 t 1-t] with t rising linearly from 0 to 1 (256 rows by default).
+Example: spring(2)   % [1 0 1; 1 1 0]
+Differences from MATLAB: none known.
+
+## summer
+Green-to-yellow colormap.
+Syntax: map = summer(n)
+Row k is [t 0.5+t/2 0.4] with t rising linearly from 0 to 1 (256 rows by default).
+Example: summer(2)   % [0 0.5 0.4; 1 1 0.4]
+Differences from MATLAB: none known.
+
+## autumn
+Red-to-yellow colormap.
+Syntax: map = autumn(n)
+Row k is [1 t 0] with t rising linearly from 0 to 1 (256 rows by default).
+Example: autumn(3)   % [1 0 0; 1 0.5 0; 1 1 0]
+Differences from MATLAB: none known.
+
+## pink
+Pastel pink colormap for sepia-like images.
+Syntax: map = pink(n)
+The square root of a blend of two parts gray and one part hot, from dark brown to white (256 rows by default).
+Example: m = pink(8); m(end,:)   % [1 1 1]
+Differences from MATLAB: Rows follow GNU Octave's published definition and can differ slightly from MATLAB's table.
+
+## lines
+Colormap of the default line colors.
+Syntax: map = lines(n)
+Repeats the rows of the default axes ColorOrder, get(groot,'DefaultAxesColorOrder'), until there are n rows (256 by default).
+Example: m = lines(8); isequal(m(8,:), m(1,:))   % true
+Differences from MATLAB: The colors are MatRust's default ColorOrder; the current axes ColorOrder is not used.
+
+## white
+All-white colormap.
+Syntax: map = white(n)
+Returns n rows of [1 1 1] (256 by default).
+Example: white(2)   % [1 1 1; 1 1 1]
+Differences from MATLAB: none known.
+
+## colorcube
+Colormap of evenly spaced RGB colors.
+Syntax: map = colorcube(n)
+A cube of colors without grays and pure primaries, followed by red, green and blue ramps, black and a gray ramp (256 rows by default). Fewer than 9 rows give gray(n).
+Example: size(colorcube(64))   % [64 3]
+Differences from MATLAB: Rows follow GNU Octave's published definition and can differ from MATLAB's table.
+
+## prism
+Repeating six-color colormap.
+Syntax: map = prism(n)
+Cycles red, orange, yellow, green, blue and violet (256 rows by default).
+Example: m = prism(7); m(7,:)   % [1 0 0]
+Differences from MATLAB: none known.
+
+## flag
+Repeating red-white-blue-black colormap.
+Syntax: map = flag(n)
+Cycles red, white, blue and black (256 rows by default).
+Example: flag(4)   % [1 0 0; 1 1 1; 0 0 1; 0 0 0]
 Differences from MATLAB: none known.
 
 ## histogram
@@ -12101,6 +12295,22 @@ Draws like plot (matrices give one line per column) but always adds to the curre
 Example: plot(1:3); h = line([1 3], [3 1], 'Color', 'r'); numel(get(gca, 'Children'))   % 2
 Differences from MATLAB: 'Parent' is not supported (select the axes first). Without an inherited default color, the line takes the next colour of the axes ColorOrder.
 
+## streamline
+Trace and draw 2-D streamlines.
+Syntax: h = streamline(X, Y, U, V, startx, starty)
+Syntax: h = streamline(U, V, startx, starty, [step maxvert])
+Traces a bilinearly interpolated velocity field forward from each start point, adding a line to the current axes. Defaults are step 0.1 cell and 10000 vertices. Returns a column of line handles.
+Example: h = streamline(ones(2), zeros(2), 1, 1); numel(h)   % 1
+Differences from MATLAB: only rectilinear 2-D meshgrids are supported.
+
+## stream2
+Trace 2-D streamlines without drawing.
+Syntax: vertices = stream2(X, Y, U, V, startx, starty)
+Syntax: vertices = stream2(U, V, startx, starty, [step maxvert])
+Returns a cell column containing N-by-2 vertex matrices, with the same tracing rules as streamline.
+Example: c = stream2(zeros(2), zeros(2), 1, 1); c{1}   % [1 1]
+Differences from MATLAB: only rectilinear 2-D meshgrids are supported.
+
 ## quiver
 Arrow plot of a vector field.
 Syntax: q = quiver(U, V)
@@ -12108,9 +12318,9 @@ Syntax: q = quiver(X, Y, U, V)
 Syntax: q = quiver(..., scale)
 Syntax: q = quiver(..., LineSpec)
 Syntax: q = quiver(..., Name, Value)
-Draws an arrow (U,V) at every point (X,Y); vector X and Y next to a matrix U are expanded as meshgrid(X,Y), and quiver(U,V) uses the column and row numbers. Arrows are scaled as in GNU Octave: 0.9 (or scale) times the grid spacing over the longest arrow; a scale of 0, 'off' or 'AutoScale','off' draws them unscaled. Heads are 1/3 of the arrow (MaxHeadSize 0.2); a marker in the LineSpec marks the arrow bases and hides the heads, as in Octave. Options: AutoScale, AutoScaleFactor, MaxHeadSize, ShowArrowHead, Color, LineStyle, LineWidth, DisplayName. Returns one line whose XData/YData hold the shafts and heads, NaN-separated.
-Example: [x, y] = meshgrid(-2:2); q = quiver(x, y, -y, x); q.Type   % 'line'
-Differences from MATLAB: returns a line, not a Quiver object, so UData/VData and AutoScaleFactor cannot be read or set afterwards; Alignment is 'tail' only.
+Draws an arrow (U,V) at every point (X,Y); vector X and Y next to a matrix U are expanded as meshgrid(X,Y), same-size N-D arrays are flattened as columns, and quiver(U,V) uses the column and row numbers. Arrows are scaled as in GNU Octave: 0.9 (or scale) times the grid spacing over the longest arrow; a scale of 0, 'off' or 'AutoScale','off' draws them unscaled. Heads are 1/3 of the arrow (MaxHeadSize 0.2); a marker in the LineSpec marks the arrow bases and hides the heads, as in Octave. Options: AutoScale, AutoScaleFactor, MaxHeadSize, ShowArrowHead, Color, LineStyle, LineWidth, DisplayName. Returns a Quiver object (Type 'quiver'). Get/set and dot syntax support UData, VData, WData (quiver3), AutoScale, AutoScaleFactor, MaxHeadSize, ShowArrowHead, Color, LineStyle, LineWidth and Marker. XData/YData/ZData retain the NaN-separated shafts and heads for existing Line-property scripts; setting base coordinates or vector data regenerates the arrows.
+Example: [x, y] = meshgrid(-2:2); q = quiver(x, y, -y, x); q.Type   % 'quiver'
+Differences from MATLAB: Alignment is 'tail' only; a saved figure stores the arrows as a line.
 
 ## quiver3
 3-D arrow plot.
@@ -12118,9 +12328,9 @@ Syntax: q = quiver3(Z, U, V, W)
 Syntax: q = quiver3(X, Y, Z, U, V, W)
 Syntax: q = quiver3(..., scale)
 Syntax: q = quiver3(..., LineSpec, Name, Value)
-The 3-D form of quiver: an arrow (U,V,W) at every point (X,Y,Z), scaled as in GNU Octave (the grid spacing includes the Z range). Same options as quiver; an axes that is not held switches to view(3).
+The 3-D form of quiver: an arrow (U,V,W) at every point (X,Y,Z), accepting same-size vectors, matrices or N-D arrays, scaled as in GNU Octave (the grid spacing includes the Z range). Returns a Quiver object with the same properties as quiver and WData; an axes that is not held switches to view(3).
 Example: [x, y] = meshgrid(1:3); q = quiver3(x, y, zeros(3), zeros(3), zeros(3), ones(3)); size(q.ZData)
-Differences from MATLAB: returns a line, not a Quiver object.
+Differences from MATLAB: a saved figure stores the arrows as a line.
 
 ## fsurf
 Surface plot of a function.
@@ -12214,7 +12424,7 @@ Syntax: contour(..., LineSpec)
 Syntax: contour(..., Name, Value)
 Syntax: contour(ax, ...)
 Syntax: [C, h] = contour(...)
-Draws the contour lines of contourc (same inputs, level rule and C layout): one line object per level, coloured from the axes colormap at that level. When the axes colour limits are automatic, contour sets CLim to [min max] of the levels of all contours on the axes ([k-1 k+1] for a single level), so colorbar shows the levels; with hold on a second contour shares that scale and the earlier ones are redrawn with it. A CLim you set yourself (clim([a b]), set CLim) is kept. A colour in LineSpec or LineColor draws every level in that colour. Options: LineColor (a colour, 'flat' or 'none'), LineWidth (default 0.5), LineStyle ('-', '--', ':', '-.' or 'none'; 'none' hides the lines and leaves LineColor as it is), LevelList (the levels), ShowText ('on' writes the level, as %g, at the midpoint of every line, in the axes font size) and DisplayName. get, set and dot syntax on h support LevelList, LineColor, LineWidth, LineStyle, ShowText, ZData and Visible (each set redraws the contour; the labels follow Visible); Fill ('off') and Type ('contour') are read-only; ContourMatrix, XData and YData can be read.
+Draws the contour lines of contourc (same inputs, level rule and C layout): one line object per level, coloured from the axes colormap at that level. When the axes colour limits are automatic, contour sets CLim to [min max] of the levels of all contours on the axes ([k-1 k+1] for a single level), so colorbar shows the levels; with hold on a second contour shares that scale and the earlier ones are redrawn with it. A CLim you set yourself (clim([a b]), set CLim) is kept. A colour in LineSpec or LineColor/EdgeColor draws every level in that colour. Options: LineColor/EdgeColor (a colour, 'flat' or 'none'), LineWidth (default 0.5), LineStyle ('-', '--', ':', '-.' or 'none'; 'none' hides the lines and leaves LineColor as it is), LevelList (the levels), LevelStep (spacing between levels), FaceAlpha (fill opacity in [0,1]), ShowText ('on' writes the level, as %g, at the midpoint of every line, in the axes font size) and DisplayName. get, set and dot syntax on h support LevelList, LevelStep, LineColor, EdgeColor, LineWidth, LineStyle, FaceAlpha, ShowText, ZData and Visible (each set redraws the contour; the labels follow Visible); Fill ('off') and Type ('contour') are read-only; ContourMatrix, XData and YData can be read.
 Example: [C, h] = contour(peaks(20)); h.Type   % 'contour'
 Example: [~, h] = contour(peaks(20), [-2 0 2], 'k--'); get(h, 'LevelList')   % [-2 0 2]
 Example: [~, h] = contour(peaks(20)); set(h, 'LevelList', [0 1]); h.LevelList   % [0 1]
@@ -12234,6 +12444,7 @@ Same inputs, options and handle properties as contour, with the regions between 
 Example: [C, h] = contourf(peaks(20), 5); h.Fill   % 'on'
 Example: [~, h] = contourf(magic(4), 2); h.LevelList   % [1 6 11]
 Example: contourf(peaks(20), 'LineColor', 'none'); colorbar;
+Example: contourf(peaks(20), 'EdgeColor', 'none', 'FaceAlpha', 0.8);
 Differences from MATLAB: the band faces share the figure's patch budget of 100000 faces, so large grids with many levels report an error (use a coarser grid or fewer levels). The same limits and .mrfig behaviour as contour apply.
 
 ## clabel
@@ -12295,6 +12506,16 @@ Returns the single axes handle for a sliceViewer, or the three pane axes handles
 Example: V = reshape(1:27, 3, 3, 3); o = orthosliceViewer(V); [hXY, hYZ, hXZ] = getAxesHandles(o);
 Differences from MATLAB: Only SliceViewer and OrthosliceViewer handles are supported.
 
+## coneplot
+Draw cones in a three-dimensional vector field as one patch.
+Syntax: h = coneplot(X,Y,Z,U,V,W,Cx,Cy,Cz)
+Syntax: h = coneplot(U,V,W,Cx,Cy,Cz)
+Syntax: h = coneplot(X,Y,Z,U,V,W,'nointerp')
+Syntax: h = coneplot(ax,...,scale,color,method)
+Positions are flattened and sampled with interp3 using 'linear' (default), 'nearest', or 'cubic'. Positive scale adjusts cone lengths to grid spacing; zero uses the raw vector lengths. Color is a color name, RGB triplet, or field-sized array sampled at cone positions; otherwise speed supplies interpolated patch colors. Zero or nonfinite vectors do not create cones.
+Example: [X,Y,Z] = meshgrid(1:3); U = ones(3,3,3); h = coneplot(X,Y,Z,U,0*U,0*U,2,2,2); set(h,'EdgeColor','none');
+Differences from MATLAB: Interpolated grid axes must be increasing; 'nointerp' uses X,Y,Z and U,V,W directly without grid-order restrictions. Patch geometry and interpolation have the same limits as patch and interp3. Quiver mode is not supported.
+
 ## contourslice
 Draw contours through volume slices.
 Syntax: h = contourslice(V, xslice, yslice, zslice)
@@ -12349,7 +12570,8 @@ Adds one surface to the current axes. Unlike surf, it does not clear existing se
 FaceLighting accepts 'none', 'flat', 'gouraud' or 'phong' (default 'flat'). get returns that word. The drawn colours stay the flat or interpolated CData colours; light objects are not simulated.
 Example: h = surface([10 20 30], [1; 2], [1 2 3; 4 5 6]); h.Type
 Example: h = surface([1 2 3; 4 5 6], 'EdgeColor', 'none', 'LineStyle', 'none', 'FaceLighting', 'phong'); h.FaceLighting
-Differences from MATLAB: the same colour approximation and face limit as surf. FaceLighting does not light the faces.
+Lighting properties include FaceLighting, EdgeLighting, BackFaceLighting, AmbientStrength, DiffuseStrength, SpecularStrength, SpecularExponent and SpecularColorReflectance.
+Differences from MATLAB: Lighting properties are stored but do not affect rendering. the same colour approximation and face limit as surf. FaceLighting does not light the faces.
 
 ## mesh
 3-D mesh (wireframe) surface.
@@ -12414,10 +12636,49 @@ Syntax: h = trimesh(T, X, Y, Z, C)
 Uses the coordinate and connectivity inputs of trisurf. Each triangle has coloured edges and an open face.
 Example: h = trimesh([1 2 3], [0 1 0], [0 0 1], [0 1 2]); h.Type   % 'patch'
 
+## triplot
+Draw a 2-D triangular mesh as a single line object of unique triangle edges.
+Syntax: h = triplot(TRI, x, y)
+Syntax: h = triplot(TRI, x, y, LineSpec)
+Syntax: h = triplot(TR)
+Each row of TRI contains three one-based vertex indices into x and y, or TR is a 2-D triangulation or delaunayTriangulation object. Optional LineSpec and Name,Value line properties may follow.
+Example: h = triplot([1 2 3], [0 1 0], [0 0 1]); h.Type   % 'line'
+
+## daspect
+Query or set the axes data aspect ratio.
+Syntax: r = daspect
+Syntax: daspect([dx dy dz])
+Syntax: daspect('auto')
+Syntax: daspect('manual')
+Syntax: m = daspect('mode')
+Controls the relative scaling of the x, y, and z axes on the current or specified axes. Setting `[1 1 1]` enforces equal data units like `axis equal`.
+Example: plot([0 1], [0 2]); daspect([1 1 1]); daspect   % [1 1 1]
+
+## pbaspect
+Query or set the axes plot box aspect ratio.
+Syntax: r = pbaspect
+Syntax: pbaspect([px py pz])
+Syntax: pbaspect('auto')
+Syntax: pbaspect('manual')
+Syntax: m = pbaspect('mode')
+Controls the relative lengths of the x, y, and z axes of the plot box on the current or specified axes. Setting `[1 1 1]` enforces a square plot box like `axis square`.
+Example: plot([0 1], [0 2]); pbaspect([2 1 1]); pbaspect   % [2 1 1]
+
+## getframe
+Capture a figure or axes as a frame struct with uint8 RGB `cdata` and an empty `colormap`.
+Syntax: F = getframe; F = getframe(ax); F = getframe(fig)
+Requires the plot-export feature.
+
+## spy
+Plot the nonzero locations of a dense or sparse matrix.
+Syntax: spy(S); spy(S, markerspec); spy(S, markersize)
+Column indices go on x and row indices on y; markerspec chooses the marker and markersize its size.
+
 ## tetramesh
 Draw the triangular faces of tetrahedra as a patch.
 Syntax: h = tetramesh(T, X)
-T has four one-based vertex indices per tetrahedron. X has one vertex per row and three coordinate columns. The patch contains four faces per tetrahedron and shares the Vertices table across all faces.
+Syntax: h = tetramesh(T, X, C)
+T has four one-based vertex indices per tetrahedron. X has one vertex per row and three coordinate columns. The patch contains four faces per tetrahedron. C optionally supplies one colormap value per tetrahedron; shared vertices are duplicated to retain independent tetrahedron colors. Name/value pairs can follow the numeric arguments.
 Example: h = tetramesh([1 2 3 4], [0 0 0; 1 0 0; 0 1 0; 0 0 1]); size(h.Faces)   % [4 3]
 
 ## eqtflength
@@ -12569,7 +12830,7 @@ Example: S = sparse([1 2 3], [1 2 3], [4 5 6])   % 3x3 with three nonzeros
 Example: full(sparse([1 1 2], [1 1 2], [2 3 4]))   % [5 0; 0 4]
 Example: S = sparse(2)   % 1x1 sparse
 Storage: compressed columns. Each column keeps its row indices in increasing order with their values (double, or logical for a logical sparse array). Zeros are never stored, including sums that cancel and rounding results that become 0. Only two dimensions. Assigning a sparse variable shares its storage; a write builds a new copy.
-Results (scalar means 1-by-1, full or sparse): S+S and S-S are sparse; S+F, S-F, F-S and S+scalar are full. S.*S, S.*F, F.*S, S*scalar, scalar*S, S/scalar, S./scalar and scalar\S are sparse; multiplying or dividing by a scalar changes the stored values only. S*S is sparse; S*F and F*S are full. S\F and F/S with a square sparse S (not 1-by-1) solve without converting S: a triangular S by substitution, a symmetric S with a positive diagonal by sparse Cholesky (AMD ordering), otherwise sparse LU (COLAMD ordering, partial pivoting); the results are full, and S\S and S/S are sparse. A singular S, stored NaN or Inf, or a non-finite right-hand side uses the full solver when n*n fits the sparse-to-full limit (same values and warnings as full(S)\F) and is an error above it. A rectangular S, and S/X and X\S with a full non-scalar X, convert to full and use the full solver. S&S, S&F and F&S are logical sparse. -S, +S, S', S.', abs, round, floor, ceil and fix are sparse; sqrt is sparse when no stored value is negative. sum, max, min (one output), any and all are sparse; implicit zeros take part in max and min. double and logical keep sparse storage. [S, F], [F; S] and cat(1 or 2, ...) are sparse. find and nonzeros give full columns. Indexing a sparse array (S(i,j), S(k), S(:), masks, end) gives a sparse result, 1-by-1 included.
+Results (scalar means 1-by-1, full or sparse): S+S and S-S are sparse; S+F, S-F, F-S and S+scalar are full. S.*S, S.*F, F.*S, S*scalar, scalar*S, S/scalar, S./scalar and scalar\S are sparse; multiplying or dividing by a scalar changes the stored values only. S*S is sparse; S*F and F*S are full. S\F and F/S with a square sparse S (not 1-by-1) solve without converting S: a triangular S by substitution, a symmetric S with a positive diagonal by sparse Cholesky (AMD ordering), another symmetric S by sparse LDL' (AMD ordering, Bunch-Kaufman pivoting within supernodes; LU is used instead when its relative residual exceeds 1e-10), otherwise sparse LU (COLAMD ordering, partial pivoting); the results are full, and S\S and S/S are sparse. A singular S, stored NaN or Inf, or a non-finite right-hand side uses the full solver when n*n fits the sparse-to-full limit (same values and warnings as full(S)\F) and is an error above it. A rectangular S, and S/X and X\S with a full non-scalar X, convert to full and use the full solver. S&S, S&F and F&S are logical sparse. -S, +S, S', S.', abs, round, floor, ceil and fix are sparse; sqrt is sparse when no stored value is negative. sum, max, min (one output), any and all are sparse; implicit zeros take part in max and min. double and logical keep sparse storage. [S, F], [F; S] and cat(1 or 2, ...) are sparse. find and nonzeros give full columns. Indexing a sparse array (S(i,j), S(k), S(:), masks, end) gives a sparse result, 1-by-1 included.
 Converted to full first: every other function given a sparse input, including S./F, F./S, scalar./S, S.^p, p.^S, S|F, ~S, xor, the comparisons ==, ~=, <, <=, >, >=, [m,i] = max(S), max(S,F) and max(S,scalar). Their results are full.
 Indexed writes: S(i,j) = v stores nonzeros and deletes entries set to 0; subscripts beyond the size grow the array (S(5,6) = 0 grows a 3-by-2 array to 5-by-6 and stores nothing). S(:,j) = [] and S(i,:) = [] delete columns and rows. Linear growth of a matrix beyond its number of elements is an error, as for full matrices. When an index repeats, the last value wins.
 Bytes (whos and the workspace limit): 16 per stored double entry, 9 per stored logical entry, plus 8 per column pointer (number of columns + 1). This is MatRust's count, not MATLAB's.
@@ -13506,7 +13767,9 @@ Syntax: waitbar(x, h)
 Syntax: waitbar(x, h, message)
 x is the fraction done, from 0 to 1 (values outside are clamped). The first form opens a progress window; later calls with h move the bar and can change the message. close(h) or delete(h) removes the window. Without a dialog host, h is a hidden figure handle.
 Example: h = waitbar(0, 'Working...'); for k = 1:100, waitbar(k/100, h); end, close(h)
-Differences from MATLAB: Figure properties other than Name (CreateCancelBtn, Color) are ignored.
+Example: h = waitbar(0, 'Run', 'Visible', 'off'); p = get(h, 'OuterPosition'); set(h, 'OuterPosition', p, 'Visible', 'on'); close(h)
+get and set accept Position, OuterPosition, Units and Visible; without a dialog host the values are stored and nothing is shown.
+Differences from MATLAB: Figure properties other than Name, Position, OuterPosition, Units and Visible (CreateCancelBtn, Color) are ignored. Changing Units does not convert Position.
 
 ## uiwait
 Block execution until a figure or dialog resumes or closes.
@@ -14256,6 +14519,41 @@ Pass the geometry and spatial mesh used by pdepe and one solution row, such as s
 Example: [u,dudx]=pdeval(0,[0 .5 1],[0 1 2],[.25 .75])
 Differences from MATLAB: finite real inputs and a single solution component only. Uses the same fixed-mesh limits as pdepe; returns an empty result for empty xout.
 
+## sptarn
+Solve a generalized sparse symmetric eigenvalue problem on an interval.
+Syntax: [xv,lmb,iresult] = sptarn(A,B,lb,ub); [xv,lmb,iresult] = sptarn(A,B,lb,ub,spd,tolconv,jmax,maxmul)
+Computes eigenpairs of A*x = lambda*B*x with lb < lambda <= ub for real symmetric matrices A and symmetric positive definite B (sparse or dense). Returns B-normalized eigenvectors xv (n-by-k), ascending eigenvalues lmb (k-by-1), and the number of eigenvalues found iresult (k >= 0). Optional arguments spd, tolconv, jmax, and maxmul default to 0, 100*eps, 100, and max(n,100); empty [] selects defaults.
+Example: A=sparse([2 -1 0;-1 2 -1;0 -1 2]); B=speye(3); [xv,lmb,n]=sptarn(A,B,0,3); n==2 && abs(lmb(1)-(2-sqrt(2)))<1e-10
+Differences from MATLAB: real symmetric A and symmetric positive definite B only; nonsymmetric or complex pencils and infinite ub for large sparse matrices are not supported yet.
+
+## initmesh
+Generate a 2-D triangular mesh from a decomposed geometry matrix in legacy [p,e,t] form.
+Syntax: [p,e,t] = initmesh(g); [p,e,t] = initmesh(g, 'Hmax', hmax, 'Hgrad', hgrad, 'Jiggle', mode, 'MesherVersion', ver)
+Meshes the 2-D decomposed geometry matrix g (columns are edges: type 1 circle arc, 2 line, 4 ellipse arc, as produced by decsg) using MatRust's deterministic 2-D constrained Delaunay mesher. Returns node coordinates p (2-by-np), boundary and interface edges e (7-by-ne: start/end node IDs, start/end edge parameters in [0,1], 1-based geometry edge ID, left/right subdomain labels), and triangles t (4-by-nt: three counter-clockwise 1-based vertex IDs and 1-based subdomain label). When Hmax is omitted or Inf, it defaults to the geometry bounding-box diagonal divided by 10.
+Example: R1=[3;4;0;1;1;0;0;0;1;1]; g=decsg(R1); [p,e,t]=initmesh(g,'Hmax',0.5); size(p,1)==2 && size(e,1)==7 && size(t,1)==4
+Differences from MATLAB: uses MatRust's deterministic mesher, so mesh vertices and triangle counts differ from MATLAB's initmesh; Hgrad, Jiggle, JiggleIter, MesherVersion, Box, and Init are accepted and ignored; function-handle geometry descriptions are not supported.
+
+## refinemesh
+Uniformly refine a 2-D triangular [p,e,t] mesh by splitting each triangle into four.
+Syntax: [p1,e1,t1] = refinemesh(g, p, e, t); [p1,e1,t1,u1] = refinemesh(g, p, e, t, u)
+Splits every edge of the mesh at its midpoint and divides each triangle into four counter-clockwise sub-triangles, multiplying the triangle count by 4. Midpoints on circular and elliptical boundary edges in e are placed on the analytic curve of the corresponding column of the decomposed geometry matrix g. When a nodal solution matrix u (np-by-k) is supplied, it is linearly interpolated at the new midpoint nodes and returned as u1.
+Example: R1=[3;4;0;1;1;0;0;0;1;1]; g=decsg(R1); [p,e,t]=initmesh(g,'Hmax',0.5); [p1,e1,t1]=refinemesh(g,p,e,t); size(t1,2)==4*size(t,2)
+Differences from MATLAB: uniform regular refinement only; selective triangle list refinement (it), 'longest' refinement, and function-handle geometry descriptions are not supported.
+
+## pdeInterpolant
+Construct a piecewise-linear interpolant over a 2-D triangular mesh.
+Syntax: F = pdeInterpolant(p, t, u)
+Creates a pdeInterpolant value object from node coordinates p (2-by-np), triangle connectivity t (3-by-nt or 4-by-nt with 1-based vertex indices), and nodal values u (np-by-1 or np-by-k). Use evaluate(F, x, y), evaluate(F, pts), F.evaluate(x, y), or F.evaluate(pts) to interpolate at query points.
+Example: R1=[3;4;0;1;1;0;0;0;1;1]; g=decsg(R1); [p,e,t]=initmesh(g,'Hmax',0.5); u=(2*p(1,:)+3*p(2,:))'; F=pdeInterpolant(p,t,u); abs(evaluate(F,0.25,0.5)-2.0)<1e-12
+Differences from MATLAB: 2-D linear triangular meshes only; quadratic 6-node elements and 3-D tetrahedral meshes are not supported.
+
+## evaluate
+Evaluate a pdeInterpolant object at 2-D query points.
+Syntax: uout = evaluate(F, x, y); uout = evaluate(F, pts); uout = F.evaluate(x, y); uout = F.evaluate(pts)
+Evaluates the piecewise-linear interpolant F at query coordinates (x, y) (real arrays of matching size) or pts (a 2-by-nq matrix of [x; y] columns). Returns an nq-by-k matrix matching the column count of F.Values, with NaN for points outside the mesh triangulation.
+Example: R1=[3;4;0;1;1;0;0;0;1;1]; g=decsg(R1); [p,e,t]=initmesh(g,'Hmax',0.5); u=(p(1,:)-p(2,:))'; F=pdeInterpolant(p,t,u); v=evaluate(F,[0.2;2.0],[0.3;0.3]); abs(v(1)-(-0.1))<1e-12 && isnan(v(2))
+Differences from MATLAB: supports pdeInterpolant objects only.
+
 ## decsg
 Decompose constructive solid geometry into minimal regions.
 Syntax: dl = decsg(gd,sf,ns); [dl,bt] = decsg(gd,sf,ns); [dl,bt] = decsg(gd)
@@ -14438,7 +14736,7 @@ Find graphics and UI component handles by properties.
 Syntax: h = findobj(scope, 'Type', kind, property, value, ...)
 Syntax: h = findobj(scope, '-depth', d, 'Type', kind, property, value, ...)
 Syntax: h = findobj(scope, 'Tag', tag, ...)
-The scope is groot or 0, a figure number, or one live figure, uifigure, UI container, axes, uiaxes, line, volume or UI component handle. Omit scope to search from root. A depth of 0 searches the scope itself, and Inf searches all descendants. Walks both classic figures and UI component trees including uiaxes graphics children (lines, patches, text, volumes, scatter, bar, stair, stem, images, constant lines and rectangles). Supported filters are Type, Number, DisplayName, Tag, Style and HandleVisibility, combined with AND.
+The scope is groot or 0, a figure number, or one live figure, uifigure, UI container, axes, uiaxes, line, volume or UI component handle. Omit scope to search from root. A depth of 0 searches the scope itself, and Inf searches all descendants. Walks both classic figures and UI component trees including uiaxes graphics children (lines, patches, text, volumes, scatter, bar, stair, stem, images, constant lines and rectangles). Property/value filters are combined with AND; repeated properties must each match.
 HandleVisibility rule: classic figures and UI children default to 'on'; uifigure defaults to 'off'. Searching from root (groot, 0, or omitted scope) skips figures and subtrees whose HandleVisibility is 'off' (or 'callback' outside a callback) unless groot ShowHiddenHandles is 'on'. Passing a uifigure directly as scope searches its visible descendants.
 Results use figure number, axes position and stored line order for classic figures, and tree order for UI hierarchies. Within an axes, volumes are returned in stacking order, front to back.
 Example: f = uifigure('Visible', 'off'); ax = uiaxes(f); plot(ax, 1:4, (1:4).^2); h = findobj(f, 'Type', 'line'); close(f);
@@ -18277,22 +18575,22 @@ Returns a new audioplayer initialized with the audio currently stored in r and i
 Example: r = audiorecorder(8000, 16, 1); if isobject(r); p = r.getplayer(); class(p); end
 
 ## delaunayTriangulation.pointLocation
-Find the triangle containing each query point in a Delaunay triangulation.
+Find the triangle or tetrahedron containing each query point in a Delaunay triangulation.
 Syntax: ID = pointLocation(DT, Q)
 Syntax: [ID, B] = pointLocation(DT, Q)
 Syntax: [ID, B] = DT.pointLocation(Q)
-Locates each row [x y] of Q in DT.ConnectivityList, returning triangle row indices ID and optional barycentric coordinates B in each triangle's vertex order; points outside the triangulation return NaN.
+Locates each row of Q (N-by-2 in 2-D or N-by-3 in 3-D) in DT.ConnectivityList, returning simplex row indices ID and optional barycentric coordinates B in each simplex's vertex order; points outside the triangulation return NaN.
 Example: DT = delaunayTriangulation([0 0; 1 0; 0 1]); [id, b] = DT.pointLocation([0.25 0.25])
-Differences from MATLAB: Accepts only an N-by-2 query matrix Q (separate x and y query vectors are not supported).
+Example: DT = delaunayTriangulation([0 0 0; 1 0 0; 0 1 0; 0 0 1]); [id, b] = DT.pointLocation([0.25 0.25 0.25])
 
 ## delaunayTriangulation.nearestNeighbor
 Find the closest vertex to each query point in a Delaunay triangulation.
 Syntax: ID = nearestNeighbor(DT, Q)
 Syntax: [ID, D] = nearestNeighbor(DT, Q)
 Syntax: [ID, D] = DT.nearestNeighbor(Q)
-Finds the nearest vertex in DT.Points to each row [x y] of Q, returning vertex indices ID and optional Euclidean distances D.
+Finds the nearest vertex in DT.Points to each row of Q (N-by-2 in 2-D or N-by-3 in 3-D), returning vertex indices ID and optional Euclidean distances D.
 Example: DT = delaunayTriangulation([0 0; 1 0; 0 1]); [id, d] = DT.nearestNeighbor([0.1 0.2])
-Differences from MATLAB: Accepts only an N-by-2 query matrix Q (separate x and y query vectors are not supported).
+Example: DT = delaunayTriangulation([0 0 0; 1 0 0; 0 1 0; 0 0 1]); [id, d] = DT.nearestNeighbor([0.1 0.1 0.1])
 
 ## delaunayTriangulation.edges
 List the unique edges of a Delaunay triangulation.
@@ -18302,25 +18600,55 @@ Returns an M-by-2 matrix whose rows are sorted pairs of vertex indices into DT.P
 Example: DT = delaunayTriangulation([0 0; 1 0; 0 1]); E = DT.edges()
 
 ## delaunayTriangulation.neighbors
-Find the neighboring triangles of a Delaunay triangulation.
+Find the neighboring triangles or tetrahedra of a Delaunay triangulation.
 Syntax: N = neighbors(DT)
 Syntax: N = DT.neighbors()
-Returns an M-by-3 matrix where N(i, j) is the triangle adjacent to triangle i across the edge opposite vertex j, or NaN on the boundary.
+Returns an M-by-3 (2-D) or M-by-4 (3-D) matrix where N(i, j) is the simplex adjacent to simplex i across the facet opposite vertex j, or NaN on the boundary.
 Example: DT = delaunayTriangulation([0 0; 1 0; 1 1; 0 1]); N = DT.neighbors()
-Differences from MATLAB: Triangle ID subset arguments (neighbors(DT, ti)) are not supported yet.
+Differences from MATLAB: Simplex ID subset arguments (neighbors(DT, ti)) are not supported yet.
 
 ## delaunayTriangulation.convexHull
 Find the convex hull boundary of a Delaunay triangulation.
 Syntax: K = convexHull(DT)
-Syntax: [K, A] = convexHull(DT)
-Syntax: [K, A] = DT.convexHull()
-Returns a closed counterclockwise column vector K of vertex indices into DT.Points tracing the convex hull, and optionally the enclosed area A.
+Syntax: [K, V] = convexHull(DT)
+Syntax: [K, V] = DT.convexHull()
+In 2-D returns a closed counterclockwise column vector K of vertex indices into DT.Points tracing the convex hull, and optionally the enclosed area V. In 3-D returns an M-by-3 matrix K of outward boundary triangles and optionally the enclosed volume V.
 Example: DT = delaunayTriangulation([0 0; 1 0; 0 1]); [k, a] = DT.convexHull()
+Example: DT = delaunayTriangulation([0 0 0; 1 0 0; 0 1 0; 0 0 1]); [k, v] = DT.convexHull()
 
 ## delaunayTriangulation.vertexAttachments
-List the triangles attached to each vertex of a Delaunay triangulation.
+List the triangles or tetrahedra attached to each vertex of a Delaunay triangulation.
 Syntax: C = vertexAttachments(DT)
 Syntax: C = DT.vertexAttachments()
-Returns a column cell array with one cell per vertex in DT.Points containing ascending row indices into DT.ConnectivityList for the incident triangles.
+Returns a column cell array with one cell per vertex in DT.Points containing ascending row indices into DT.ConnectivityList for the incident simplices.
 Example: DT = delaunayTriangulation([0 0; 4 0; 1 3; 1.5 1]); C = DT.vertexAttachments()
 Differences from MATLAB: Passing a vertex ID list (vertexAttachments(DT, vi)) is not supported yet.
+
+## setappdata
+Store application data on a graphics handle or root 0.
+Syntax: setappdata(h, name, value)
+Example: f=figure; setappdata(f,'count',3); getappdata(f,'count')
+
+## getappdata
+Retrieve a stored value, or all application data as a struct. A missing name returns [].
+Syntax: value = getappdata(h, name)
+Syntax: data = getappdata(h)
+Example: setappdata(0,'count',3); getappdata(0,'count')
+
+## isappdata
+Test whether a graphics object has a named application data field.
+Syntax: tf = isappdata(h, name)
+Example: isappdata(0,'missing')
+
+## rmappdata
+Remove a named application data field. A missing field is an error.
+Syntax: rmappdata(h, name)
+Example: setappdata(0,'count',3); rmappdata(0,'count')
+
+## uistack
+Reorder graphics children of one axes.
+Syntax: uistack(h)
+Syntax: uistack(h, 'top' | 'bottom' | 'up' | 'down')
+Syntax: uistack(h, 'up' | 'down', n)
+The first child is drawn on top. Handles can be a vector of sibling series.
+Example: h = plot(1:3); uistack(h, 'bottom')

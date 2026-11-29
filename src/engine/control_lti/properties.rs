@@ -116,7 +116,7 @@ pub(super) fn public_properties(e: &Engine, s: StructArray) -> Result<StructArra
         Ok(s)
     }
 }
-pub(super) fn property_name(s: &StructArray, key: &str) -> Result<String> {
+pub(in crate::engine) fn property_name(s: &StructArray, key: &str) -> Result<String> {
     let query = key.to_ascii_lowercase();
     let aliases = match query.as_str() {
         "num" => "numerator",
@@ -135,15 +135,21 @@ pub(super) fn property_name(s: &StructArray, key: &str) -> Result<String> {
     {
         return Ok(name.clone());
     }
-    let mut matches =
-        names.filter(|name| !aliases.is_empty() && name.to_ascii_lowercase().starts_with(aliases));
-    if let Some(name) = matches.next() {
-        if matches.next().is_none() {
-            return Ok(name.clone());
+    let mut matches: Vec<&str> = names
+        .filter(|name| !aliases.is_empty() && name.to_ascii_lowercase().starts_with(aliases))
+        .map(String::as_str)
+        .collect();
+    match matches.as_slice() {
+        [name] => Ok((*name).to_string()),
+        [] => Err(format!("Unknown LTI property '{key}'")),
+        _ => {
+            matches.sort_unstable();
+            Err(format!(
+                "Ambiguous LTI property '{key}': matches {}",
+                matches.join(", ")
+            ))
         }
-        return Err(format!("Ambiguous LTI property '{key}'"));
     }
-    Err(format!("Unknown LTI property '{key}'"))
 }
 pub(super) fn replace_properties(
     e: &Engine,

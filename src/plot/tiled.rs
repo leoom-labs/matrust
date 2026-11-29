@@ -179,6 +179,7 @@ impl Figure {
         candidate.visible = self.visible;
         candidate.resize = self.resize;
         candidate.window_state = self.window_state;
+        candidate.paper = self.paper.clone();
         if candidate.empty_layout() {
             candidate.axes = candidate.fresh_axes();
         }

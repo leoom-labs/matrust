@@ -606,7 +606,7 @@ fn input_errors_use_matlab_style_messages() {
             "contourc: the number of levels must be a positive integer",
         ),
         (
-            "contourf(peaks(1000), 20)",
+            "[X,Y]=meshgrid(1:1000); X=X+Y/10000; contourf(X,Y,peaks(1000),[-100 -2 -1 0 1 2])",
             "contourf: the filled bands need more than",
         ),
         (
@@ -620,7 +620,12 @@ fn input_errors_use_matlab_style_messages() {
     }
     // A failed call leaves the figure as it was.
     let mut e = run("plot(1:3);");
-    assert!(e.execute("contourf(peaks(1000), 20);").is_err());
+    assert!(
+        e.execute(
+            "[X,Y]=meshgrid(1:1000); X=X+Y/10000; contourf(X,Y,peaks(1000),[-100 -2 -1 0 1 2]);"
+        )
+        .is_err()
+    );
     assert_eq!(e.figure.as_ref().unwrap().axes.series.len(), 1);
 }
 
@@ -903,4 +908,59 @@ fn clabel_rebuild_keeps_helper_lines_out_of_the_legend() {
         members, 1,
         "only the primary contour line is a legend member"
     );
+}
+
+#[test]
+fn contourf_with_many_levels_counts_once_and_returns_one_handle() {
+    let mut e =
+        run("[C, h] = contourf(peaks(40), 70); n = numel(h); nl = numel(get(h, 'LevelList'));");
+    assert_eq!(num(&e, "n"), [1.]);
+    assert_eq!(num(&e, "nl"), [71.]);
+    assert!(
+        e.figure.as_ref().unwrap().axes.series.len() > matrust::plot::MAX_SERIES,
+        "70-level contourf builds more than MAX_SERIES internal pieces"
+    );
+    // A second contour on the same axes still fits: each contour counts once.
+    e.execute("hold on; [C2, h2] = contourf(peaks(30), 70); n2 = numel(h2);")
+        .unwrap();
+    assert_eq!(num(&e, "n2"), [1.]);
+    // 64 ordinary series plus a contour still hits the per-axes series cap.
+    let mut full = Engine::default();
+    full.execute("hold on; for k = 1:64, plot([0 1], [k k]); end")
+        .unwrap();
+    let err = full
+        .execute("contourf(peaks(10), 5)")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("holds at most 64"), "{err}");
+}
+
+#[test]
+fn contour_and_contourf_accept_trailing_name_value_pairs() {
+    let e = run("Z = peaks(15); \
+         [C, h] = contourf(1:15, 1:15, Z, 'EdgeColor', 'none', 'FaceAlpha', 0.5, 'LevelStep', 2, 'ShowText', 'off'); \
+         ec = get(h, 'EdgeColor'); fa = get(h, 'FaceAlpha'); ls = get(h, 'LevelStep'); ll = get(h, 'LevelList');");
+    assert_eq!(text(&e, "ec"), "none");
+    assert_eq!(num(&e, "fa"), [0.5]);
+    assert_eq!(num(&e, "ls"), [2.]);
+    assert!(!num(&e, "ll").is_empty());
+    assert!(series_of(&e, PlotKind::Line).is_empty());
+    assert!(
+        series_of(&e, PlotKind::Patch)
+            .iter()
+            .all(|s| s.face_alpha == Some(0.5))
+    );
+    let e2 = run("Z = peaks(12); \
+         [~, h] = contour(Z, 'EdgeColor', 'r', 'LineStyle', '--', 'LineWidth', 2, 'LevelStep', 3, 'ShowText', 'on'); \
+         lw = get(h, 'LineWidth'); st = get(h, 'LineStyle'); sh = get(h, 'ShowText');");
+    assert_eq!(num(&e2, "lw"), [2.]);
+    assert_eq!(text(&e2, "st"), "--");
+    assert_eq!(text(&e2, "sh"), "on");
+    // Error cases stay errors.
+    let mut bad = Engine::default();
+    assert!(
+        bad.execute("contourf(peaks(10), 'FaceAlpha', 1.5);")
+            .is_err()
+    );
+    assert!(bad.execute("contour(peaks(10), 'LevelStep', 0);").is_err());
 }

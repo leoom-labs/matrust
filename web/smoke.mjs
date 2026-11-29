@@ -132,6 +132,29 @@ check("reset() clears variables", typeof r.error === "string" && r.error.include
 r = run("plot(1:3)");
 check("reset() clears figures", r.figures.length === 1 && r.figures[0].id === 1, JSON.stringify(r.figures.map((f) => f.id)));
 
+// The tallest tree the parser admits (MAX_EXPRESSION_HEIGHT = 1024 in wasm; 4096 native) must run on the wasm stack,
+// in a script and in a function body; one level more is the parser's error, not a crash.
+{
+    const links = 1024 - 2;
+    let chain = "s = x";
+    for (let k = 0; k < links; k++) chain += k % 2 ? "-y" : "+x";
+    chain += ";";
+    const expected = 2 + 2 * Math.ceil(links / 2) - Math.floor(links / 2);
+    const deep = (name, code, ok) => {
+        try { r = run(code); check(name, ok(r), JSON.stringify(r).slice(0, 300)); }
+        catch (e) { check(name, false, `threw ${e}`); }
+    };
+    deep("deepest admitted chain", `x = 2; y = 1; ${chain} disp(s == ${expected})`,
+        (r) => r.error === null && r.output.trim() === "1");
+    deep("deepest admitted chain in a function", `r = h(2, 1); disp(r == ${expected})\nfunction s = h(x, y)\n${chain}\nend`,
+        (r) => r.error === null && r.output.trim() === "1");
+    // MAX_EXPRESSION_NESTING = 128: nested calls recurse through the evaluator, not the chain loop.
+    deep("deepest nested calls", `v = ${"abs(".repeat(126)}-3${")".repeat(126)}; disp(v)`,
+        (r) => r.error === null && r.output.trim() === "3");
+    deep("one level over the limit is an error", `s = x${"+x".repeat(1024)};`,
+        (r) => typeof r.error === "string" && r.error.includes("Expression tree exceeds 1024 levels"));
+}
+
 check("no panic or console errors", errors.length === 0, errors.join(" | "));
 if (failures.length) {
     console.log(`smoke: ${failures.length} failed: ${failures.join(", ")}`);

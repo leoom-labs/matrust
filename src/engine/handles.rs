@@ -384,12 +384,12 @@ impl Engine {
                     if self.profiler.enabled {
                         super::profiler::anonymous(self, handle.func2str(), |engine| {
                             engine.call_anonymous(
-                                function, captured, scope, args, requested, targets, out,
+                                function, captured, scope, args, requested, targets, false, out,
                             )
                         })
                     } else {
                         self.call_anonymous(
-                            function, captured, scope, args, requested, targets, out,
+                            function, captured, scope, args, requested, targets, false, out,
                         )
                     }
                 }
@@ -425,6 +425,51 @@ impl Engine {
         let values = result?;
         self.charge_function_outputs(&values)?;
         Ok(values)
+    }
+    /// A callback a builtin consumes (solver objective or constraint,
+    /// integrand, root function): its outputs are read and dropped by the
+    /// builtin, so they are not data of the calling statement. Every limit
+    /// still applies inside the call and to its outputs; afterwards the
+    /// statement charge returns to its value before the call, on success and
+    /// error, so hundreds of evaluations in one statement do not add up.
+    pub(super) fn hnd_call_transient(
+        &mut self,
+        handle: &FunctionHandle,
+        args: Vec<Value>,
+        requested: usize,
+        out: &mut Execution,
+    ) -> Result<Vec<Value>> {
+        let evaluated = self.evaluated_elements;
+        let result = self.call_handle(handle, args, requested, None, out);
+        self.evaluated_elements = evaluated;
+        result
+    }
+    /// `a op b` through the general operator code, for a specialised operand
+    /// path (sparse) that hands both sides back. `function` is the engine's own
+    /// `@(a,b) a op b`: an operator of the running statement, not a call the
+    /// script made. It is not profiled and does not count against the budget
+    /// of parked caller workspaces; every statement limit still applies.
+    pub(super) fn hnd_operator(
+        &mut self,
+        function: &AnonymousFunction,
+        a: Value,
+        b: Value,
+        out: &mut Execution,
+    ) -> Result<Value> {
+        self.check_cancel()?;
+        if self.evaluation_depth >= MAX_EVALUATION_DEPTH {
+            return Err("Combined expression/function evaluation exceeds 128 levels".into());
+        }
+        self.evaluation_depth += 1;
+        let result = self.call_anonymous(function, &[], None, vec![a, b], 1, None, true, out);
+        self.evaluation_depth -= 1;
+        let mut values = result?;
+        self.charge_function_outputs(&values)?;
+        Ok(if values.is_empty() {
+            Value::Void
+        } else {
+            values.remove(0)
+        })
     }
     /// A function given by name (`feval('name')`, `cellfun('name')`, a name
     /// a builtin was handed): looked up where the call is made, in the order
@@ -553,7 +598,7 @@ impl Engine {
                 params,
                 text: String::new(),
             };
-            return self.call_anonymous(&call, &[], None, args, requested, targets, out);
+            return self.call_anonymous(&call, &[], None, args, requested, targets, false, out);
         }
         if args.is_empty()
             && let Some(value) = self.builtin_constant(name)?
@@ -629,6 +674,7 @@ impl Engine {
         args: Vec<Value>,
         requested: usize,
         targets: Option<&[Option<String>]>,
+        operator: bool,
         out: &mut Execution,
     ) -> Result<Vec<Value>> {
         let variadic = function.params.last().is_some_and(|p| p == "varargin");
@@ -648,7 +694,13 @@ impl Engine {
                 return Err("Not enough input arguments.".into());
             }
         }
-        let mut scope: Vec<(String, Array)> = captured.to_vec();
+        // Plain captured values (no objects, so no destructor timing) reuse a
+        // frame prebuilt for this handle value; others build one per call.
+        let recyclable = anf_recyclable(captured);
+        let mut frame = recyclable
+            .then(|| anf_take(&mut self.anf_frames, captured))
+            .flatten()
+            .unwrap_or_else(|| AnfFrame::build(captured));
         let mut args = args.into_iter();
         for name in &function.params[..fixed] {
             let Some(value) = args.next() else { break };
@@ -656,7 +708,7 @@ impl Engine {
                 .array(&self.cancel)?
                 .without_coordinate_facts(&self.cancel)?;
             if name != "~" {
-                scope.push((name.clone(), array));
+                frame.insert(name.clone(), array);
             }
         }
         if variadic {
@@ -670,37 +722,31 @@ impl Engine {
             // Reference behavior: no extra inputs leave a 0x0 varargin, not 1x0.
             let rows = usize::from(!rest.is_empty());
             let cells = CellArray::from_shared(rows, rest.len(), rest, &self.cancel)?;
-            scope.push(("varargin".into(), cells.into()));
+            frame.insert("varargin".into(), cells.into());
         }
-        let mut numeric = BTreeMap::new();
-        let mut logical = BTreeMap::new();
-        let mut complex = BTreeMap::new();
-        let mut containers = BTreeMap::new();
-        for (name, array) in scope {
-            match array {
-                Array::Numeric(m) => {
-                    numeric.insert(name, m);
-                }
-                Array::Logical(m) => {
-                    logical.insert(name, m);
-                }
-                Array::Complex(m) => {
-                    complex.insert(name, m);
-                }
-                other => {
-                    containers.insert(name, other);
-                }
-            }
-        }
+        let key = frame.key;
+        let AnfFrame {
+            numeric,
+            logical,
+            complex,
+            containers,
+            ..
+        } = frame;
         // Frames parked on the Rust stack count against the retained budget.
         let mut retained = self.evaluated_elements.saturating_mul(8);
         if self.functions.lng.nested_frame().is_some() {
             retained = retained.saturating_add(self.obj_workspace_frame_bytes());
         }
-        if self.functions.retained_bytes.saturating_add(retained) > MAX_RETAINED_BYTES {
-            return Err(
-                "Retained function caller workspaces/evaluation estimates exceed 256 MiB".into(),
-            );
+        // An operator (`hnd_operator`) runs no code of the script and parks
+        // nothing the calls before it did not already admit.
+        // Same session budget as user function calls (user_functions.rs): 256 MiB
+        // under browser limits, half the RAM up to 4 GiB on desktop/CLI.
+        let budget = super::limits::memory_bytes(&self.limits);
+        if !operator && self.functions.retained_bytes.saturating_add(retained) > budget {
+            return Err(format!(
+                "Retained function caller workspaces/evaluation estimates exceed {} MiB",
+                budget / (1024 * 1024)
+            ));
         }
         self.check_cancel()?;
         self.lng_sync()?;
@@ -748,6 +794,9 @@ impl Engine {
                 }
             })
         };
+        if recyclable {
+            anf_recycle(self, key, function, captured);
+        }
         // Always restore the caller, including after cancellation and errors.
         let (caller, cleanup) = self.lng_leave(out, result.as_ref().map_or(&[], Vec::as_slice));
         self.variables = caller.numeric;
@@ -1440,4 +1489,135 @@ fn eval_anonymous_zero_out(
             vec![value]
         }
     })
+}
+
+/// Frames kept for reuse: enough for a handle calling another (ODE right-hand
+/// side, objective + constraint) without holding many dead captures.
+const ANF_FRAMES: usize = 4;
+
+/// The captured variables of one anonymous handle value, already split into
+/// the frame maps, so a call does not clone names or allocate map nodes.
+/// `key` is the address of the handle's captured list; names and values are
+/// checked against that list (and the values reset to it) on every take and
+/// return, so a reused address or an `assignin` into the frame cannot leak.
+/// Kept frames hold only numeric, logical and complex values.
+#[derive(Clone)]
+pub(super) struct AnfFrame {
+    key: usize,
+    numeric: BTreeMap<String, Matrix>,
+    logical: BTreeMap<String, LogicalMatrix>,
+    complex: BTreeMap<String, ComplexMatrix>,
+    containers: BTreeMap<String, Array>,
+}
+impl AnfFrame {
+    fn build(captured: &[(String, Array)]) -> Self {
+        let mut frame = Self {
+            key: captured.as_ptr() as usize,
+            numeric: BTreeMap::new(),
+            logical: BTreeMap::new(),
+            complex: BTreeMap::new(),
+            containers: BTreeMap::new(),
+        };
+        for (name, array) in captured {
+            frame.insert(name.clone(), array.clone());
+        }
+        frame
+    }
+    /// Same placement as the frame maps always had: by storage class, a later
+    /// name replacing an earlier one in the same map.
+    fn insert(&mut self, name: String, array: Array) {
+        match array {
+            Array::Numeric(m) => {
+                self.numeric.insert(name, m);
+            }
+            Array::Logical(m) => {
+                self.logical.insert(name, m);
+            }
+            Array::Complex(m) => {
+                self.complex.insert(name, m);
+            }
+            other => {
+                self.containers.insert(name, other);
+            }
+        }
+    }
+    fn len(&self) -> usize {
+        self.numeric.len() + self.logical.len() + self.complex.len() + self.containers.len()
+    }
+    /// Exactly the names of `captured`, each set to its captured value
+    /// (no allocation: values are shared). False when the names differ.
+    fn reset(&mut self, captured: &[(String, Array)]) -> bool {
+        if self.len() != captured.len() {
+            return false;
+        }
+        for (name, array) in captured {
+            let slot_set = match array {
+                Array::Numeric(m) => self.numeric.get_mut(name).map(|slot| *slot = m.clone()),
+                Array::Logical(m) => self.logical.get_mut(name).map(|slot| *slot = m.clone()),
+                Array::Complex(m) => self.complex.get_mut(name).map(|slot| *slot = m.clone()),
+                _ => None,
+            };
+            if slot_set.is_none() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Captures worth keeping a frame for: some, and none with a destructor or
+/// shared state whose lifetime a kept copy could extend.
+fn anf_recyclable(captured: &[(String, Array)]) -> bool {
+    !captured.is_empty()
+        && captured
+            .iter()
+            .all(|(_, a)| matches!(a, Array::Numeric(_) | Array::Logical(_) | Array::Complex(_)))
+}
+
+/// The kept frame of this captured list, reset to its values.
+fn anf_take(frames: &mut Vec<AnfFrame>, captured: &[(String, Array)]) -> Option<AnfFrame> {
+    let key = captured.as_ptr() as usize;
+    let at = frames.iter().position(|f| f.key == key)?;
+    let mut frame = frames.remove(at);
+    frame.reset(captured).then_some(frame)
+}
+
+/// After the body ran: take the frame maps back (the caller is restored by
+/// `lng_leave` right after), drop the parameters and keep the frame when it
+/// still holds exactly the captured names. Declared globals and persistent
+/// values are synced first, as `lng_leave` would; when that fails, or a
+/// nested workspace is active, the frame is left to `lng_leave`.
+fn anf_recycle(
+    engine: &mut Engine,
+    key: usize,
+    function: &AnonymousFunction,
+    captured: &[(String, Array)],
+) {
+    if engine.functions.lng.nested_frame().is_some() || engine.lng_sync().is_err() {
+        return;
+    }
+    let mut frame = AnfFrame {
+        key,
+        numeric: std::mem::take(&mut engine.variables),
+        logical: std::mem::take(&mut engine.logical_variables),
+        complex: std::mem::take(&mut engine.complex_variables),
+        containers: std::mem::take(&mut engine.container_variables),
+    };
+    for name in function.params.iter().filter(|n| *n != "~") {
+        frame.numeric.remove(name);
+        frame.logical.remove(name);
+        frame.complex.remove(name);
+        frame.containers.remove(name);
+    }
+    if !frame.containers.is_empty() || !frame.reset(captured) {
+        return;
+    }
+    let frames = &mut engine.anf_frames;
+    if frames.iter().any(|f| f.key == key) {
+        return;
+    }
+    if frames.len() == ANF_FRAMES {
+        frames.remove(0);
+    }
+    frames.push(frame);
 }

@@ -154,6 +154,18 @@ fn gpu_arrays_are_ordinary_arrays() {
 }
 
 #[test]
+fn gpu_arrays_pass_nd_values_through() {
+    let mut e = Engine::default();
+    e.execute(
+        "p = reshape(1:24, 2, 3, 4); g = gpuArray(p); h = gather(g); \
+         ok = isequal(g, p) && isequal(h, p) && isequal(size(h), [2 3 4]) \
+         && ~isgpuarray(g) && ~isgpuarray(p) && ~isgpuarray(1) && islogical(isgpuarray(p));",
+    )
+    .unwrap();
+    assert_eq!(scalar(&e, "ok"), 1.);
+}
+
+#[test]
 fn parallel_names_exist() {
     let mut e = Engine::default();
     e.execute(

@@ -17,6 +17,7 @@ fn fixture() -> Figure {
         title: Some([0., 1., 0.]),
         xlabel: Some([1., 0., 1.]),
         ylabel: Some([0., 1., 1.]),
+        zlabel: None,
         grid: Some(AxesGridStyle {
             color: [0.5; 3],
             alpha: 0.5,
@@ -341,4 +342,48 @@ fn axes_color_rendering_layer_top_keeps_yyaxis_right_axis_colour() {
     // The x = 1 grid line lies on the right axis. Mid-height misses the series.
     let on_axis = sample(left + width, top + height * 0.37);
     assert_eq!(on_axis, [255, 0, 0], "right axis line {on_axis:?}");
+}
+
+#[test]
+fn axes_zcolor_named_colors_and_array_set_with_error_case() {
+    let mut e = Engine::default();
+    e.execute(
+        "f = figure(); \
+         subplot(1,2,1); plot3([0 1], [0 1], [0 1]); zlabel('Z1'); \
+         subplot(1,2,2); plot([0 1], [1 0]); \
+         axes_handles = findall(f, 'Type', 'axes'); \
+         assert(numel(axes_handles) == 2); \
+         set(axes_handles, 'Color', 'w', 'XColor', [0.15 0.15 0.15], 'YColor', 'g', 'ZColor', [0.8 0.1 0.2], 'GridColor', [0.65 0.65 0.65]); \
+         c1 = get(axes_handles(1), 'ZColor'); \
+         c2 = get(axes_handles(2), 'ZColor'); \
+         y1 = get(axes_handles(1), 'YColor'); \
+         bg2 = get(axes_handles(2), 'Color'); \
+         assert(isequal(c1, [0.8 0.1 0.2])); \
+         assert(isequal(c2, [0.8 0.1 0.2])); \
+         assert(isequal(y1, [0 1 0])); \
+         assert(isequal(bg2, [1 1 1]));",
+    )
+    .unwrap();
+    let svg = e.figure.as_ref().unwrap().svg();
+    // [0.8 0.1 0.2] -> #cc1a33 applied to the 3D Z axis line/ticks/label.
+    assert!(
+        svg.contains("#cc1a33"),
+        "3D SVG should contain ZColor #cc1a33"
+    );
+    // Error case: invalid ZColor stays an error.
+    assert!(e.execute("set(gca, 'ZColor', 'notacolor');").is_err());
+    assert!(e.execute("set(gca, 'ZColor', [2 0 0]);").is_err());
+}
+
+#[test]
+fn axis_label_colors_roundtrip_and_render_independently() {
+    let mut e = Engine::default();
+    e.execute("plot3([0 1],[0 1],[0 1]); x=xlabel('X ink'); y=ylabel('Y ink'); z=zlabel('Z ink','Color',[1 0 0]); assert(isequal(get(z,'Color'),[1 0 0])); set(gca,'ZColor','b'); set(x,'Color','r'); set(y,'Color','g'); set(z,'Color','r'); assert(isequal(get(x,'Color'),[1 0 0])); assert(isequal(get(y,'Color'),[0 1 0])); assert(isequal(get(z,'Color'),[1 0 0])); assert(isequal(get(gca,'ZColor'),[0 0 1]));").unwrap();
+    let svg = e.figure.as_ref().unwrap().svg();
+    let z_label = svg
+        .split("<text ")
+        .find(|text| text.contains(">Z ink</text>"))
+        .unwrap();
+    assert!(z_label.contains("fill=\"#ff0000\""), "{z_label}");
+    assert!(e.execute("set(z,'Color',[2 0 0]);").is_err());
 }

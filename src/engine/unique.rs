@@ -22,6 +22,7 @@ impl Engine {
         let mut stable = false;
         let mut first = false;
         let mut last = false;
+        let mut legacy = false;
         for value in &args[1..] {
             let Some(flag) = self.set_flag_text(value)? else {
                 return Err(
@@ -35,9 +36,7 @@ impl Engine {
                 "stable" => stable = true,
                 "first" => first = true,
                 "last" => last = true,
-                "legacy" => {
-                    return Err("unique: 'legacy' is not supported for real/logical input".into());
-                }
+                "legacy" => legacy = true,
                 _ => {
                     return Err(
                         "unique supports only 'rows', 'sorted', 'stable', 'first' or 'last'".into(),
@@ -51,6 +50,11 @@ impl Engine {
         if first && last {
             return Err("unique: cannot specify both 'first' and 'last'".into());
         }
+        if legacy && stable {
+            return Err("unique: cannot specify 'stable' with 'legacy'".into());
+        }
+        // Legacy (R2012b and earlier): last occurrence unless 'first'.
+        let last = last || (legacy && !first);
         let input = match &args[0] {
             Value::Matrix(a) => Array::Numeric(a.clone()),
             Value::Logical(a) => Array::Logical(a.clone()),
@@ -94,12 +98,17 @@ impl Engine {
             None => empty()?,
             _ => unreachable!("unique preserves admitted real/logical storage"),
         };
-        let first = result
-            .first_indices
-            .map_or_else(empty, |a| Ok(Value::Matrix(a)))?;
-        let groups = result
-            .group_indices
-            .map_or_else(empty, |a| Ok(Value::Matrix(a)))?;
+        // Legacy: ia/ic are rows for row-vector input, else columns.
+        let legacy_row = legacy && !rows && !input.is_nd() && input.rows() == 1;
+        let index = |a: Matrix| {
+            if legacy_row && a.cols() == 1 {
+                a.reshape(1, a.rows()).map(Value::Matrix)
+            } else {
+                Ok(Value::Matrix(a))
+            }
+        };
+        let first = result.first_indices.map_or_else(empty, index)?;
+        let groups = result.group_indices.map_or_else(empty, index)?;
         self.check_cancel()?;
         Ok(vec![values, first, groups])
     }

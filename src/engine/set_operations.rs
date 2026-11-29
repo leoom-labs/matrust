@@ -82,13 +82,25 @@ impl Engine {
         } else {
             UniqueOrder::Sorted
         };
-        let units = (32usize * 1024 * 1024)
-            .checked_sub(self.evaluated_elements)
-            .ok_or("Statement exceeds its 256 MiB evaluation budget")?;
+        let units = match self.limits.evaluation_units {
+            Some(max) => max
+                .checked_sub(self.evaluated_elements)
+                .ok_or_else(|| super::limits::evaluation_error(max))?,
+            None => usize::MAX,
+        };
         // The kernel counts selected groups and contributing indices before
         // allocating any output; logical cardinality is at most two, not N.
-        let result =
-            a.set_operation_rows_bounded(&b, operation, order, rows, outputs, units, &self.cancel)?;
+        let result = a
+            .set_operation_rows_bounded(&b, operation, order, rows, outputs, units, &self.cancel)
+            .map_err(|err| {
+                if err == "Statement exceeds its evaluation budget; split the calculation into smaller steps"
+                    && let Some(max) = self.limits.evaluation_units
+                {
+                    super::limits::evaluation_error(max)
+                } else {
+                    err
+                }
+            })?;
         let empty = || Matrix::filled(0, 0, 0.).map(Value::Matrix);
         let values = match result.values {
             Some(Array::Numeric(a)) => Value::Matrix(a),

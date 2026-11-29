@@ -233,3 +233,41 @@ fn interpolant_errors_are_clear() {
     assert!(error(&mut e, "scatteredInterpolant([0 1],[0 1],[0 1])").contains("at least three"));
     assert!(error(&mut e, "makima([0 1],[0 1 2])").contains("same number of samples"));
 }
+
+#[test]
+fn scattered_3d_linear_nearest_extrap_and_v_alias() {
+    let mut e = Engine::default();
+    e.execute(
+        "
+        rng(11);
+        P = [0 0 0; 1 0 0; 0 1 0; 0 0 1; 1 1 0; 1 0 1; 0 1 1; 1 1 1; rand(60, 3)];
+        v = 2*P(:,1) - 3*P(:,2) + 5*P(:,3) + 1;
+        F = scatteredInterpolant(P, v);
+        Q = rand(40, 3);
+        vi = F(Q);
+        exact = 2*Q(:,1) - 3*Q(:,2) + 5*Q(:,3) + 1;
+        assert(max(abs(vi - exact)) < 1e-12);
+        % Vector query form F(xq, yq, zq)
+        vi_xyz = F(Q(:,1), Q(:,2), Q(:,3));
+        assert(max(abs(vi_xyz - exact)) < 1e-12);
+        % F.V property assignment (as in showvector3)
+        v2 = -P(:,1) + 4*P(:,2) + 0.5*P(:,3) - 2;
+        F.V = v2;
+        assert(isequal(F.Values, v2) && isequal(F.V, v2));
+        vi2 = F(Q);
+        exact2 = -Q(:,1) + 4*Q(:,2) + 0.5*Q(:,3) - 2;
+        assert(max(abs(vi2 - exact2)) < 1e-12);
+        % Linear extrapolation on a linear function is also exact
+        v_ext = F([1.5 0.5 0.5]);
+        assert(abs(v_ext - (-1.5 + 2 + 0.25 - 2)) < 1e-12);
+        % None extrapolation returns NaN outside the hull
+        Fnone = scatteredInterpolant(P(:,1), P(:,2), P(:,3), v, 'linear', 'none');
+        assert(isnan(Fnone([2 2 2])));
+        % Nearest method
+        Fnn = scatteredInterpolant(P, v, 'nearest', 'none');
+        assert(abs(Fnn([0.001 0.001 0.001]) - v(1)) < 1e-12);
+        assert(isnan(Fnn([2 2 2])));
+    ",
+    )
+    .unwrap();
+}

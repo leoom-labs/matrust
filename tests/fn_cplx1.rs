@@ -18,10 +18,6 @@ const KNOWN: &[(usize, &str)] = &[
         "display only: the reference prints negative zeros, x(1,2) and x(2,1) real part -0.000000000000000 and x(2,2) imaginary part - 0.000000000000000i; we print +0 there",
     ),
     (
-        89,
-        "triu of complex input is not supported (in no complex group); qr(A) itself passes (88)",
-    ),
-    (
         115,
         "nalgebra's SVD returns exactly [2; 0], so the column prints as integers (`     2` / `     0`); the reference's zgesvd gives about 2 + 4e-16 and 1e-16 and prints 2.000000000000000 / 0.000000000000000",
     ),

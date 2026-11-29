@@ -11,13 +11,7 @@ impl Engine {
                 if s.is_empty() => (p, x, Some(mu)),
             _ => return Err("polyval requires real double p,x or p,x,[],mu; error estimates and other input types are unsupported".into()),
         };
-        if self
-            .evaluated_elements
-            .checked_add(x.len())
-            .is_none_or(|n| n > 32 * 1024 * 1024)
-        {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+        self.preflight_elements(x.len())?;
         let scaled;
         let x = if let Some(mu) = mu {
             if mu.len() != 2

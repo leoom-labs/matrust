@@ -333,6 +333,13 @@ fn print_document_execution(
     result.map(|_| ())
 }
 fn main() -> ExitCode {
+    struct TraceFlush;
+    impl Drop for TraceFlush {
+        fn drop(&mut self) {
+            matrust::flush_slot_trace();
+        }
+    }
+    let _trace_flush = TraceFlush;
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "bench") {
         return ExitCode::from(matrust::bench::cli::run(&args[1..]));

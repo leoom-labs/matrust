@@ -74,13 +74,8 @@ impl Engine {
         }
         // Evaluation charges input arguments before entering this helper and
         // outputs on return. Reject over-budget results before kernel allocation.
-        let outputs = input
-            .len()
-            .checked_mul(1 + usize::from(want_indices))
-            .and_then(|n| self.evaluated_elements.checked_add(n));
-        if outputs.is_none_or(|n| n > 32 * 1024 * 1024) {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+        let units = input.len().saturating_mul(1 + usize::from(want_indices));
+        self.preflight_elements(units)?;
         let (sorted, indices) =
             input.sort_dimension(dim, order, missing, want_indices, &self.cancel)?;
         Ok((

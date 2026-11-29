@@ -60,13 +60,7 @@ impl Engine {
             _ => return Err("Unknown rate-conversion function".into()),
         };
         let count = Matrix::checked_len(rows, cols)?;
-        if self
-            .evaluated_elements
-            .checked_add(count)
-            .is_none_or(|n| n > 32 * 1024 * 1024)
-        {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+        self.preflight_elements(count)?;
         let value = match name {
             "upsample" | "downsample" => {
                 let n = integer(1, false)?;

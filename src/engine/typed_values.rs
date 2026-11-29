@@ -709,6 +709,12 @@ impl Engine {
             self.assign_indexed_value(name, args, value, deletion, quiet, out)?;
             return Ok(true);
         }
+        // An undefined target grown to N-D uses the shared N-D path.
+        if original.is_none() && args.len() > 2 {
+            return self
+                .assign_indexed_value(name, args, value, deletion, quiet, out)
+                .map(|_| true);
+        }
         if args.is_empty() || args.len() > 2 {
             return Err("Indexing supports one or two subscripts".into());
         }

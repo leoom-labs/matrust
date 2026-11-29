@@ -12,7 +12,7 @@ use crate::{
 };
 use std::sync::Arc;
 
-pub(super) fn parse_callback(e: &Engine, v: &Value) -> Result<Option<UiCallback>> {
+pub(in crate::engine) fn parse_callback(e: &Engine, v: &Value) -> Result<Option<UiCallback>> {
     match v {
         Value::Matrix(m) if m.is_empty() => Ok(None),
         Value::Text(s) | Value::QuotedString(s) if s.is_empty() => Ok(None),

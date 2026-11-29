@@ -823,7 +823,11 @@ fn failed_solves_do_not_expose_placeholders_or_certificates_as_points() {
         "[x,f,flag,out,L,g,H]=fmincon(@(x) deal(x^2,2*x),0,[],[],[],[],[],[],@(x) deal([],1),optimoptions('fmincon','SpecifyObjectiveGradient',true));",
     );
     assert_eq!(scalar(&e, "flag"), -2.);
-    empty_solution(&mut e, &["x", "f", "g", "H"], true);
+    // Infeasible exit still returns the final iterate (MATLAB: x same size as x0).
+    for name in ["x", "f", "g", "H"] {
+        assert_eq!(values(&e, name).len(), 1, "{name}");
+    }
+    empty_solution(&mut e, &[], true);
     run(
         &mut e,
         "[x,f,flag,out,L,g,H]=fmincon(@(x) x^2,0,[],[],[],[],[],[],[],optimoptions('fmincon','MaxFunctionEvaluations',0));",
@@ -1071,7 +1075,10 @@ fn sqp_positive_elastic_slack_reports_restoration_failure() {
         "[x,f,flag,out,L]=fmincon(@(x) (x-2)^2,0,[],[],[],[],-2,2,@(x) deal([],x^2+1));",
     );
     assert_eq!(scalar(&e, "flag"), -2.);
-    empty_solution(&mut e, &["x", "f"], true);
+    let x = values(&e, "x");
+    assert!(x.len() == 1 && (-2. ..=2.).contains(&x[0]), "{x:?}");
+    assert!(scalar(&e, "f").is_finite());
+    empty_solution(&mut e, &[], true);
 }
 
 #[test]
@@ -2777,4 +2784,166 @@ fn lp_qp_returned_options_tolfun_and_empty_alias_reset() {
             assert_eq!(actual, expected, "{update}");
         }
     }
+}
+
+/// optimget (corpus round 3): case-insensitive names and unique optimset
+/// prefixes, default when unset or empty, and gpstuff's 'fast' form whose
+/// third argument is a defaults structure read as defaults.(Name). Octave
+/// 10.3 optimget gives the same values for the 2- and 3-argument forms.
+#[test]
+fn optimget_reads_options_defaults_and_fast_defaults_struct() {
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "o = optimset('TolX', 1e-8, 'Display', 'iter'); \
+         a = optimget(o, 'tolx'); b = optimget(o, 'MaxIter'); c = optimget(o, 'MaxIter', 200); \
+         d = optimget(o, 'Disp'); g = optimget([], 'TolX', 3); \
+         s = struct('Display', [], 'myField', 7); h = optimget(s, 'myfield'); \
+         defaultopt = struct('Display', 'off', 'TolX', 1e-6); \
+         f1 = optimget(s, 'Display', defaultopt, 'fast'); \
+         f2 = optimget(o, 'Display', defaultopt, 'fast'); \
+         f3 = optimget(struct(), 'TolX', defaultopt, 'fast'); \
+         u = optimget(o, 'NoSuchOption', 5);",
+    );
+    assert_eq!(scalar(&e, "a"), 1e-8);
+    assert!(values(&e, "b").is_empty());
+    assert_eq!(scalar(&e, "c"), 200.);
+    assert_eq!(text(&e, "d"), "iter");
+    assert_eq!(scalar(&e, "g"), 3.);
+    assert_eq!(scalar(&e, "h"), 7.);
+    assert_eq!(text(&e, "f1"), "off");
+    assert_eq!(text(&e, "f2"), "iter");
+    assert_eq!(scalar(&e, "f3"), 1e-6);
+    assert_eq!(scalar(&e, "u"), 5.);
+    assert!(fails(&mut e, "optimget(o, 'Max')").contains("ambiguous"));
+    assert!(fails(&mut e, "optimget(o, 'TolX', 1, 'slow')").contains("'fast'"));
+    assert!(fails(&mut e, "optimget(5, 'TolX')").contains("structure"));
+    assert!(
+        fails(
+            &mut e,
+            "optimget(struct(), 'TolFun', struct('TolX', 1), 'fast')"
+        )
+        .contains("TolFun")
+    );
+}
+
+/// optimTraj passes optimset('DerivativeCheck','off'): the "do nothing" value
+/// is silent for fmincon and fminunc; an active value of an option MatRust
+/// cannot honour warns once per call; unknown names still error.
+#[test]
+fn fmincon_fminunc_derivative_check_off_is_silent_and_active_warns_once() {
+    let mut e = Engine::default();
+    let quiet = run_out(
+        &mut e,
+        "o = optimset('Display', 'off', 'DerivativeCheck', 'off', 'GradObj', 'off'); \
+         [x, f, flag] = fmincon(@(x) (x(1)-1)^2 + (x(2)+2)^2, [0; 0], [], [], [], [], [-2; -3], [2; 2], [], o); \
+         [y, g, flag2] = fminunc(@(x) (x(1)-1)^2 + (x(2)+2)^2, [0; 0], o); \
+         q = optimset('Display', 'off', 'CheckGradients', false); \
+         [x3, f3, flag3] = fmincon(@(x) (x-2)^2, 0, [], [], [], [], 0, 5, [], q);",
+    );
+    assert!(quiet.is_empty(), "{quiet:?}");
+    assert_eq!(scalar(&e, "flag"), 1.);
+    close(&values(&e, "x"), &[1., -2.], 1e-5);
+    assert!(scalar(&e, "flag2") > 0.);
+    close(&values(&e, "y"), &[1., -2.], 1e-5);
+    close(&values(&e, "x3"), &[2.], 1e-6);
+
+    let warned = run_out(
+        &mut e,
+        "lastwarn('', ''); o = optimset('Display', 'off', 'DerivativeCheck', 'on', 'PlotFcns', @(x,ov,s) false); \
+         [x, f, flag] = fmincon(@(x) (x-2)^2, 0, [], [], [], [], 0, 5, [], o); [m, id] = lastwarn;",
+    );
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(
+        warned[0].contains("fmincon: options 'PlotFcn', 'CheckGradients' are ignored"),
+        "{warned:?}"
+    );
+    assert_eq!(text(&e, "id"), "optim:fmincon:IgnoredOption");
+    assert_eq!(scalar(&e, "flag"), 1.);
+    let one = run_out(
+        &mut e,
+        "o = optimset('Display', 'off', 'DerivativeCheck', 'on'); [y, g] = fminunc(@(x) (x-3)^2, 0, o);",
+    );
+    assert_eq!(one.len(), 1, "{one:?}");
+    assert!(
+        one[0].contains("fminunc: option 'CheckGradients' is ignored"),
+        "{one:?}"
+    );
+    close(&values(&e, "y"), &[3.], 1e-5);
+
+    assert!(
+        fails(
+            &mut e,
+            "fmincon(@(x) x^2, 0, [], [], [], [], [], [], [], struct('NoSuchOpt', 1))"
+        )
+        .contains("option 'NoSuchOpt' is not implemented")
+    );
+}
+
+#[test]
+fn fmincon_callback_outputs_do_not_add_up_in_the_calling_statement() {
+    // 75 nonlcon calls each return a 1000-element c: 7.5e4 elements over the
+    // run, above this 5e4 budget, though each result is dropped after use.
+    // Before callback outputs were released this failed with the evaluation
+    // limit; one callback evaluation (about 3e3 elements) still fits.
+    let mut e = Engine::with_limits(matrust::engine::Limits {
+        evaluation_units: Some(50_000),
+        ..matrust::engine::Limits::browser()
+    });
+    run(
+        &mut e,
+        "w = zeros(1000, 1); f = @(x) (x(1) - 1)^2 + (x(2) - 2)^2 + x(1)*x(2); \
+         nl = @(x) deal(x(1)^2 + x(2)^2 - 1 + w, []); \
+         o = optimoptions('fmincon', 'Display', 'off'); \
+         [x, fv, flag, out] = fmincon(f, [0; 0], [], [], [], [], [], [], nl, o); \
+         n = out.funcCount; r = norm(x);",
+    );
+    assert!(scalar(&e, "n") * 1000. > 50_000., "{}", scalar(&e, "n"));
+    assert_eq!(scalar(&e, "flag"), 1.);
+    // The unconstrained minimum (0, 2) is outside the unit disc: c is active.
+    close(&[scalar(&e, "r")], &[1.], 1e-6);
+    // The guard still fires when one evaluation exceeds the budget.
+    let err = e
+        .execute("big = @(x) deal(sum(ones(60000, 1)) + x(1), []); fmincon(f, [0; 0], [], [], [], [], [], [], big, o);")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("evaluation budget"), "{err}");
+}
+
+#[test]
+fn fmincon_signed_infinite_bounds() {
+    let mut e = Engine::default();
+    // Documented bound rule: -Inf lower and +Inf upper mean unbounded.
+    run(
+        &mut e,
+        "x=fmincon(@(x) (x(1)-1)^2+(x(2)+2)^2,[0;0],[],[],[],[],[-Inf;-3],[Inf;Inf]);",
+    );
+    close(&values(&e, "x"), &[1., -2.], 1e-3);
+    // NaN in lb or ub is an error.
+    for bounds in ["NaN,Inf", "-Inf,NaN"] {
+        assert!(
+            e.execute(&format!("fmincon(@(x)x^2,0,[],[],[],[],{bounds});"))
+                .is_err(),
+            "{bounds}"
+        );
+    }
+    // lb=+Inf or ub=-Inf is infeasible (exitflag -2, not an error), matching MATLAB.
+    for bounds in ["Inf,Inf", "-Inf,-Inf", "Inf,1", "-1,-Inf"] {
+        run(
+            &mut e,
+            &format!("[~,~,flag]=fmincon(@(x)x^2,0,[],[],[],[],{bounds});"),
+        );
+        assert_eq!(scalar(&e, "flag"), -2., "expected exitflag -2 for {bounds}");
+    }
+    // linspace(0, Inf, n) keeps exact endpoints (optimtraj directCollocation.m:58).
+    run(
+        &mut e,
+        "tUpp = linspace(0, Inf, 5); \
+         P = struct('objective', @(x) (x(1)-1)^2 + (x(2)-2)^2, 'x0', [0; 1], \
+                    'lb', [0; 0], 'ub', [tUpp(1); tUpp(end)], \
+                    'Aineq', [], 'bineq', [], 'Aeq', [], 'beq', [], 'solver', 'fmincon'); \
+         [xs, ~, fl] = fmincon(P);",
+    );
+    assert!(scalar(&e, "fl") > 0.);
+    close(&values(&e, "xs"), &[0., 2.], 1e-3);
 }

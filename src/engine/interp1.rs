@@ -21,13 +21,13 @@ impl Engine {
             Some(value) => {
                 let text = match value {
                     Value::Text(text) => text.as_str(),
-                    Value::Container(Array::Character(text)) if text.rows()==1 && matches!(text.cols(),6|7) => {
+                    Value::Container(Array::Character(text)) if text.rows()==1 && matches!(text.cols(),6..=8) => {
                         decoded = self.text_value(value.clone())?;
                         decoded.as_str()
                     }
                     _ => return Err("interp1 method must be 'linear' or 'nearest'; string arrays and other options are unsupported".into()),
                 };
-                match text {
+                match text.strip_prefix('*').unwrap_or(text) {
                     "linear" => InterpolationMethod::Linear,
                     "nearest" => InterpolationMethod::Nearest,
                     _ => return Err("interp1 supports only linear/nearest with scalar fill; extrapolation and other methods are unsupported".into()),
@@ -39,13 +39,7 @@ impl Engine {
             Some(Value::Matrix(fill)) => fill.as_scalar()?,
             _ => return Err("interp1 outside-domain fill must be a real double scalar; algorithmic extrapolation is unsupported".into()),
         };
-        if self
-            .evaluated_elements
-            .checked_add(q.len())
-            .is_none_or(|n| n > 32 * 1024 * 1024)
-        {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+        self.preflight_elements(q.len())?;
         Ok(Value::Matrix(interpolate_vectors(
             x,
             v,

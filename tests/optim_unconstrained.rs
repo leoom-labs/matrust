@@ -1766,3 +1766,58 @@ fn residual_options_positive_tolfun_update_sets_both_tolerances() {
         );
     }
 }
+
+/// Desktop-like budgets: the evaluation estimate of a statement is checked
+/// against the retained-workspace guard of handle calls (the session memory budget).
+fn desktop_engine() -> Engine {
+    Engine::with_limits(matrust::engine::Limits {
+        evaluation_units: Some(256 * 1024 * 1024),
+        memory_bytes: 1024 * 1024 * 1024,
+        ..matrust::engine::Limits::browser()
+    })
+}
+
+#[test]
+fn lsqnonlin_long_run_charges_live_data_not_every_evaluation() {
+    // About 50 evaluations of a 1e6-element residual: 5e7 elements returned in
+    // one statement, more than the 32 Mi budget, but each is dropped after use.
+    // Before callback outputs were released this failed with "Retained function
+    // caller workspaces/evaluation estimates exceed 256 MiB".
+    let mut e = desktop_engine();
+    let started = Instant::now();
+    run(
+        &mut e,
+        "w = ones(1000000, 1); r = @(x) exp(-x(1)) * w; \
+         o = optimoptions('lsqnonlin', 'Display', 'off', 'MaxFunctionEvaluations', 160, \
+           'MaxIterations', 1000, 'FunctionTolerance', 1e-300, 'StepTolerance', 1e-300, \
+           'OptimalityTolerance', 1e-300); \
+         [x, rn, res, flag, out] = lsqnonlin(r, 0, [], [], o); n = out.funcCount;",
+    );
+    let n = scalar(&e, "n");
+    assert!(n * 1e6 > 32. * 1024. * 1024., "only {n} evaluations");
+    // exp(-x) * w decreases toward 0 as x grows: the residual norm must drop.
+    assert!(scalar(&e, "rn") < 1., "resnorm {}", scalar(&e, "rn"));
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn a_huge_temporary_inside_one_callback_still_trips_the_retained_guard() {
+    // One evaluation holds 3.6e7 elements while it calls a nested handle:
+    // 288 MB > a 256 MiB session budget. Handle calls and statements share that
+    // budget, so either the statement limit or the retained guard rejects it.
+    let mut e = Engine::with_limits(matrust::engine::Limits {
+        evaluation_units: Some(256 * 1024 * 1024),
+        ..matrust::engine::Limits::browser()
+    });
+    let error = fails(
+        &mut e,
+        "w = ones(10, 1); g = @(x) x(1) - 2; \
+         r = @(x) w * (g(x) + 0 * numel(zeros(6000, 6000)) + g(x)); \
+         x = lsqnonlin(r, 0, [], [], optimoptions('lsqnonlin', 'Display', 'off'));",
+    );
+    assert!(
+        error.contains("Retained function caller workspaces/evaluation estimates exceed 256 MiB")
+            || error.contains("Statement exceeds the 256 MiB memory limit"),
+        "{error}"
+    );
+}

@@ -5,41 +5,77 @@ use wide::f64x4;
 
 const CHUNK: usize = 8192;
 
+/// The scalar kernel of each real elementwise function (the vector paths
+/// accept only inputs where they agree with it). Also used by slot loops so
+/// a scalar result is bit-identical to the 1x1 matrix result.
+pub(crate) mod kernel {
+    pub(crate) fn sin(x: f64) -> f64 {
+        libm::sin(x)
+    }
+    pub(crate) fn cos(x: f64) -> f64 {
+        libm::cos(x)
+    }
+    pub(crate) fn tan(x: f64) -> f64 {
+        libm::tan(x)
+    }
+    pub(crate) fn exp(x: f64) -> f64 {
+        libm::exp(x)
+    }
+    pub(crate) fn log(x: f64) -> f64 {
+        libm::log(x)
+    }
+    pub(crate) fn sqrt(x: f64) -> f64 {
+        x.sqrt()
+    }
+    pub(crate) fn abs(x: f64) -> f64 {
+        x.abs()
+    }
+    pub(crate) fn floor(x: f64) -> f64 {
+        x.floor()
+    }
+    pub(crate) fn ceil(x: f64) -> f64 {
+        x.ceil()
+    }
+    pub(crate) fn round(x: f64) -> f64 {
+        x.round()
+    }
+}
+
 impl Matrix {
     pub fn sin(&self) -> Self {
-        self.vector_map(libm::sin, f64x4::sin, |x| x.abs() <= 8192.)
+        self.vector_map(kernel::sin, f64x4::sin, |x| x.abs() <= 8192.)
     }
     pub fn cos(&self) -> Self {
-        self.vector_map(libm::cos, f64x4::cos, |x| x.abs() <= 8192.)
+        self.vector_map(kernel::cos, f64x4::cos, |x| x.abs() <= 8192.)
     }
     pub fn tan(&self) -> Self {
-        self.vector_map(libm::tan, vector_tan, |x| x.abs() <= 8192.)
+        self.vector_map(kernel::tan, vector_tan, |x| x.abs() <= 8192.)
     }
     pub fn exp(&self) -> Self {
         // wide's exp clamps outside its approximation range. The narrower guard
         // ensures overflow, underflow and subnormal outputs use full scalar libm.
-        self.vector_map(libm::exp, f64x4::exp, |x| x.abs() <= 700.)
+        self.vector_map(kernel::exp, f64x4::exp, |x| x.abs() <= 700.)
     }
     pub fn ln(&self) -> Self {
         // wide 0.7's logarithm loses precision on ordinary finite inputs.
         // Keep the proven scalar kernel, specialized at compile time.
-        self.chunk_map(libm::log, PAR_ELEMENTS)
+        self.chunk_map(kernel::log, PAR_ELEMENTS)
     }
     pub fn sqrt(&self) -> Self {
-        self.chunk_map(f64::sqrt, PAR_ELEMENTS)
+        self.chunk_map(kernel::sqrt, PAR_ELEMENTS)
     }
     pub fn abs(&self) -> Self {
         // This memory-bound operation needs more data to amortize scheduling.
-        self.chunk_map(f64::abs, PAR_ELEMENTS * 4)
+        self.chunk_map(kernel::abs, PAR_ELEMENTS * 4)
     }
     pub fn floor(&self) -> Self {
-        self.chunk_map(f64::floor, PAR_ELEMENTS)
+        self.chunk_map(kernel::floor, PAR_ELEMENTS)
     }
     pub fn ceil(&self) -> Self {
-        self.chunk_map(f64::ceil, PAR_ELEMENTS)
+        self.chunk_map(kernel::ceil, PAR_ELEMENTS)
     }
     pub fn round(&self) -> Self {
-        self.chunk_map(f64::round, PAR_ELEMENTS)
+        self.chunk_map(kernel::round, PAR_ELEMENTS)
     }
 
     fn chunk_map(&self, scalar: impl Fn(f64) -> f64 + Send + Sync, parallel_at: usize) -> Self {

@@ -45,7 +45,7 @@ pub use complex_matrix::{Complex64, ComplexMatrix};
 pub use containers::CellArray;
 pub use datetime_array::DatetimeArray;
 pub use duration_array::DurationArray;
-pub use engine::{Engine, Execution, HostIo};
+pub use engine::{Engine, Execution, HostIo, flush_slot_trace};
 pub use function_handle::FunctionHandle;
 pub use logical::LogicalMatrix;
 pub use matrix::Matrix;

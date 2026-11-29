@@ -216,6 +216,7 @@ fn label_count_conflicts_and_foreign_axes_handles_remain_rejected() {
                 endian: mat::Endian::Little,
                 bytes: &handles,
                 count: 1,
+                shape: [1, 1],
             },
         )])]),
     )]);
@@ -239,6 +240,7 @@ fn label_count_conflicts_and_foreign_axes_handles_remain_rejected() {
                 endian: mat::Endian::Little,
                 bytes: &too_many,
                 count: 65,
+                shape: [1, 65],
             },
         )])]),
     )]);

@@ -3,6 +3,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
     {
+        // The engine runs on the main thread. Windows reserves 1 MiB there,
+        // too little for the tree walkers at syntax::MAX_EXPRESSION_HEIGHT
+        // (derived Clone overflowed in the gate profile); reserve 8 MiB like
+        // Linux and macOS. rust-lld's MinGW driver takes `--stack <bytes>`.
+        println!("cargo:rustc-link-arg-bins=--stack");
+        println!("cargo:rustc-link-arg-bins=8388608");
         let directory = std::env::var_os("MATRUST_WINDOWS_LIB_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| {

@@ -16,6 +16,14 @@ await page.waitForFunction(() => document.querySelector('#command-output').textC
 const out = await page.locator('#command-output').textContent();
 assert.match(out, /singular to working precision/);
 assert.equal(await page.locator('#preview-banner').isVisible(), false, 'mock preview banner shown');
+// The tallest expression the browser parser admits (1024 levels) runs in the page's worker.
+const links = 1024 - 2;
+let chain = 'x';
+for (let k = 0; k < links; k++) chain += k % 2 ? '-y' : '+x';
+const expected = 2 + 2 * Math.ceil(links / 2) - Math.floor(links / 2);
+await page.locator('#editor').fill(`x = 2; y = 1;\ns = ${chain};\nfprintf('deep=%d\\n', s)`);
+await page.locator('#run').click();
+await page.waitForFunction(e => document.querySelector('#command-output').textContent.includes(`deep=${e}`), expected, { timeout: 60000 });
 assert.deepEqual(errors, []);
 console.log('live check ok:', base);
 await browser.close();

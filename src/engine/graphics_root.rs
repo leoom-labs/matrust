@@ -180,6 +180,9 @@ const AXES_PROPS: &[&str] = &[
     "XScale",
     "YScale",
     "NextPlot",
+    "Position",
+    "InnerPosition",
+    "OuterPosition",
     "ColorOrder",
     "Colormap",
     "View",
@@ -300,8 +303,9 @@ fn vec_n(value: &Value, n: usize, what: &str) -> Result<Vec<f64>> {
 
 fn on_off_of(value: &Value, what: &str) -> Result<bool> {
     match value {
-        Value::Text(s) if s.eq_ignore_ascii_case("on") => Ok(true),
-        Value::Text(s) if s.eq_ignore_ascii_case("off") => Ok(false),
+        Value::Text(s) if crate::plot::match_choice(s, &["on", "off"]).is_some() => {
+            Ok(crate::plot::match_choice(s, &["on", "off"]) == Some("on"))
+        }
         Value::Logical(m) => m.as_scalar(),
         Value::Matrix(m) if m.as_scalar()? == 1. => Ok(true),
         Value::Matrix(m) if m.as_scalar()? == 0. => Ok(false),
@@ -478,9 +482,7 @@ pub(in crate::engine) fn validate_default_value(
             }
         }
         (DefaultObjectType::Axes, "NextPlot") => {
-            if !matches!(text_of(value)?, "add" | "replace") {
-                return Err("Axes NextPlot supports add or replace".into());
-            }
+            super::graphics_handles::axes_next_plot(value)?;
         }
         (DefaultObjectType::Axes, "Position" | "InnerPosition" | "OuterPosition") => {
             let v = vec_n(value, 4, prop)?;
@@ -491,7 +493,7 @@ pub(in crate::engine) fn validate_default_value(
             crate::plot::view3d::validate_view([v[0], v[1]])?;
         }
         (DefaultObjectType::Axes, "Units") => {
-            if !text_of(value)?.eq_ignore_ascii_case("normalized") {
+            if crate::plot::match_choice(text_of(value)?, &["normalized"]).is_none() {
                 return Err("Axes Units supports normalized".into());
             }
         }
@@ -1193,7 +1195,10 @@ impl Engine {
                         crate::plot::AxisScale::Linear
                     };
                 }
-                "NextPlot" => axes.hold = text_of(val)? == "add",
+                "NextPlot" => {
+                    (axes.hold, axes.extras.replace_children) =
+                        super::graphics_handles::axes_next_plot(val)?;
+                }
                 "ColorOrder" => {
                     axes.extras.color_order = Some(Arc::new(map_rows_of(
                         val,
@@ -1214,6 +1219,25 @@ impl Engine {
                 }
                 _ => {}
             }
+        }
+        let mut position_default: Option<(&str, [f64; 4])> = None;
+        for (prop, val) in entries.iter().filter(|(prop, _)| includes(prop)) {
+            if matches!(*prop, "Position" | "InnerPosition" | "OuterPosition") {
+                let v = vec_n(val, 4, prop)?;
+                position_default = Some((*prop, [v[0], v[1], v[2], v[3]]));
+            }
+        }
+        if let Some((prop, rect)) = position_default
+            && (figure.layout.is_none() || figure.active_position().custom.is_some())
+        {
+            let mut placement = figure.initial_axes_placement()?;
+            if prop == "OuterPosition" {
+                placement.requested_outer = rect;
+                placement.constraint = crate::plot::PositionConstraint::OuterPosition;
+            } else {
+                placement.requested_inner = rect;
+            }
+            figure.set_axes_placement(placement)?;
         }
         Ok(())
     }

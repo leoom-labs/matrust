@@ -699,3 +699,141 @@ fn fix14_round_shift_timing() {
         println!("{code} {:.3} ms/call", start.elapsed().as_secs_f64() * 200.);
     }
 }
+
+fn r5l1a_snapshot() -> String {
+    const NAMES: &[&str] = &[
+        "sin", "cos", "tan", "tanh", "sinh", "cosh", "exp", "log", "sqrt", "abs", "floor", "ceil",
+        "round", "fix", "sign",
+    ];
+    const CASES: &[(&str, &str)] = &[
+        ("scalar_pos", "0.75"),
+        ("scalar_neg", "-2.25"),
+        ("scalar_zero", "0.0"),
+        ("scalar_nzero", "-0.0"),
+        ("matrix", "[0.5 -1.5 2.5; 0 -0.25 3.75]"),
+        ("empty_0x0", "[]"),
+        ("empty_0x3", "zeros(0, 3)"),
+        ("special", "[-4 -1 -0 0 1 NaN Inf -Inf]"),
+    ];
+    let mut snap = String::new();
+    for &name in NAMES {
+        for &(label, expr) in CASES {
+            let code = format!("x = {expr}; y = {name}(x);");
+            let e = run(&code);
+            snap.push_str(name);
+            snap.push(':');
+            snap.push_str(label);
+            snap.push('=');
+            if let Some(z) = e.complex_variables.get("y") {
+                snap.push_str(&format!("C({},{})[", z.rows(), z.cols()));
+                for v in z.data() {
+                    let re = if v.re.is_nan() {
+                        u64::MAX
+                    } else {
+                        v.re.to_bits()
+                    };
+                    let im = if v.im.is_nan() {
+                        u64::MAX
+                    } else {
+                        v.im.to_bits()
+                    };
+                    snap.push_str(&format!("{re:016x}+{im:016x}i,"));
+                }
+                snap.push_str("];");
+            } else {
+                let m = get(&e, "y");
+                snap.push_str(&format!("R({},{})[", m.rows(), m.cols()));
+                for &v in m.data() {
+                    let bits = if v.is_nan() { u64::MAX } else { v.to_bits() };
+                    snap.push_str(&format!("{bits:016x},"));
+                }
+                snap.push_str("];");
+            }
+        }
+    }
+    snap
+}
+
+#[test]
+fn r5l1a_core_fast_matches_full_dispatch() {
+    let snap = r5l1a_snapshot();
+    if std::env::var_os("MATRUST_NO_CORE_FAST").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        println!("R5L1A_SNAP:{snap}");
+        return;
+    }
+    let exe = std::env::current_exe().expect("current test executable");
+    let output = std::process::Command::new(exe)
+        .env("MATRUST_NO_CORE_FAST", "1")
+        .args(["r5l1a_core_fast_matches_full_dispatch", "--nocapture"])
+        .output()
+        .expect("spawn slow-path child");
+    assert!(
+        output.status.success(),
+        "slow-path child failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let slow_snap = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("R5L1A_SNAP:"))
+        .unwrap_or_else(|| panic!("missing R5L1A_SNAP in child output:\n{stdout}"));
+    assert_eq!(snap, slow_snap, "fast path diverged from full dispatch");
+}
+
+#[test]
+fn r5l1a_user_sin_shadow_wins() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sin.m");
+    std::fs::write(&path, "function y = sin(x)\ny = x + 42;\nend\n").expect("write sin.m");
+    let dir_str = dir
+        .path()
+        .to_str()
+        .expect("utf8 tempdir")
+        .replace('\'', "''");
+    let e = run(&format!(
+        "addpath('{dir_str}'); a = sin(3); b = sin([1 2]); rmpath('{dir_str}'); c = sin(0);"
+    ));
+    exact(&get(&e, "a"), (1, 1), &[45.0]);
+    exact(&get(&e, "b"), (1, 2), &[43.0, 44.0]);
+    exact(&get(&e, "c"), (1, 1), &[0.0]);
+}
+
+#[test]
+fn r5l1a_complex_and_non_double_unchanged() {
+    let e = run("s1 = sqrt(-4); l1 = log(-1); \
+         z1 = sin(1+2i); z2 = cos(1-2i); z3 = tan(0.5+0.5i); \
+         z4 = sinh(1+1i); z5 = cosh(1+1i); z6 = tanh(1+1i); \
+         z7 = exp(1+pi*1i); z8 = abs(3+4i); \
+         z9 = floor(1.7+2.3i); z10 = ceil(1.2-2.8i); \
+         z11 = round(1.6+2.4i); z12 = fix(-1.7+2.3i); z13 = sign(3+4i); \
+         r2 = round(3.14159, 2); \
+         is_s = isa(sin(single(0.5)), 'single'); \
+         is_i = isa(abs(int32(-5)), 'int32');");
+    let s1 = e.complex_variables["s1"].data()[0];
+    assert_eq!((s1.re, s1.im), (0.0, 2.0));
+    let l1 = e.complex_variables["l1"].data()[0];
+    assert_eq!(l1.re, 0.0);
+    assert!((l1.im - std::f64::consts::PI).abs() < 1e-15);
+    assert!(e.complex_variables.contains_key("z1"));
+    assert!(e.complex_variables.contains_key("z2"));
+    assert!(e.complex_variables.contains_key("z3"));
+    assert!(e.complex_variables.contains_key("z4"));
+    assert!(e.complex_variables.contains_key("z5"));
+    assert!(e.complex_variables.contains_key("z6"));
+    assert!(e.complex_variables.contains_key("z7"));
+    exact(&get(&e, "z8"), (1, 1), &[5.0]);
+    let z9 = e.complex_variables["z9"].data()[0];
+    assert_eq!((z9.re, z9.im), (1.0, 2.0));
+    let z10 = e.complex_variables["z10"].data()[0];
+    assert_eq!((z10.re, z10.im), (2.0, -2.0));
+    let z11 = e.complex_variables["z11"].data()[0];
+    assert_eq!((z11.re, z11.im), (2.0, 2.0));
+    let z12 = e.complex_variables["z12"].data()[0];
+    assert_eq!((z12.re, z12.im), (-1.0, 2.0));
+    let z13 = e.complex_variables["z13"].data()[0];
+    assert!((z13.re - 0.6).abs() < 1e-15 && (z13.im - 0.8).abs() < 1e-15);
+    #[allow(clippy::approx_constant)] // round(pi, 2), not an approximation of pi
+    exact(&get(&e, "r2"), (1, 1), &[3.14]);
+    assert_eq!(e.logical_variables["is_s"].data(), &[1]);
+    assert_eq!(e.logical_variables["is_i"].data(), &[1]);
+}

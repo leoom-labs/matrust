@@ -239,3 +239,79 @@ fn print_keeps_an_explicit_filename_and_records_of_deleted_lines_are_pruned() {
     );
     assert_eq!(num(&e, "y"), [1.]);
 }
+
+#[test]
+fn quiver_and_quiver3_accept_same_size_nd_arrays_and_reject_mismatches() {
+    let e = run("[sx, sy, sz] = meshgrid(1:8, 1:8, 1:4); \
+         u = ones(size(sx)); v = zeros(size(sx)); w = ones(size(sx)); \
+         h = quiver3(sx, sy, sz, u, v, w, 0.5); \
+         nx = numel(h.XData); nz = numel(h.ZData);");
+    assert_eq!(num(&e, "nx"), [(8 * 8 * 4 * 7) as f64]);
+    assert_eq!(num(&e, "nz"), [(8 * 8 * 4 * 7) as f64]);
+    let e2 = run(
+        "x = zeros(2,2,2); y = ones(2,2,2); u = ones(2,2,2); v = ones(2,2,2); \
+         q = quiver(x, y, u, v); nq = numel(q.XData);",
+    );
+    assert_eq!(num(&e2, "nq"), [(8 * 7) as f64]);
+    // Mismatched N-D sizes stay errors.
+    let mut bad = Engine::default();
+    assert!(
+        bad.execute("quiver3(zeros(2,2,2), zeros(2,2,2), zeros(2,2,2), ones(2,2,3), ones(2,2,3), ones(2,2,3));")
+            .is_err()
+    );
+    assert!(
+        bad.execute("quiver(zeros(2,2,4), zeros(2,2,4), ones(2,4,2), ones(2,4,2));")
+            .is_err()
+    );
+}
+
+#[test]
+fn application_data_is_scoped_and_copied_and_rejects_missing_or_deleted() {
+    let e = run(
+        "f=figure; a=axes; x=[1 2]; setappdata(f,'x',x); x(1)=9; setappdata(a,'x',3); setappdata(0,'root',4); v=getappdata(f,'x'); s=getappdata(a); sv=s.x; z=getappdata(f,'missing'); exists=double(isappdata(0,'root')); rmappdata(a,'x'); removed=double(isappdata(a,'x'));",
+    );
+    assert_eq!(num(&e, "v"), vec![1., 2.]);
+    assert_eq!(num(&e, "sv"), vec![3.]);
+    assert_eq!(num(&e, "z"), Vec::<f64>::new());
+    assert_eq!(num(&e, "exists"), [1.]);
+    assert_eq!(num(&e, "removed"), [0.]);
+    assert!(
+        error_of("f=figure; rmappdata(f,'missing');").contains("Invalid application data field")
+    );
+    assert!(error_of("f=figure; close(f); getappdata(f,'x');").contains("stale"));
+}
+
+#[test]
+fn application_data_reclaims_deleted_objects_at_the_store_limit() {
+    let e = run(
+        "setappdata(0,'keep',7); for k=1:4100; h=plot(1:2); setappdata(h,'x',k); delete(h); end; a=gca; setappdata(a,'x',9); v=getappdata(a,'x'); root=getappdata(0,'keep');",
+    );
+    assert_eq!(num(&e, "v"), [9.]);
+    assert_eq!(num(&e, "root"), [7.]);
+}
+
+#[test]
+fn quiver_object_properties_update_arrows_and_preserve_line_edits() {
+    let mut e = run(
+        "h=quiver3([0 1],[0 0],[0 0],[1 1],[0 0],[1 1],0); t=h.Type; set(h,'LineWidth',2,'MaxHeadSize',0.5,'Color','r','LineStyle','--'); h.AutoScale='off'; h.AutoScaleFactor=0.7; h.ShowArrowHead='off'; h.UData=[2 3]; u=h.UData; v=h.VData; w=h.WData; width=h.LineWidth; head=h.MaxHeadSize; factor=h.AutoScaleFactor; auto=h.AutoScale; show=h.ShowArrowHead; x=h.XData; assert(strcmp(t,'quiver')); assert(strcmp(auto,'off') && strcmp(show,'off')); assert(width==2 && head==0.5 && factor==0.7); assert(isequal(h.Color,[1 0 0])); assert(strcmp(h.LineStyle,'--')); h.XData=[2 3]; updated=h.XData;",
+    );
+    assert_eq!(num(&e, "u"), [2., 3.]);
+    assert_eq!(num(&e, "v"), [0., 0.]);
+    assert_eq!(num(&e, "w"), [1., 1.]);
+    close(&num(&e, "x"), &[0., 2., f64::NAN, 1., 4., f64::NAN]);
+    close(&num(&e, "updated"), &[2., 4., f64::NAN, 3., 6., f64::NAN]);
+    e.execute("h.Marker='o'; assert(strcmp(h.Marker,'o')); h.Marker='none'; h.ShowArrowHead='on'; n=numel(h.XData);").unwrap();
+    assert_eq!(num(&e, "n"), [14.]);
+    let before = e.figure.clone().unwrap();
+    assert!(
+        e.execute("set(h,'LineWidth',3,'MaxHeadSize',-1);")
+            .unwrap_err()
+            .contains("non-negative")
+    );
+    assert!(e.figure.as_ref().unwrap().same_snapshot(&before));
+    assert!(
+        e.execute("h.UData=[1 2 3];")
+            .unwrap_err()
+            .contains("same size")
+    );
+}

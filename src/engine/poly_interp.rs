@@ -9,7 +9,7 @@ mod smoothing;
 pub(super) use smoothing::{CubicPp, smoothing_data, smoothing_spline};
 
 use super::{Engine, Execution, Value};
-use crate::{Complex64, ComplexMatrix, Matrix, Result};
+use crate::{Array, Complex64, ComplexMatrix, Matrix, Result};
 
 const NAMES: &[&str] = &[
     "conv",
@@ -39,6 +39,7 @@ const NAMES: &[&str] = &[
     "histc",
     "histcounts",
 ];
+
 const BUDGET: usize = 32 * 1024 * 1024;
 
 pub(super) fn real_matrix(value: &Value, who: &str) -> Result<Matrix> {
@@ -49,6 +50,7 @@ pub(super) fn real_matrix(value: &Value, who: &str) -> Result<Matrix> {
             l.cols(),
             l.data().iter().map(|&b| f64::from(b)).collect(),
         ),
+        Value::Container(Array::Typed(t)) => t.to_matrix(),
         Value::Complex(_) => Err(format!("{who}: complex input is not supported")),
         _ => Err(format!("{who}: inputs must be numeric or logical arrays")),
     }
@@ -129,14 +131,7 @@ impl Engine {
         self.text_arguments(args.to_vec())
     }
     pub(super) fn polyopt_admit(&self, elements: usize) -> Result<()> {
-        if self
-            .evaluated_elements
-            .checked_add(elements)
-            .is_none_or(|n| n > BUDGET)
-        {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
-        Ok(())
+        self.preflight_elements(elements)
     }
     /// Single-output entry for `fn call`; None when `name` is not in this family.
     pub(super) fn polyopt_call(

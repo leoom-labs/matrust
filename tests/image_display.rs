@@ -33,6 +33,24 @@ fn image_names_exist_as_builtins() {
 }
 
 #[test]
+fn sparse_images_obey_the_full_conversion_limit() {
+    for name in ["image", "imagesc", "imshow"] {
+        let mut e = Engine::default();
+        e.execute(&format!("{name}(sparse([1 0; 0 2]));")).unwrap();
+        assert_eq!(e.figure.as_ref().unwrap().axes.extras.images.len(), 1);
+        let mut limited = Engine::default();
+        limited.set_sparse_full_limit(3);
+        assert!(
+            limited
+                .execute(&format!("{name}(sparse([1 0; 0 2]));"))
+                .unwrap_err()
+                .to_string()
+                .contains("sparse input with more than 3 elements")
+        );
+    }
+}
+
+#[test]
 fn imagesc_scales_through_data_range_and_reverses_y() {
     let e = engine("imagesc([1 2 3; 4 5 6]);");
     let axes = &e.figure.as_ref().unwrap().axes;

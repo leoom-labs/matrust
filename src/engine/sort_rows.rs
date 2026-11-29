@@ -87,13 +87,10 @@ impl Engine {
                 }
             };
         }
-        let outputs = input
+        let units = input
             .len()
-            .checked_add(if want_indices { input.rows() } else { 0 })
-            .and_then(|n| self.evaluated_elements.checked_add(n));
-        if outputs.is_none_or(|n| n > 32 * 1024 * 1024) {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+            .saturating_add(if want_indices { input.rows() } else { 0 });
+        self.preflight_elements(units)?;
         let (output, indices) = input.sort_rows(
             columns.as_deref(),
             direction,

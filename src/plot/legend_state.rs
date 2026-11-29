@@ -25,6 +25,8 @@ pub(crate) struct LegendMetadata {
     pub r#box: super::LegendBox,
     #[serde(default, skip_serializing_if = "super::LabelStyle::is_default")]
     pub style: super::LabelStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<super::TextObject>,
 }
 fn interpreter_is_default(value: &super::text_markup::Interpreter) -> bool {
     *value == super::text_markup::Interpreter::Tex
@@ -109,17 +111,28 @@ impl Axes {
         }
         let identity = series.identity.clone();
         self.remove_baseline_member(&identity);
+        self.extras.append_cache = Default::default();
         Ok(self.series.remove(index))
     }
     pub(crate) fn legend_metadata(&self) -> Option<LegendMetadata> {
-        self.legend_state.as_ref().map(|state| LegendMetadata {
-            members: self.legend_members().map(|(i, _)| i).collect(),
-            auto_update: state.auto_update,
-            interpreter: self.extras.legend_interpreter,
-            num_columns: self.extras.legend_num_columns,
-            orientation: self.extras.legend_orientation,
-            r#box: self.extras.legend_box,
-            style: self.extras.legend_style,
+        self.legend_state.as_ref().map(|state| {
+            let mut default_title = super::TextObject::new(0., 0., String::new());
+            default_title.bold = true;
+            LegendMetadata {
+                members: self.legend_members().map(|(i, _)| i).collect(),
+                auto_update: state.auto_update,
+                interpreter: self.extras.legend_interpreter,
+                num_columns: self.extras.legend_num_columns,
+                orientation: self.extras.legend_orientation,
+                r#box: self.extras.legend_box,
+                style: self.extras.legend_style,
+                title: self
+                    .extras
+                    .legend_title
+                    .as_ref()
+                    .filter(|t| !t.same(&default_title))
+                    .cloned(),
+            }
         })
     }
     pub(crate) fn restore_legend_metadata(
@@ -137,6 +150,13 @@ impl Axes {
             .map_or(Default::default(), |m| m.orientation);
         self.extras.legend_box = metadata.as_ref().map_or(Default::default(), |m| m.r#box);
         self.extras.legend_style = metadata.as_ref().map_or(Default::default(), |m| m.style);
+        self.extras.legend_title = metadata.as_ref().map(|m| {
+            m.title.clone().unwrap_or_else(|| {
+                let mut title = super::TextObject::new(0., 0., String::new());
+                title.bold = true;
+                title
+            })
+        });
         self.legend_state = metadata
             .map(|metadata| -> Result<LegendState> {
                 if metadata.members.len() > self.series.len() {

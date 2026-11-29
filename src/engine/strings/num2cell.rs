@@ -1,14 +1,15 @@
-//! Sparse num2cell builds full cells directly from compressed columns; dense
-//! two-input num2cell gathers each block along the source's shape strides.
+//! Sparse num2cell builds sparse blocks directly from compressed columns
+//! (MATLAB returns sparse cells for sparse input); dense two-input num2cell
+//! gathers each block along the source's shape strides.
 use super::{Engine, Value};
 use crate::{
     Array, CellArray, ComplexMatrix, LogicalMatrix, Matrix, Result, TypedArray,
     containers::{SLOT, checked_totals},
     script_containers::MAX_CELL_SLOTS,
-    sparse::{SparseMatrix, SparseValues},
+    sparse::{Builder, SparseMatrix},
     typed_array::TypedData,
 };
-use std::{collections::BinaryHeap, ops::Range, sync::Arc};
+use std::{collections::BinaryHeap, sync::Arc};
 
 const CHUNK: usize = 1024;
 const INVALID_AXIS: &str = "num2cell: dimensions must be a nonempty vector of positive integers";
@@ -17,13 +18,10 @@ const ASCENDING: &str =
     "num2cell: dimensions must be listed in ascending order; permuted blocks are not supported yet";
 const RANGE: &str = "num2cell: block position is outside the source array";
 
-struct Groups {
-    count: usize,
-    block_len: usize,
-    row_bins: bool,
-    group_cols: bool,
-}
-
+/// `num2cell(S)` and `num2cell(S,dims)` for sparse `S`: every cell holds a
+/// sparse block of the source's class (MATLAB documents num2cell as keeping
+/// the input type; sparse input gives sparse cells). Grouping both dimensions
+/// shares the source storage; other groupings copy each stored entry once.
 pub(in crate::engine) fn sparse_num2cell(engine: &Engine, args: &[Value]) -> Result<Value> {
     let [Value::Container(Array::Sparse(source)), rest @ ..] = args else {
         unreachable!("sparse dispatch checks the first argument");
@@ -47,53 +45,16 @@ pub(in crate::engine) fn sparse_num2cell(engine: &Engine, args: &[Value]) -> Res
     if cell_rows > MAX_CELL_SLOTS || cell_cols > MAX_CELL_SLOTS || count > MAX_CELL_SLOTS {
         return Err("num2cell: result exceeds 65536 cells or cell dimension bound".into());
     }
-    let block_rows = if group_rows { rows } else { 1 };
     let block_cols = if group_cols { cols } else { 1 };
-    let block_len = if count == 0 {
-        0
-    } else {
-        Matrix::checked_len(block_rows, block_cols).map_err(|e| format!("num2cell: {e}"))?
-    };
-    let groups = Groups {
-        count,
-        block_len,
-        row_bins: !group_rows && group_cols && count > 1 && block_len != 0,
-        group_cols,
-    };
-    preflight(engine, &groups, source.is_logical())?;
+    sparse_preflight(engine, source, count, block_cols, group_cols && !group_rows)?;
     engine.check_cancel()?;
     let mut slots = reserved(count)?;
     if count != 0 {
-        if !group_rows && !group_cols {
-            scalar_slots(engine, source, &mut slots)?;
-        } else {
-            let stop = || engine.check_cancel();
-            match source.values() {
-                SparseValues::Double(values) => grouped_slots(
-                    source,
-                    &mut slots,
-                    &groups,
-                    &stop,
-                    |k| values[k],
-                    |data| Ok(Matrix::from_column_vec(block_rows, block_cols, data)?.into()),
-                )?,
-                SparseValues::Logical(values) => grouped_slots(
-                    source,
-                    &mut slots,
-                    &groups,
-                    &stop,
-                    |k| u8::from(values[k]),
-                    |data| {
-                        Ok(LogicalMatrix::from_column_vec(
-                            block_rows,
-                            block_cols,
-                            data,
-                            &engine.cancel,
-                        )?
-                        .into())
-                    },
-                )?,
-            }
+        match (group_rows, group_cols) {
+            (true, true) => slots.push(Arc::new(Array::Sparse(source.clone()))),
+            (true, false) => column_blocks(engine, source, &mut slots)?,
+            (false, true) => row_blocks(engine, source, &mut slots)?,
+            (false, false) => scalar_blocks(engine, source, &mut slots)?,
         }
     }
     Ok(CellArray::from_shared(cell_rows, cell_cols, slots, &engine.cancel)?.into_array_value())
@@ -191,34 +152,50 @@ fn budget(engine: &Engine, bytes: usize) -> Result<()> {
     Ok(())
 }
 
-fn preflight(engine: &Engine, groups: &Groups, logical: bool) -> Result<()> {
-    let count = groups.count;
-    let (element, backing) = if logical {
-        (size_of::<u8>(), size_of::<Vec<u8>>())
-    } else {
-        (size_of::<f64>(), size_of::<nalgebra::DMatrix<f64>>())
-    };
-    let payload = count
-        .checked_mul(groups.block_len)
-        .and_then(|n| n.checked_mul(element))
+/// Container totals and peak memory of a sparse num2cell result, checked
+/// before anything is built. Every stored entry lands in exactly one block
+/// and each block keeps `block_cols + 1` column pointers; the byte counts
+/// follow `SparseMatrix::bytes`. Row blocks also hold a transposed copy of
+/// the source while they are built.
+fn sparse_preflight(
+    engine: &Engine,
+    source: &SparseMatrix,
+    count: usize,
+    block_cols: usize,
+    transposed: bool,
+) -> Result<()> {
+    let per_entry = if source.is_logical() { 9 } else { 16 };
+    let pointers = block_cols
+        .checked_add(1)
+        .and_then(|n| n.checked_mul(count))
+        .ok_or(OVERFLOW)?;
+    let payload = source
+        .nnz()
+        .checked_mul(per_entry)
+        .and_then(|n| n.checked_add(pointers.checked_mul(size_of::<usize>())?))
         .ok_or(OVERFLOW)?;
     let cell_bytes = count
         .checked_mul(SLOT)
         .and_then(|n| n.checked_add(payload))
         .ok_or(OVERFLOW)?;
     checked_totals(cell_bytes, count, 1)?;
-    // Slots and their Array objects, two Arc headers per block, the backing
-    // objects, and the shared slot vector allocation. Row buffers become the
-    // final block payloads, but their Vec headers stay live as slots are built.
+    // Per block: the Array's Arc and the storage Arc headers plus the CSC
+    // header (three vectors and two sizes); then the slot vector itself.
     let arc_header = 2 * size_of::<usize>();
-    let bin = if groups.row_bins {
-        size_of::<Vec<f64>>()
+    let csc_header = 3 * size_of::<Vec<usize>>() + 2 * size_of::<usize>();
+    let scratch = if transposed {
+        source
+            .nnz()
+            .checked_mul(per_entry)
+            .and_then(|n| n.checked_add(source.rows().checked_add(1)?.checked_mul(8)?))
+            .ok_or(OVERFLOW)?
     } else {
         0
     };
     let peak = count
-        .checked_mul(2 * arc_header + backing + bin)
+        .checked_mul(2 * arc_header + csc_header)
         .and_then(|n| n.checked_add(cell_bytes))
+        .and_then(|n| n.checked_add(scratch))
         .and_then(|n| n.checked_add(arc_header + size_of::<Vec<Arc<Array>>>()))
         .ok_or(OVERFLOW)?;
     budget(engine, peak)
@@ -231,17 +208,16 @@ fn reserved<T>(len: usize) -> Result<Vec<T>> {
     Ok(data)
 }
 
-fn zeroed<T: Copy + Default>(len: usize, stop: &impl Fn() -> Result<()>) -> Result<Vec<T>> {
-    stop()?;
-    let mut data = reserved(len)?;
-    while data.len() < len {
-        stop()?;
-        data.resize((data.len() + CHUNK).min(len), T::default());
-    }
-    Ok(data)
+fn sparse_slot(block: Builder) -> Arc<Array> {
+    Arc::new(Array::Sparse(block.finish()))
 }
 
-fn scalar_slots(engine: &Engine, source: &SparseMatrix, slots: &mut Vec<Arc<Array>>) -> Result<()> {
+/// One 1x1 sparse cell per element, in column-major order.
+fn scalar_blocks(
+    engine: &Engine,
+    source: &SparseMatrix,
+    slots: &mut Vec<Arc<Array>>,
+) -> Result<()> {
     let logical = source.is_logical();
     for c in 0..source.cols() {
         let mut entries = source.column(c).peekable();
@@ -249,79 +225,64 @@ fn scalar_slots(engine: &Engine, source: &SparseMatrix, slots: &mut Vec<Arc<Arra
             if slots.len().is_multiple_of(CHUNK) {
                 engine.check_cancel()?;
             }
-            let v = if entries.peek().is_some_and(|&k| source.rowidx()[k] == r) {
-                source.value(entries.next().unwrap())
-            } else {
-                0.
-            };
-            let item = if logical {
-                LogicalMatrix::scalar(v != 0.).into()
-            } else {
-                Matrix::scalar(v).into()
-            };
-            slots.push(Arc::new(item));
+            let mut block = Builder::new(1, 1, logical, 1)?;
+            if let Some(k) = entries.next_if(|&k| source.rowidx()[k] == r) {
+                block.push(0, source.value(k))?;
+            }
+            block.end_column();
+            slots.push(sparse_slot(block));
         }
     }
     Ok(())
 }
 
-fn grouped_slots<T: Copy + Default>(
+/// `num2cell(S,1)`: column `c` becomes a rows-by-1 sparse block.
+fn column_blocks(
+    engine: &Engine,
     source: &SparseMatrix,
     slots: &mut Vec<Arc<Array>>,
-    groups: &Groups,
-    stop: &impl Fn() -> Result<()>,
-    read: impl Fn(usize) -> T,
-    wrap: impl Fn(Vec<T>) -> Result<Array>,
 ) -> Result<()> {
-    if groups.row_bins {
-        let mut rows = reserved(groups.count)?;
-        for _ in 0..groups.count {
-            rows.push(zeroed(groups.block_len, stop)?);
+    let logical = source.is_logical();
+    for c in 0..source.cols() {
+        if c.is_multiple_of(CHUNK) {
+            engine.check_cancel()?;
         }
-        visit(source, 0..source.cols(), stop, |r, c, k| {
-            rows[r][c] = read(k);
-        })?;
-        for row in rows {
-            stop()?;
-            slots.push(Arc::new(wrap(row)?));
+        let range = source.column(c);
+        let mut block = Builder::new(source.rows(), 1, logical, range.len())?;
+        for k in range {
+            block.push(source.rowidx()[k], source.value(k))?;
         }
-    } else {
-        for i in 0..groups.count {
-            let mut data = zeroed(groups.block_len, stop)?;
-            if groups.block_len != 0 {
-                let columns = if groups.group_cols {
-                    0..source.cols()
-                } else {
-                    i..i + 1
-                };
-                visit(source, columns, stop, |r, c, k| {
-                    data[c * source.rows() + r] = read(k);
-                })?;
-            }
-            slots.push(Arc::new(wrap(data)?));
-        }
+        block.end_column();
+        slots.push(sparse_slot(block));
     }
     Ok(())
 }
 
-fn visit(
-    source: &SparseMatrix,
-    columns: Range<usize>,
-    stop: &impl Fn() -> Result<()>,
-    mut entry: impl FnMut(usize, usize, usize),
-) -> Result<()> {
-    for (offset, c) in columns.enumerate() {
-        if offset.is_multiple_of(CHUNK) {
-            stop()?;
-        }
-        for k in source.column(c) {
-            if k.is_multiple_of(CHUNK) {
-                stop()?;
+/// `num2cell(S,2)`: row `r` becomes a 1-by-cols sparse block, read from the
+/// transposed source so each row's entries are contiguous.
+fn row_blocks(engine: &Engine, source: &SparseMatrix, slots: &mut Vec<Arc<Array>>) -> Result<()> {
+    let logical = source.is_logical();
+    let cols = source.cols();
+    let rows_major = source.transpose()?;
+    for r in 0..source.rows() {
+        engine.check_cancel()?;
+        let range = rows_major.column(r);
+        let mut block = Builder::new(1, cols, logical, range.len())?;
+        let mut column = 0;
+        for k in range {
+            let c = rows_major.rowidx()[k];
+            while column < c {
+                if column.is_multiple_of(CHUNK * 64) {
+                    engine.check_cancel()?;
+                }
+                block.end_column();
+                column += 1;
             }
-            entry(source.rowidx()[k], offset, k);
+            block.push(0, rows_major.value(k))?;
         }
+        slots.push(sparse_slot(block));
     }
-    stop()
+    Ok(())
 }
 
 /// A dense source borrowed in its own class: blocks are gathered from this
@@ -655,53 +616,50 @@ mod tests {
     use std::{cell::Cell, sync::atomic::Ordering};
 
     #[test]
-    fn num2cell_row_bins_count_toward_peak() {
+    fn num2cell_sparse_row_blocks_count_toward_peak() {
         let mut engine = Engine::default();
         engine.execute("a=sparse([1 3],[1 2],[1 1],3,2);").unwrap();
         let mut limits = engine.limits_active();
         let headers = 2 * size_of::<usize>();
-        let output = size_of::<Vec<Arc<Array>>>()
-            + headers
-            + 3 * (SLOT + 2 * headers + size_of::<nalgebra::DMatrix<f64>>())
-            + 6 * size_of::<f64>();
-        let peak = output + 3 * size_of::<Vec<f64>>();
-        for bytes in [output, peak - 1] {
-            limits.memory_bytes = bytes;
-            engine.limits_set(limits);
-            let message = engine.execute("c=num2cell(a,2);").unwrap_err();
-            assert!(message.contains("num2cell exceeds"), "{message}");
-            assert!(engine.array("c").is_none());
-        }
+        let csc = 3 * size_of::<Vec<usize>>() + 2 * size_of::<usize>();
+        // 3 row blocks of 1x2: 2 stored doubles, 3 * 3 column pointers.
+        let cells = 3 * SLOT + 2 * 16 + 9 * size_of::<usize>();
+        // Transposed scratch: 2 stored doubles and 4 column pointers.
+        let scratch = 2 * 16 + 4 * 8;
+        let peak =
+            3 * (2 * headers + csc) + cells + scratch + headers + size_of::<Vec<Arc<Array>>>();
+        limits.memory_bytes = peak - 1;
+        engine.limits_set(limits);
+        let message = engine.execute("c=num2cell(a,2);").unwrap_err();
+        assert!(message.contains("num2cell exceeds"), "{message}");
+        assert!(engine.array("c").is_none());
         limits.memory_bytes = peak;
         engine.limits_set(limits);
         engine.execute("c=num2cell(a,2);").unwrap();
-        assert!(engine.array("c").is_some());
+        let Some(Array::Cell(c)) = engine.array("c") else {
+            panic!("expected a cell result");
+        };
+        for i in 0..3 {
+            assert!(matches!(c.get_linear(i).unwrap().as_ref(), Array::Sparse(s)
+                if (s.rows(), s.cols()) == (1, 2)));
+        }
     }
 
     #[test]
-    fn num2cell_stops_inside_one_stored_column() {
+    fn num2cell_sparse_blocks_stop_when_cancelled() {
         let engine = Engine::default();
-        let rows = CHUNK + 1;
-        let source = SparseMatrix::from_parts(
-            rows,
-            1,
-            vec![0, rows],
-            (0..rows).collect(),
-            SparseValues::Logical(vec![true; rows]),
-        )
-        .unwrap();
-        let visited = Cell::new(0);
-        let stop = || {
-            if visited.get() == CHUNK {
-                engine.cancel.store(true, Ordering::Relaxed);
-            }
-            engine.check_cancel()
-        };
-        let result = visit(&source, 0..1, &stop, |_, _, _| {
-            visited.set(visited.get() + 1);
-        });
-        assert_eq!(result.unwrap_err(), "Calculation cancelled");
-        assert_eq!(visited.get(), CHUNK);
+        let source = SparseMatrix::identity(3, 3).unwrap();
+        engine.cancel.store(true, Ordering::Relaxed);
+        type Fill = fn(&Engine, &SparseMatrix, &mut Vec<Arc<Array>>) -> Result<()>;
+        let fills: [Fill; 3] = [scalar_blocks, column_blocks, row_blocks];
+        for fill in fills {
+            let mut slots = Vec::new();
+            assert_eq!(
+                fill(&engine, &source, &mut slots).unwrap_err(),
+                "Calculation cancelled"
+            );
+            assert!(slots.is_empty());
+        }
     }
 
     type Block = (Vec<usize>, &'static str, Vec<f64>);

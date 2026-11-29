@@ -92,13 +92,29 @@ impl Engine {
                     if location!=axes.legend_location && let Some(placement)=&mut axes.placement {placement.imported_solved=false;}
                     axes.legend_location=location;
                 },
-                "color" | "textcolor" | "edgecolor" => {
-                    let rgb = super::axes_rgb(&pair[1], &self.cancel)?;
+                "color" => {
                     let style = axes.colors.get_or_insert_with(Default::default).legend.get_or_insert_with(Default::default);
-                    match text(&pair[0])?.to_ascii_lowercase().as_str() {
-                        "color" => style.background = Some(rgb),
-                        "textcolor" => style.text = Some(rgb),
-                        _ => style.border = Some(rgb),
+                    if matches!(&pair[1], Value::Text(s) if s.eq_ignore_ascii_case("none")) {
+                        style.background = None;
+                        style.background_none = true;
+                    } else {
+                        style.background = Some(super::dot_syntax::any_rgb(&pair[1], &self.cancel)?);
+                        style.background_none = false;
+                    }
+                },
+                "textcolor" => {
+                    let rgb = super::dot_syntax::any_rgb(&pair[1], &self.cancel)?;
+                    let style = axes.colors.get_or_insert_with(Default::default).legend.get_or_insert_with(Default::default);
+                    style.text = Some(rgb);
+                },
+                "edgecolor" => {
+                    let style = axes.colors.get_or_insert_with(Default::default).legend.get_or_insert_with(Default::default);
+                    if matches!(&pair[1], Value::Text(s) if s.eq_ignore_ascii_case("none")) {
+                        style.border = None;
+                        style.border_none = true;
+                    } else {
+                        style.border = Some(super::dot_syntax::any_rgb(&pair[1], &self.cancel)?);
+                        style.border_none = false;
                     }
                 },
                 "visible"=>axes.legend=on_off(&pair[1])?,
@@ -237,6 +253,38 @@ impl Engine {
         while labels_end >= 2 && matches!(&tail[labels_end-2],Value::Text(name) if property(name)) {
             labels_end -= 2;
         }
+        // Legacy numeric location as last argument: -1 northeastoutside, 0 best,
+        // 1 northeast, 2 northwest, 3 southwest, 4 southeast.
+        let mut legacy_location = None;
+        if labels_end == tail.len()
+            && labels_end >= 1
+            && let Value::Matrix(m) = &tail[labels_end - 1]
+            && m.len() == 1
+            && m.rows() == 1
+            && m.cols() == 1
+        {
+            let v = m.as_scalar()?;
+            if v.is_finite() && v.fract() == 0. {
+                let loc = match v as i64 {
+                    -1 => Some(LegendLocation::Northeastoutside),
+                    0 => Some(LegendLocation::Best),
+                    1 => Some(LegendLocation::Northeast),
+                    2 => Some(LegendLocation::Northwest),
+                    3 => Some(LegendLocation::Southwest),
+                    4 => Some(LegendLocation::Southeast),
+                    _ => None,
+                };
+                if let Some(loc) = loc {
+                    legacy_location = Some(loc);
+                    labels_end -= 1;
+                } else {
+                    return Err(
+                        "Unsupported numeric legend location; supported values are -1, 0, 1, 2, 3, 4"
+                            .into(),
+                    );
+                }
+            }
+        }
         let command = if subset.is_none() && labels_end == 1 {
             match &tail[0] {
                 Value::Text(s)
@@ -258,6 +306,7 @@ impl Engine {
             }
             figure.axes.legend = false;
             figure.axes.legend_state = None;
+            figure.axes.extras.legend_title = None;
             figure.axes.extras.legend_num_columns = None;
             figure.axes.extras.legend_orientation = Default::default();
             figure.axes.extras.legend_box = Default::default();
@@ -282,6 +331,11 @@ impl Engine {
                 auto_update: true,
             });
         }
+        figure.axes.extras.legend_title.get_or_insert_with(|| {
+            let mut title = crate::plot::TextObject::new(0., 0., String::new());
+            title.bold = true;
+            title
+        });
         let state = figure.axes.legend_state.as_mut().unwrap();
         if let Some(members) = subset {
             state.members = members;
@@ -322,7 +376,16 @@ impl Engine {
             Some("toggle") => !figure.axes.legend,
             _ => true,
         };
-        self.apply_legend_properties(&mut figure.axes, &tail[labels_end..])?;
+        if let Some(location) = legacy_location {
+            if location != figure.axes.legend_location
+                && let Some(placement) = &mut figure.axes.placement
+            {
+                placement.imported_solved = false;
+            }
+            figure.axes.legend_location = location;
+        } else {
+            self.apply_legend_properties(&mut figure.axes, &tail[labels_end..])?;
+        }
         let state = figure.axes.legend_state.as_ref().unwrap();
         let result = GraphicsArray::scalar(
             GraphicsHandle::legend(&figure.identity, &figure.axes.identity, &state.identity),
@@ -352,9 +415,23 @@ impl Engine {
             .as_ref()
             .ok_or("Legend no longer exists")?;
         let value=match text(&args[0])?.to_ascii_lowercase().as_str() {
+            "title" => {
+                let title = axes.extras.legend_title.as_ref().ok_or("Legend title no longer exists")?;
+                return Ok(Value::Container(GraphicsArray::scalar(GraphicsHandle::axes_object(
+                    &figure.identity, &axes.identity, &title.identity, GraphicsKind::Text
+                ), &self.cancel)?.into()));
+            },
             "color" | "textcolor" | "edgecolor" => {
-                let colors = axes.legend_colors().resolved(figure.resolve_appearance(self.graphics_theme_context));
-                let index = match text(&args[0])?.to_ascii_lowercase().as_str() {
+                let prop = text(&args[0])?.to_ascii_lowercase();
+                let legend_colors = axes.legend_colors();
+                if prop == "color" && legend_colors.background_none {
+                    return Ok(Value::Text("none".into()));
+                }
+                if prop == "edgecolor" && legend_colors.border_none {
+                    return Ok(Value::Text("none".into()));
+                }
+                let colors = legend_colors.resolved(figure.resolve_appearance(self.graphics_theme_context));
+                let index = match prop.as_str() {
                     "color" => 0, "textcolor" => 1, _ => 2,
                 };
                 return Ok(Value::Matrix(crate::Matrix::from_column_slice(1, 3, &colors[index])?));

@@ -38,6 +38,7 @@ pub(in crate::engine) const SURFACE_NAMES: &[&str] = &[
     "surfl",
     "trisurf",
     "trimesh",
+    "triplot",
     "tetramesh",
     "shading",
     "image",
@@ -45,6 +46,7 @@ pub(in crate::engine) const SURFACE_NAMES: &[&str] = &[
     "imshow",
     "slice",
     "contourslice",
+    "coneplot",
     "volshow",
 ];
 /// Z elements one surface may hold.
@@ -92,6 +94,7 @@ struct SurfaceRecord {
     edge: Coloring,
     /// Returned by get. Not applied when the faces are built.
     lighting: FaceLighting,
+    material: super::lighting::Lighting,
     face_alpha: f64,
     pattern: LinePattern,
     line_width: f64,
@@ -490,6 +493,7 @@ fn parse(e: &Engine, args: &[Value], who: &str) -> Result<Parsed> {
             Coloring::Rgb([0; 3])
         },
         lighting: FaceLighting::Flat,
+        material: Default::default(),
         face_alpha: 1.,
         pattern: LinePattern::Solid,
         line_width: 0.5,
@@ -549,6 +553,9 @@ fn parse(e: &Engine, args: &[Value], who: &str) -> Result<Parsed> {
 
 /// One record property; Ok(false) for a name this module does not own.
 fn apply_property(e: &Engine, rec: &mut SurfaceRecord, name: &str, value: &Value) -> Result<bool> {
+    if name != "facelighting" && super::lighting::set(&mut rec.material, name, value)? {
+        return Ok(true);
+    }
     match name {
         "xdata" => rec.x = numeric(e, value, "set", "XData")?,
         "ydata" => rec.y = numeric(e, value, "set", "YData")?,
@@ -700,11 +707,10 @@ fn position_in(axes: &Axes, id: &ObjectIdentity) -> Option<usize> {
 pub(super) fn has_indexed_colors(figure: &Figure) -> bool {
     figure.all_axes().any(|(_, axes)| {
         axes.extras.indexed_clim.is_some()
-            || axes.series.iter().any(|s| {
-                s.indexed_patch
-                    .as_ref()
-                    .is_some_and(|p| p.face_color.mapped())
-            })
+            || axes
+                .series
+                .iter()
+                .any(|s| s.indexed_patch.as_ref().is_some_and(|p| p.uses_colormap()))
     })
 }
 
@@ -743,16 +749,15 @@ impl Engine {
                 .series
                 .iter()
                 .filter_map(|s| s.indexed_patch.as_ref())
-                .filter(|p| p.face_color.mapped())
+                .filter(|p| p.uses_colormap())
                 .filter_map(|p| p.color_range)
                 .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]);
             axes.extras.indexed_clim = patch_range.map(|r| color_limits(Some(r)));
             if members.is_empty()
-                && !axes.series.iter().any(|s| {
-                    s.indexed_patch
-                        .as_ref()
-                        .is_some_and(|p| p.face_color.mapped())
-                })
+                && !axes
+                    .series
+                    .iter()
+                    .any(|s| s.indexed_patch.as_ref().is_some_and(|p| p.uses_colormap()))
             {
                 continue;
             }
@@ -870,6 +875,8 @@ impl Engine {
             visible: old.is_none_or(|f| f.visible),
             resize: old.is_none_or(|f| f.resize),
             window_state: old.map_or(Default::default(), |f| f.window_state),
+            next_plot: old.map_or(Default::default(), |f| f.next_plot),
+            paper: old.map_or(Default::default(), |f| f.paper.clone()),
         }
     }
 
@@ -1025,7 +1032,13 @@ impl Engine {
                 Coloring::Background => rgb(background())?,
             })
         };
-        Ok(Some(match name.to_ascii_lowercase().as_str() {
+        let lower = name.to_ascii_lowercase();
+        if lower != "facelighting"
+            && let Some(value) = super::lighting::get(&rec.material, &lower)
+        {
+            return Ok(Some(value));
+        }
+        Ok(Some(match lower.as_str() {
             "type" => text("surface"),
             "xdata" => Value::Matrix(rec.x.clone()),
             "ydata" => Value::Matrix(rec.y.clone()),
@@ -1161,8 +1174,10 @@ pub(in crate::engine) fn call(
                 e.surface_draw(&xyz, "surf")
             }
             "trisurf" | "trimesh" | "tetramesh" => super::indexed_mesh::draw(e, name, &args),
+            "triplot" => super::indexed_mesh::draw_triplot(e, &args),
             "slice" => crate::engine::volume::slice::call(e, &args, out),
             "contourslice" => crate::engine::volume::contourslice::call(e, &args),
+            "coneplot" => crate::engine::volume::coneplot::call(e, &args, out),
             "volshow" => crate::engine::volume::show::volshow_call(e, &args),
             "shading" => e.surface_shading(&args),
             "image" | "imagesc" | "imshow" => e.image_draw(name, &args, out),

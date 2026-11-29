@@ -368,9 +368,18 @@ pub(super) fn paint_textboxes(ui: &egui::Ui, figure: &Figure, area: egui::Rect) 
             egui::pos2(left as f32, top as f32),
             egui::pos2(right as f32, bottom as f32),
         )
+        .intersect(area)
         .intersect(ui.clip_rect());
         if !clip.is_positive() {
             continue;
+        }
+        if textbox.edge {
+            ui.painter().rect_stroke(
+                clip,
+                0.,
+                egui::Stroke::new(1., egui::Color32::BLACK),
+                egui::StrokeKind::Inside,
+            );
         }
         let font = textbox.font_size as f32 * (4. / 3.);
         let (x, align) = match textbox.horizontal {
@@ -380,10 +389,31 @@ pub(super) fn paint_textboxes(ui: &egui::Ui, figure: &Figure, area: egui::Rect) 
         };
         let painter = ui.painter().with_clip_rect(clip);
         let color = egui::Color32::from_rgb(textbox.color[0], textbox.color[1], textbox.color[2]);
-        for (line, text) in textbox.display_lines(right - left).into_iter().enumerate() {
-            let y = top + f64::from(font) * line as f64 * 1.2;
+        let lines = textbox.display_lines(right - left);
+        let step = f64::from(font) * 1.2;
+        let block_h = if lines.is_empty() {
+            0.
+        } else {
+            f64::from(font) + (lines.len() - 1) as f64 * step
+        };
+        let start_top = match textbox.vertical {
+            matrust::plot::VerticalAlign::Top | matrust::plot::VerticalAlign::Cap => top,
+            matrust::plot::VerticalAlign::Middle => top + ((bottom - top) - block_h) * 0.5,
+            matrust::plot::VerticalAlign::Bottom | matrust::plot::VerticalAlign::Baseline => {
+                bottom - block_h
+            }
+        };
+        for (line, text) in lines.into_iter().enumerate() {
+            let text: String = matrust::plot::text_markup::parse(&text, textbox.interpreter)
+                .into_iter()
+                .map(|r| r.text)
+                .collect();
+            let y = start_top + line as f64 * step;
             if y >= bottom {
                 break;
+            }
+            if y + f64::from(font) < top {
+                continue;
             }
             let position = egui::pos2(x as f32, y as f32);
             // Egui's installed proportional family has no separate bold face;
@@ -1267,14 +1297,16 @@ fn show_document_axes(
         }
         memory.store(ui.ctx(), plot_id);
     }
-    let square = figure.extras.square_plot_box;
+    let pba = figure.extras.effective_plot_box_aspect_ratio();
+    let square = pba.is_some();
     let mut plot = Plot::new("figure")
         .id(plot_id)
         .x_axis_label(x_label.clone())
         .y_axis_label(y_label.clone())
         .show_grid([figure.xgrid, figure.ygrid])
         .show_axes([show_axes; 2])
-        .invert_y(figure.extras.y_reversed);
+        .invert_y(figure.extras.y_reversed)
+        .invert_x(figure.extras.x_reversed);
     if appearance.theme == BaseTheme::Dark {
         plot = plot.grid_color(rgb(appearance.grid));
     }
@@ -1495,17 +1527,24 @@ fn show_document_axes(
     } else {
         axes_style::TickPart::Outside
     };
-    if square {
-        // Centre the square within the space available to the data frame.
-        // The native ruler gutters remain outside that square.
+    if let Some([px, py, _]) = pba {
+        // Centre the requested plot box aspect within the space available to the data frame.
+        // The native ruler gutters remain outside that box.
         let data_size = plot_rect.size() - egui::vec2(fit_gutters[1], fit_gutters[0]);
-        let side = data_size.min_elem();
-        if side >= 1. {
-            let inset = (data_size - egui::Vec2::splat(side)) * 0.5;
-            plot_rect = plot_rect.shrink2(inset);
-            artwork_rect.min.x += inset.x;
-            artwork_rect.max.y -= inset.y;
-            y_artwork.rotated_label_x += inset.x;
+        if data_size.x >= 1. && data_size.y >= 1. {
+            let target_aspect = (px / py) as f32;
+            let fitted = if data_size.x / data_size.y > target_aspect {
+                egui::vec2(data_size.y * target_aspect, data_size.y)
+            } else {
+                egui::vec2(data_size.x, data_size.x / target_aspect)
+            };
+            if fitted.min_elem() >= 1. {
+                let inset = (data_size - fitted) * 0.5;
+                plot_rect = plot_rect.shrink2(inset);
+                artwork_rect.min.x += inset.x;
+                artwork_rect.max.y -= inset.y;
+                y_artwork.rotated_label_x += inset.x;
+            }
         }
     }
     // Set both dimensions explicitly to keep the widget within the layout allocation.
@@ -1631,25 +1670,116 @@ fn show_document_axes(
                                 dash_budget: 200000. / figure.series.len().max(1) as f64,
                             });
                             if s.markers {
-                                let markers = match s.kind {
-                                    PlotKind::Stairs => PlotPoints::Owned(
-                                        points.iter().step_by(2).copied().collect(),
-                                    ),
-                                    PlotKind::Stem => PlotPoints::Owned(
-                                        points.iter().skip(1).step_by(3).copied().collect(),
-                                    ),
-                                    _ => PlotPoints::from(points.as_slice()),
+                                let markers = if let Some(indices) = &s.marker_indices {
+                                    PlotPoints::Owned(
+                                        indices
+                                            .iter()
+                                            .filter_map(|&i| s.points.get(i - 1))
+                                            .filter(|p| {
+                                                axes[0].accepts(p[0]) && axes[1].accepts(p[1])
+                                            })
+                                            .map(|p| {
+                                                PlotPoint::new(
+                                                    axes[0].forward(p[0]),
+                                                    axes[1].forward(p[1]),
+                                                )
+                                            })
+                                            .collect(),
+                                    )
+                                } else {
+                                    match s.kind {
+                                        PlotKind::Stairs => PlotPoints::Owned(
+                                            points.iter().step_by(2).copied().collect(),
+                                        ),
+                                        PlotKind::Stem => PlotPoints::Owned(
+                                            points.iter().skip(1).step_by(3).copied().collect(),
+                                        ),
+                                        _ => PlotPoints::from(points.as_slice()),
+                                    }
                                 };
-                                ui.add(StyledPoints {
-                                    width: (s.line_width.is_some() || s.has_marker_style())
-                                        .then(|| s.stroke_width(1.)),
-                                    points: Points::new(&s.label, markers)
-                                        .id(id)
-                                        .color(color)
-                                        .filled(s.marker_is_filled())
-                                        .shape(native_marker(s.effective_marker()))
-                                        .radius(s.marker_radius()),
-                                });
+                                if s.marker_face_color != matrust::plot::MarkerColor::Default
+                                    || s.marker_edge_color != matrust::plot::MarkerColor::Default
+                                {
+                                    let axes_bg = rgb(figure.resolve_colors(appearance).background);
+                                    let base_rgb = appearance.series_color(s);
+                                    let fill = match s.marker_face_color {
+                                        matrust::plot::MarkerColor::None => Color32::TRANSPARENT,
+                                        matrust::plot::MarkerColor::Flat => rgb(base_rgb),
+                                        matrust::plot::MarkerColor::Auto => axes_bg,
+                                        matrust::plot::MarkerColor::Rgb(c) => rgb(c),
+                                        matrust::plot::MarkerColor::Default => {
+                                            if s.marker_is_filled() {
+                                                rgb(base_rgb)
+                                            } else {
+                                                Color32::TRANSPARENT
+                                            }
+                                        }
+                                    };
+                                    let stroke_color = match s.marker_edge_color {
+                                        matrust::plot::MarkerColor::None => Color32::TRANSPARENT,
+                                        matrust::plot::MarkerColor::Default
+                                        | matrust::plot::MarkerColor::Flat
+                                        | matrust::plot::MarkerColor::Auto => rgb(base_rgb),
+                                        matrust::plot::MarkerColor::Rgb(c) => rgb(c),
+                                    };
+                                    let radius = s.marker_radius();
+                                    let marker_pts: Vec<PlotPoint> = if let Some(indices) =
+                                        &s.marker_indices
+                                    {
+                                        indices
+                                            .iter()
+                                            .filter_map(|&i| s.points.get(i - 1))
+                                            .filter(|p| {
+                                                axes[0].accepts(p[0]) && axes[1].accepts(p[1])
+                                            })
+                                            .map(|p| {
+                                                PlotPoint::new(
+                                                    axes[0].forward(p[0]),
+                                                    axes[1].forward(p[1]),
+                                                )
+                                            })
+                                            .collect()
+                                    } else {
+                                        match s.kind {
+                                            PlotKind::Stairs => {
+                                                points.iter().step_by(2).copied().collect()
+                                            }
+                                            PlotKind::Stem => {
+                                                points.iter().skip(1).step_by(3).copied().collect()
+                                            }
+                                            _ => points.clone(),
+                                        }
+                                    };
+                                    let items: Vec<ScatterPoint> = marker_pts
+                                        .iter()
+                                        .filter(|p| p.x.is_finite() && p.y.is_finite())
+                                        .map(|&point| ScatterPoint {
+                                            point,
+                                            radius,
+                                            fill,
+                                            stroke_color,
+                                        })
+                                        .collect();
+                                    ui.add(ScatterPoints {
+                                        base: Points::new(&s.label, PlotPoints::Owned(marker_pts))
+                                            .id(id)
+                                            .color(color),
+                                        shape: s.effective_marker(),
+                                        stroke_width: s.stroke_width(1.),
+                                        items,
+                                    });
+                                } else {
+                                    ui.add(StyledPoints {
+                                        width: (s.line_width.is_some() || s.has_marker_style())
+                                            .then(|| s.stroke_width(1.)),
+                                        points: Points::new(&s.label, markers)
+                                            .id(id)
+                                            .color(color)
+                                            .filled(s.marker_is_filled())
+                                            .shape(native_marker(s.effective_marker()))
+                                            .radius(s.marker_radius()),
+                                    });
+                                }
                             }
                         }
                         PlotKind::Scatter if s.has_scatter_style() => {
@@ -2660,6 +2790,7 @@ mod tests {
             surface: Some(SurfaceStyle {
                 fill: Some(std::sync::Arc::from([[0, 128, 0]])),
                 edges: None,
+                corner_edges: Vec::new(),
                 alpha: None,
                 faces: None,
             }),
@@ -3885,6 +4016,8 @@ struct InterpFill {
     map: std::sync::Arc<Vec<[f64; 3]>>,
     clim: [f64; 2],
     limit: usize,
+    mask: Vec<bool>,
+    gouraud: Vec<bool>,
 }
 impl InterpFill {
     fn of(
@@ -3892,16 +4025,42 @@ impl InterpFill {
         axes: &matrust::plot::Axes,
         drawn_points: usize,
     ) -> Option<Self> {
-        let cdata = series.patch_vertex_cdata.as_ref()?;
-        (series.face_color_mode == matrust::plot::FaceColorMode::Flat
-            && series.patch.map(|p| p.vertices_per_face()) == Some(3)
-            && cdata.corners.len() == drawn_points)
-            .then(|| Self {
-                cdata: cdata.clone(),
-                map: axes.extras.effective_colormap(),
-                clim: axes.color_limits(),
-                limit: matrust::plot::interp_band_limit(drawn_points / 3),
+        let width = series.patch?.vertices_per_face();
+        if series.patch_vertex_cdata.is_none()
+            && series.indexed_patch.as_ref().is_none_or(|m| {
+                m.face_color != matrust::plot::IndexedColor::Interp
+                    || m.colors.is_none()
+                    || (!m.interpolate && width <= 4)
             })
+        {
+            return None;
+        }
+        let mut source = Vec::new();
+        let mut mask = Vec::new();
+        for face in 0..series.patch_face_count() {
+            let values = series.patch_corner_values(face);
+            mask.push(values.is_some());
+            source.extend(values.unwrap_or_else(|| vec![0.; width]));
+        }
+        if !mask.iter().any(|b| *b) {
+            return None;
+        }
+        if source.len() != drawn_points {
+            return None;
+        }
+        Some(Self {
+            gouraud: (0..series.patch_face_count())
+                .map(|face| series.patch_gouraud(face))
+                .collect(),
+            mask,
+            cdata: matrust::plot::VertexCData {
+                corners: (0..source.len() as u32).collect(),
+                source: source.into(),
+            },
+            map: axes.extras.effective_colormap(),
+            clim: axes.color_limits(),
+            limit: matrust::plot::interp_band_limit(drawn_points / width * (width - 2)),
+        })
     }
 }
 /// Per-face fill/edge colours and the fill alpha of a surface patch series;
@@ -3910,6 +4069,7 @@ impl InterpFill {
 struct SurfaceStyle {
     fill: Option<std::sync::Arc<[[u8; 3]]>>,
     edges: Option<std::sync::Arc<[[u8; 3]]>>,
+    corner_edges: Vec<Option<Vec<[u8; 3]>>>,
     alpha: Option<f64>,
     faces: Option<std::sync::Arc<matrust::plot::FaceStyles>>,
 }
@@ -3922,6 +4082,9 @@ impl SurfaceStyle {
         .then(|| Self {
             fill: series.face_colors.clone(),
             edges: series.face_edge_colors.clone(),
+            corner_edges: (0..series.patch_face_count())
+                .map(|face| series.patch_edge_colors(face))
+                .collect(),
             alpha: series.face_alpha,
             faces: series.face_styles.clone(),
         })
@@ -3932,7 +4095,7 @@ impl PlotItem for StyledPatch<'_> {
         let PlotGeometry::Points(points) = self.line.geometry() else {
             return;
         };
-        if !matches!(self.width, 3 | 4) && !(self.width == 1 && self.bar.is_some()) {
+        if self.width < 3 && !(self.width == 1 && self.bar.is_some()) {
             return;
         }
         let min = transform.bounds().min();
@@ -3949,7 +4112,17 @@ impl PlotItem for StyledPatch<'_> {
         let surface = self.surface.as_ref();
         let alpha = surface.and_then(|s| s.alpha).unwrap_or(1.);
         for (face_index, face) in points.chunks_exact(self.width).enumerate() {
-            let mut vertices = [[0.; 2]; 4];
+            let mut small = [[0.; 2]; 4];
+            let mut large = if self.width > 4 {
+                vec![[0.; 2]; self.width]
+            } else {
+                Vec::new()
+            };
+            let vertices = if self.width > 4 {
+                &mut large[..]
+            } else {
+                &mut small[..]
+            };
             let mut edges = [true; 4];
             let width = if let Some((axes, width, offset, baseline)) = self.bar {
                 let p = face[0];
@@ -3964,7 +4137,7 @@ impl PlotItem for StyledPatch<'_> {
                 let r = if r.is_finite() { r } else { max[0] };
                 let base = axes[1].forward(baseline);
                 let y = axes[1].forward(p.y);
-                vertices = [[l, base], [r, base], [r, y], [l, y]];
+                vertices[..4].copy_from_slice(&[[l, base], [r, base], [r, y], [l, y]]);
                 4
             } else {
                 for (out, p) in vertices.iter_mut().zip(face) {
@@ -3976,7 +4149,106 @@ impl PlotItem for StyledPatch<'_> {
                 .and_then(|s| s.faces.as_ref())
                 .and_then(|t| t.get(face_index));
             let alpha = own.map_or(alpha, |f| f.alpha.unwrap_or(1.));
-            if let Some(style) = surface {
+            let general = self.interp.is_some()
+                || matrust::plot::patch_face_needs_triangulation(&vertices[..width]);
+            if general {
+                let rgb = surface
+                    .and_then(|s| s.fill.as_ref())
+                    .and_then(|f| f.get(face_index))
+                    .copied();
+                let base = rgb.map_or_else(
+                    || PlotItem::color(&self.line),
+                    |c| Color32::from_rgb(c[0], c[1], c[2]),
+                );
+                let color = Color32::from_rgba_unmultiplied(
+                    base.r(),
+                    base.g(),
+                    base.b(),
+                    (alpha * 255.).round() as u8,
+                );
+                let mut mesh = egui::Mesh::default();
+                if self.fill && alpha > 0. {
+                    for t in matrust::plot::triangulate_patch_face(&vertices[..width]) {
+                        let corners = t.map(|i| vertices[i]);
+                        let mut emit = |points: &[[f64; 2]], color: Color32| {
+                            if points.len() < 3 {
+                                return;
+                            }
+                            let first = mesh.vertices.len() as u32;
+                            for &p in points {
+                                let [x, y] = matrust::plot::patch_screen_point(p, bounds, rect);
+                                mesh.colored_vertex(egui::pos2(x as f32, y as f32), color);
+                            }
+                            for i in 1..points.len() as u32 - 1 {
+                                mesh.add_triangle(first, first + i, first + i + 1);
+                            }
+                        };
+                        if let Some(fill) = self.interp.as_ref().filter(|f| f.mask[face_index]) {
+                            let values = t.map(|i| {
+                                fill.cdata.source
+                                    [fill.cdata.corners[face_index * self.width + i] as usize]
+                            });
+                            if fill.gouraud[face_index] {
+                                // Release the flat-color closure's borrow before submitting
+                                // exact RGB attributes to egui's Gouraud triangle mesh.
+                                let polygon = matrust::plot::gouraud_patch_triangle(
+                                    corners, values, bounds, &fill.map, fill.clim,
+                                );
+                                let first = mesh.vertices.len() as u32;
+                                for vertex in &polygon {
+                                    let [x, y] = matrust::plot::patch_screen_point(
+                                        vertex.point,
+                                        bounds,
+                                        rect,
+                                    );
+                                    let c = vertex.rgb.map(|c| c.round() as u8);
+                                    mesh.colored_vertex(
+                                        egui::pos2(x as f32, y as f32),
+                                        Color32::from_rgba_unmultiplied(
+                                            c[0],
+                                            c[1],
+                                            c[2],
+                                            (alpha * 255.).round() as u8,
+                                        ),
+                                    );
+                                }
+                                for i in 1..polygon.len().saturating_sub(1) as u32 {
+                                    mesh.add_triangle(first, first + i, first + i + 1);
+                                }
+                            } else {
+                                matrust::plot::interp_triangle_bands(
+                                    corners,
+                                    values,
+                                    bounds,
+                                    &fill.map,
+                                    fill.clim,
+                                    fill.limit,
+                                    |band, c| {
+                                        emit(
+                                            band,
+                                            Color32::from_rgba_unmultiplied(
+                                                c[0],
+                                                c[1],
+                                                c[2],
+                                                (alpha * 255.).round() as u8,
+                                            ),
+                                        )
+                                    },
+                                );
+                            }
+                        } else {
+                            emit(
+                                matrust::plot::clip_patch_face(&corners, bounds).points(),
+                                color,
+                            );
+                        }
+                    }
+                }
+                if !mesh.is_empty() {
+                    shapes.push(egui::Shape::mesh(mesh));
+                }
+            }
+            if let Some(style) = surface.filter(|_| !general) {
                 // A projected surface quad may be non-convex: fill it as two
                 // triangles, each clipped to the plot.
                 let rgb = style.fill.as_ref().and_then(|f| f.get(face_index).copied());
@@ -4034,6 +4306,7 @@ impl PlotItem for StyledPatch<'_> {
             if let Some((fill, values)) = interp
                 && self.fill
                 && surface.is_none()
+                && !general
             {
                 // One mesh per triangle: each colormap band is a convex fan.
                 let mut mesh = egui::Mesh::default();
@@ -4059,7 +4332,7 @@ impl PlotItem for StyledPatch<'_> {
                 if !mesh.is_empty() {
                     shapes.push(egui::Shape::mesh(mesh));
                 }
-            } else if self.fill && surface.is_none() && clipped.points().len() >= 3 {
+            } else if self.fill && surface.is_none() && !general && clipped.points().len() >= 3 {
                 let pixels: Vec<_> = clipped
                     .points()
                     .iter()
@@ -4087,10 +4360,20 @@ impl PlotItem for StyledPatch<'_> {
             if let Some(edge) = edge
                 && pattern != LinePattern::None
             {
-                let stroke = egui::Stroke::new(stroke_width, edge);
+                let mut stroke = egui::Stroke::new(stroke_width, edge);
+                let corner_colors = surface
+                    .and_then(|s| s.corner_edges.get(face_index))
+                    .and_then(Option::as_ref);
                 let mut path = Vec::with_capacity(8);
                 for i in 0..width {
-                    if !edges[i] {
+                    if let Some(colors) = corner_colors {
+                        face_edge_path(&mut path, stroke, pattern, &mut budget, shapes);
+                        if let Some(c) = colors.get(i) {
+                            stroke.color =
+                                Color32::from_rgba_unmultiplied(c[0], c[1], c[2], edge.a());
+                        }
+                    }
+                    if !edges.get(i).copied().unwrap_or(true) {
                         face_edge_path(&mut path, stroke, pattern, &mut budget, shapes);
                         continue;
                     }
@@ -5216,6 +5499,52 @@ mod explicit_baseline_render_tests {
                 .any(|s| has_fill(&s.shape, Color32::from_rgb(0, 255, 255)))
         );
     }
+    #[test]
+    fn patch_interp_desktop_submits_distinct_gouraud_vertex_colors() {
+        let mut engine = matrust::Engine::default();
+        engine.execute("patch([0;2;0],[0;0;2],[0;1;2],'FaceColor','interp','EdgeColor','none');colormap([1 0 0;0 1 0;0 0 1]);caxis([0 2]);").unwrap();
+        let figure = engine.figure.as_ref().unwrap();
+        let crate::figure_geometry::Geometry::Ordinary(prepared) =
+            crate::figure_geometry::Geometry::prepare(1, figure, &AtomicBool::new(false)).unwrap()
+        else {
+            panic!("ordinary");
+        };
+        let ctx = egui::Context::default();
+        let mut output = Default::default();
+        for pass in 0..2 {
+            output = crate::headless::run(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 600.),
+                    )),
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        show_interactive_prepared(ui, figure, prepared.view(), pass == 0, None);
+                    });
+                },
+            );
+        }
+        fn has_gouraud_triangle(shape: &egui::Shape) -> bool {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().any(has_gouraud_triangle),
+                egui::Shape::Mesh(mesh) => mesh.indices.as_chunks::<3>().0.iter().any(|t| {
+                    let mut colors = t.map(|i| mesh.vertices[i as usize].color.to_array());
+                    colors.sort();
+                    colors == [[0, 0, 255, 255], [0, 255, 0, 255], [255, 0, 0, 255]]
+                }),
+                _ => false,
+            }
+        }
+        assert!(
+            output.shapes.iter().any(|s| has_gouraud_triangle(&s.shape)),
+            "desktop must interpolate three mapped RGB vertices, not a face average or scalar bands"
+        );
+    }
+
     #[test]
     fn corpus_vertex_fill_desktop_interpolates_within_one_triangle_and_follows_palette() {
         // Same fixture and expectations as tests/plots_2d_more.rs

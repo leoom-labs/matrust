@@ -359,7 +359,7 @@ fn preview_rectangle(output: &egui::FullOutput) -> (Rect, Rect) {
 }
 
 fn layout_caption() -> &'static str {
-    "Selected data box is blue; outer allocations are gray outlines and outside legends are gold. Overlapping allocations cannot be applied."
+    "Selected data box is blue; outer allocations are gray outlines and outside legends are gold. Axes may overlap; sizes must be positive."
 }
 
 fn layout_context() -> egui::Context {

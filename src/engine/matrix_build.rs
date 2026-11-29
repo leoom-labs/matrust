@@ -5,7 +5,9 @@ use super::{Engine, Value};
 use crate::{Array, CellArray, Complex64, ComplexMatrix, LogicalMatrix, Matrix, Result};
 use std::sync::Arc;
 
+mod accum;
 mod generators;
+pub(super) use accum::accum_needs_call;
 
 const NAMES: &[&str] = &[
     "cat",
@@ -1000,145 +1002,6 @@ impl Engine {
             }
         }
         matrix_value(1, k, out)
-    }
-
-    fn matbuild_accumarray(&mut self, args: &[Value]) -> Result<Value> {
-        arity(args, 2, 5)?;
-        let Value::Matrix(subs) = &args[0] else {
-            return Err(
-                "First input SUBS must be a real, full, numeric matrix or a cell vector.".into(),
-            );
-        };
-        let vals = self.matbuild_real("accumarray", &args[1])?;
-        // Rows of SUBS are observations; a single row of 2+ entries is one subscript.
-        let (observations, d) = (subs.rows(), subs.cols());
-        if d == 0 {
-            return Err(
-                "First input SUBS must be a real, full, numeric matrix with at least one column."
-                    .into(),
-            );
-        }
-        for &v in subs.data() {
-            if !(v >= 1. && v.fract() == 0. && v < 4.0e15) {
-                return Err("First input SUBS must contain positive integer subscripts.".into());
-            }
-        }
-        if !(vals.len() == 1 || vals.len() == observations) || (vals.rows() > 1 && vals.cols() > 1)
-        {
-            return Err("Second input VAL must be a vector with one element for each row in SUBS, or a scalar.".into());
-        }
-        if d > 2 {
-            for &v in &subs.data()[observations * 2..] {
-                if v != 1. {
-                    return Err("accumarray with more than two subscript columns needs N-dimensional arrays, which are not implemented".into());
-                }
-            }
-        }
-        let used = d.min(2);
-        let mut extent = [0usize; 2];
-        for (column, slot) in extent.iter_mut().enumerate().take(used) {
-            *slot = subs.data()[column * observations..(column + 1) * observations]
-                .iter()
-                .fold(0., |a: f64, &b| a.max(b)) as usize;
-        }
-        if used < 2 {
-            extent[1] = 1;
-        }
-        let size = match args.get(2) {
-            Some(v) if !matches!(v, Value::Matrix(m) if m.is_empty()) => {
-                let s = self.matbuild_real("accumarray", v)?;
-                let ok = s
-                    .data()
-                    .iter()
-                    .all(|&x| x >= 0. && x.fract() == 0. && x < 4.0e15);
-                if used == 1 && !(ok && s.len() == 2 && s.data()[1] == 1.) {
-                    return Err("When SUBS is a column vector, the third input SZ must be of the form [N 1].".into());
-                }
-                if !ok || s.len() != 2 {
-                    return Err("Third input SZ must have one element per column of SUBS.".into());
-                }
-                let (r, c) = (s.data()[0] as usize, s.data()[1] as usize);
-                if r < extent[0] || c < extent[1] {
-                    return Err(
-                        "First input SUBS and third input SZ must satisfy ALL(MAX(SUBS)<=SZ)."
-                            .into(),
-                    );
-                }
-                (r, c)
-            }
-            _ => (extent[0], extent[1]),
-        };
-        let reduction = match args.get(3) {
-            None => Reduction::Sum,
-            Some(Value::Matrix(m)) if m.is_empty() => Reduction::Sum,
-            Some(Value::Text(name)) => match name.as_str() {
-                "sum" => Reduction::Sum,
-                "max" => Reduction::Max,
-                "min" => Reduction::Min,
-                "prod" => Reduction::Prod,
-                _ => return Err("accumarray supports only the functions sum, max, min and prod (given as text, e.g. 'max')".into()),
-            },
-            Some(_) => return Err("accumarray supports only the functions sum, max, min and prod (given as text, e.g. 'max')".into()),
-        };
-        let fill = match args.get(4) {
-            None => 0.,
-            Some(Value::Matrix(m)) if m.is_empty() => 0.,
-            Some(v) => self.matbuild_scalar("accumarray", v)?,
-        };
-        self.matbuild_budget(size.0, size.1)?;
-        let mut cells = vec![f64::NAN; size.0 * size.1];
-        let mut seen = vec![false; size.0 * size.1];
-        for o in 0..observations {
-            if o % 8192 == 0 {
-                self.check_cancel()?;
-            }
-            let row = subs.data()[o] as usize - 1;
-            let column = if used == 2 {
-                subs.data()[observations + o] as usize - 1
-            } else {
-                0
-            };
-            let slot = column * size.0 + row;
-            let v = if vals.len() == 1 {
-                vals.data()[0]
-            } else {
-                vals.data()[o]
-            };
-            if !seen[slot] {
-                seen[slot] = true;
-                cells[slot] = v;
-                continue;
-            }
-            let current = cells[slot];
-            cells[slot] = match reduction {
-                Reduction::Sum => current + v,
-                Reduction::Prod => current * v,
-                // max/min ignore NaN unless the group is all NaN
-                Reduction::Max => {
-                    if v.is_nan() || current >= v {
-                        current
-                    } else {
-                        v
-                    }
-                }
-                Reduction::Min => {
-                    if v.is_nan() || current <= v {
-                        current
-                    } else {
-                        v
-                    }
-                }
-            };
-            if matches!(reduction, Reduction::Max | Reduction::Min) && current.is_nan() {
-                cells[slot] = v;
-            }
-        }
-        for (cell, &hit) in cells.iter_mut().zip(&seen) {
-            if !hit {
-                *cell = fill;
-            }
-        }
-        matrix_value(size.0, size.1, cells)
     }
 
     fn matbuild_isequal(&mut self, args: &[Value]) -> Result<Value> {

@@ -173,9 +173,18 @@ pub(crate) fn atomic_write_with_cancel(
 ) -> Result<()> {
     atomic_write_checked(path, bytes, || crate::dsp::check_cancel(cancel))
 }
-fn atomic_write_checked(
+pub(crate) fn atomic_write_checked(
     path: &Path,
     bytes: &[u8],
+    checkpoint: impl FnMut() -> Result<()>,
+) -> Result<()> {
+    atomic_write_checked_with(path, bytes, None, None, checkpoint)
+}
+pub(crate) fn atomic_write_checked_with(
+    path: &Path,
+    bytes: &[u8],
+    perms: Option<std::fs::Permissions>,
+    before_persist: Option<&dyn Fn() -> Result<()>>,
     mut checkpoint: impl FnMut() -> Result<()>,
 ) -> Result<()> {
     checkpoint()?;
@@ -188,8 +197,21 @@ fn atomic_write_checked(
         checkpoint()?;
         file.write_all(chunk).map_err(|e| e.to_string())?;
     }
+    if let Some(perms) = perms {
+        #[cfg(unix)]
+        let perms = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::Permissions::from_mode(perms.mode() & 0o777)
+        };
+        file.as_file()
+            .set_permissions(perms)
+            .map_err(|e| e.to_string())?;
+    }
     checkpoint()?;
     file.as_file().sync_all().map_err(|e| e.to_string())?;
+    if let Some(check) = before_persist {
+        check()?;
+    }
     persist_atomic_checked(file, path, |_| {}, checkpoint)
 }
 pub fn read_script(path: &Path) -> Result<String> {
@@ -1757,7 +1779,7 @@ fn native_series_payload(
                 GeometryCost::ordinary_allocation(item.count, item.kind == PlotKind::Bar)?
             };
             let surface = item.kind == PlotKind::Patch
-                && item.patch.is_some_and(|p| p.vertices_per_face() == 4);
+                && item.patch.is_some_and(|p| p.vertices_per_face() >= 3);
             if item.z
                 && !(matches!(item.kind, PlotKind::Line | PlotKind::Scatter) || surface || contour)
             {
@@ -1766,7 +1788,11 @@ fn native_series_payload(
                 );
             }
             (
-                cost,
+                if surface && item.z {
+                    cost.with_additional_storage(item.count * 8)?
+                } else {
+                    cost
+                },
                 item.count
                     .checked_mul(if item.z { 24 } else { 16 })
                     .ok_or("Native sample extent overflow")?,
@@ -2530,6 +2556,11 @@ fn decode_native_figure_with_ledger(
             Some(_) => return Err("Invalid figure series IconDisplayStyle".into()),
         };
         series.push(crate::plot::Series {
+            tag: String::new(),
+            user_data: None,
+            handle_visibility: "on".into(),
+            lighting: Default::default(),
+            quiver: None,
             auto_palette: s.auto_palette,
             identity: child_ids
                 .get_mut(index)
@@ -2552,6 +2583,7 @@ fn decode_native_figure_with_ledger(
             marker_shape: s.marker_shape,
             marker_size: s.marker_size,
             markers: s.markers,
+            marker_indices: None,
             marker_filled: s.marker_filled,
             visible: s.visible,
             bar_width: s.bar_width,
@@ -2674,6 +2706,8 @@ fn decode_native_figure_with_ledger(
         visible: metadata.visible,
         resize: metadata.resize,
         window_state: metadata.window_state,
+        next_plot: Default::default(),
+        paper: Default::default(),
     };
     figure.axes.restore_legend_metadata(metadata.legend_state)?;
     if let Some(interpreter) = metadata.legend_interpreter {
@@ -2686,6 +2720,17 @@ fn decode_native_figure_with_ledger(
         &mut figure,
         &[axes_id],
     )?;
+    // Native files retain mapped face/edge caches. Reattach their palette
+    // context so start-vertex edge colors also work before an engine mutation.
+    for axes in figure.all_axes_mut() {
+        let map = axes.extras.effective_colormap();
+        let clim = axes.color_limits();
+        for series in &mut axes.series {
+            if let Some(mesh) = &mut series.indexed_patch {
+                mesh.mapped_with = Some((map.clone(), clim));
+            }
+        }
+    }
     figure.validate()?;
     Ok(figure)
 }
@@ -2768,5 +2813,36 @@ mod cancellable_atomic_tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"old");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    #[test]
+    fn atomic_write_checked_with_sets_perms_and_honors_before_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("target.bin");
+        std::fs::write(&path, b"original").unwrap();
+
+        let err = atomic_write_checked_with(
+            &path,
+            b"replacement",
+            None,
+            Some(&|| Err("file changed during write".into())),
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.contains("file changed"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = std::fs::Permissions::from_mode(0o640);
+            atomic_write_checked_with(&path, b"updated", Some(perms), Some(&|| Ok(())), || Ok(()))
+                .unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"updated");
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o640
+            );
+        }
     }
 }

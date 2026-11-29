@@ -133,7 +133,17 @@ fn real_singular_well_conditioned_scalar_and_rectangular_paths() {
         assert!(engine.execute(code).unwrap().output.is_empty(), "{code}");
         assert_eq!(engine.variables["x"].data(), &[f64::INFINITY; 2]);
     }
-    assert!(engine.execute("x=[1 2 3;4 5 6]\\[1;2];").is_err());
+    assert!(
+        engine
+            .execute("x=[1 2 3;4 5 6]\\[1;2];")
+            .unwrap()
+            .output
+            .is_empty()
+    );
+    same_values(
+        &engine.variables["x"],
+        &Matrix::from_column_vec(3, 1, vec![0., 0., 1. / 3.]).unwrap(),
+    );
 }
 
 #[test]

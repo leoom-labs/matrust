@@ -334,7 +334,7 @@ impl TextObject {
             visible: true,
         }
     }
-    fn same(&self, other: &Self) -> bool {
+    pub(super) fn same(&self, other: &Self) -> bool {
         self.string == other.string
             && self.string_lines == other.string_lines
             && self.interpreter == other.interpreter
@@ -493,6 +493,9 @@ pub struct LabelStyle {
     pub font_size: Option<f64>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
+    pub rotation: Option<f64>,
+    pub horizontal: Option<TextAlign>,
+    pub vertical: Option<VerticalAlign>,
 }
 
 impl LabelStyle {
@@ -511,7 +514,11 @@ impl LabelStyle {
     }
 
     pub(super) fn validate(self) -> Result<()> {
-        self.font_size.map_or(Ok(()), validate_font_size)
+        self.font_size.map_or(Ok(()), validate_font_size)?;
+        if self.rotation.is_some_and(|x| !x.is_finite()) {
+            return Err("Rotation must be finite".into());
+        }
+        Ok(())
     }
 }
 
@@ -739,6 +746,8 @@ pub struct Subtitle {
     pub interpreter: super::text_markup::Interpreter,
     pub color: Option<[f64; 3]>,
     pub font_size: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_name: Option<String>,
     pub bold: bool,
     pub italic: bool,
 }
@@ -777,6 +786,32 @@ impl Subtitle {
     }
 }
 
+/// Running totals for O(k) hold-on appends without re-scanning existing series.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AppendTotals {
+    pub(crate) figure_ledger: super::coordinates::GeometryLedger,
+    pub(crate) axes_ledger: super::coordinates::GeometryLedger,
+    pub(crate) shown_count: usize,
+    pub(crate) has_base_value: bool,
+    pub(crate) figure_key: usize,
+    pub(crate) axes_key: usize,
+    pub(crate) axes_series_len: usize,
+    pub(crate) other_axes_count: usize,
+    pub(crate) other_axes_series_len: usize,
+    pub(crate) baselines_len: usize,
+    pub(crate) has_extended_layout: bool,
+}
+
+/// Cache cleared on every `Clone` so copy-on-write edits always revalidate cleanly.
+#[derive(Debug, Default)]
+pub(crate) struct AppendCache(pub(crate) Option<AppendTotals>);
+
+impl Clone for AppendCache {
+    fn clone(&self) -> Self {
+        Self(None)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct AxesExtras {
     pub texts: Vec<TextObject>,
@@ -792,12 +827,14 @@ pub struct AxesExtras {
     pub label_styles: [LabelStyle; 3],
     pub label_interpreters: [super::text_markup::Interpreter; 4],
     pub label_lines: [Option<super::text_markup::TextSource>; 4],
+    pub label_font_names: [Option<String>; 4],
     pub tick_label_interpreter: super::text_markup::Interpreter,
     pub legend_interpreter: super::text_markup::Interpreter,
     pub legend_num_columns: Option<usize>,
     pub legend_orientation: super::LegendOrientation,
     pub legend_box: super::LegendBox,
     pub legend_style: LabelStyle,
+    pub legend_title: Option<TextObject>,
     pub colorbar: Option<Colorbar>,
     pub colormap: Option<Arc<Vec<[f64; 3]>>>,
     pub clim: Option<[f64; 2]>,
@@ -813,8 +850,20 @@ pub struct AxesExtras {
     pub volumes: Vec<super::VolumeObject>,
     /// `axis ij` / YDir 'reverse': y grows downwards.
     pub y_reversed: bool,
+    pub x_reversed: bool,
+    pub z_reversed: bool,
+    /// True for the perspective camera projection.
+    pub perspective: bool,
     /// `axis equal` / `axis image`: one data unit is as long in x as in y.
     pub equal_aspect: bool,
+    /// `daspect` / `DataAspectRatio`: explicit `[dx dy dz]` when set.
+    pub data_aspect_ratio: Option<[f64; 3]>,
+    /// `DataAspectRatioMode`: true for `'manual'`, false for `'auto'`.
+    pub data_aspect_ratio_manual: bool,
+    /// `pbaspect` / `PlotBoxAspectRatio`: explicit `[px py pz]` when set.
+    pub plot_box_aspect_ratio: Option<[f64; 3]>,
+    /// `PlotBoxAspectRatioMode`: true for `'manual'`, false for `'auto'`.
+    pub plot_box_aspect_ratio_manual: bool,
     /// `axis off`: no frame, ticks, tick labels or axis labels.
     pub axis_off: bool,
     pub square_plot_box: bool,
@@ -835,6 +884,11 @@ pub struct AxesExtras {
     pub constant_lines: Vec<ConstantLineObject>,
     /// `rectangle` objects.
     pub rectangles: Vec<RectangleObject>,
+    /// NextPlot 'replacechildren': with hold off, the next plot removes the
+    /// children but keeps the axes properties.
+    pub replace_children: bool,
+    /// Incremental validation totals for hold-on appends (not persisted, cleared on clone).
+    pub(crate) append_cache: AppendCache,
 }
 impl PartialEq for AxesExtras {
     /// Metadata comparison; object identities are compared only for yyaxis
@@ -848,12 +902,23 @@ impl PartialEq for AxesExtras {
             && self.subtitle == other.subtitle
             && self.label_interpreters == other.label_interpreters
             && self.label_lines == other.label_lines
+            && self.label_font_names == other.label_font_names
             && self.tick_label_interpreter == other.tick_label_interpreter
             && self.legend_interpreter == other.legend_interpreter
             && self.legend_num_columns == other.legend_num_columns
             && self.legend_orientation == other.legend_orientation
             && self.legend_box == other.legend_box
             && self.legend_style == other.legend_style
+            && match (&self.legend_title, &other.legend_title) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.same(b),
+                // A native reopen materialises the blank bold default title.
+                (Some(t), None) | (None, Some(t)) => t.same(&{
+                    let mut blank = TextObject::new(0., 0., String::new());
+                    blank.bold = true;
+                    blank
+                }),
+            }
             && match (&self.colorbar, &other.colorbar) {
                 (None, None) => true,
                 (Some(a), Some(b)) => a.same(b),
@@ -887,7 +952,14 @@ impl PartialEq for AxesExtras {
                 .zip(&other.volumes)
                 .all(|(a, b)| a.same_metadata(b))
             && self.y_reversed == other.y_reversed
+            && self.x_reversed == other.x_reversed
+            && self.z_reversed == other.z_reversed
+            && self.perspective == other.perspective
             && self.equal_aspect == other.equal_aspect
+            && self.data_aspect_ratio == other.data_aspect_ratio
+            && self.data_aspect_ratio_manual == other.data_aspect_ratio_manual
+            && self.plot_box_aspect_ratio == other.plot_box_aspect_ratio
+            && self.plot_box_aspect_ratio_manual == other.plot_box_aspect_ratio_manual
             && self.axis_off == other.axis_off
             && self.square_plot_box == other.square_plot_box
             && self.tag == other.tag
@@ -902,6 +974,7 @@ impl PartialEq for AxesExtras {
                 .iter()
                 .zip(&other.constant_lines)
                 .all(|(a, b)| a.same(b))
+            && self.replace_children == other.replace_children
             && self.rectangles.len() == other.rectangles.len()
             && self
                 .rectangles
@@ -911,6 +984,10 @@ impl PartialEq for AxesExtras {
     }
 }
 impl AxesExtras {
+    pub fn effective_plot_box_aspect_ratio(&self) -> Option<[f64; 3]> {
+        self.plot_box_aspect_ratio
+            .or_else(|| self.square_plot_box.then_some([1., 1., 1.]))
+    }
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -953,7 +1030,7 @@ impl AxesExtras {
                 super::volume::MAX_VOLUME_VOXELS
             ));
         }
-        for text in &self.texts {
+        for text in self.texts.iter().chain(self.legend_title.iter()) {
             text.validate()?;
         }
         if self.constant_lines.len() > MAX_CONSTANT_LINES {
@@ -1068,7 +1145,11 @@ impl AxesExtras {
             || self.ylabel_identity.same_object(id)
             || self.zlabel_identity.same_object(id)
             || self.ruler_identities.iter().any(|r| r.same_object(id))
-            || self.texts.iter().any(|t| t.identity.same_object(id))
+            || self
+                .texts
+                .iter()
+                .chain(self.legend_title.iter())
+                .any(|t| t.identity.same_object(id))
             || self.images.iter().any(|i| i.identity.same_object(id))
             || self.volumes.iter().any(|v| v.identity.same_object(id))
             || self

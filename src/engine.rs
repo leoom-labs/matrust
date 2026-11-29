@@ -149,6 +149,7 @@ mod array_functions;
 mod arrays_more;
 #[cfg(target_arch = "wasm32")]
 mod browser;
+mod builtin_claims;
 mod categorical_fns;
 mod cell_ops;
 mod character_values;
@@ -217,6 +218,7 @@ mod iir;
 mod import_options;
 mod interp1;
 mod iter_solvers;
+mod java_digest;
 mod lang_extra;
 mod lang_more;
 mod lang_utils;
@@ -261,6 +263,10 @@ mod shape_arguments;
 mod shape_queries;
 mod signal_spectral;
 mod signal_timedomain;
+mod slot_loops;
+#[doc(hidden)]
+pub use slot_loops::compile_count as slot_loop_compile_count;
+pub use slot_loops::flush_trace as flush_slot_trace;
 mod sparse_fns;
 mod sparse_order;
 mod sparse_precond;
@@ -280,7 +286,7 @@ pub mod volume_viewer_app_hooks;
 mod xcorr;
 pub use figure_files::FigureFileEvent;
 mod graphics;
-mod graphics_handles;
+pub(crate) mod graphics_handles;
 mod graphics_ticks;
 mod handles;
 mod help_command;
@@ -313,6 +319,7 @@ mod parallel;
 mod pde;
 pub mod pde_app_model;
 mod pde_geometry;
+mod pde_legacy;
 mod pde_mesh;
 mod pde_mesher;
 #[doc(hidden)]
@@ -465,6 +472,177 @@ pub enum Value {
     Container(Array),
     Void,
 }
+
+#[inline]
+fn core_fast_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var_os("MATRUST_NO_CORE_FAST").as_deref() != Some(std::ffi::OsStr::new("1"))
+    })
+}
+
+/// Fast path for 1-arg real double core elementwise math builtins, bypassing
+/// `builtin_claims`, `app_launchers`, and toolbox guards while calling the
+/// exact same kernels as the full dispatch path.
+fn core_math_fast_call(
+    engine: &mut Engine,
+    name: &str,
+    input: &Matrix,
+    args: &[Value],
+    out: &mut Execution,
+) -> Result<Option<Value>> {
+    match name {
+        "sin" => Ok(Some(Value::Matrix(input.sin()))),
+        "cos" => Ok(Some(Value::Matrix(input.cos()))),
+        "tan" => Ok(Some(Value::Matrix(input.tan()))),
+        "exp" => Ok(Some(Value::Matrix(input.exp()))),
+        "abs" => Ok(Some(Value::Matrix(input.abs()))),
+        "floor" => Ok(Some(Value::Matrix(input.floor()))),
+        "ceil" => Ok(Some(Value::Matrix(input.ceil()))),
+        "round" => Ok(Some(Value::Matrix(input.round()))),
+        "sqrt" => {
+            if input.data().iter().any(|&x| x < 0.) {
+                engine.complex_math_call(name, args)
+            } else {
+                Ok(Some(Value::Matrix(input.sqrt())))
+            }
+        }
+        "log" => {
+            if input.data().iter().any(|&x| x < 0.) {
+                engine.complex_math_call(name, args)
+            } else {
+                Ok(Some(Value::Matrix(input.ln())))
+            }
+        }
+        "sinh" | "cosh" | "tanh" => engine.trigx_call(name, args),
+        "fix" | "sign" => engine.everyday_math_call(name, args, out),
+        _ => Ok(None),
+    }
+}
+
+/// Evaluates a matrix literal, taking a direct column-major `Matrix` fast path
+/// when all rows have equal non-zero length and every element is a 1x1 real double.
+fn eval_matrix_literal(
+    engine: &mut Engine,
+    rows: &[Vec<Expr>],
+    end: Option<usize>,
+    out: &mut Execution,
+) -> Result<Value> {
+    let r = rows.len();
+    let c = rows.first().map_or(0, Vec::len);
+    if r > 0
+        && c > 0
+        && rows
+            .iter()
+            .all(|row| row.len() == c && row.iter().all(|e| !e.may_expand()))
+    {
+        if r == 1 && c == 1 {
+            let val = engine.eval(&rows[0][0], end, out)?;
+            if let Value::Matrix(ref m) = val
+                && m.rows() == 1
+                && m.cols() == 1
+                && !m.is_nd()
+            {
+                return Ok(val);
+            }
+            return finish_matrix_literal(engine, vec![vec![val]], out);
+        }
+        Matrix::checked_len(r, c)?;
+        let mut data = vec![0.0; r * c];
+        for (i, row) in rows.iter().enumerate() {
+            for (j, e) in row.iter().enumerate() {
+                let val = engine.eval(e, end, out)?;
+                if let Value::Matrix(ref m) = val
+                    && m.rows() == 1
+                    && m.cols() == 1
+                    && !m.is_nd()
+                {
+                    data[j * r + i] = m.data()[0];
+                } else {
+                    let mut values = Vec::with_capacity(r);
+                    for row_idx in 0..i {
+                        let mut cells = Vec::with_capacity(c);
+                        for col_idx in 0..c {
+                            cells.push(Value::Matrix(Matrix::scalar(data[col_idx * r + row_idx])));
+                        }
+                        values.push(cells);
+                    }
+                    let mut cur_cells = Vec::with_capacity(c);
+                    for col_idx in 0..j {
+                        cur_cells.push(Value::Matrix(Matrix::scalar(data[col_idx * r + i])));
+                    }
+                    cur_cells.push(val);
+                    for rest_e in &row[j + 1..] {
+                        cur_cells.push(engine.eval(rest_e, end, out)?);
+                    }
+                    values.push(cur_cells);
+                    for rest_row in &rows[i + 1..] {
+                        let mut cells = Vec::with_capacity(c);
+                        for rest_e in rest_row {
+                            cells.push(engine.eval(rest_e, end, out)?);
+                        }
+                        values.push(cells);
+                    }
+                    return finish_matrix_literal(engine, values, out);
+                }
+            }
+        }
+        return Ok(Value::Matrix(Matrix::from_column_vec(r, c, data)?));
+    }
+
+    let mut values = Vec::new();
+    for row in rows {
+        let mut cells = Vec::new();
+        for e in row {
+            let list = if e.may_expand() {
+                engine.eval_list(e, end, out)?
+            } else {
+                cells.push(engine.eval(e, end, out)?);
+                continue;
+            };
+            if cells.len().saturating_add(list.len()) > crate::script_containers::MAX_CELL_SLOTS {
+                return Err("Concatenation list exceeds 65536 values".into());
+            }
+            cells.extend(list);
+        }
+        values.push(cells);
+    }
+    finish_matrix_literal(engine, values, out)
+}
+
+fn finish_matrix_literal(
+    engine: &mut Engine,
+    values: Vec<Vec<Value>>,
+    out: &mut Execution,
+) -> Result<Value> {
+    if values.iter().flatten().any(control_lti::is_lti) {
+        return control_lti::literal(engine, values, out);
+    }
+    if values
+        .iter()
+        .flatten()
+        .any(|v| objects::fis_value(engine, v).is_some())
+    {
+        return fuzzy::properties::concatenate(engine, values);
+    }
+    if values.iter().flatten().any(table_fns::is_table) {
+        return engine.tbl_concat(values, out);
+    }
+    if values.iter().flatten().any(categorical_fns::is_cat) {
+        return categorical_fns::concatenate(engine, values);
+    }
+    if values.iter().flatten().any(datetime_fns::is_dt) {
+        return engine.dtm_concat(values);
+    }
+    if values.iter().flatten().any(sparse_fns::is_sparse) {
+        return sparse_fns::concatenate(engine, values);
+    }
+    if values.iter().flatten().any(Value::is_nd) {
+        return nd::literal(engine, values);
+    }
+    engine.cel_concatenate_warn(values, out)
+}
+
 fn round14_decimal_text(abs_sci: &str, n: i32) -> Option<String> {
     let (mantissa, exp_str) = abs_sci.split_once('e')?;
     let exp: i32 = exp_str.parse().ok()?;
@@ -873,6 +1051,9 @@ pub struct Engine {
     nested: user_functions::nested::Store,
     evaluation_depth: usize,
     statement_depth: usize,
+    /// Suppress re-entry while a loop CFG is running.
+    slot_loop_active: bool,
+    slot_plans: slot_loops::Cache,
     file_directory: Option<std::path::PathBuf>,
     dicom_dictionary: dicom::custom_dict::Dictionary,
     document_path: Option<std::path::PathBuf>,
@@ -918,11 +1099,14 @@ pub struct Engine {
     /// Root graphics object (`groot` / handle `0`) and session defaults.
     root: graphics_root::RootState,
     figure_defaults: BTreeMap<usize, graphics_root::GraphicsDefaults>,
+    figure_callbacks: BTreeMap<(usize, String), Value>,
     axes_creation_defaults: BTreeMap<u64, graphics_root::AxesCreationDefaults>,
     hidden_figures: std::collections::BTreeSet<usize>,
     ode_plot: ode::OdePlotState,
     /// Hidden target standing for a missing struct field (structs.rs); its `end` is 0.
     field_end_target: Option<String>,
+    /// Prebuilt captured-variable frames of recently called anonymous handles (handles.rs).
+    anf_frames: Vec<handles::AnfFrame>,
 }
 impl Default for Engine {
     fn default() -> Self {
@@ -956,6 +1140,8 @@ impl Default for Engine {
             nested: Default::default(),
             evaluation_depth: 0,
             statement_depth: 0,
+            slot_loop_active: false,
+            slot_plans: Default::default(),
             file_directory: std::env::current_dir().ok(),
             dicom_dictionary: Default::default(),
             document_path: None,
@@ -985,10 +1171,12 @@ impl Default for Engine {
             wavelet: Default::default(),
             root: Default::default(),
             figure_defaults: BTreeMap::new(),
+            figure_callbacks: BTreeMap::new(),
             axes_creation_defaults: BTreeMap::new(),
             hidden_figures: std::collections::BTreeSet::new(),
             ode_plot: Default::default(),
             field_end_target: None,
+            anf_frames: Vec::new(),
         }
     }
 }
@@ -996,6 +1184,29 @@ impl Default for Engine {
 /// `pidstd`), as `class` reports it; `None` for every other value.
 pub fn lti_class(array: &Array) -> Option<&'static str> {
     control_lti::class(array)
+}
+/// A plain variable read (`A`) or a field read of a struct variable (`s.A`) shares the
+/// stored array; it allocates nothing, so it is not charged as evaluated elements. Charging it
+/// made `f(s.A, s.b)` count the whole struct `s` once per argument, and that estimate was
+/// then retained for the parked caller frame (ifem mg/amg solvers, corpus round 3 L).
+/// `Engine::eval` still charges a one-unit read: the scalar-loop path counts one unit per node.
+fn shared_read(engine: &Engine, e: &Expr) -> bool {
+    let variable = |name: &str| {
+        engine.variables.contains_key(name)
+            || engine.logical_variables.contains_key(name)
+            || engine.complex_variables.contains_key(name)
+            || engine.container_variables.contains_key(name)
+    };
+    match e {
+        Expr::Name(name) => variable(name),
+        Expr::Field(base, _) => matches!(
+            base.as_ref(),
+            Expr::Name(name) if engine.container_variables.get(name).is_some_and(|a| {
+                matches!(a, Array::Struct(_)) && lti_class(a).is_none()
+            })
+        ),
+        _ => false,
+    }
 }
 impl Engine {
     /// Host context captured before execution; it is not document metadata.
@@ -1061,11 +1272,13 @@ impl Engine {
         self.functions.reset_run();
         self.evaluation_depth = 0;
         self.statement_depth = 0;
+        self.slot_plans.clear();
         self.raised = None;
         self.probe_count = 0;
         self.try_depth = 0;
         self.probe_control_error = false;
-        self.probe_source = self.probe_mode.then(|| Arc::from(source));
+        self.probe_source =
+            (self.probe_mode || slot_loops::trace_enabled()).then(|| Arc::from(source));
         self.closed_figures.clear();
         self.figure_file_events.clear();
         self.diagnostic = None;
@@ -1130,6 +1343,7 @@ impl Engine {
             .as_ref()
             .filter(|(program, _)| program.path.is_none())
             .map_or(offset + byte, |(_, byte)| *byte);
+        self.slot_plans.clear();
         self.functions.reset_run();
         // An accepted exit/quit unwound the run through cancellation; the run
         // itself ended normally and keeps its output.
@@ -1856,7 +2070,9 @@ impl Engine {
             self.call(name, values, execution)?;
             return Ok(());
         }
-        self.statsx_no_output(&statement.expr)?;
+        if self.statsx_no_output(&statement.expr, execution)? {
+            return Ok(());
+        }
         let value = match self.handle_statement(&statement.expr, execution)? {
             Some(value) => value,
             None => self.eval(&statement.expr, None, execution)?,
@@ -3627,7 +3843,9 @@ impl Engine {
         self.evaluation_depth += 1;
         let result = (|| {
             let value = self.eval_inner(e, end, out)?;
-            if let Some(units) = value.allocation_units() {
+            if let Some(units) = value.allocation_units()
+                && !(units > 1 && shared_read(self, e))
+            {
                 self.charge(units)?;
             }
             self.check_cancel()?;
@@ -3740,12 +3958,17 @@ impl Engine {
                         | "rosser" | "intmax" | "intmin" | "peaks" | "lasterr" | "lastwarn"
                         | "warning" | "flow" | "who" | "rehash" | "edit" | "bvpset" | "ddeset"
                         | "odeset" | "optimset" | "view" | "xlim" | "ylim" | "zlim" | "axis"
-                        | "animatedline" | "line" | "balredOptions" | "sphere" | "ishold"
-                        | "movegui" | "bucky" => {
+                        | "daspect" | "pbaspect" | "animatedline" | "line" | "balredOptions"
+                        | "sphere" | "ishold" | "movegui" | "bucky" | "gobjects" => {
                             return self.call(n, Vec::new(), out);
                         }
                         // A bare exit/quit statement ends the run (host_io.rs).
                         "exit" | "quit" => return self.call(n, Vec::new(), out),
+                        // As in MATLAB, a bare built-in name is its zero-argument call
+                        // (`s = struct;` is `s = struct();`).
+                        _ if crate::help::is_supported(n) => {
+                            return self.eval_inner(&Expr::Call(n.clone(), Vec::new()), end, out);
+                        }
                         _ => {
                             return Err(self.raise(
                                 crate::help::unknown_function(n),
@@ -3865,150 +4088,7 @@ impl Engine {
                 return self.logical_operator(op, a, b, end, out);
             }
             Expr::Binary(op, a, b) => {
-                let a = self.eval(a, end, out)?;
-                if categorical_fns::is_cat(&a) {
-                    let b = self.eval(b, end, out)?;
-                    return categorical_fns::binary(self, op, &a, &b);
-                }
-                if datetime_fns::is_dt(&a) {
-                    let b = self.eval(b, end, out)?;
-                    return self.dtm_binary(op, &a, &b);
-                }
-                if sparse_fns::is_sparse(&a) {
-                    let b = self.eval(b, end, out)?;
-                    return sparse_fns::binary(self, op, a, b, out);
-                }
-                if string_class::is_string(&a) {
-                    let b = self.eval(b, end, out)?;
-                    return self.str_binary(op, &a, &b);
-                }
-                if control_lti::is_lti(&a) {
-                    let b = self.eval(b, end, out)?;
-                    return self.ctl_binary(op, &a, &b, out);
-                }
-                if a.is_nd() {
-                    let b = self.eval(b, end, out)?;
-                    if let Some(value) = nd::binary(self, op, &a, &b)? {
-                        return Ok(value);
-                    }
-                }
-                if typed_values::is_typed(&a) {
-                    let b = self.eval(b, end, out)?;
-                    if categorical_fns::is_cat(&b) {
-                        return categorical_fns::binary(self, op, &a, &b);
-                    }
-                    if datetime_fns::is_dt(&b) {
-                        return self.dtm_binary(op, &a, &b);
-                    }
-                    if string_class::is_string(&b) {
-                        return self.str_binary(op, &a, &b);
-                    }
-                    if b.is_nd()
-                        && let Some(value) = nd::binary(self, op, &a, &b)?
-                    {
-                        return Ok(value);
-                    }
-                    return self.typed_arithmetic(op, a, b);
-                }
-                if linear_algebra2::is_decomposition(&a) {
-                    let b = self.eval(b, end, out)?;
-                    return linear_algebra2::decomposition_binary(self, op, &a, &b, out);
-                }
-                // Remaining unsupported containers fail before right-hand side
-                // effects. Char uses the shared numeric conversion.
-                if matches!(a, Value::QuotedString(_))
-                    || (matches!(a, Value::Container(_)) && !a.is_character())
-                {
-                    return Err("Arithmetic requires numeric or logical operands".into());
-                }
-                a.shape(&self.cancel)?;
-                let b = self.eval(b, end, out)?;
-                if categorical_fns::is_cat(&b) {
-                    return categorical_fns::binary(self, op, &a, &b);
-                }
-                if datetime_fns::is_dt(&b) {
-                    return self.dtm_binary(op, &a, &b);
-                }
-                if sparse_fns::is_sparse(&b) {
-                    return sparse_fns::binary(self, op, a, b, out);
-                }
-                if string_class::is_string(&b) {
-                    return self.str_binary(op, &a, &b);
-                }
-                if control_lti::is_lti(&b) {
-                    return self.ctl_binary(op, &a, &b, out);
-                }
-                if linear_algebra2::is_decomposition(&b) {
-                    return linear_algebra2::decomposition_binary(self, op, &a, &b, out);
-                }
-                if b.is_nd()
-                    && let Some(value) = nd::binary(self, op, &a, &b)?
-                {
-                    return Ok(value);
-                }
-                if typed_values::is_typed(&b) {
-                    return self.typed_arithmetic(op, a, b);
-                }
-                if matches!(op, Token::Power | Token::DotPower)
-                    && let Some(value) = self.complex_power(op == &Token::Power, &a, &b, out)?
-                {
-                    return Ok(value);
-                }
-                if matches!(a, Value::Complex(_)) || matches!(b, Value::Complex(_)) {
-                    if matches!(op, Token::Slash | Token::Backslash)
-                        && let Some(x) =
-                            self.cxl_rect_solve(op == &Token::Backslash, &a, &b, out)?
-                    {
-                        return Ok(x);
-                    }
-                    return self.complex_arithmetic(op, a, b, out);
-                }
-                let a = a.matrix(&self.cancel)?;
-                let b = b.matrix(&self.cancel)?;
-                let expands =
-                    a.len() != 1 && b.len() != 1 && (a.rows(), a.cols()) != (b.rows(), b.cols());
-                match op {
-                    Token::Plus if expands => {
-                        elementary::real_elementwise(self, &a, &b, |a, b| a + b)?
-                    }
-                    Token::Minus if expands => {
-                        elementary::real_elementwise(self, &a, &b, |a, b| a - b)?
-                    }
-                    Token::DotStar if expands => {
-                        elementary::real_elementwise(self, &a, &b, |a, b| a * b)?
-                    }
-                    Token::Plus => a.coordinate_add(&b)?,
-                    Token::Minus => a.coordinate_subtract(&b)?,
-                    Token::Star => a.mul(&b).map_err(|message| {
-                        if a.len() != 1 && b.len() != 1 && a.cols() != b.rows() {
-                            self.raise(message, "MATLAB:innerdim".into())
-                        } else {
-                            message
-                        }
-                    })?,
-                    Token::DotStar => a.coordinate_multiply(&b)?,
-                    Token::DotSlash => elementary::real_elementwise(self, &a, &b, |a, b| a / b)?,
-                    Token::DotBackslash => {
-                        elementary::real_elementwise(self, &b, &a, |b, a| b / a)?
-                    }
-                    Token::DotPower => elementary::real_elementwise(self, &a, &b, f64::powf)?,
-                    Token::Backslash => self.real_divide(true, &a, &b, out)?,
-                    Token::Slash => self.real_divide(false, &a, &b, out)?,
-                    Token::Power => {
-                        let exponent = b.as_scalar()?;
-                        if a.len() != 1
-                            && a.rows() == a.cols()
-                            && exponent < 0.
-                            && exponent.fract() == 0.
-                            && exponent >= -1_000_000.
-                        {
-                            self.real_negative_power(&a, -exponent as u64, out)?
-                        } else {
-                            a.power(exponent)?
-                        }
-                    }
-                    _ => return Err("Unsupported operator".into()),
-                }
+                return self.arith_chain(e, op, a, b, end, out);
             }
             Expr::Range(start, step, stop) => {
                 return self.range_value(start, step.as_deref(), stop, end, out);
@@ -4039,51 +4119,7 @@ impl Engine {
                 return self.index_container(&a, args, true, out);
             }
             Expr::Matrix(rows) => {
-                let mut values = Vec::new();
-                for row in rows {
-                    let mut cells = Vec::new();
-                    for e in row {
-                        let list = if e.may_expand() {
-                            self.eval_list(e, end, out)?
-                        } else {
-                            cells.push(self.eval(e, end, out)?);
-                            continue;
-                        };
-                        if cells.len().saturating_add(list.len())
-                            > crate::script_containers::MAX_CELL_SLOTS
-                        {
-                            return Err("Concatenation list exceeds 65536 values".into());
-                        }
-                        cells.extend(list);
-                    }
-                    values.push(cells);
-                }
-                if values.iter().flatten().any(control_lti::is_lti) {
-                    return control_lti::literal(self, values, out);
-                }
-                if values
-                    .iter()
-                    .flatten()
-                    .any(|v| objects::fis_value(self, v).is_some())
-                {
-                    return fuzzy::properties::concatenate(self, values);
-                }
-                if values.iter().flatten().any(table_fns::is_table) {
-                    return self.tbl_concat(values, out);
-                }
-                if values.iter().flatten().any(categorical_fns::is_cat) {
-                    return categorical_fns::concatenate(self, values);
-                }
-                if values.iter().flatten().any(datetime_fns::is_dt) {
-                    return self.dtm_concat(values);
-                }
-                if values.iter().flatten().any(sparse_fns::is_sparse) {
-                    return sparse_fns::concatenate(self, values);
-                }
-                if values.iter().flatten().any(Value::is_nd) {
-                    return nd::literal(self, values);
-                }
-                return self.cel_concatenate_warn(values, out);
+                return eval_matrix_literal(self, rows, end, out);
             }
             Expr::Call(name, args) => {
                 if let Some(original) = name
@@ -4203,7 +4239,240 @@ impl Engine {
         };
         Ok(Value::Matrix(matrix))
     }
+    /// An arithmetic operator expression. A long left-leaning chain such as
+    /// generated `t1+t2.*a-...` is evaluated in a loop, left to right, so its
+    /// length is not bounded by the evaluation depth; each folded node still
+    /// gets the per-node object check, cancellation check and charge that
+    /// `eval` gives it.
+    fn arith_chain(
+        &mut self,
+        e: &Expr,
+        op: &Token,
+        a: &Expr,
+        b: &Expr,
+        end: Option<usize>,
+        out: &mut Execution,
+    ) -> Result<Value> {
+        // Short chains keep the plain recursion (and its scalar fast path).
+        const RECURSIVE_LINKS: usize = 32;
+        let arithmetic = |op: &Token| {
+            matches!(
+                op,
+                Token::Plus
+                    | Token::Minus
+                    | Token::Star
+                    | Token::Slash
+                    | Token::Backslash
+                    | Token::DotStar
+                    | Token::DotSlash
+                    | Token::DotBackslash
+                    | Token::Power
+                    | Token::DotPower
+            )
+        };
+        let mut links = 0;
+        let mut bottom = a;
+        while links <= RECURSIVE_LINKS
+            && let Expr::Binary(op, next, _) = bottom
+            && arithmetic(op)
+        {
+            bottom = next;
+            links += 1;
+        }
+        if links <= RECURSIVE_LINKS {
+            let a = self.eval(a, end, out)?;
+            return self.arith_value(op, a, b, end, out);
+        }
+        // The spine from `e` down, outermost first, as `eval` visits it
+        // before evaluating any operand.
+        let mut spine: Vec<&Expr> = vec![e];
+        let mut first: Option<Value> = None;
+        let mut node = a;
+        while let Expr::Binary(op, next, _) = node
+            && arithmetic(op)
+        {
+            self.check_cancel()?;
+            if let Some(value) = self.obj_eval(node, out)? {
+                first = Some(value);
+                break;
+            }
+            spine.push(node);
+            node = next;
+        }
+        let mut value = match first {
+            Some(value) => {
+                if let Some(units) = value.allocation_units() {
+                    self.charge(units)?;
+                }
+                value
+            }
+            None => self.eval(node, end, out)?,
+        };
+        for (index, link) in spine.iter().enumerate().rev() {
+            let Expr::Binary(op, _, b) = link else {
+                unreachable!()
+            };
+            value = self.arith_value(op, value, b, end, out)?;
+            if index > 0 {
+                if let Some(units) = value.allocation_units() {
+                    self.charge(units)?;
+                }
+                self.check_cancel()?;
+            }
+        }
+        Ok(value)
+    }
+    /// `a <op> b` for an arithmetic operator, the left operand evaluated.
+    fn arith_value(
+        &mut self,
+        op: &Token,
+        a: Value,
+        b: &Expr,
+        end: Option<usize>,
+        out: &mut Execution,
+    ) -> Result<Value> {
+        if categorical_fns::is_cat(&a) {
+            let b = self.eval(b, end, out)?;
+            return categorical_fns::binary(self, op, &a, &b);
+        }
+        if datetime_fns::is_dt(&a) {
+            let b = self.eval(b, end, out)?;
+            return self.dtm_binary(op, &a, &b);
+        }
+        if sparse_fns::is_sparse(&a) {
+            let b = self.eval(b, end, out)?;
+            return sparse_fns::binary(self, op, a, b, out);
+        }
+        if string_class::is_string(&a) {
+            let b = self.eval(b, end, out)?;
+            return self.str_binary(op, &a, &b);
+        }
+        if control_lti::is_lti(&a) {
+            let b = self.eval(b, end, out)?;
+            return self.ctl_binary(op, &a, &b, out);
+        }
+        if a.is_nd() {
+            let b = self.eval(b, end, out)?;
+            if let Some(value) = nd::binary(self, op, &a, &b)? {
+                return Ok(value);
+            }
+        }
+        if typed_values::is_typed(&a) {
+            let b = self.eval(b, end, out)?;
+            if categorical_fns::is_cat(&b) {
+                return categorical_fns::binary(self, op, &a, &b);
+            }
+            if datetime_fns::is_dt(&b) {
+                return self.dtm_binary(op, &a, &b);
+            }
+            if string_class::is_string(&b) {
+                return self.str_binary(op, &a, &b);
+            }
+            if b.is_nd()
+                && let Some(value) = nd::binary(self, op, &a, &b)?
+            {
+                return Ok(value);
+            }
+            return self.typed_arithmetic(op, a, b);
+        }
+        if linear_algebra2::is_decomposition(&a) {
+            let b = self.eval(b, end, out)?;
+            return linear_algebra2::decomposition_binary(self, op, &a, &b, out);
+        }
+        // Remaining unsupported containers fail before right-hand side
+        // effects. Char uses the shared numeric conversion.
+        if matches!(a, Value::QuotedString(_))
+            || (matches!(a, Value::Container(_)) && !a.is_character())
+        {
+            return Err("Arithmetic requires numeric or logical operands".into());
+        }
+        a.shape(&self.cancel)?;
+        let b = self.eval(b, end, out)?;
+        if categorical_fns::is_cat(&b) {
+            return categorical_fns::binary(self, op, &a, &b);
+        }
+        if datetime_fns::is_dt(&b) {
+            return self.dtm_binary(op, &a, &b);
+        }
+        if sparse_fns::is_sparse(&b) {
+            return sparse_fns::binary(self, op, a, b, out);
+        }
+        if string_class::is_string(&b) {
+            return self.str_binary(op, &a, &b);
+        }
+        if control_lti::is_lti(&b) {
+            return self.ctl_binary(op, &a, &b, out);
+        }
+        if linear_algebra2::is_decomposition(&b) {
+            return linear_algebra2::decomposition_binary(self, op, &a, &b, out);
+        }
+        if b.is_nd()
+            && let Some(value) = nd::binary(self, op, &a, &b)?
+        {
+            return Ok(value);
+        }
+        if typed_values::is_typed(&b) {
+            return self.typed_arithmetic(op, a, b);
+        }
+        if matches!(op, Token::Power | Token::DotPower)
+            && let Some(value) = self.complex_power(op == &Token::Power, &a, &b, out)?
+        {
+            return Ok(value);
+        }
+        if matches!(a, Value::Complex(_)) || matches!(b, Value::Complex(_)) {
+            if matches!(op, Token::Slash | Token::Backslash)
+                && let Some(x) = self.cxl_rect_solve(op == &Token::Backslash, &a, &b, out)?
+            {
+                return Ok(x);
+            }
+            return self.complex_arithmetic(op, a, b, out);
+        }
+        let a = a.matrix(&self.cancel)?;
+        let b = b.matrix(&self.cancel)?;
+        let expands = a.len() != 1 && b.len() != 1 && (a.rows(), a.cols()) != (b.rows(), b.cols());
+        let matrix = match op {
+            Token::Plus if expands => elementary::real_elementwise(self, &a, &b, |a, b| a + b)?,
+            Token::Minus if expands => elementary::real_elementwise(self, &a, &b, |a, b| a - b)?,
+            Token::DotStar if expands => elementary::real_elementwise(self, &a, &b, |a, b| a * b)?,
+            Token::Plus => a.coordinate_add(&b)?,
+            Token::Minus => a.coordinate_subtract(&b)?,
+            Token::Star => a.mul(&b).map_err(|message| {
+                if a.len() != 1 && b.len() != 1 && a.cols() != b.rows() {
+                    self.raise(message, "MATLAB:innerdim".into())
+                } else {
+                    message
+                }
+            })?,
+            Token::DotStar => a.coordinate_multiply(&b)?,
+            Token::DotSlash => elementary::real_elementwise(self, &a, &b, |a, b| a / b)?,
+            Token::DotBackslash => elementary::real_elementwise(self, &b, &a, |b, a| b / a)?,
+            Token::DotPower => elementary::real_elementwise(self, &a, &b, f64::powf)?,
+            Token::Backslash => self.real_divide(true, &a, &b, out)?,
+            Token::Slash => self.real_divide(false, &a, &b, out)?,
+            Token::Power => {
+                let exponent = b.as_scalar()?;
+                if a.len() != 1
+                    && a.rows() == a.cols()
+                    && exponent < 0.
+                    && exponent.fract() == 0.
+                    && exponent >= -1_000_000.
+                {
+                    self.real_negative_power(&a, -exponent as u64, out)?
+                } else {
+                    a.power(exponent)?
+                }
+            }
+            _ => return Err("Unsupported operator".into()),
+        };
+        Ok(Value::Matrix(matrix))
+    }
     fn call(&mut self, name: &str, args: Vec<Value>, out: &mut Execution) -> Result<Value> {
+        if graphics_handles::replaces_children(self, name, &args) {
+            let checked = args.clone();
+            return graphics_handles::with_next_plot(self, name, &checked, out, |e, out| {
+                e.graphics_call_with_line_defaults(name, args, out, false)
+            });
+        }
         self.graphics_call_with_line_defaults(name, args, out, false)
     }
 
@@ -4308,6 +4577,14 @@ impl Engine {
         out: &mut Execution,
         primitive_line: bool,
     ) -> Result<Value> {
+        if core_fast_enabled()
+            && let [Value::Matrix(input)] = args.as_slice()
+            && !input.is_nd()
+            && let Some(value) = core_math_fast_call(self, name, input, &args, out)?
+        {
+            return Ok(value);
+        }
+        let claims = builtin_claims::claims(name);
         if let Some(launch) = app_launchers::Launch::for_name(name) {
             return launch.open(name, args.len(), 1).map(|()| Value::Void);
         }
@@ -4347,19 +4624,19 @@ impl Engine {
         if econ::accepts(self, name, &args) {
             return Ok(econ::call(self, name, &args, 1, out)?.remove(0));
         }
-        if econ_tests::handles(name) {
+        if claims.has(builtin_claims::ECON_TESTS) {
             return Ok(econ_tests::call(self, name, &args, 1, out)?.remove(0));
         }
-        if econ_vol::handles(name) || econ_vol::method(self, name, &args) {
+        if claims.has(builtin_claims::ECON_VOL) || econ_vol::method(self, name, &args) {
             return Ok(econ_vol::call(self, name, &args, 1, out)?.remove(0));
         }
-        if comm::handles(name) {
+        if claims.has(builtin_claims::COMM) {
             return Ok(comm::call(self, name, &args, 1, out)?.remove(0));
         }
-        if fuzzy::handles(name) {
+        if claims.has(builtin_claims::FUZZY) {
             return Ok(fuzzy::call(self, name, &args, 1, out)?.remove(0));
         }
-        if comm_wave::handles(name) {
+        if claims.has(builtin_claims::COMM_WAVE) {
             return Ok(comm_wave::call(self, name, &args, 1, out)?.remove(0));
         }
         if name == "sim"
@@ -4371,7 +4648,7 @@ impl Engine {
             self.charge_function_outputs(&outputs)?;
             return Ok(outputs.into_iter().next().unwrap());
         }
-        if nnet::handles(name)
+        if claims.has(builtin_claims::NNET)
             || (name == "sim"
                 && args
                     .first()
@@ -4409,28 +4686,31 @@ impl Engine {
         {
             return Ok(value);
         }
-        if image_color::handles(name) {
+        if claims.has(builtin_claims::IMAGE_COLOR) {
             return Ok(image_color::call(self, name, &args, 1, out)?.remove(0));
         }
-        if image_basic::registration_handles(name) {
+        if claims.has(builtin_claims::IMAGE_BASIC_REGISTRATION_HANDLES) {
             return Ok(image_basic::registration_call(self, name, &args, 1, out)?.remove(0));
         }
         // Before the N-D and class guards: images are N-D and integer-typed.
-        if camera::detect::handles(name) {
+        if claims.has(builtin_claims::CAMERA_DETECT) {
             return Ok(camera::detect::call(self, name, &args, 1, out)?.remove(0));
         }
-        if image_segment::handles(name) {
+        if claims.has(builtin_claims::IMAGE_SEGMENT) {
             return Ok(image_segment::call(self, name, &args, 1, out)?.remove(0));
         }
-        if image_morph::handles(name) {
+        if claims.has(builtin_claims::IMAGE_MORPH) {
             return Ok(self.image_morph_call(name, &args, 1, out)?.remove(0));
         }
         // Before the datetime dispatch: timetables and duration windows.
-        if outliers::handles(name) {
+        if claims.has(builtin_claims::OUTLIERS) {
             return Ok(outliers::call(self, name, &args, 1, out)?.remove(0));
         }
         if let Some(value) = self.dtm_call(name, &args, out)? {
             return Ok(value);
+        }
+        if name == "repmat" && matches!(args.first(), Some(Value::Container(Array::Sparse(_)))) {
+            return self.repmat_call(&args);
         }
         let args = match sparse_fns::call(self, name, args, out)? {
             Ok(value) => return Ok(value),
@@ -4449,10 +4729,10 @@ impl Engine {
         if let Some(value) = self.image_basic_call(name, &args)? {
             return Ok(value);
         }
-        if volume::iso::handles(name) {
+        if claims.has(builtin_claims::VOLUME_ISO) {
             return Ok(volume::iso::call(self, name, &args, 1, out)?.remove(0));
         }
-        if volume::slice_viewer::handles(name) {
+        if claims.has(builtin_claims::VOLUME_SLICE_VIEWER) {
             return Ok(volume::slice_viewer::call(self, name, &args, 1, out)?.remove(0));
         }
         if nd::needs_dispatch(name, &args) {
@@ -4461,38 +4741,38 @@ impl Engine {
                 return Ok(value);
             }
         }
-        if signal_spectral::handles(name) {
+        if claims.has(builtin_claims::SIGNAL_SPECTRAL) {
             return Ok(signal_spectral::call(self, name, &args, 1)?.remove(0));
         }
-        if control_design::cds_handles(name) {
+        if claims.has(builtin_claims::CONTROL_DESIGN_CDS_HANDLES) {
             return Ok(control_design::cds_call(self, name, &args, 1, out)?.remove(0));
         }
-        if control_reduce::handles(name) {
+        if claims.has(builtin_claims::CONTROL_REDUCE) {
             return Ok(control_reduce::call(self, name, &args, 1, out)?.remove(0));
         }
-        if signal_timedomain::handles(name) {
+        if claims.has(builtin_claims::SIGNAL_TIMEDOMAIN) {
             return Ok(signal_timedomain::call(self, name, &args, 1)?.remove(0));
         }
-        if iir::handles(name) {
+        if claims.has(builtin_claims::IIR) {
             return Ok(iir::call(self, name, &args, 1, out)?.remove(0));
         }
-        if filter_analysis::handles(name) {
+        if claims.has(builtin_claims::FILTER_ANALYSIS) {
             return Ok(filter_analysis::call(self, name, &args, 1, out)?.remove(0));
         }
-        if filter_extras::handles(name) {
+        if claims.has(builtin_claims::FILTER_EXTRAS) {
             return Ok(filter_extras::call(self, name, &args, 1)?.remove(0));
         }
-        if control_response::handles(name) {
+        if claims.has(builtin_claims::CONTROL_RESPONSE) {
             return Ok(control_response::call(self, name, &args, 1, out)?.remove(0));
         }
-        if graphics_handles::surface_names(name) {
+        if claims.has(builtin_claims::GRAPHICS_HANDLES_SURFACE_NAMES) {
             return graphics_handles::surface_call(self, name, &args, 1, out);
         }
-        if plots_2d_more::handles(name) {
+        if claims.has(builtin_claims::PLOTS_2D_MORE) {
             return Ok(plots_2d_more::call(self, name, &args, 1, out)?.remove(0));
         }
-        if plots_compose::handles(name) {
-            let count = usize::from(!plots_compose::no_output(name));
+        if claims.has(builtin_claims::PLOTS_COMPOSE) {
+            let count = usize::from(!claims.has(builtin_claims::PLOTS_COMPOSE_NO_OUTPUT));
             let values = plots_compose::call(self, name, &args, count, out)?;
             return Ok(values.into_iter().next().unwrap_or(Value::Void));
         }
@@ -4510,10 +4790,10 @@ impl Engine {
         if cplx_poly::routes(name, &args) {
             return Ok(self.cxp_call(name, &args, 1, out)?.remove(0));
         }
-        if nnet_plots::handles(name) {
+        if claims.has(builtin_claims::NNET_PLOTS) {
             return Ok(nnet_plots::call(self, name, &args, 1, out)?.remove(0));
         }
-        if stats_plots::handles(name) {
+        if claims.has(builtin_claims::STATS_PLOTS) {
             let mut values = stats_plots::call(self, name, &args, 1, out)?;
             return Ok(if values.is_empty() {
                 Value::Void
@@ -4521,7 +4801,7 @@ impl Engine {
                 values.remove(0)
             });
         }
-        if dist_fit::handles(name) {
+        if claims.has(builtin_claims::DIST_FIT) {
             let mut values = dist_fit::call(self, name, &args, 1, out)?;
             return Ok(if values.is_empty() {
                 Value::Void
@@ -4529,7 +4809,7 @@ impl Engine {
                 values.remove(0)
             });
         }
-        if wavelet::handles(name) {
+        if claims.has(builtin_claims::WAVELET) {
             let mut values = wavelet::call(self, name, &args, 1, out)?;
             return Ok(if values.is_empty() {
                 Value::Void
@@ -4537,7 +4817,7 @@ impl Engine {
                 values.remove(0)
             });
         }
-        if parallel::handles(name) || parallel::method(self, name, &args) {
+        if claims.has(builtin_claims::PARALLEL) || parallel::method(self, name, &args) {
             let mut values = parallel::call(self, name, &args, 1, out)?;
             return Ok(if values.is_empty() {
                 Value::Void
@@ -4545,7 +4825,7 @@ impl Engine {
                 values.remove(0)
             });
         }
-        if linear_models::handles(name) {
+        if claims.has(builtin_claims::LINEAR_MODELS) {
             return Ok(linear_models::call(self, name, &args, 1, out)?.remove(0));
         }
         if name == "designfilt" {
@@ -4600,23 +4880,23 @@ impl Engine {
         if let Some(value) = self.hostio_call(name, &args, out)? {
             return Ok(value);
         }
-        if stats_tests::handles(name) {
+        if claims.has(builtin_claims::STATS_TESTS) {
             return Ok(self.stt_call(name, &args, 1, out)?.remove(0));
         }
         // Before the generic integer/single conversion: the module applies
         // its own class rule, the same for every output count.
-        if stats_gaps::handles(name) {
+        if claims.has(builtin_claims::STATS_GAPS) {
             return Ok(self.stats_gaps_call(name, &args, 1)?.remove(0));
         }
-        if stats_models::NAMES.contains(&name) {
+        if claims.has(builtin_claims::STATS_MODELS) {
             return Ok(self.stm_outputs(name, &args, 1, out)?.remove(0));
         }
-        if mpc::handles(name) {
+        if claims.has(builtin_claims::MPC) {
             let outputs = mpc::outputs(self, name, &args, 1, out)?;
             self.charge_function_outputs(&outputs)?;
             return Ok(outputs.into_iter().next().unwrap());
         }
-        let eig_args = eig_more::handles(name).then(|| args.clone());
+        let eig_args = claims.has(builtin_claims::EIG_MORE).then(|| args.clone());
         let args = match self.typed_call(name, args, out)? {
             Ok(value) => return Ok(value),
             Err(args) => args,
@@ -4627,7 +4907,7 @@ impl Engine {
         if name == "run" {
             return Err("Too many output arguments: run returns no value".into());
         }
-        if character_values::keeps_character_class(name)
+        if claims.has(builtin_claims::CHARACTER_VALUES_KEEPS_CHARACTER_CLASS)
             && args.first().is_some_and(Value::is_character)
         {
             return self.character_class_call(name, args, out);
@@ -4662,13 +4942,13 @@ impl Engine {
         if matches!(name, "log1p" | "expm1") {
             return self.near_zero_call(name, &args);
         }
-        if number_theory::handles(name) {
+        if claims.has(builtin_claims::NUMBER_THEORY) {
             return Ok(self.numtheory_outputs(name, &args, 1)?.remove(0));
         }
         if name == "filtic" {
             return self.filtic_call(&args);
         }
-        if spline_toolbox::handles(name) {
+        if claims.has(builtin_claims::SPLINE_TOOLBOX) {
             let mut values = spline_toolbox::call(self, name, &args, 1, out)?;
             return Ok(values.swap_remove(0));
         }
@@ -4738,13 +5018,13 @@ impl Engine {
         if let Some(value) = self.ode_call(name, &args, out)? {
             return Ok(value);
         }
-        if pde::handles(name) {
+        if claims.has(builtin_claims::PDE) {
             return pde::call(self, name, &args, 1, out).map(|mut v| v.remove(0));
         }
-        if pde_geometry::handles(name) {
+        if claims.has(builtin_claims::PDE_GEOMETRY) {
             return pde_geometry::call(self, name, &args, 1, out).map(|mut v| v.remove(0));
         }
-        if pde_model::handles(name) {
+        if claims.has(builtin_claims::PDE_MODEL) {
             return pde_model::call(self, name, &args, 1, out).map(|mut v| v.remove(0));
         }
         if let Some(value) = self.od2_call(name, &args, out)? {
@@ -4789,15 +5069,18 @@ impl Engine {
         if let Some(value) = self.script_path_call(name, &args)? {
             return Ok(value);
         }
-        if strings::handles(name)
+        if claims.has(builtin_claims::STRINGS)
             && let Some(value) = self.text_format_call(name, args.clone(), out)?
         {
             return Ok(value);
         }
-        if reductions::handles(name) {
+        if claims.has(builtin_claims::REDUCTIONS) {
             return Ok(self
                 .reduction_call(name, &args, 1, [true, false, false])?
                 .remove(0));
+        }
+        if name == "accumarray" && matrix_build::accum_needs_call(&args) {
+            return self.matbuild_accumarray_apply(&args, out);
         }
         if let Some(value) = self.matbuild_call(name, &args)? {
             return Ok(value);
@@ -4906,7 +5189,7 @@ impl Engine {
                 if name == "nargin" { inputs } else { outputs } as f64,
             )));
         }
-        if graphics_ticks::is_tick_or_colororder(name) {
+        if claims.has(builtin_claims::GRAPHICS_TICKS_IS_TICK_OR_COLORORDER) {
             return self.graphics_ticks_or_colororder(name, args.into_owned());
         }
         if matches!(
@@ -4917,9 +5200,12 @@ impl Engine {
                 | "ylim"
                 | "zlim"
                 | "view"
+                | "camproj"
                 | "xscale"
                 | "yscale"
                 | "axis"
+                | "daspect"
+                | "pbaspect"
                 | "clf"
                 | "cla"
                 | "subplot"
@@ -4954,6 +5240,7 @@ impl Engine {
                 ));
             }
             let mut color = None;
+            let mut font_name = None;
             let mut interpreter = crate::plot::text_markup::Interpreter::Tex;
             let mut style = crate::plot::LabelStyle::default();
             for pair in args[1..].as_chunks::<2>().0 {
@@ -4966,6 +5253,9 @@ impl Engine {
                     (Value::Text(key), value) if key.eq_ignore_ascii_case("Color") => {
                         color = Some(graphics_handles::axes_rgb(value, &self.cancel)?)
                     }
+                    (Value::Text(key), value) if key.eq_ignore_ascii_case("FontName") => {
+                        font_name = Some(graphics_handles::dot_syntax::parse_font_name(value)?);
+                    }
                     (Value::Text(key), value) if key.eq_ignore_ascii_case("FontSize") => {
                         let size = graphics_handles::dot_syntax::real_scalar(value, "FontSize")?;
                         crate::plot::validate_font_size(size)?;
@@ -4976,6 +5266,21 @@ impl Engine {
                     }
                     (Value::Text(key), value) if key.eq_ignore_ascii_case("FontAngle") => {
                         style.italic = Some(graphics_handles::dot_syntax::text_font_angle(value)?);
+                    }
+                    (Value::Text(key), value) if key.eq_ignore_ascii_case("Rotation") => {
+                        style.rotation = Some(graphics_handles::dot_syntax::real_scalar(
+                            value, "Rotation",
+                        )?);
+                    }
+                    (Value::Text(key), Value::Text(value))
+                        if key.eq_ignore_ascii_case("HorizontalAlignment") =>
+                    {
+                        style.horizontal = Some(crate::plot::parse_horizontal(value)?);
+                    }
+                    (Value::Text(key), Value::Text(value))
+                        if key.eq_ignore_ascii_case("VerticalAlignment") =>
+                    {
+                        style.vertical = Some(crate::plot::VerticalAlign::parse(value)?);
                     }
                     _ => {
                         return Err(
@@ -4994,7 +5299,7 @@ impl Engine {
                 let colors = figure.axes.colors.get_or_insert_with(Default::default);
                 match name {
                     "xlabel" => colors.xlabel = Some(rgb),
-                    "zlabel" => return Err("zlabel Color is not supported yet".into()),
+                    "zlabel" => colors.zlabel = Some(rgb),
                     _ => colors.ylabel = Some(rgb),
                 }
             }
@@ -5003,12 +5308,18 @@ impl Engine {
                 "ylabel" => 2,
                 _ => 3,
             };
+            if font_name.is_some() {
+                figure.axes.extras.label_font_names[index] = font_name;
+            }
             figure.axes.extras.label_interpreters[index] = interpreter;
             figure.axes.extras.label_lines[index] = lines;
             let target_style = &mut figure.axes.extras.label_styles[index - 1];
             target_style.font_size = style.font_size.or(target_style.font_size);
             target_style.bold = style.bold.or(target_style.bold);
             target_style.italic = style.italic.or(target_style.italic);
+            target_style.rotation = style.rotation.or(target_style.rotation);
+            target_style.horizontal = style.horizontal.or(target_style.horizontal);
+            target_style.vertical = style.vertical.or(target_style.vertical);
             match name {
                 "xlabel" => figure.xlabel = s.clone(),
                 "zlabel" => figure.zlabel = s.clone(),
@@ -5451,6 +5762,8 @@ impl Engine {
                     .map(|i| {
                         if i == n - 1 {
                             b
+                        } else if i == 0 {
+                            a
                         } else {
                             a + (b - a) * (i as f64 / (n - 1) as f64)
                         }
@@ -5910,6 +6223,26 @@ impl Engine {
                     properties.apply_new_batch(&mut batch, kind, &self.cancel)?;
                     series.extend(batch);
                 }
+                let can_append_in_place = self.figure.as_ref().is_some_and(|f| {
+                    f.hold
+                        && !self.graphics_axes_defaults_pending(f)
+                        && f.layout.as_ref().is_none_or(|l| l.linked_axes.is_empty())
+                });
+                if can_append_in_place {
+                    let mut figure = self.figure.take().unwrap();
+                    let result = plot_append_in_place(self, &mut figure, series, ruler_kinds);
+                    self.figure = Some(figure);
+                    let (handles, axes_id) = result?;
+                    graphics::sync_engine_linked_axes(self, &axes_id, true, true);
+                    for pair in properties.deferred.chunks(2) {
+                        self.call(
+                            "set",
+                            vec![handles.clone(), pair[0].clone(), pair[1].clone()],
+                            out,
+                        )?;
+                    }
+                    return Ok(handles);
+                }
                 let mut figure = if self.figure.as_ref().is_some_and(|f| f.hold) {
                     self.figure.clone().unwrap()
                 } else {
@@ -5987,6 +6320,14 @@ impl Engine {
                             .figure
                             .as_ref()
                             .map_or(Default::default(), |f| f.window_state),
+                        next_plot: self
+                            .figure
+                            .as_ref()
+                            .map_or(Default::default(), |f| f.next_plot),
+                        paper: self
+                            .figure
+                            .as_ref()
+                            .map_or(Default::default(), |f| f.paper.clone()),
                     }
                 };
 
@@ -6030,16 +6371,24 @@ impl Engine {
                 let axes_id = figure.axes.identity.clone();
                 figure.sync_linked_axes(&axes_id, true, true);
                 figure.validate()?;
+                figure.refresh_append_cache();
                 let handles = self.graphics_series_result(&figure, first)?;
                 self.check_cancel()?;
                 self.graphics_finish_axes_defaults(&figure, axes_defaults);
                 self.figure = Some(figure);
                 graphics::sync_engine_linked_axes(self, &axes_id, true, true);
+                for pair in properties.deferred.chunks(2) {
+                    self.call(
+                        "set",
+                        vec![handles.clone(), pair[0].clone(), pair[1].clone()],
+                        out,
+                    )?;
+                }
                 return Ok(handles);
             }
             _ => {
                 return Err(self.raise(
-                    if econ_vol::METHODS.contains(&name) {
+                    if claims.has(builtin_claims::ECON_VOL_METHODS) {
                         econ_vol::undefined_method(name)
                     } else {
                         crate::help::unknown_function(name)
@@ -6050,4 +6399,81 @@ impl Engine {
         };
         Ok(Value::Matrix(result))
     }
+}
+
+/// Mutate a held `Figure` in place instead of cloning it per plot call,
+/// rolling back every partial mutation on error so the figure is unchanged.
+fn plot_append_in_place(
+    engine: &Engine,
+    figure: &mut Figure,
+    mut series: Vec<crate::plot::Series>,
+    ruler_kinds: [Option<crate::plot::RulerKind>; 3],
+) -> Result<(Value, crate::ObjectIdentity)> {
+    let old_series_len = figure.axes.series.len();
+    let old_palette_cycle = figure.axes.palette_cycle;
+    let old_legend_members_len = figure.axes.legend_state.as_ref().map(|s| s.members.len());
+    let old_yy_right_len = figure.axes.extras.yy.as_ref().map(|yy| yy.right.len());
+    let old_pending_first = figure
+        .layout
+        .as_ref()
+        .and_then(|l| l.tiled)
+        .map(|g| g.pending_first);
+    let old_auto_clim = figure.axes.extras.auto_clim;
+    let old_cache = figure.axes.extras.append_cache.0;
+    let mut old_rulers: [Option<crate::plot::RulerKind>; 3] = [None, None, None];
+    let mut baseline_rollback: Option<(usize, usize)> = None;
+
+    let step = (|| -> Result<(Value, crate::ObjectIdentity)> {
+        graphics_handles::plot_carry_over_held(figure, &mut series)?;
+        let (used_cache, bl_rollback) = figure.add_incremental(series)?;
+        baseline_rollback = bl_rollback;
+        for (axis, kind) in ruler_kinds.into_iter().enumerate() {
+            if let Some(kind) = kind
+                && figure.axes.extras.rulers[axis].kind != kind
+            {
+                let prev = std::mem::replace(&mut figure.axes.extras.rulers[axis].kind, kind);
+                old_rulers[axis] = Some(prev);
+            }
+        }
+        graphics_handles::plot_apply_color_order(figure, old_series_len);
+        plot_properties::refresh_scatter_clim_incremental(&mut figure.axes, old_series_len);
+        if used_cache {
+            figure.validate_incremental_append(old_series_len)?;
+        } else {
+            figure.validate()?;
+            figure.refresh_append_cache();
+        }
+        let handles = engine.graphics_series_result(figure, old_series_len)?;
+        engine.check_cancel()?;
+        let axes_id = figure.axes.identity.clone();
+        Ok((handles, axes_id))
+    })();
+
+    if step.is_err() {
+        figure.axes.series.truncate(old_series_len);
+        figure.axes.palette_cycle = old_palette_cycle;
+        if let (Some(state), Some(len)) = (&mut figure.axes.legend_state, old_legend_members_len) {
+            state.members.truncate(len);
+        }
+        if let (Some(yy), Some(len)) = (&mut figure.axes.extras.yy, old_yy_right_len) {
+            yy.right.truncate(len);
+        }
+        if let (Some(grid), Some(pending)) = (
+            figure.layout.as_mut().and_then(|l| l.tiled.as_mut()),
+            old_pending_first,
+        ) {
+            grid.pending_first = pending;
+        }
+        if let Some((index, len)) = baseline_rollback {
+            figure.axes.baselines[index].members.truncate(len);
+        }
+        for (axis, prev) in old_rulers.into_iter().enumerate() {
+            if let Some(prev) = prev {
+                figure.axes.extras.rulers[axis].kind = prev;
+            }
+        }
+        figure.axes.extras.auto_clim = old_auto_clim;
+        figure.axes.extras.append_cache.0 = old_cache;
+    }
+    step
 }

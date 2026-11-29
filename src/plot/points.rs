@@ -56,7 +56,7 @@ impl SeriesPoints {
     }
     /// A single fixed-size face scratch value, independent of source storage.
     pub fn face(&self, index: usize, width: usize) -> Option<PointFace> {
-        if !matches!(width, 3 | 4) {
+        if width < 3 {
             return None;
         }
         let start = index.checked_mul(width)?;
@@ -64,8 +64,13 @@ impl SeriesPoints {
         let mut face = PointFace {
             values: [[0.0; 2]; 4],
             width,
+            large: (width > 4).then(|| vec![[0.; 2]; width]),
         };
-        for (target, source) in face.values.iter_mut().zip(values) {
+        let targets = face
+            .large
+            .as_deref_mut()
+            .unwrap_or(&mut face.values[..width.min(4)]);
+        for (target, source) in targets.iter_mut().zip(values) {
             *target = source;
         }
         Some(face)
@@ -164,14 +169,17 @@ impl<'a> IntoIterator for &'a SeriesPoints {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct PointFace {
     values: [[f64; 2]; 4],
     width: usize,
+    large: Option<Vec<[f64; 2]>>,
 }
 impl PointFace {
     pub fn as_slice(&self) -> &[[f64; 2]] {
-        &self.values[..self.width]
+        self.large
+            .as_deref()
+            .unwrap_or(&self.values[..self.width.min(4)])
     }
 }
 

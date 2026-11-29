@@ -784,7 +784,7 @@ fn fl2_dicomread(engine: &mut Engine, args: &[Value]) -> Result<Value> {
         .map_err(|error| error.replace("dicominfo:", "dicomread:"))
 }
 
-fn fl2_read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
+pub(super) fn fl2_read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let file = fs::File::open(path).map_err(fl2_io)?;
     let length = file.metadata().map_err(fl2_io)?.len();
     if length > limit {
@@ -1694,6 +1694,11 @@ impl Engine {
                 .ok_or("Parameter names must be character vectors.")?;
             pairs.push((key, &pair[1]));
         }
+        if format == "gif" {
+            let path = self.fl2_resolve(&filename)?;
+            self.check_cancel()?;
+            return super::image_basic::gif::imwrite(self, &args[0], map, &pairs, &path, MAX_BYTES);
+        }
         if super::image_basic::codecs::handles(format) {
             let path = self.fl2_resolve(&filename)?;
             let bytes = super::image_basic::codecs::write(self, &args[0], map, format, &pairs)?;
@@ -1701,7 +1706,7 @@ impl Engine {
         }
         if format != "png" {
             return Err(format!(
-                "imwrite: {} files are not supported yet; only PNG, JPEG, BMP and TIFF images can be written",
+                "imwrite: {} files are not supported yet; only PNG, JPEG, BMP, TIFF and GIF images can be written",
                 format.to_ascii_uppercase()
             ));
         }
@@ -1995,6 +2000,7 @@ impl Engine {
     fn fl2_open_image(
         &self,
         args: &[Value],
+        allow_gif: bool,
         unknown: &str,
         missing: impl Fn(&str) -> String,
     ) -> Result<(PathBuf, Vec<u8>)> {
@@ -2047,6 +2053,7 @@ impl Engine {
         }
         match detected {
             Some("png") => Ok((path, bytes)),
+            Some("gif") if allow_gif => Ok((path, bytes)),
             Some(other) if super::image_basic::codecs::handles(other) => Ok((path, bytes)),
             Some(other) => Err(format!(
                 "{} images are not supported yet; only PNG, JPEG, BMP and TIFF images can be read",
@@ -2065,10 +2072,12 @@ impl Engine {
                 "imread: only imread(filename) and imread(filename, fmt) are supported yet".into(),
             );
         }
-        let (_, bytes) =
-            self.fl2_open_image(args, "Unable to determine the file format.", |name| {
-                format!("File \"{name}\" does not exist.")
-            })?;
+        let (_, bytes) = self.fl2_open_image(
+            args,
+            false,
+            "Unable to determine the file format.",
+            |name| format!("File \"{name}\" does not exist."),
+        )?;
         if let Some(format) = Self::fl2_sniff(&bytes).filter(|f| *f != "png") {
             return super::image_basic::codecs::read(self, &bytes, format, nargout.max(1));
         }
@@ -2169,9 +2178,38 @@ impl Engine {
         }
         fl2_arity(args, 1, 2)?;
         let (path, bytes) =
-            self.fl2_open_image(args, "Unable to determine file format.", |name| {
+            self.fl2_open_image(args, true, "Unable to determine file format.", |name| {
                 format!("Unable to open file \"{name}\" for reading.")
             })?;
+        if Self::fl2_sniff(&bytes) == Some("gif") {
+            let (names, rows) = super::image_basic::gif::info(self, &bytes)?;
+            let date = self.fl2_mod_date(&path, out)?;
+            let mut fields = vec!["Filename", "FileModDate", "FileSize"];
+            fields.extend(names);
+            let filename = fl2_str(super::env_files::envx_path_text(&path));
+            let frames = rows.len();
+            let total_slots = frames
+                .checked_mul(fields.len())
+                .ok_or("imfinfo: too many GIF frames")?;
+            let mut slots = Vec::new();
+            slots
+                .try_reserve_exact(total_slots)
+                .map_err(|_| "imfinfo: unable to allocate GIF metadata slots")?;
+            for row in rows {
+                self.check_cancel()?;
+                let head = [filename.clone(), date.clone(), fl2_num(bytes.len() as f64)];
+                for value in head.into_iter().chain(row) {
+                    slots.push(Arc::new(value.array(&self.cancel)?));
+                }
+            }
+            return Ok(Value::Container(Array::Struct(StructArray::from_slots(
+                frames,
+                1,
+                fields.iter().map(|s| (*s).to_owned()).collect(),
+                slots,
+                &self.cancel,
+            )?)));
+        }
         if let Some(format) = Self::fl2_sniff(&bytes).filter(|f| *f != "png") {
             let date = self.fl2_mod_date(&path, out)?;
             let (names, values) = super::image_basic::codecs::info(self, &bytes, format)?;

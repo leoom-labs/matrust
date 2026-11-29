@@ -217,3 +217,58 @@ fn wide_plot_draws_all_lines_and_cycles_color_order_within_storage_budget() {
         assert!(engine.figure.as_ref().unwrap().same_snapshot(&before));
     }
 }
+
+fn r3_values(e: &mut Engine, expr: &str) -> Vec<f64> {
+    e.execute(&format!("zz__ = double({expr});"))
+        .unwrap_or_else(|err| panic!("{expr}: {err}"));
+    e.variables["zz__"].data().to_vec()
+}
+
+#[test]
+fn round_3_axis_manual_vis3d_fill_and_several_arguments() {
+    let mut e = Engine::default();
+    // manual freezes the limits shown now; later held plots keep them.
+    e.execute("plot(1:3, 1:3); axis manual; hold on; plot(1:10, 1:10);")
+        .unwrap();
+    let frozen = r3_values(&mut e, "axis");
+    e.execute("hold off; close all; plot(1:3, 1:3); auto = axis;")
+        .unwrap();
+    assert_eq!(frozen, r3_values(&mut e, "auto"));
+    // Arguments apply left to right.
+    e.execute("axis([0 1 0 2], 'square');").unwrap();
+    assert_eq!(r3_values(&mut e, "axis"), [0., 1., 0., 2.]);
+    assert!(e.figure.as_ref().unwrap().axes.extras.square_plot_box);
+    e.execute("axis('normal'); axis('equal', 'tight');")
+        .unwrap();
+    let extras = &e.figure.as_ref().unwrap().axes.extras;
+    assert!(extras.equal_aspect && !extras.square_plot_box);
+    e.execute("axis fill; axis vis3d; axis normal;").unwrap();
+    assert!(!e.figure.as_ref().unwrap().axes.extras.equal_aspect);
+    e.execute(
+        "axis('square', [2 3 4 5]); ax = gca; figure; axis(ax, [0 4 0 8]); axis(ax, 'equal');",
+    )
+    .unwrap();
+    e.execute("axes(ax); lim = axis;").unwrap();
+    assert_eq!(r3_values(&mut e, "lim"), [0., 4., 0., 8.]);
+    // A later limit vector overrides an earlier one; bad words still fail.
+    e.execute("axis([0 1 0 1], 'auto', [5 6 7 8]);").unwrap();
+    assert_eq!(r3_values(&mut e, "axis"), [5., 6., 7., 8.]);
+    for bad in ["axis([0 1 0 1], 'bogus')", "axis([0 1 0], 'equal')"] {
+        assert!(e.execute(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn series_storage_budget_admits_11000_short_traces_and_keeps_cap() {
+    // MAX_PLOT_SERIES must accommodate >= 11000 short traces.
+    const { assert!(MAX_PLOT_SERIES >= 11_000) };
+    let mut e = Engine::default();
+    e.execute("plot(zeros(2, 11000));").unwrap();
+    assert_eq!(e.figure.as_ref().unwrap().series_count(), 11_000);
+    // Exceeding MAX_PLOT_SERIES still fails cleanly.
+    assert!(
+        e.execute(&format!("plot(zeros(2, {}));", MAX_PLOT_SERIES + 1))
+            .unwrap_err()
+            .contains("exceeds")
+    );
+}

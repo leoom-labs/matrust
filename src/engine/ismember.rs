@@ -52,13 +52,8 @@ impl Engine {
         }
         let out_len = if rows { a.rows() } else { a.len() };
         // Count requested logical output conservatively as existing Engine units.
-        if out_len
-            .checked_mul(usize::from(outputs[0]) + usize::from(outputs[1]))
-            .and_then(|units| self.evaluated_elements.checked_add(units))
-            .is_none_or(|units| units > 32 * 1024 * 1024)
-        {
-            return Err("Statement exceeds its 256 MiB evaluation budget; split the calculation into smaller steps".into());
-        }
+        let units = out_len.saturating_mul(usize::from(outputs[0]) + usize::from(outputs[1]));
+        self.preflight_elements(units)?;
         let result = a.membership_with_options(&b, rows, outputs, &self.cancel)?;
         let empty = || Matrix::filled(0, 0, 0.).map(Value::Matrix);
         let lia = result

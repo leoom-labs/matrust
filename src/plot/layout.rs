@@ -17,6 +17,12 @@ pub struct Position {
     /// Custom positions describe the plot box; grid positions describe panels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom: Option<[u64; 4]>,
+    /// Distinguishes coincident axes internally; never changes their geometry.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub instance: u8,
+}
+fn is_zero(value: &u8) -> bool {
+    *value == 0
 }
 impl PartialOrd for Position {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
@@ -27,7 +33,7 @@ impl Ord for Position {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         let raw = |p: &Self| {
             (
-                p.top, p.bottom, p.rows, p.left, p.right, p.columns, p.custom,
+                p.top, p.bottom, p.rows, p.left, p.right, p.columns, p.custom, p.instance,
             )
         };
         let valid_denominator = |p: &Self| p.rows != 0 && p.columns != 0;
@@ -65,6 +71,7 @@ impl Default for Position {
             right: 1,
             columns: 1,
             custom: None,
+            instance: 0,
         }
     }
 }
@@ -103,6 +110,7 @@ impl Position {
             right: right as u8,
             columns: columns as u8,
             custom: None,
+            instance: 0,
         };
         p.normalize();
         Ok(p)
@@ -124,19 +132,19 @@ impl Position {
         self.columns /= c;
     }
     pub fn validate(&self) -> Result<()> {
+        if self.instance >= 16 {
+            return Err("Invalid axes position discriminator".into());
+        }
         if let Some([left, bottom, width, height]) = self.normalized_plot_box() {
             let grid = Self {
                 custom: None,
+                instance: 0,
                 ..*self
             };
             if grid != Self::default()
                 || ![left, bottom, width, height].iter().all(|x| x.is_finite())
-                || left < 0.
-                || bottom < 0.
                 || width < 1. / 256.
                 || height < 1. / 256.
-                || left + width > 1.
-                || bottom + height > 1.
                 || self
                     .custom
                     .unwrap()
@@ -144,7 +152,7 @@ impl Position {
                     .any(|&v| v == (-0.0_f64).to_bits())
             {
                 return Err(
-                    "Custom axes position must fit within [0,1], with width/height at least 1/256"
+                    "Custom axes position must have finite coordinates and width/height at least 1/256"
                         .into(),
                 );
             }
@@ -306,6 +314,8 @@ pub struct Layout {
     pub label_styles: [super::LabelStyle; 2],
     pub text_interpreters: [super::text_markup::Interpreter; 3],
     pub text_lines: [Option<super::text_markup::TextSource>; 3],
+    pub text_colors: [Option<[f64; 3]>; 3],
+    pub text_font_names: [Option<String>; 3],
     pub tile_spacing: TileSpacing,
     pub padding: TilePadding,
     pub identity: crate::ObjectIdentity,
@@ -329,6 +339,8 @@ impl Layout {
             label_styles: Default::default(),
             text_interpreters: Default::default(),
             text_lines: Default::default(),
+            text_colors: [None; 3],
+            text_font_names: Default::default(),
             tile_spacing: TileSpacing::default(),
             padding: TilePadding::default(),
             identity: crate::ObjectIdentity::default(),
@@ -404,6 +416,9 @@ impl Layout {
             style.validate()?;
         }
         self.subtitle.validate()?;
+        for rgb in self.text_colors.into_iter().flatten() {
+            super::AxesColors::validate_rgb(rgb)?;
+        }
         if self.title.len() > 4096 || self.xlabel.len() > 4096 || self.ylabel.len() > 4096 {
             return Err("Shared figure label exceeds 4096 bytes".into());
         }
@@ -424,12 +439,10 @@ impl Layout {
         self.active.validate()?;
         for (i, p) in self.others.iter().enumerate() {
             p.position.validate()?;
-            if p.position.overlaps(self.active)
-                || self.others[..i]
-                    .iter()
-                    .any(|q| p.position.overlaps(q.position))
+            if p.position == self.active
+                || self.others[..i].iter().any(|q| q.position == p.position)
             {
-                return Err("Subplot axes overlap".into());
+                return Err("Duplicate axes selection key".into());
             }
         }
         Ok(())
@@ -554,7 +567,16 @@ impl Figure {
             .iter()
             .map(|&p| super::LegendRect::from_normalized(p, canvas))
             .collect();
-        let outer = super::outer_allocations(&boxes, canvas, [70., 60., 40., 70.])?;
+        let margins = [70., 60., 40., 70.];
+        let overlaps = boxes
+            .iter()
+            .enumerate()
+            .any(|(i, a)| boxes[..i].iter().any(|b| a.overlaps(*b)));
+        let outer = if overlaps {
+            super::outer_allocations(&boxes[..1], canvas, margins)?
+        } else {
+            super::outer_allocations(&boxes, canvas, margins)?
+        };
         // all_axes() always starts with the active axes.
         let placement = super::AxesPlacement {
             requested_inner: requests[0],
@@ -626,18 +648,32 @@ impl Figure {
         if self.empty_layout() {
             return Err("Create an axes before editing its position".into());
         }
-        let active = Position::from_normalized(values)?;
+        let mut active = Position::from_normalized(values)?;
         let positions = self.normalized_axes_positions();
         let mut layout = self.layout.clone().unwrap_or_else(|| Layout::plain(active));
-        layout.active = active;
         layout.tiled = None;
         for panel in &mut layout.others {
             let (_, values) = positions
                 .iter()
                 .find(|(p, _)| *p == panel.position)
                 .unwrap();
-            panel.position = Position::from_normalized(*values)?;
+            let instance = panel.position.instance;
+            panel.position = Position {
+                instance,
+                ..Position::from_normalized(*values)?
+            };
         }
+        // Keep every selection key unique even when Position values coincide.
+        // At most 16 axes exist, so one of these bounded discriminators is free.
+        active.instance = (0..16)
+            .find(|&instance| {
+                !layout
+                    .others
+                    .iter()
+                    .any(|p| p.position == Position { instance, ..active })
+            })
+            .ok_or("No free axes position key")?;
+        layout.active = active;
         layout.others.sort_by_key(|p| p.position);
         layout.validate()?;
         self.layout = Some(layout);
@@ -704,14 +740,37 @@ impl Figure {
             ..Axes::default()
         };
         if let Some(layout) = &mut self.layout {
-            if !empty && layout.active == position {
+            if !empty
+                && (layout.active == position
+                    || (position.instance == 0
+                        && (Position {
+                            instance: 0,
+                            ..layout.active
+                        }) == position))
+            {
                 if replace {
                     self.axes = fresh_axes();
                     self.prune_linked_axes();
                 }
                 return Ok(());
             }
-            if let Some(index) = layout.others.iter().position(|p| p.position == position) {
+            if let Some(index) = layout
+                .others
+                .iter()
+                .position(|p| p.position == position)
+                .or_else(|| {
+                    (position.instance == 0)
+                        .then(|| {
+                            layout.others.iter().position(|p| {
+                                (Position {
+                                    instance: 0,
+                                    ..p.position
+                                }) == position
+                            })
+                        })
+                        .flatten()
+                })
+            {
                 // Existing axes need only an ownership swap. Preserve sample buffers,
                 // label allocations, layout metadata and the inactive vector capacity.
                 std::mem::swap(&mut self.axes, &mut layout.others[index].axes);

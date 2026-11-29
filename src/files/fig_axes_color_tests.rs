@@ -194,6 +194,7 @@ fn unsupported_color_storage_and_unrepresented_explicit_grid_styles_are_not_drop
             endian: mat::Endian::Big,
             bytes: &data,
             count: 3,
+            shape: [1, 3],
         },
     )]);
     assert_eq!(

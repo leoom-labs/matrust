@@ -1256,3 +1256,34 @@ fn isfile_isfolder_shapes_paths_and_errors() {
         assert!(error.contains(want), "{source}: {error}");
     }
 }
+
+#[test]
+fn r5f8_gif_append_malformed_and_symlink_preserve_existing_bytes() {
+    let root = folder(".files2-gif-");
+    let mut e = Engine::default();
+    e.set_current_folder(root.path()).unwrap();
+
+    // Malformed GIF append errors and leaves bytes identical.
+    let bad = b"GIF89a\x02\x00\x02\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff";
+    fs::write(root.path().join("bad.gif"), bad).unwrap();
+    let err = error_of(
+        &mut e,
+        "imwrite(uint8([0 1; 1 0]), [0 0 0; 1 1 1], 'bad.gif', 'WriteMode', 'append')",
+    );
+    assert!(err.contains("not a valid GIF file"), "{err}");
+    assert_eq!(fs::read(root.path().join("bad.gif")).unwrap(), bad);
+
+    #[cfg(unix)]
+    {
+        let target = root.path().join("target.gif");
+        let link = root.path().join("link.gif");
+        fs::write(&target, b"original").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let err = error_of(
+            &mut e,
+            "imwrite(uint8([0 1; 1 0]), [0 0 0; 1 1 1], 'link.gif')",
+        );
+        assert!(err.contains("symbolic link"), "{err}");
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+    }
+}

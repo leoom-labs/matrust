@@ -287,6 +287,18 @@ fn slv_gmres_workspace(n: usize, inner: usize) -> usize {
         .saturating_add(n.saturating_mul(8))
 }
 
+/// Elements a solve holds while a callback runs: the gmres cycle, or the
+/// vectors of the other methods (never more than sixteen of the longer side:
+/// iterate, minimal-residual iterate, residuals, directions and their images).
+fn slv_held(p: &Problem) -> usize {
+    let n = p.n.max(p.b.len());
+    if p.name == "gmres" {
+        slv_gmres_workspace(n, p.inner)
+    } else {
+        n.saturating_mul(16)
+    }
+}
+
 // ------------------------------------------------------------------ messages
 
 /// `%0.2g` with ties rounded away from zero, as the reference prints it on Windows.
@@ -645,6 +657,8 @@ struct Problem {
     restart: usize,
     inner: usize,
     outer: usize,
+    /// Statement charge when the solve began (see `slv_function`).
+    entered: usize,
 }
 
 /// What a solver returns before the message: `stopped` is the last loop index.
@@ -1034,6 +1048,7 @@ impl Engine {
             restart: 0,
             inner: 0,
             outer: 0,
+            entered: self.evaluated_elements,
         };
         // gmres(A, b, restart, tol, maxit, M1, M2, x0, ...) shifts the others.
         let off = usize::from(name == "gmres");
@@ -1289,8 +1304,17 @@ impl Engine {
                 h.func2str()
             )
         };
-        let value = self
-            .call_handle(h, args, 1, None, out)
+        // The steps charged since the solve began bound its work; they are not
+        // storage. While the callback runs the statement holds what it held
+        // before the solve plus the solver's vectors, and only that is retained
+        // for the frame parked under the callback. The work count resumes after.
+        let counted = self.evaluated_elements;
+        let held = p.entered.saturating_add(slv_held(p)).min(counted);
+        self.evaluated_elements = held;
+        let called = self.call_handle(h, args, 1, None, out);
+        self.evaluated_elements =
+            counted.saturating_add(self.evaluated_elements.saturating_sub(held));
+        let value = called
             .map_err(wrap)?
             .into_iter()
             .next()
@@ -3778,6 +3802,7 @@ mod clean_room_tests {
             restart: 0,
             inner: 0,
             outer: 0,
+            entered: 0,
         }
     }
 

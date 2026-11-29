@@ -98,6 +98,15 @@ fn generators_round_trip_and_unknown_name_errors() {
         let err = e.execute(call).unwrap_err();
         assert!(err.contains("unrecognized generator"), "{call}: {err}");
     }
+
+    // 'mrg32k3a' (case-insensitive) produces the same stream as 'combRecursive'.
+    assert!(is_true(
+        &mut e,
+        "rng(42, 'combRecursive'); a = rand(1, 5); \
+         rng(42, 'mrg32k3a'); b = rand(1, 5); \
+         rng(42, 'MRG32k3a'); c = rand(1, 5); \
+         isequal(a, b) && isequal(a, c)"
+    ));
 }
 
 #[test]
@@ -152,4 +161,25 @@ fn philox_and_mrg32k3a_kat_vectors() {
             951_893_194
         ]
     );
+}
+
+#[test]
+fn rng_full_uint32_seed_range() {
+    let mut e = Engine::default();
+    // NumPy RandomState(4000000000).random_sample(3).
+    assert!(is_true(
+        &mut e,
+        "rng(4000000000,'twister'); a=rand(1,3); max(abs(a-[0.8765553184532914 0.6821796673494792 0.05381642659326213]))<1e-15"
+    ));
+    assert!(is_true(
+        &mut e,
+        "rng(4000000000,'mt19937ar'); b=rand(1,3); isequal(a,b)"
+    ));
+    assert!(is_true(
+        &mut e,
+        "rng(4294967295); s=rng; s.Seed==uint32(4294967295)"
+    ));
+    for seed in ["-1", "0.5", "4294967296"] {
+        assert!(e.execute(&format!("rng({seed})")).is_err());
+    }
 }

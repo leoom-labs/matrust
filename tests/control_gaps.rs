@@ -197,6 +197,10 @@ fn pzmap_returns_roots_without_plotting() {
     );
     same_set(&complex(&e, "z2"), &[(-4., 0.)], 1e-12);
     assert_eq!(complex(&e, "p3").len(), 3);
+    e.execute("[pp,zz]=pzmap([1 3 2],[1 2 5 0]);").unwrap();
+    same_set(&complex(&e, "pp"), &complex(&e, "p"), 1e-12);
+    same_set(&complex(&e, "zz"), &complex(&e, "z"), 1e-12);
+    assert!(e.execute("pzmap([1 2],[]);").is_err());
     assert!(e.execute("[p,z]=pzmap(G,G);").is_err());
     assert!(e.execute("pzmap(1);").is_err());
 }
@@ -232,7 +236,7 @@ fn pzmap_draws_pole_and_zero_markers() {
         1e-12,
     );
     same_set(&series_points(circles[0]), &[(-4., 0.)], 1e-12);
-    assert_eq!(crosses[0].kind, matrust::plot::PlotKind::Scatter);
+    assert_eq!(crosses[0].kind, matrust::plot::PlotKind::Line);
     let dashed = a
         .series
         .iter()

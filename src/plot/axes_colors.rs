@@ -24,9 +24,11 @@ pub struct AxesColors {
     pub xlabel: Option<[f64; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ylabel: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zlabel: Option<[f64; 3]>,
 }
 impl AxesColors {
-    fn fields(self) -> [Option<[f64; 3]>; 7] {
+    fn fields(self) -> [Option<[f64; 3]>; 8] {
         [
             self.background,
             self.x,
@@ -35,6 +37,7 @@ impl AxesColors {
             self.title,
             self.xlabel,
             self.ylabel,
+            self.zlabel,
         ]
     }
     pub fn validate(self) -> Result<()> {
@@ -93,10 +96,14 @@ impl Eq for AxesColors {}
 pub struct LegendColors {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_none: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<[f64; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub border: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub border_none: bool,
 }
 impl LegendColors {
     pub fn validate(self) -> Result<()> {
@@ -122,10 +129,12 @@ impl LegendColors {
 }
 impl PartialEq for LegendColors {
     fn eq(&self, other: &Self) -> bool {
-        [self.background, self.text, self.border]
-            .into_iter()
-            .zip([other.background, other.text, other.border])
-            .all(|(a, b)| a.map(|v| v.map(f64::to_bits)) == b.map(|v| v.map(f64::to_bits)))
+        self.background_none == other.background_none
+            && self.border_none == other.border_none
+            && [self.background, self.text, self.border]
+                .into_iter()
+                .zip([other.background, other.text, other.border])
+                .all(|(a, b)| a.map(|v| v.map(f64::to_bits)) == b.map(|v| v.map(f64::to_bits)))
     }
 }
 impl Eq for LegendColors {}
@@ -193,9 +202,11 @@ pub struct ResolvedAxesColors {
     pub background: [u8; 3],
     pub x: [u8; 3],
     pub y: [u8; 3],
+    pub z: [u8; 3],
     pub title: [u8; 3],
     pub xlabel: [u8; 3],
     pub ylabel: [u8; 3],
+    pub zlabel: [u8; 3],
     pub grid_x: [u8; 3],
     pub grid_y: [u8; 3],
     pub grid_alpha: f64,
@@ -229,6 +240,7 @@ impl Axes {
             background: colors.background.map_or(appearance.axes, AxesColors::rgb8),
             x: colors.x.map_or(appearance.axis, AxesColors::rgb8),
             y: colors.y.map_or(appearance.axis, AxesColors::rgb8),
+            z: colors.z.map_or(appearance.axis, AxesColors::rgb8),
             title: colors.title.map_or(appearance.text, AxesColors::rgb8),
             xlabel: colors
                 .xlabel
@@ -237,6 +249,10 @@ impl Axes {
             ylabel: colors
                 .ylabel
                 .or(colors.y)
+                .map_or(appearance.text, AxesColors::rgb8),
+            zlabel: colors
+                .zlabel
+                .or(colors.z)
                 .map_or(appearance.text, AxesColors::rgb8),
             grid_x: direction(grid.map_or(ColorMode::Auto, |g| g.x_mode), colors.x),
             grid_y: direction(grid.map_or(ColorMode::Auto, |g| g.y_mode), colors.y),
