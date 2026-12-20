@@ -90,12 +90,12 @@ mod mpc_designer_tests {
                 .unwrap();
             truth(&fresh, "ok");
         }
-        let plant = matrust::engine::mpc_prediction_ss(&fresh, expected).unwrap();
+        let plant = matrust::mpc_prediction_ss(&fresh, expected).unwrap();
         assert_eq!(
             h.app.controllers[h.app.selected].plant_size,
             [plant.0.rows(), plant.1.cols(), plant.2.rows()]
         );
-        let model = matrust::engine::mpc_prediction_model(&mut fresh, expected).unwrap();
+        let model = matrust::mpc_prediction_model(&mut fresh, expected).unwrap();
         assert_eq!(
             h.app.controllers[h.app.selected].size,
             [model.a.rows(), model.bu.cols(), model.c.rows()]

@@ -189,6 +189,7 @@ fn v4_final_commit_cancellation_preserves_both_old_payload_generations_and_retry
             history: vec![],
             model: Model::default(),
             model_path: None,
+            block_diagram_model: None,
             model_baseline: None,
         }
     }
@@ -412,6 +413,7 @@ fn public_checkpoint_still_rejects_invalid_patch_payload_before_publication() {
         history: vec![],
         model: Model::default(),
         model_path: None,
+        block_diagram_model: None,
         model_baseline: None,
     };
     let dir = tempfile::tempdir().unwrap();

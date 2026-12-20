@@ -458,27 +458,20 @@ fn same_parts(actual: &[(f64, f64)], expected: &[(f64, f64)], name: &str) {
 }
 
 #[test]
-fn part2_complex_with_a_single_part_errors_like_2d() {
-    // Fix round 1, finding 1: 2-D complex rejects any single or integer part
-    // (typed_functions.rs); N-D parts give the same message instead of a double result.
+fn part2_complex_with_a_single_part() {
     let mut e = Engine::default();
     e.execute(SETUP).unwrap();
-    let two_d = error(&mut e, "z=complex(single(ones(2)),ones(2));");
-    assert!(
-        two_d.contains("complex single values are not supported"),
-        "{two_d}"
-    );
     for source in [
         "z=complex(single(A),A);",
         "z=complex(A,single(A));",
         "z=complex(single(A),1);",
         "z=complex(A,single(2));",
         "z=complex(single(A));",
-        "z=complex(int8(A),A);",
     ] {
-        assert_eq!(error(&mut e, source), two_d, "{source}");
+        e.execute(source).unwrap();
+        e.execute("assert(isa(z,'single'));").unwrap();
     }
-    assert!(e.array("z").is_none());
+    assert!(e.execute("z=complex(int8(A),A);").is_err());
 }
 
 #[test]

@@ -307,7 +307,7 @@ impl Workspace {
         ctx: &egui::Context,
         tool: FilesTool,
     ) -> (&'static str, &'static str, bool) {
-        let idle = !self.busy && !self.file_action_pending();
+        let idle = !self.main_busy() && !self.file_action_pending();
         match tool {
             FilesTool::Filter => (
                 "Filter filenames",
@@ -416,7 +416,7 @@ impl Workspace {
     /// Ctrl+L: a path field takes the place of the header tools; Enter goes
     /// there, Escape or a click elsewhere keeps the folder.
     fn folder_address_field(&mut self, ui: &mut egui::Ui, title_room: f32) {
-        let idle = !self.busy && !self.file_action_pending();
+        let idle = !self.main_busy() && !self.file_action_pending();
         let edit = ui.add_enabled(
             idle,
             egui::TextEdit::singleline(&mut self.folder_text)
@@ -581,7 +581,7 @@ impl Workspace {
     fn folder_actions_allowed(&self, ctx: &egui::Context) -> bool {
         ctx.viewport_id() == egui::ViewportId::ROOT
             && self.navigation.left == Some(navigation::Left::Files)
-            && !self.busy
+            && !self.main_busy()
             && !self.folder_search.visible
             && !self.file_action_pending()
             && !self.allow_close
@@ -779,7 +779,7 @@ impl Workspace {
             && ctx.input(|i| i.focused && !i.viewport().close_requested())
             && ctx.memory(|m| m.top_modal_layer().is_none())
             && !egui::Popup::is_any_open(ctx)
-            && !self.busy
+            && !self.main_busy()
             && !self.file_action_pending()
             && !self.allow_close
             && !self.recovering_session

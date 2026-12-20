@@ -1,0 +1,120 @@
+# Stage 4 t2: gamma family (gamma, gammaln, igamma, pochhammer, beta) + erf family (erf, erfc, erfi, erfinv, erfcinv, dawson).
+# Checked by both tests/cases.rs (exact MATLAB display) and tool/refs/symbolic/check_cases.py (SymPy/mpmath).
+# ---- gammaln
+gammaln(1)	0
+gammaln(2)	0
+gammaln(3)	log(2)
+gammaln(5)	log(24)
+gammaln(1/2)	log(pi)/2
+gammaln(Inf)	Inf
+gammaln(0)	Inf
+gammaln(-3)	Inf
+gammaln(NaN)	NaN
+gammaln(x)	gammaln(x)
+# ---- igamma
+igamma(a, 0)	gamma(a)
+igamma(5, 0)	24
+igamma(a, Inf)	0
+igamma(1, z)	exp(-z)
+igamma(2, z)	exp(-z)*(z + 1)
+igamma(3, z)	exp(-z)*(z^2 + 2*z + 2)
+igamma(1/2, z)	erfc(z^(1/2))*pi^(1/2)
+igamma(1/2, 0)	pi^(1/2)
+igamma(a, z)	igamma(a, z)
+# ---- pochhammer
+pochhammer(x, 0)	1
+pochhammer(x, 1)	x
+pochhammer(x, 3)	x*(x + 1)*(x + 2)
+pochhammer(x, -2)	1/((x - 2)*(x - 1))
+pochhammer(3, 4)	360
+pochhammer(1/2, 3)	15/8
+pochhammer(-2, 3)	0
+pochhammer(-3, 2)	6
+pochhammer(-3, -2)	1/20
+pochhammer(1/2, 1/2)	1/pi^(1/2)
+pochhammer(1, 1/2)	pi^(1/2)/2
+# ---- beta
+beta(2, 3)	1/12
+beta(1, 1)	1
+beta(1/2, 1/2)	pi
+beta(1/2, 3/2)	pi/2
+beta(3/2, 5/2)	pi/16
+beta(1, 1/2)	2
+beta(x, y)	beta(x, y)
+simplify(beta(x, y) - beta(y, x))	0
+# ---- gamma simplify (ratios, recurrence, Euler reflection)
+simplify(gamma(x + 2)/gamma(x))	x*(x + 1)
+simplify(gamma(x + 1)/gamma(x))	x
+simplify(gamma(x + 1) - x*gamma(x))	0
+simplify(gamma(x)*gamma(1 - x))	pi/sin(pi*x)
+# ---- erf / erfc / erfi / erfinv / erfcinv / dawson exact rules
+erf(0)	0
+erf(Inf)	1
+erf(-Inf)	-1
+erf(-x)	-erf(x)
+erf(erfinv(x))	x
+erfc(0)	1
+erfc(Inf)	0
+erfc(-Inf)	2
+erfc(erfcinv(x))	x
+simplify(erf(x) + erfc(x))	1
+erfi(0)	0
+erfi(Inf)	Inf
+erfi(-Inf)	-Inf
+erfi(-x)	-erfi(x)
+erfinv(0)	0
+erfinv(1)	Inf
+erfinv(-1)	-Inf
+erfinv(-x)	-erfinv(x)
+erfcinv(1)	0
+erfcinv(0)	Inf
+erfcinv(2)	-Inf
+dawson(0)	0
+dawson(Inf)	0
+dawson(-Inf)	0
+dawson(-x)	-dawson(x)
+# ---- calculus: diff
+diff(gammaln(x), x)	psi(x)
+diff(igamma(a, z), z)	-z^(a - 1)*exp(-z)
+diff(beta(x, y), x)	beta(x, y)*(psi(x) - psi(x + y))
+diff(pochhammer(x, n), x)	pochhammer(x, n)*(psi(n + x) - psi(x))
+diff(erf(x), x)	(2*exp(-x^2))/pi^(1/2)
+diff(erfc(x), x)	-(2*exp(-x^2))/pi^(1/2)
+diff(erfi(x), x)	(2*exp(x^2))/pi^(1/2)
+diff(erfinv(x), x)	(exp(erfinv(x)^2)*pi^(1/2))/2
+diff(erfcinv(x), x)	-(exp(erfcinv(x)^2)*pi^(1/2))/2
+diff(dawson(x), x)	1 - 2*x*dawson(x)
+# ---- calculus: int
+int(exp(-x^2), x)	(erf(x)*pi^(1/2))/2
+int(exp(-a*x^2), x)	(erf(a^(1/2)*x)*pi^(1/2))/(2*a^(1/2))
+int(exp(x^2), x)	(erfi(x)*pi^(1/2))/2
+int(exp(a*x^2), x)	(erfi(a^(1/2)*x)*pi^(1/2))/(2*a^(1/2))
+int(erf(x), x)	x*erf(x) + exp(-x^2)/pi^(1/2)
+int(erfc(x), x)	x*erfc(x) - exp(-x^2)/pi^(1/2)
+int(erfi(x), x)	x*erfi(x) - exp(x^2)/pi^(1/2)
+int(exp(-x^2), x, -Inf, Inf)	pi^(1/2)
+int(exp(-x^2), x, 0, Inf)	pi^(1/2)/2
+int(exp(-2*x^2), x, -Inf, Inf)	(2^(1/2)*pi^(1/2))/2
+int(x^(1/2)*exp(-x), x, 0, Inf)	pi^(1/2)/2
+int(x^(1/3)*exp(-x), x, 0, Inf)	gamma(4/3)
+# ---- calculus: limit
+limit(x*gamma(x), x, 0)	1
+limit((x + 1)*gamma(x), x, -1)	-1
+limit(erf(x), x, Inf)	1
+limit(erf(x), x, -Inf)	-1
+limit(erfc(x), x, Inf)	0
+limit(erfc(x), x, -Inf)	2
+limit(dawson(x), x, Inf)	0
+limit(dawson(x), x, -Inf)	0
+limit(x*dawson(x), x, Inf)	1/2
+# ---- vpa spot checks
+vpa(gamma(1/3), 32)	2.6789385347077476336556929409747
+vpa(gammaln(37/10), 32)	1.4280723266653879218723811250476
+vpa(igamma(5/2, 3/2), 32)	0.93051944278679239086724135929334
+vpa(beta(3/2, 5/2), 32)	0.19634954084936207740391521145497
+vpa(erf(6/5), 32)	0.91031397822963538023840577571537
+vpa(erfc(9/2), 32)	1.9661604415428874762791603676643e-10
+vpa(erfi(13/10), 32)	2.9560865768516222163396964162723
+vpa(erfinv(3/4), 32)	0.81341984759761854169028935989342
+vpa(erfcinv(1/4), 32)	0.81341984759761854169028935989342
+vpa(dawson(3/2), 32)	0.42824907108539862547719010515175

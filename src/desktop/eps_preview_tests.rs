@@ -143,7 +143,6 @@ fn eps_open_configuration_discarded_pointer_and_failed_worker_preserve_documents
         finish(&mut app);
         let value = app.variables["keep"].clone();
         let figure = app.figure.as_ref().unwrap().clone();
-        let model = app.toolkits.model.clone();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("bare.eps");
         std::fs::write(
@@ -181,7 +180,6 @@ fn eps_open_configuration_discarded_pointer_and_failed_worker_preserve_documents
         assert!(app.eps_preview.pending.is_some());
         assert!(app.variables["keep"].same_snapshot(&value));
         assert!(app.figure.as_ref().unwrap().same_snapshot(&figure));
-        assert!(app.toolkits.model.same_storage(&model));
         click(&mut app, &ctx, "Cancel", true);
         assert!(app.eps_preview.pending.is_none());
         assert!(!app.busy);

@@ -43,19 +43,84 @@ fn observed(ctx: &egui::Context) -> Option<WindowRect> {
     })
 }
 
+/// Margin kept clear around the monitor when clamping a new tool window's size.
+const MONITOR_MARGIN: [f32; 2] = [32., 48.];
+
+/// Clamps `default` and `min` inner sizes to `monitor` minus a margin when the
+/// monitor size is known.
+pub(super) fn clamp_initial_size(
+    default: [f32; 2],
+    min: [f32; 2],
+    monitor: Option<egui::Vec2>,
+) -> ([f32; 2], [f32; 2]) {
+    let Some(m) = monitor.filter(|v| v.x.is_finite() && v.y.is_finite() && v.x > 0. && v.y > 0.)
+    else {
+        return (default, min);
+    };
+    let max_w = (m.x - MONITOR_MARGIN[0]).max(320.);
+    let max_h = (m.y - MONITOR_MARGIN[1]).max(240.);
+    let clamped_min = [min[0].min(max_w), min[1].min(max_h)];
+    let clamped_default = [
+        default[0].min(max_w).max(clamped_min[0]),
+        default[1].min(max_h).max(clamped_min[1]),
+    ];
+    (clamped_default, clamped_min)
+}
+
+/// Clamps a restored session window placement to `monitor` (size within
+/// `monitor - MONITOR_MARGIN`, position inside the monitor bounds) when the
+/// monitor size is known.
+pub(super) fn clamp_placement(
+    rect: WindowRect,
+    min: [f32; 2],
+    monitor: Option<egui::Vec2>,
+) -> WindowRect {
+    let Some(m) = monitor.filter(|v| v.x.is_finite() && v.y.is_finite() && v.x > 0. && v.y > 0.)
+    else {
+        return rect;
+    };
+    let max_w = (m.x - MONITOR_MARGIN[0]).max(320.).min(m.x);
+    let max_h = (m.y - MONITOR_MARGIN[1]).max(240.).min(m.y);
+    let clamped_min = [min[0].min(max_w), min[1].min(max_h)];
+    let width = rect.width.min(max_w).max(clamped_min[0]);
+    let height = rect.height.min(max_h).max(clamped_min[1]);
+    let max_x = (m.x - width).max(0.);
+    let max_y = (m.y - height).max(0.);
+    WindowRect {
+        x: rect.x.clamp(0., max_x),
+        y: rect.y.clamp(0., max_y),
+        width,
+        height,
+    }
+}
+
 pub(super) fn builder(
     title: &str,
     placement: Option<WindowRect>,
     default: [f32; 2],
     min: [f32; 2],
 ) -> egui::ViewportBuilder {
+    builder_for_monitor(title, placement, default, min, None)
+}
+
+pub(super) fn builder_for_monitor(
+    title: &str,
+    placement: Option<WindowRect>,
+    default: [f32; 2],
+    min: [f32; 2],
+    monitor: Option<egui::Vec2>,
+) -> egui::ViewportBuilder {
+    let (default, min) = clamp_initial_size(default, min, monitor);
     let builder = egui::ViewportBuilder::default()
         .with_title(title)
         .with_min_inner_size(min);
     match placement {
-        Some(r) => builder
-            .with_position([r.x, r.y])
-            .with_inner_size([r.width, r.height]),
+        Some(r) => {
+            let r = clamp_placement(r, min, monitor);
+            builder
+                .with_position([r.x, r.y])
+                .with_inner_size([r.width, r.height])
+        }
         None => builder.with_inner_size(default),
     }
 }
@@ -193,8 +258,16 @@ impl Workspace {
             .windows
             .apps_open
             .get_or_insert(self.layout.apps_window);
-        let title = format!("{} — MatRust", self.toolkits.tab_label(tool));
-        let builder = builder(&title, placement, [1200., 800.], [640., 420.]);
+        let tab_label_for = |toolkits: &toolkits::Toolkits, t: toolkits::Tool| -> String {
+            if t == toolkits::Tool::BlockDiagram && toolkits.bd.has_dirty_models() {
+                format!("{} *", t.label())
+            } else {
+                toolkits.tab_label(t)
+            }
+        };
+        let title = format!("{} — MatRust", tab_label_for(&self.toolkits, tool));
+        let monitor = ctx.input(|i| i.viewport().monitor_size);
+        let builder = builder_for_monitor(&title, placement, [1200., 800.], [640., 420.], monitor);
         let busy = self.busy;
         let mut closed = false;
         ctx.show_viewport_immediate(apps_viewport(), builder, |ui, _class| {
@@ -222,14 +295,15 @@ impl Workspace {
                     ui.horizontal(|ui| {
                         let tabs: Vec<toolkits::Tool> = self.toolkits.tabs().collect();
                         for t in tabs {
-                            let label = self.toolkits.tab_label(t);
+                            let label = tab_label_for(&self.toolkits, t);
+                            let base = t.label();
                             if tokens::toggle(ui, t == tool, &label).clicked() {
                                 self.select_tool_tab(t);
                                 tool = t;
                             }
                             if ui
-                                .button(format!("Close {label}"))
-                                .on_hover_text(format!("Close {label}"))
+                                .button(format!("Close {base}"))
+                                .on_hover_text(format!("Close {base}"))
                                 .clicked()
                             {
                                 self.close_tool_tab(t);
@@ -248,7 +322,10 @@ impl Workspace {
                         ui.label(egui::RichText::new(text).color(status.color(ui.ctx())));
                     });
             }
-            if tool != toolkits::Tool::App(apps::AppKind::AppDesigner) {
+            if !matches!(
+                tool,
+                toolkits::Tool::BlockDiagram | toolkits::Tool::App(apps::AppKind::AppDesigner)
+            ) {
                 egui::Panel::top("apps_window_commands")
                     .exact_size(40.)
                     .frame(
@@ -263,6 +340,15 @@ impl Workspace {
             egui::CentralPanel::default()
                 .frame(tokens::card(&ctx))
                 .show(ui, |ui| self.toolkits.tab_ui(ui, tool, busy, pass));
+            if tool == toolkits::Tool::BlockDiagram {
+                if self.toolkits.bd.take_close_requested() {
+                    self.bd_request_close_model();
+                }
+                if !self.pending_quit {
+                    self.bd_conflict_ui(&ctx);
+                    self.bd_pending_close_modal_ui(ui);
+                }
+            }
         });
         if closed {
             // The window closes; the apps keep their state for the next open.
@@ -276,3 +362,73 @@ impl Workspace {
 #[cfg(test)]
 #[path = "app_window_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod u4_s9_tests {
+    use super::*;
+
+    #[test]
+    fn bd_u4_s9_restored_placement_clamped_to_monitor() {
+        // Re-check S9 scenario: saved on 1600x1000 at (1100, 0) 500x1000, restored on 1024x700.
+        let offscreen = WindowRect {
+            x: 1100.,
+            y: 0.,
+            width: 500.,
+            height: 1000.,
+        };
+        let mon = egui::vec2(1024., 700.);
+        let clamped = clamp_placement(offscreen, [640., 420.], Some(mon));
+        assert!(
+            clamped.x >= 0. && clamped.x + clamped.width <= mon.x,
+            "restored window x must stay on 1024px monitor: {clamped:?}"
+        );
+        assert!(
+            clamped.y >= 0. && clamped.y + clamped.height <= mon.y,
+            "restored window y must stay on 700px monitor: {clamped:?}"
+        );
+        assert!(clamped.width <= 992. && clamped.height <= 652.);
+        assert_eq!(clamped.height, 652.);
+
+        // Negative off-screen coordinates clamp back onto the monitor.
+        let neg = WindowRect {
+            x: -300.,
+            y: -120.,
+            width: 1400.,
+            height: 900.,
+        };
+        let clamped_neg = clamp_placement(neg, [640., 420.], Some(mon));
+        assert_eq!(clamped_neg.x, 0.);
+        assert_eq!(clamped_neg.y, 0.);
+        assert_eq!(clamped_neg.width, 992.);
+        assert_eq!(clamped_neg.height, 652.);
+
+        // Valid placement inside a larger monitor is preserved unchanged.
+        let ok = WindowRect {
+            x: 800.,
+            y: 0.,
+            width: 800.,
+            height: 900.,
+        };
+        assert_eq!(
+            clamp_placement(ok, [640., 420.], Some(egui::vec2(1600., 1000.))),
+            ok
+        );
+
+        // Unknown monitor leaves saved placement unchanged.
+        assert_eq!(clamp_placement(offscreen, [640., 420.], None), offscreen);
+
+        // builder_for_monitor applies clamping to restored placement.
+        let b = builder_for_monitor(
+            "Block Diagram — MatRust",
+            Some(offscreen),
+            [1200., 800.],
+            [640., 420.],
+            Some(mon),
+        );
+        assert_eq!(b.position, Some(egui::pos2(clamped.x, clamped.y)));
+        assert_eq!(
+            b.inner_size,
+            Some(egui::vec2(clamped.width, clamped.height))
+        );
+    }
+}

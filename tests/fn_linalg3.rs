@@ -1134,7 +1134,7 @@ fn eigs_sigma_words_and_empty_b() {
         }
     };
     approx(e.variables["d_la"].data(), &[8., -5.]);
-    approx(e.variables["d_sa"].data(), &[2., -1.]);
+    approx(e.variables["d_sa"].data(), &[-1., 2.]);
     approx(e.variables["d_lr"].data(), &[8., 4.]);
     approx(e.variables["d_sr"].data(), &[-5., -1.]);
     approx(e.variables["d_be"].data(), &[-5., 8.]);

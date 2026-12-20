@@ -550,6 +550,11 @@ const NOT_RUN_IN_TESTS: &[&str] = &[
     "uiwait",
     // edit needs the desktop app; tests/file_builtins.rs tests it.
     "edit",
+    // image_nitf_help_examples_execute in this file runs these against fixture files.
+    "isnitf",
+    "nitfinfo",
+    "nitfread",
+    "isdicom",
 ];
 
 #[test]
@@ -1379,6 +1384,7 @@ const FUNCTIONS_SINCE_V012: &[&str] = &[
     "orthosliceViewer",
     "getAxesHandles",
     "alphamap",
+    "alpha",
     "flow",
     "smooth3",
     "reducevolume",
@@ -1574,6 +1580,8 @@ const FUNCTIONS_SINCE_V012: &[&str] = &[
     "imbothat",
     "bwmorph",
     "imfill",
+    "bwskel",
+    "bwdistgeodesic",
     "bwareaopen",
     "imclearborder",
     "bwlabel",
@@ -1933,6 +1941,7 @@ const OBJECT_TYPES_SINCE_V012: &[&str] = &[
     // triangulation and decomposition
     "delaunayTriangulation",
     "decomposition",
+    "Simulink.ModelWorkspace",
 ];
 
 /// Qualified `Type.method` / `Type.Property` names added since v0.1.2.
@@ -2428,5 +2437,463 @@ mod relhelp_h3 {
                 .execute(example)
                 .unwrap_or_else(|err| panic!("{name}: {example}: {err}"));
         }
+    }
+}
+
+#[test]
+fn image_gabor_histmatch_help_examples_execute() {
+    for name in ["gabor", "imgaborfilt", "imhistmatch"] {
+        let page = help::page(name).unwrap();
+        let examples: Vec<_> = page
+            .lines()
+            .filter_map(|l| l.strip_prefix("Example: "))
+            .collect();
+        assert!(!examples.is_empty(), "{name}");
+        for example in examples {
+            Engine::default()
+                .execute(example)
+                .unwrap_or_else(|err| panic!("{name}: {example}: {err}"));
+        }
+    }
+}
+
+#[test]
+fn registration3d_help_examples_execute() {
+    // Reference: NumPy homogeneous transforms and imref3d doc-formula replica
+    // in tool/refs/image/registration3d.py; also verify each published example.
+    for (name, expected) in [
+        ("affinetform3d", "[3 5 7]"),
+        ("rigidtform3d", "[1 3 3]"),
+        ("simtform3d", "[1 4 3]"),
+        ("transltform3d", "[1 2 3]"),
+        ("imref3d", "3"),
+    ] {
+        let page = help(&format!("help {name}"));
+        let example = page
+            .lines()
+            .find_map(|l| l.strip_prefix("Example: "))
+            .unwrap();
+        let (code, comment) = example.split_once('%').unwrap();
+        assert_eq!(comment.trim(), expected);
+        let mut e = Engine::default();
+        e.execute(code)
+            .unwrap_or_else(|err| panic!("{name}: {code}: {err}"));
+        e.execute(&format!("check=double(isequal(ans,{expected}));"))
+            .unwrap();
+        assert_eq!(e.variables["check"].data(), &[1.], "{name}");
+    }
+}
+
+#[test]
+fn image_deblur_help_examples_execute() {
+    // Reference: NumPy padding, FFT identity and Wiener identities in
+    // tool/refs/image/image_deblur.py; run every new page's printed example.
+    for (name, expected) in [
+        ("padarray", "[1 2 9]"),
+        ("psf2otf", "[1 1 1]"),
+        ("otf2psf", "[0 1 0]"),
+        ("edgetaper", "ones(4)"),
+        ("deconvwnr", "[1 2;3 4]"),
+    ] {
+        let page = help(&format!("help {name}"));
+        let example = page
+            .lines()
+            .find_map(|l| l.strip_prefix("Example: "))
+            .unwrap();
+        let (code, comment) = example.split_once('%').unwrap();
+        assert_eq!(comment.trim(), expected);
+        let mut e = Engine::default();
+        e.execute(code)
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        e.execute(&format!("expected__={expected}; check=double(isequal(size(ans),size(expected__)) & all(abs(ans(:)-expected__(:))<1e-12));")).unwrap();
+        assert_eq!(e.variables["check"].data(), &[1.], "{name}");
+    }
+}
+
+#[test]
+fn registration_correlate_help_examples_execute() {
+    // References: NumPy Pearson correlation and point-indexing identities;
+    // cpcorr's edge rejection returns the original coordinates.
+    for name in ["normxcorr2", "cpcorr", "cpstruct2pairs"] {
+        let page = help(&format!("help {name}"));
+        let mut ran = 0;
+        for example in page.lines().filter_map(|l| l.strip_prefix("Example: ")) {
+            let code = example.split("   %").next().unwrap();
+            let mut e = Engine::default();
+            e.execute(code)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            let check = match name {
+                "normxcorr2" => "ok=double(abs(ans-1)<1e-12);",
+                "cpcorr" => "ok=double(isequal(ans,[3 3]));",
+                _ => "ok=double(isequal(movingPoints,[2 3]) & isequal(fixedPoints,[4 5]));",
+            };
+            e.execute(check).unwrap();
+            assert_eq!(e.variables["ok"].data(), &[1.], "{name}");
+            ran += 1;
+        }
+        assert!(ran > 0, "{name}: no example");
+    }
+}
+
+#[test]
+fn registration_imtransform_help_examples_execute() {
+    // Source: documented API forms; numerical oracles are NumPy/SciPy fixtures
+    // in registration_imtransform.rs, generated without MATLAB.
+    for name in ["imtransform", "tformarray"] {
+        let page = matrust::help::page(name).unwrap();
+        let examples: Vec<_> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("Example: "))
+            .collect();
+        assert!(!examples.is_empty(), "{name}");
+        for example in examples {
+            Engine::default()
+                .execute(example)
+                .unwrap_or_else(|err| panic!("{name}: {example}: {err}"));
+        }
+    }
+}
+
+#[test]
+fn image_icc_help_examples_execute() {
+    // References: ICC.1:2010 profiles built by Python struct and checked with
+    // NumPy/hashlib in tool/refs/image/image_icc.py; public function doc forms.
+    for name in ["iccread", "iccwrite", "isicc", "iccfind", "iccroot"] {
+        let page = help(&format!("help {name}"));
+        let mut examples = 0;
+        for example in page.lines().filter_map(|l| l.strip_prefix("Example: ")) {
+            // The examples build their own profile below pwd: keep that
+            // folder outside the checkout.
+            let directory = tempfile::tempdir().unwrap();
+            let mut e = Engine::default();
+            e.set_file_directory(directory.path()).unwrap();
+            e.execute(example)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            examples += 1;
+        }
+        assert!(examples > 0, "{name}: no example");
+    }
+}
+
+#[test]
+fn image_tonemap_help_examples_execute() {
+    // API examples from the public MathWorks doc forms; numerical references
+    // are NumPy/skimage/SciPy fixtures in image_tonemap.rs.
+    for name in ["tonemap", "tonemapfarbman", "localtonemap"] {
+        assert!(matrust::session::FUNCTIONS.contains(&name));
+        let page = matrust::help::page(name).unwrap();
+        let examples: Vec<_> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("Example: "))
+            .collect();
+        assert!(!examples.is_empty());
+        for example in examples {
+            Engine::default()
+                .execute(example)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+    }
+}
+
+#[test]
+fn image_demosaic_help_examples_execute() {
+    // Reference: NumPy MHC Fig. 2 kernels in tool/refs/image/image_demosaic.py;
+    // each kernel sums to one, hence uniform mosaics remain uniform.
+    let page = help("help demosaic");
+    let examples: Vec<_> = page
+        .lines()
+        .filter_map(|line| line.strip_prefix("Example: "))
+        .collect();
+    assert_eq!(examples.len(), 2);
+    for example in examples {
+        let (code, expected) = example.split_once('%').unwrap();
+        let mut e = Engine::default();
+        e.execute(code)
+            .unwrap_or_else(|error| panic!("{code}: {error}"));
+        e.execute(&format!("check=double(isequal(ans,{}));", expected.trim()))
+            .unwrap();
+        assert_eq!(e.variables["check"].data(), &[1.], "{example}");
+    }
+}
+
+#[test]
+fn image_cform_help_examples_execute() {
+    // Reference: NumPy CIE/IEC fixtures in tool/refs/image/image_cform.py;
+    // black maps to zero XYZ and zero Lab for every positive whitepoint.
+    for name in ["makecform", "applycform"] {
+        let page = help(&format!("help {name}"));
+        let examples: Vec<_> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("Example: "))
+            .collect();
+        assert!(!examples.is_empty(), "{name}");
+        for code in examples {
+            let mut e = Engine::default();
+            e.execute(code)
+                .unwrap_or_else(|err| panic!("{name}: {code}: {err}"));
+            assert_eq!(e.variables["B"].data(), &[0., 0., 0.]);
+        }
+    }
+}
+
+#[test]
+fn image_colorchecker_help_examples_execute() {
+    for name in ["colorChecker", "measureColor", "displayChart"] {
+        let page = matrust::help::page(name).unwrap();
+        let mut count = 0;
+        for example in page
+            .lines()
+            .filter_map(|line| line.strip_prefix("Example: "))
+        {
+            let code = example.split("   %").next().unwrap();
+            Engine::default()
+                .execute(code)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            count += 1;
+        }
+        assert!(count > 0, "{name}");
+    }
+}
+
+#[test]
+fn registration_demons_help_examples_execute() {
+    // Reference: public MathWorks imregdemons syntax; NumPy Thirion force
+    // vanishes for identical images, giving identity fields and images.
+    assert!(matrust::session::FUNCTIONS.contains(&"imregdemons"));
+    let page = matrust::help::page("imregdemons").unwrap();
+    let examples: Vec<_> = page
+        .lines()
+        .filter_map(|line| line.strip_prefix("Example: "))
+        .collect();
+    assert_eq!(examples.len(), 3);
+    for example in examples {
+        let (code, expected) = example.split_once('%').unwrap();
+        let mut e = Engine::default();
+        e.execute(code)
+            .unwrap_or_else(|error| panic!("{code}: {error}"));
+        e.execute(&format!("check=double(isequal(ans,{}));", expected.trim()))
+            .unwrap();
+        assert_eq!(e.variables["check"].data(), &[1.], "{example}");
+    }
+}
+
+#[test]
+fn image_quadtree_help_examples_execute() {
+    for name in ["qtdecomp", "qtgetblk", "qtsetblk"] {
+        let page = matrust::help::page(name).unwrap();
+        let mut count = 0;
+        for example in page
+            .lines()
+            .filter_map(|line| line.strip_prefix("Example: "))
+        {
+            let code = example.split("   %").next().unwrap();
+            Engine::default()
+                .execute(code)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            count += 1;
+        }
+        assert!(count > 0, "{name}");
+    }
+}
+
+#[test]
+fn registration_nonlinear_help_examples_execute() {
+    // Reference: NumPy identity polynomial/affine/local fits and NaN outside
+    // the SciPy Delaunay hull; see registration_nonlinear.json.
+    for name in [
+        "images.geotrans.PolynomialTransformation2D",
+        "images.geotrans.PiecewiseLinearTransformation2D",
+        "images.geotrans.LocalWeightedMeanTransformation2D",
+    ] {
+        assert!(matrust::session::FUNCTIONS.contains(&name));
+        let page = matrust::help::page(name).unwrap();
+        let examples: Vec<_> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("Example: "))
+            .collect();
+        assert_eq!(examples.len(), 1);
+        for example in examples {
+            let (code, expected) = example.split_once('%').unwrap();
+            let mut e = Engine::default();
+            e.execute(code)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            e.execute(&format!("check=double(isequaln(ans,{}));", expected.trim()))
+                .unwrap();
+            assert_eq!(e.variables["check"].data(), &[1.], "{example}");
+        }
+    }
+}
+
+#[test]
+fn image_volume_geom_help_examples_execute() {
+    for name in ["imresize3", "imrotate3", "imcrop3"] {
+        assert!(matrust::session::FUNCTIONS.contains(&name));
+        let page = matrust::help::page(name).unwrap();
+        let examples: Vec<_> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("Example: "))
+            .collect();
+        assert!(!examples.is_empty(), "{name}");
+        for example in examples {
+            Engine::default()
+                .execute(example)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+    }
+}
+
+#[cfg(feature = "openexr")]
+#[test]
+fn image_exr_help_examples_execute() {
+    for name in ["exrinfo", "exrread", "exrwrite"] {
+        assert!(matrust::session::FUNCTIONS.contains(&name));
+        let page = matrust::help::page(name).unwrap();
+        let examples: Vec<_> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("Example: "))
+            .collect();
+        assert!(!examples.is_empty(), "{name}");
+        for example in examples {
+            Engine::default()
+                .execute(example)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+    }
+}
+
+#[test]
+fn image_niqe_help_examples_execute() {
+    for name in ["niqe", "niqeModel", "fitniqe", "piqe", "imageDatastore"] {
+        assert!(matrust::session::FUNCTIONS.contains(&name));
+        let page = matrust::help::page(name).unwrap();
+        let examples: Vec<_> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("Example: "))
+            .collect();
+        assert!(!examples.is_empty(), "{name}");
+        for example in examples {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(".crew")
+                .join(format!("niqe-help-{}", std::process::id()));
+            std::fs::create_dir_all(&root).unwrap();
+            let mut engine = Engine::default();
+            engine.set_function_directory(&root).unwrap();
+            engine
+                .execute(&format!(
+                    "cd('{}');",
+                    root.to_string_lossy()
+                        .replace('\\', "/")
+                        .replace('\'', "''")
+                ))
+                .unwrap();
+            engine
+                .execute(example)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+}
+
+#[test]
+fn image_nitf_help_examples_execute() {
+    let fixture_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/image/nitf");
+    for name in ["isnitf", "nitfinfo", "nitfread", "isdicom"] {
+        assert!(matrust::session::FUNCTIONS.contains(&name));
+        let page = matrust::help::page(name).unwrap();
+        let examples: Vec<_> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("Example: "))
+            .collect();
+        assert!(!examples.is_empty(), "{name}");
+        for example in examples {
+            let mut engine = Engine::default();
+            engine
+                .execute(&format!("cd('{}');", fixture_dir.replace('\'', "''")))
+                .unwrap();
+            engine
+                .execute(example)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+    }
+}
+
+#[test]
+fn image_brisque_help_examples_execute() {
+    // Independent numerical references are in tool/refs/image/image_brisque.py.
+    for name in ["brisque", "brisqueModel", "fitbrisque"] {
+        let page = help(&format!("help {name}"));
+        let examples: Vec<_> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("Example: "))
+            .collect();
+        assert!(!examples.is_empty(), "{name}");
+        for example in examples {
+            Engine::default()
+                .execute(example)
+                .unwrap_or_else(|err| panic!("{name}: {example}: {err}"));
+        }
+    }
+}
+
+#[test]
+fn image_esfr_help_examples_execute() {
+    for name in [
+        "esfrChart",
+        "measureNoise",
+        "measureIlluminant",
+        "measureIlluminance",
+    ] {
+        assert!(matrust::session::FUNCTIONS.contains(&name));
+        let page = matrust::help::page(name).unwrap();
+        let examples: Vec<_> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("Example: "))
+            .collect();
+        assert!(!examples.is_empty(), "{name}");
+        for example in examples {
+            Engine::default()
+                .execute(example)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+    }
+}
+
+#[test]
+fn volume_viewer3d_help_examples_execute() {
+    for name in ["viewer3d", "labelvolshow"] {
+        assert!(matrust::session::FUNCTIONS.contains(&name));
+        let page = matrust::help::page(name).unwrap();
+        let examples: Vec<_> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("Example: "))
+            .collect();
+        assert_eq!(examples.len(), 2, "{name}");
+        for example in examples {
+            Engine::default()
+                .execute(example)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+    }
+}
+
+#[test]
+fn figure_pointer_help_examples_execute() {
+    for name in [
+        "ginput",
+        "waitforbuttonpress",
+        "wait",
+        "draw",
+        "beginDrawingFromPoint",
+    ] {
+        let page = help(&format!("help {name}"));
+        let mut ran = 0;
+        for example in page.lines().filter_map(|l| l.strip_prefix("Example: ")) {
+            let code = example.split("   %").next().unwrap();
+            Engine::default()
+                .execute(code)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            ran += 1;
+        }
+        assert!(ran > 0, "{name}: no example");
     }
 }

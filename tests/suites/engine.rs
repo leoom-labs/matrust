@@ -49,6 +49,22 @@ mod corpus_r3n;
 mod corpus_r3o;
 #[path = "../corpus_r3p.rs"]
 mod corpus_r3p;
+#[path = "../debugger_core.rs"]
+mod debugger_core;
+#[path = "../debugger_echo_dbtype.rs"]
+mod debugger_echo_dbtype;
+#[path = "../debugger_fastpath.rs"]
+mod debugger_fastpath;
+#[path = "../debugger_forms.rs"]
+mod debugger_forms;
+#[path = "../debugger_frames.rs"]
+mod debugger_frames;
+#[path = "../debugger_step.rs"]
+mod debugger_step;
+#[path = "../debugger_triggers.rs"]
+mod debugger_triggers;
+#[path = "../dispatch_dump.rs"]
+mod dispatch_dump;
 #[path = "../display_format.rs"]
 mod display_format;
 #[path = "../elementwise.rs"]
@@ -101,6 +117,10 @@ mod nested_functions_more;
 mod nested_object_set;
 #[path = "../parallel_serial.rs"]
 mod parallel_serial;
+#[path = "../parfor_classify.rs"]
+mod parfor_classify;
+#[path = "../parfor_threaded.rs"]
+mod parfor_threaded;
 #[path = "../parser_condition_forms.rs"]
 mod parser_condition_forms;
 #[path = "../parser_gaps_11d.rs"]
@@ -131,10 +151,18 @@ mod shape_arguments;
 mod shape_queries;
 #[path = "../size_colon_forms.rs"]
 mod size_colon_forms;
+#[path = "../slot_inline_calls.rs"]
+mod slot_inline_calls;
+#[path = "../slot_rng_builtins.rs"]
+mod slot_rng_builtins;
+#[path = "../slot_small_vectors.rs"]
+mod slot_small_vectors;
 #[path = "../suite_coverage.rs"]
 mod suite_coverage;
 #[path = "../summary_retime.rs"]
 mod summary_retime;
+#[path = "../common/debugger.rs"]
+mod support;
 #[path = "../switch_handles.rs"]
 mod switch_handles;
 #[path = "../timetables.rs"]

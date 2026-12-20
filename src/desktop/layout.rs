@@ -91,6 +91,7 @@ impl Workspace {
                     "workspace_variables_left",
                     "console",
                     "editor_split",
+                    "bd_library",
                 ] {
                     data.remove::<egui::containers::panel::PanelState>(egui::Id::new(panel));
                 }
@@ -263,9 +264,6 @@ impl Workspace {
         }
         let shown = self.toolkits.selected_tool() == Some(tool);
         self.toolkits.close_tool(tool);
-        if tool == toolkits::Tool::Model {
-            self.document_save.model_closed();
-        }
         if !shown {
             return;
         }
@@ -278,12 +276,8 @@ impl Workspace {
 
     pub(super) fn select_tool_tab(&mut self, tool: toolkits::Tool) {
         self.toolkits.select_tool(tool);
-        if tool == toolkits::Tool::Model {
-            self.document_save.activate(document_save::Pane::Model);
-        } else {
-            // Like Command: no document of its own; keep the last real one.
-            self.document_save.command_selected();
-        }
+        // Like Command: no document of its own; keep the last real one.
+        self.document_save.command_selected();
     }
 
     pub(super) fn reset_layout(&mut self, ctx: &egui::Context) {
@@ -305,6 +299,7 @@ impl Workspace {
         self.compact_figure = false;
         self.navigation = Default::default();
         self.collapse_editor_columns();
+        self.toolkits.bd.library.width = None;
         ctx.set_zoom_factor(1.);
         self.clear_layout_panel_sizes(ctx);
         self.recovery_dirty = true;
@@ -321,6 +316,7 @@ impl Workspace {
                 "console",
                 "editor_split",
                 "figure_column",
+                "bd_library",
             ] {
                 data.remove::<egui::containers::panel::PanelState>(egui::Id::new(panel));
             }

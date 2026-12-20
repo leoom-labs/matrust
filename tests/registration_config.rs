@@ -715,7 +715,6 @@ fn imfuse_errors() {
             "imfuse(A, struct('ImageSize', [1 2]), B, struct('ImageSize', [1 2]))",
             "imfuse with spatial referencing objects is not supported yet",
         ),
-        ("[C, RC] = imfuse(A, B)", "RC"),
     ] {
         let seen = error(&mut e, code);
         assert!(seen.contains(message), "{code}: {seen}");

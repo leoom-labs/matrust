@@ -720,7 +720,7 @@ fn anonymous_zero_out_bare_name_returns_function_handle() {
 
 #[test]
 fn eval_anonymous_zero_out_is_a_free_function() {
-    let src = include_str!("../src/engine/handles.rs");
+    let src = include_str!("../crates/matrust-engine/src/engine/handles.rs");
     let decl = src
         .lines()
         .find(|line| line.contains("fn eval_anonymous_zero_out"))
@@ -1065,7 +1065,7 @@ fn le9a_batch(script: &str) -> String {
 fn ui_components_uiaxes_shapes_draw_into_uiaxes_batch() {
     let out = le9a_batch(
         r#"
-f = uifigure; ax = uiaxes(f); plot(ax, 1:3); hold(ax, 'on');
+f = uifigure; ax = uiaxes(f); ln = plot(ax, 1:3); hold(ax, 'on');
 h1 = xline(ax, 2); h2 = yline(ax, 1);
 h3 = rectangle(ax, 'Position', [0 0 1 1]);
 h4 = patch(ax, [0 1 1], [0 0 1], [1 0 0]);
@@ -1073,12 +1073,17 @@ h5 = text(ax, 1, 1, 'a');
 h6 = scatter(ax, 1:3, 1:3);
 title(ax, 't');
 ok = isvalid(ax) && all([isvalid(h1) isvalid(h2) isvalid(h3) isvalid(h4) isvalid(h5) isvalid(h6)]);
-fprintf('SHAPES:%d:%d:%g:%g\n', ok, numel(ax.Children), h1.Value, h2.Value);
+k = ax.Children;
+order = isequal(k(1), h6) && isequal(k(2), h5) && isequal(k(3), h4) && isequal(k(4), h3) ...
+    && isequal(k(5), h2) && isequal(k(6), h1) && isequal(k(7), ln);
+fprintf('SHAPES:%d:%d:%g:%g:%d\n', ok, numel(ax.Children), h1.Value, h2.Value, order);
 "#,
     );
-    // plot line, patch, text and scatter are Children; constant lines and the
-    // rectangle are axes extras.
-    assert!(out.contains("SHAPES:1:4:2:1"), "{out}");
+    // Children holds all 7 axes graphics objects (plot line, xline, yline,
+    // rectangle, patch, text, scatter). UIAxes/Axes Properties "Children":
+    // newest first (reverse creation / stacking order), so scatter leads and
+    // the first plot line is last.
+    assert!(out.contains("SHAPES:1:7:2:1:1"), "{out}");
 }
 
 #[test]
@@ -1201,4 +1206,134 @@ fprintf('KEEP:%d:%d:%d\n', ok, hc.NumBins, numel(hk.LevelList));
 "#,
     );
     assert!(out.contains("KEEP:1:7:3"), "{out}");
+}
+
+#[test]
+fn classic_close_event_is_once_only_and_cannot_close_a_reused_number() {
+    // Reference: desktop close ownership follows the captured figure identity,
+    // not a reusable numeric figure handle.
+    use matrust::engine::{UiEvent, capture_ui_snapshot, dispatch_ui_event};
+    let mut engine = run("old=figure(1); uicontrol(old,'String','Old');");
+    let old = capture_ui_snapshot(&engine).windows[0].clone();
+    // A deferred viewport retains its immutable figure snapshot until retirement.
+    let _retired_figure = engine.figures().next().unwrap().1.clone();
+    engine
+        .execute("close(old); new=figure(1); uicontrol(new,'String','New');")
+        .unwrap();
+    let new = capture_ui_snapshot(&engine).windows[0].clone();
+    assert_ne!(old.fig_key, new.fig_key);
+    assert_eq!(old.classic_fig_id, new.classic_fig_id);
+    let mut out = matrust::Execution::default();
+    for _ in 0..2 {
+        dispatch_ui_event(
+            &mut engine,
+            UiEvent::CloseFigure {
+                fig_key: old.fig_key,
+                is_classic: true,
+                classic_fig_id: old.classic_fig_id,
+            },
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(capture_ui_snapshot(&engine).windows[0].fig_key, new.fig_key);
+    }
+    for _ in 0..2 {
+        dispatch_ui_event(
+            &mut engine,
+            UiEvent::CloseFigure {
+                fig_key: new.fig_key,
+                is_classic: true,
+                classic_fig_id: new.classic_fig_id,
+            },
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(engine.figures().count(), 0);
+        assert!(capture_ui_snapshot(&engine).windows.is_empty());
+    }
+}
+
+#[test]
+fn uipanel_in_classic_figure() {
+    // MathWorks uipanel page: the parent can be a Figure created with the
+    // `figure` function; such panels default to Units 'normalized' and
+    // Position [0 0 1 1]. Both parent spellings must work.
+    let e = run(r#"
+        f = figure('Visible', 'off');
+        p = uipanel(f, 'Position', [0.1 0.1 0.5 0.5]);
+        p_type = p.Type; p_parent_ok = (p.Parent == f);
+        p_pos = p.Position; p_units = p.Units;
+        q = uipanel('Parent', f, 'Position', [0.2 0.2 0.3 0.3]);
+        q_parent_ok = (q.Parent == f); q_pos = q.Position; q_units = q.Units;
+        d = uipanel(f);
+        d_pos = d.Position; d_units = d.Units;
+        kids = f.Children; n_kids = 0;
+        for i = 1:numel(kids), n_kids = n_kids + strcmp(kids(i).Type, 'uipanel'); end
+        has_p = any(kids == p); has_q = any(kids == q); has_d = any(kids == d);
+        delete(f);
+        p_live = isvalid(p); q_live = isvalid(q); d_live = isvalid(d);
+    "#);
+    assert_eq!(char_var(&e, "p_type"), "uipanel");
+    assert!(scalar_bool(&e, "p_parent_ok"), "p.Parent == f");
+    assert_eq!(e.variables["p_pos"].data(), &[0.1, 0.1, 0.5, 0.5]);
+    assert_eq!(char_var(&e, "p_units"), "normalized");
+    assert!(scalar_bool(&e, "q_parent_ok"), "uipanel('Parent', f)");
+    assert_eq!(e.variables["q_pos"].data(), &[0.2, 0.2, 0.3, 0.3]);
+    assert_eq!(char_var(&e, "q_units"), "normalized");
+    assert_eq!(e.variables["d_pos"].data(), &[0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(char_var(&e, "d_units"), "normalized");
+    // f.Children also lists the figure's default axes; count the panels.
+    assert_eq!(scalar_num(&e, "n_kids"), 3.0);
+    assert!(scalar_bool(&e, "has_p"), "f.Children contains p");
+    assert!(scalar_bool(&e, "has_q"), "f.Children contains q");
+    assert!(scalar_bool(&e, "has_d"), "f.Children contains d");
+    // delete(f) removes the panels attached to the classic figure.
+    assert!(!scalar_bool(&e, "p_live"));
+    assert!(!scalar_bool(&e, "q_live"));
+    assert!(!scalar_bool(&e, "d_live"));
+}
+
+#[test]
+fn uipanel_reparent_rejects_cycles_and_leaves_classic_figure() {
+    // Moving a panel under its own descendant is rejected; a panel moved from
+    // a `figure` into a uifigure no longer belongs to the old figure.
+    let e = run(r#"
+        f = figure('Visible', 'off');
+        u = uifigure('Visible', 'off');
+        p = uipanel(f); q = uipanel(p);
+        try, p.Parent = q; cyc = 0; catch, cyc = 1; end
+        r = uipanel(f); r.Parent = u;
+        r_in_f = any(f.Children == r); r_parent_ok = (r.Parent == u);
+        delete(f);
+        r_live = isvalid(r);
+    "#);
+    assert_eq!(scalar_num(&e, "cyc"), 1.0, "p.Parent = q must be rejected");
+    assert!(!scalar_bool(&e, "r_in_f"), "moved panel left f.Children");
+    assert!(scalar_bool(&e, "r_parent_ok"));
+    assert!(
+        scalar_bool(&e, "r_live"),
+        "delete(f) must not delete the moved panel"
+    );
+}
+
+#[test]
+fn uipanel_classic_figure_pixel_units_and_parent() {
+    // MathWorks Panel page: under a `figure`, Units default 'normalized';
+    // switching to 'pixels' keeps the rectangle (half of an 800x600 figure is
+    // 400x300 pixels, left/bottom 1-based). Parent may be reassigned to another classic figure.
+    let e = run("f=figure('Visible','off','Position',[10 10 800 600]); \
+         p=uipanel(f,'Position',[.25 .25 .5 .5]); p.Units='pixels'; \
+         wh=p.Position(3:4); lb=p.Position(1:2); \
+         p.Units='normalized'; back=p.Position; \
+         g=figure('Visible','off'); nf=numel(f.Children); ng=numel(g.Children); p.Parent=g; same=isequal(p.Parent,g); \
+         nf=nf-numel(f.Children); ng=numel(g.Children)-ng; u=p.Units; \
+         close(f); close(g);");
+    assert_eq!(e.variables["wh"].data(), &[400., 300.]);
+    assert_eq!(e.variables["lb"].data(), &[201., 151.]);
+    assert_eq!(e.variables["back"].data(), &[0.25, 0.25, 0.5, 0.5]);
+    assert!(scalar_bool(&e, "same"));
+    // The panel left f's Children and joined g's.
+    assert_eq!(scalar_num(&e, "nf"), 1.);
+    assert_eq!(scalar_num(&e, "ng"), 1.);
+    assert_eq!(char_var(&e, "u"), "normalized");
 }

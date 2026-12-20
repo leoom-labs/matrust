@@ -405,3 +405,72 @@ fn fix15c_image_cdata_round_trip_keeps_class_and_direct_pixels() {
     assert_eq!(img.mapping, ImageMapping::Direct { zero_based: true });
     assert_eq!(img.rgb(&map, [0., 1.]), [255, 0, 0, 0, 255, 0]);
 }
+
+#[test]
+fn imshow_border_and_initial_magnification_and_prefs() {
+    // 1. Name-value Border: 'tight' vs 'loose'
+    let mut e = engine("I = zeros(64, 48); imshow(I, 'Border', 'tight');");
+    assert_eq!(values(&mut e, "get(gca, 'Position')"), [0., 0., 1., 1.]);
+    let fig_tight_100 = values(&mut e, "get(gcf, 'Position')");
+    assert_eq!(&fig_tight_100[2..4], [48., 64.]);
+
+    e.execute("imshow(I, 'Border', 'loose');").unwrap();
+    let ax_loose = values(&mut e, "get(gca, 'Position')");
+    assert!(ax_loose[0] > 0. && ax_loose[2] < 1., "loose: {ax_loose:?}");
+    let fig_loose_100 = values(&mut e, "get(gcf, 'Position')");
+
+    // 2. InitialMagnification 100 vs 200 on 64x48 image (both tight and loose scale 2x).
+    e.execute("imshow(I, 'Border', 'tight', 'InitialMagnification', 200);")
+        .unwrap();
+    let fig_tight_200 = values(&mut e, "get(gcf, 'Position')");
+    assert_eq!(&fig_tight_200[2..4], [96., 128.]);
+
+    e.execute("imshow(I, 'Border', 'loose', 'InitialMagnification', 200);")
+        .unwrap();
+    let fig_loose_200 = values(&mut e, "get(gcf, 'Position')");
+    assert!((fig_loose_200[2] - 2. * fig_loose_100[2]).abs() < 1e-9);
+    assert!((fig_loose_200[3] - 2. * fig_loose_100[3]).abs() < 1e-9);
+
+    // 'fit' keeps the current figure size unchanged.
+    e.execute("set(gcf, 'Position', [10 20 300 240]); imshow(I, 'InitialMagnification', 'fit');")
+        .unwrap();
+    assert_eq!(
+        values(&mut e, "get(gcf, 'Position')"),
+        [10., 20., 300., 240.]
+    );
+
+    // A tiny image keeps the figure size instead of shrinking it to the image.
+    e.execute("imshow(zeros(8));").unwrap();
+    assert_eq!(
+        values(&mut e, "get(gcf, 'Position')"),
+        [10., 20., 300., 240.]
+    );
+
+    // 3. iptsetpref changes the defaults, and name-value overrides the pref.
+    let mut ep = engine(
+        "I = zeros(64, 48);
+         iptsetpref('ImshowBorder', 'tight');
+         iptsetpref('ImshowInitialMagnification', 200);
+         imshow(I);",
+    );
+    assert_eq!(values(&mut ep, "get(gca, 'Position')"), [0., 0., 1., 1.]);
+    assert_eq!(&values(&mut ep, "get(gcf, 'Position')")[2..4], [96., 128.]);
+
+    ep.execute("imshow(I, 'Border', 'loose', 'InitialMagnification', 100);")
+        .unwrap();
+    let ax_override = values(&mut ep, "get(gca, 'Position')");
+    assert!(ax_override[0] > 0. && ax_override[2] < 1.);
+    let fig_override = values(&mut ep, "get(gcf, 'Position')");
+    assert!((fig_override[2] - fig_loose_100[2]).abs() < 1e-9);
+    assert!((fig_override[3] - fig_loose_100[3]).abs() < 1e-9);
+}
+
+#[test]
+fn imshow_initial_magnification_keeps_subplot_figure_size() {
+    // imshow ignores InitialMagnification on axes placed by subplot (fit behaviour).
+    let mut e = engine(
+        "f = figure('Position', [10 20 800 600]); subplot(1, 2, 1); \
+         imshow(zeros(8, 12), 'InitialMagnification', 100);",
+    );
+    assert_eq!(values(&mut e, "get(f, 'Position')"), [10., 20., 800., 600.]);
+}

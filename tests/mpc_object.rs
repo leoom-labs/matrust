@@ -1,6 +1,6 @@
 //! Tests for the `mpc` controller value object (construction, properties,
 //! nested assignment, get/set, value semantics, validation, and display).
-use matrust::{Array, Engine, Matrix, engine::mpc_prediction_ss};
+use matrust::{Array, Engine, Matrix, mpc_prediction_ss};
 
 fn scalar(e: &Engine, name: &str) -> f64 {
     match e.array(name).unwrap() {

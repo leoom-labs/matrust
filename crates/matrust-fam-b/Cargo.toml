@@ -1,0 +1,30 @@
+[package]
+name = "matrust-fam-b"
+version.workspace = true
+edition = "2024"
+description = "Dynamics, ODE/PDE, control, MPC, optimization, statistics, machine learning, and block-diagram simulation for MatRust"
+license = "GPL-3.0-or-later"
+publish = false
+
+[features]
+default = []
+
+[dependencies]
+faer = { version = "=0.24.4", default-features = false, features = ["std", "sparse-linalg"] }
+libm = "0.2"
+matrust-core-model = { path = "../matrust-core-model", default-features = false }
+matrust-engine = { path = "../matrust-engine", default-features = false }
+nalgebra = { version = "0.34.1", default-features = false, features = ["std"] }
+quick-xml = { version = "=0.41.0", default-features = false }
+rayon = "1.11"
+regex = { version = "=1.13.1", default-features = false, features = ["std", "perf", "unicode-case"] }
+robust = "1"
+rustfft = "=6.4.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+matrust-core-model = { path = "../matrust-core-model", default-features = false, features = ["test-support"] }
+matrust-engine = { path = "../matrust-engine", default-features = false, features = ["test-support"] }
+tempfile = "3"

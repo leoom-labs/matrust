@@ -690,6 +690,12 @@ pub fn show_axes_prepared(
 /// copy's own series, so it is then projected in full.
 fn painted_axes<'a>(figure: &'a Axes, context: &SceneContext<'_>) -> Cow<'a, Axes> {
     let appearance = context.panel.appearance;
+    // 3-D: ROIs (e.g. Cuboid) are lowered to series so they are projected too.
+    if figure.is_3d()
+        && let Some(lowered) = figure.roi_display()
+    {
+        return Cow::Owned(painted_axes(&lowered, context).into_owned());
+    }
     let scores_here = figure.legend
         && figure.legend_location == matrust::plot::LegendLocation::Best
         && context.legend.is_none()
@@ -1362,6 +1368,14 @@ fn show_document_axes(
             .show_x(false)
             .show_y(false);
     }
+    if super::figure_pointer::active(ui.ctx(), figure) {
+        plot = plot
+            .allow_drag(false)
+            .allow_scroll(false)
+            .allow_zoom(false)
+            .allow_boxed_zoom(false)
+            .allow_double_click_reset(false);
+    }
     for baseline in &figure.baselines {
         if baseline.style.visible
             && baseline.style.pattern != LinePattern::None
@@ -1581,7 +1595,11 @@ fn show_document_axes(
             .is_some_and(|rect| {
                 ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)))
             });
-    if over_legend {
+    let classic_input_blocked = super::ui_windows::classic_input_blocked(ui.ctx());
+    if classic_input_blocked {
+        plot = plot.allow_double_click_reset(false);
+    }
+    if over_legend || classic_input_blocked {
         plot = plot
             .allow_scroll(false)
             .allow_zoom(false)
@@ -1882,6 +1900,7 @@ fn show_document_axes(
                                 fill: !s.face_color_none,
                                 surface: SurfaceStyle::of(s),
                                 interp: InterpFill::of(s, figure, points.len()),
+                                follow_inversion: !figure.frame_hidden,
                             });
                         }
                         PlotKind::Bar => {
@@ -1979,6 +1998,7 @@ fn show_document_axes(
                                     fill: false,
                                     surface: None,
                                     interp: None,
+                                    follow_inversion: !figure.frame_hidden,
                                 });
                             }
                         }
@@ -2046,6 +2066,7 @@ fn show_document_axes(
             .data_mut(|d| d.insert_temp(hover_id, (pass, HoveredPlot { frame, coordinates })));
     }
     paint_baselines(ui, figure, axes[1], &response.transform);
+    paint_rois(ui, figure, axes, &response.transform);
     // Layer 'top' defers the yyaxis right axis until after the late tick marks.
     // SVG paints that axis after the top group; an x tick at xlim max shares
     // frame.right() and would otherwise cover the bottom of the axis line.
@@ -2069,7 +2090,26 @@ fn show_document_axes(
         top_grid.shapes(ui, &response.transform, &mut shapes);
         grid_painter.extend(shapes);
     }
-    let mut pick = if ui.is_enabled()
+    if !classic_input_blocked {
+        super::figure_pointer::hook(
+            ui,
+            figure,
+            axes,
+            &response.transform,
+            [
+                layout_canvas.unwrap_or(panel),
+                if ordinary_title {
+                    layout_canvas.unwrap_or(panel)
+                } else {
+                    panel
+                },
+            ],
+        );
+        pixel_tool_hover_hook(ui, figure, axes, &response.transform);
+    }
+    let mut pick = if !classic_input_blocked
+        && !super::figure_pointer::active(ui.ctx(), figure)
+        && ui.is_enabled()
         && response.response.clicked_by(egui::PointerButton::Primary)
         && ui.input(|i| i.modifiers.ctrl)
     {
@@ -2305,7 +2345,8 @@ fn show_document_axes(
         *data.get_temp_mut_or_default::<usize>(plot_id.with(CUSTOM_TICK_LAYOUT_COUNT)) +=
             tick_layout_count.get();
     });
-    let rotate = (figure.frame_hidden
+    let rotate = (!classic_input_blocked
+        && figure.frame_hidden
         && ui.is_enabled()
         && response.response.dragged_by(egui::PointerButton::Primary))
     .then(|| response.response.drag_delta())
@@ -2422,7 +2463,7 @@ pub(super) fn slice_slider_and_input(
             .hover_pos()
             .is_some_and(|p| plot_rect.contains(p) || slider_rect.contains(p))
     });
-    if hovered {
+    if hovered && !super::ui_windows::classic_input_blocked(ui.ctx()) {
         let delta = ui.input(|i| {
             let wheel = if i.smooth_scroll_delta.y > 0.5 {
                 1isize
@@ -2795,6 +2836,7 @@ mod tests {
                 faces: None,
             }),
             interp: None,
+            follow_inversion: true,
         };
         let ctx = egui::Context::default();
         let mut shapes = Vec::new();
@@ -4009,6 +4051,9 @@ struct StyledPatch<'a> {
     surface: Option<SurfaceStyle>,
     /// Per-vertex scalar CData of a FaceColor 'interp' fill; None otherwise.
     interp: Option<InterpFill>,
+    /// Follow the inverted axes of the plot (XDir/YDir 'reverse', images).
+    /// False on a projected 3-D copy, which is painted as it was.
+    follow_inversion: bool,
 }
 /// Colormap, limits and band budget an interpolated fill is painted with.
 struct InterpFill {
@@ -4102,11 +4147,25 @@ impl PlotItem for StyledPatch<'_> {
         let max = transform.bounds().max();
         let bounds = [min[0], max[0], min[1], max[1]];
         let frame = transform.frame();
+        // The frame edges the lower and upper bounds map to: swapped on an
+        // inverted axis (an image has a reversed y axis).
+        let low = transform.position_from_point(&PlotPoint::new(min[0], min[1]));
+        let high = transform.position_from_point(&PlotPoint::new(max[0], max[1]));
+        let (x_low, x_high) = if self.follow_inversion && low.x > high.x {
+            (frame.right(), frame.left())
+        } else {
+            (frame.left(), frame.right())
+        };
+        let (y_high, y_low) = if self.follow_inversion && high.y > low.y {
+            (frame.bottom(), frame.top())
+        } else {
+            (frame.top(), frame.bottom())
+        };
         let rect = [
-            f64::from(frame.left()),
-            f64::from(frame.top()),
-            f64::from(frame.right()),
-            f64::from(frame.bottom()),
+            f64::from(x_low),
+            f64::from(y_high),
+            f64::from(x_high),
+            f64::from(y_low),
         ];
         let mut budget = self.dash_budget;
         let surface = self.surface.as_ref();
@@ -4462,6 +4521,7 @@ mod patch_render_tests {
                 fill: true,
                 surface: None,
                 interp: None,
+                follow_inversion: true,
             };
             let ctx = egui::Context::default();
             let mut shapes = Vec::new();
@@ -4516,6 +4576,51 @@ pub(super) fn hovered_plot(ctx: &egui::Context) -> Option<HoveredPlot> {
     let id = hovered_plot_id(ctx);
     ctx.data(|d| d.get_temp::<(u64, HoveredPlot)>(id))
         .and_then(|(seen, plot)| (seen == pass).then_some(plot))
+}
+
+type PixelToolHoverCallback =
+    std::sync::Arc<dyn Fn(&matrust::ObjectIdentity, Option<[f64; 2]>) + Send + Sync>;
+
+fn pixel_tool_hover_hook_id() -> egui::Id {
+    egui::Id::new("pixel_tool_hover_hook")
+}
+
+#[allow(dead_code)]
+pub(super) fn install_pixel_tool_hover_hook(ctx: &egui::Context, cb: PixelToolHoverCallback) {
+    ctx.data_mut(|d| d.insert_temp(pixel_tool_hover_hook_id(), cb));
+}
+
+/// Cheap pointer-motion hook for figures watched by impixelinfo/impixelregion.
+/// Returns immediately with one relaxed atomic load when no pixel tool exists.
+fn pixel_tool_hover_hook(
+    ui: &egui::Ui,
+    figure: &Axes,
+    axes: [AxisTransform; 2],
+    plot: &PlotTransform,
+) {
+    if !matrust::has_active_pixel_tools() {
+        return;
+    }
+    let Some(cb) = ui
+        .ctx()
+        .data(|d| d.get_temp::<PixelToolHoverCallback>(pixel_tool_hover_hook_id()))
+    else {
+        return;
+    };
+    let rect = *plot.frame();
+    let sample = ui
+        .input(|i| i.pointer.hover_pos())
+        .filter(|p| rect.contains(*p))
+        .map(|p| {
+            let q = plot.value_from_position(p);
+            [axes[0].inverse(q.x), axes[1].inverse(q.y)]
+        });
+    let last_id = ui.id().with("pixel_tool_hover_last");
+    let prev = ui.ctx().data(|d| d.get_temp::<Option<[f64; 2]>>(last_id));
+    if prev != Some(sample) {
+        ui.ctx().data_mut(|d| d.insert_temp(last_id, sample));
+        cb(&figure.identity, sample);
+    }
 }
 
 pub(super) fn host_theme(ctx: &egui::Context) -> BaseTheme {
@@ -5101,6 +5206,7 @@ mod face_outline_render_tests {
                     fill: true,
                     surface: None,
                     interp: None,
+                    follow_inversion: true,
                 };
                 let ctx = egui::Context::default();
                 let mut shapes = Vec::new();
@@ -5167,6 +5273,7 @@ mod bar_log_outline_tests {
                 fill: false,
                 surface: None,
                 interp: None,
+                follow_inversion: true,
             };
             assert_eq!(patch.bounds(), PlotBounds::NOTHING);
             let ctx = egui::Context::default();
@@ -5191,6 +5298,252 @@ mod bar_log_outline_tests {
             }
             assert_eq!(segments, 3);
         }
+    }
+}
+
+/// `images.roi` objects. Each is lowered to patch and line series
+/// (`Axes::roi_series`) and painted with the items plotted series use, above
+/// the images and series of the axes. ROIs take no part in the view bounds,
+/// hover or sample picking.
+fn paint_rois(ui: &egui::Ui, figure: &Axes, axes: [AxisTransform; 2], transform: &PlotTransform) {
+    if figure.extras.rois.is_empty() {
+        return;
+    }
+    ui.painter()
+        .with_clip_rect(transform.frame().intersect(ui.clip_rect()))
+        .extend(roi_shapes(ui, figure, axes, transform));
+}
+
+fn roi_shapes(
+    ui: &egui::Ui,
+    figure: &Axes,
+    axes: [AxisTransform; 2],
+    transform: &PlotTransform,
+) -> Vec<egui::Shape> {
+    let bounds = transform.bounds();
+    let (min, max) = (bounds.min(), bounds.max());
+    // A crosshair spans the visible range.
+    let limits = (
+        [axes[0].inverse(min[0]), axes[0].inverse(max[0])],
+        [axes[1].inverse(min[1]), axes[1].inverse(max[1])],
+    );
+    let place = |p: [f64; 2]| PlotPoint::new(axes[0].forward(p[0]), axes[1].forward(p[1]));
+    let mut shapes = Vec::new();
+    for s in figure.roi_series(Some(limits)) {
+        let points: Vec<PlotPoint> = s.points.iter().map(place).collect();
+        let color = rgb(s.color);
+        if s.kind == PlotKind::Patch {
+            StyledPatch {
+                line: Line::new("", PlotPoints::Owned(points)).color(color),
+                width: s.patch.map_or(0, |p| p.vertices_per_face()),
+                edge: s
+                    .face_edge_color
+                    .map(|c| with_alpha(c, s.edge_alpha.unwrap_or(1.))),
+                stroke_width: s.face_edge_width(),
+                pattern: s.pattern,
+                dash_budget: 20000.,
+                bar: None,
+                fill: !s.face_color_none,
+                surface: SurfaceStyle::of(&s),
+                interp: None,
+                follow_inversion: true,
+            }
+            .shapes(ui, transform, &mut shapes);
+            continue;
+        }
+        let width = s.stroke_width(1.7);
+        if s.markers {
+            StyledPoints {
+                width: None,
+                points: Points::new("", PlotPoints::Owned(points.clone()))
+                    .color(color)
+                    .filled(s.marker_is_filled())
+                    .shape(native_marker(s.effective_marker()))
+                    .radius(s.marker_radius()),
+            }
+            .shapes(ui, transform, &mut shapes);
+        }
+        StyledLine {
+            line: Line::new("", PlotPoints::Owned(points))
+                .color(color)
+                .width(width),
+            width,
+            pattern: s.pattern,
+            dash_budget: 20000.,
+        }
+        .shapes(ui, transform, &mut shapes);
+    }
+    // Labels: the text on a plate of the ROI colour, at the upper left corner.
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    for roi in &figure.extras.rois {
+        let Some(anchor) = roi.label_anchor(figure.extras.x_reversed, figure.extras.y_reversed)
+        else {
+            continue;
+        };
+        let corner = transform.position_from_point(&place(anchor));
+        if !corner.is_finite() {
+            continue;
+        }
+        let byte = |c: [f64; 3]| c.map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
+        let text_color = rgb(byte(roi.label_text_color));
+        let galley = ui
+            .painter()
+            .layout_no_wrap(roi.label.clone(), font.clone(), text_color);
+        let pad = egui::vec2(4., 2.);
+        let plate = egui::Rect::from_min_size(corner, galley.size() + 2. * pad);
+        shapes.push(egui::Shape::rect_filled(
+            plate,
+            0.,
+            with_alpha(byte(roi.display_color()), roi.label_alpha),
+        ));
+        shapes.push(egui::Shape::galley(plate.min + pad, galley, text_color));
+    }
+    shapes
+}
+
+#[cfg(test)]
+mod roi_render_tests {
+    use super::*;
+    use matrust::plot::{RoiObject, RoiShape};
+
+    fn leaves<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| leaves(s, out)),
+            other => out.push(other),
+        }
+    }
+
+    #[test]
+    fn rois_paint_translucent_faces_edges_markers_and_labels() {
+        let frame = egui::Rect::from_min_size(egui::pos2(20., 30.), egui::vec2(400., 300.));
+        let transform = PlotTransform::new(
+            frame,
+            PlotBounds::from_min_max([0., 0.], [40., 30.]),
+            [false; 2],
+        );
+        let mut rectangle = RoiObject::new(RoiShape::Rectangle);
+        rectangle.position = vec![10., 5., 20., 10.];
+        rectangle.color = [1., 0., 0.];
+        rectangle.label = "ROI 1".into();
+        let mut circle = RoiObject::new(RoiShape::Circle);
+        circle.center = Some([20., 20.]);
+        circle.radius = Some(5.);
+        circle.color = [0., 1., 0.];
+        circle.face_alpha = 0.5;
+        let mut point = RoiObject::new(RoiShape::Point);
+        point.position = vec![5., 25.];
+        let mut hidden = RoiObject::new(RoiShape::Rectangle);
+        hidden.position = vec![1., 1., 2., 2.];
+        hidden.color = [0., 0., 1.];
+        hidden.visible = false;
+        let mut figure = Axes::default();
+        figure.extras.rois = vec![rectangle, circle, point, hidden];
+        let axes = figure.axis_transforms();
+        let ctx = egui::Context::default();
+        let mut shapes = Vec::new();
+        crate::headless::run(&ctx, Default::default(), |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                shapes = roi_shapes(ui, &figure, axes, &transform);
+            });
+        });
+        let mut flat = Vec::new();
+        shapes.iter().for_each(|s| leaves(s, &mut flat));
+        // Faces: meshes in the ROI colour at FaceAlpha.
+        let faces: Vec<Color32> = flat
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Mesh(m) => m.vertices.first().map(|v| v.color),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            faces.contains(&Color32::from_rgba_unmultiplied(255, 0, 0, 51)),
+            "{faces:?}"
+        );
+        assert!(
+            faces.contains(&Color32::from_rgba_unmultiplied(0, 255, 0, 128)),
+            "{faces:?}"
+        );
+        // Edges: opaque strokes in the ROI colour; a hidden ROI paints nothing.
+        let stroked = |color: Color32| {
+            flat.iter().any(|s| match s {
+                egui::Shape::Path(p) => p.stroke.color == egui::epaint::ColorMode::Solid(color),
+                egui::Shape::LineSegment { stroke, .. } => stroke.color == color,
+                _ => false,
+            })
+        };
+        assert!(stroked(Color32::from_rgb(255, 0, 0)));
+        assert!(stroked(Color32::from_rgb(0, 255, 0)));
+        assert!(!stroked(Color32::from_rgb(0, 0, 255)));
+        // The point is one filled marker at its position.
+        let marker = transform.position_from_point(&PlotPoint::new(5., 25.));
+        assert!(
+            flat.iter().any(
+                |s| matches!(s, egui::Shape::Circle(c) if (c.center - marker).length() < 0.01)
+            )
+        );
+        // The label: its text on a plate of the ROI colour at the upper left corner.
+        assert!(
+            flat.iter()
+                .any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == "ROI 1"))
+        );
+        let plate = flat
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r) if r.fill == Color32::from_rgb(255, 0, 0) => Some(r.rect),
+                _ => None,
+            })
+            .expect("label plate");
+        let corner = transform.position_from_point(&PlotPoint::new(10., 15.));
+        assert!((plate.min - corner).length() < 0.01, "{plate:?} {corner:?}");
+        // Without ROIs nothing is built.
+        figure.extras.rois.clear();
+        assert!(figure.roi_series(None).is_empty());
+    }
+
+    #[test]
+    fn roi_faces_follow_the_inverted_y_axis_of_an_image() {
+        // An image axes has a reversed y axis: the face sits where the edge
+        // markers and the label do, y = 5 above y = 15.
+        let frame = egui::Rect::from_min_size(egui::pos2(20., 30.), egui::vec2(400., 300.));
+        let transform = PlotTransform::new_with_invert_axis(
+            frame,
+            PlotBounds::from_min_max([0., 0.], [40., 30.]),
+            [false; 2],
+            [false, true],
+        );
+        let mut rectangle = RoiObject::new(RoiShape::Rectangle);
+        rectangle.position = vec![10., 5., 20., 10.];
+        let mut figure = Axes::default();
+        figure.extras.y_reversed = true;
+        figure.extras.rois = vec![rectangle];
+        let axes = figure.axis_transforms();
+        let ctx = egui::Context::default();
+        let mut shapes = Vec::new();
+        crate::headless::run(&ctx, Default::default(), |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                shapes = roi_shapes(ui, &figure, axes, &transform);
+            });
+        });
+        let mut flat = Vec::new();
+        shapes.iter().for_each(|s| leaves(s, &mut flat));
+        let mut face = egui::Rect::NOTHING;
+        for shape in &flat {
+            if let egui::Shape::Mesh(mesh) = shape {
+                mesh.vertices.iter().for_each(|v| face.extend_with(v.pos));
+            }
+        }
+        let upper_left = transform.position_from_point(&PlotPoint::new(10., 5.));
+        let lower_right = transform.position_from_point(&PlotPoint::new(30., 15.));
+        assert!(upper_left.y < lower_right.y, "the y axis is inverted");
+        assert!(
+            (face.min - upper_left).length() < 0.01,
+            "{face:?} {upper_left:?}"
+        );
+        assert!(
+            (face.max - lower_right).length() < 0.01,
+            "{face:?} {lower_right:?}"
+        );
     }
 }
 
@@ -6243,6 +6596,21 @@ mod view3d_legend_tests {
         let kept = painted_axes(axes, &context(Some(([0., 1.], [0., 1.]))));
         assert_eq!(samples(&kept), raw);
         assert_eq!(kept.series.len(), projected.series.len());
+    }
+
+    /// A Cuboid ROI in 3-D axes is lowered to series and projected with them.
+    #[test]
+    fn cuboid_roi_in_3d_axes_is_projected_as_series() {
+        let mut engine = matrust::Engine::default();
+        engine
+            .execute("plot3([0 4],[0 4],[0 4]); drawcuboid('Position',[1 1 1 2 2 2]);")
+            .unwrap();
+        let axes = &engine.figure.unwrap().axes;
+        assert!(axes.is_3d() && !axes.extras.rois.is_empty());
+        let plain = matrust::plot::view3d::display_view_in(axes, Default::default());
+        let painted = painted_axes(axes, &context(None));
+        assert!(painted.extras.rois.is_empty());
+        assert!(painted.series.len() > plain.series.len());
     }
 }
 

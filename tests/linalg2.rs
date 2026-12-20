@@ -1200,3 +1200,265 @@ fn chol_factors_above_the_general_dense_work_limit() {
         .to_string();
     assert!(err.contains("dense work limit"), "{err}");
 }
+
+#[test]
+fn chol_parallel_400_matches_seq_and_reconstructs() {
+    let setup = "rng(42); B = randn(400); A = B'*B + 400*eye(400);";
+    let mut base = Engine::default();
+    base.execute(setup).unwrap();
+    let a = base.variables["A"].clone();
+
+    let run_in_pool = |threads: usize| -> (Matrix, Matrix, f64, f64) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            assert_eq!(rayon::current_num_threads(), threads);
+            let mut e = Engine::default();
+            e.variables.insert("A".into(), a.clone());
+            e.execute(
+                "[R, pu] = chol(A); [L, pl] = chol(A, 'lower'); \
+                 erru = norm(R'*R - A, 'fro') / norm(A, 'fro'); \
+                 errl = norm(L*L' - A, 'fro') / norm(A, 'fro');",
+            )
+            .unwrap();
+            assert_eq!(scalar(&e, "pu"), 0.0);
+            assert_eq!(scalar(&e, "pl"), 0.0);
+            (
+                e.variables["R"].clone(),
+                e.variables["L"].clone(),
+                scalar(&e, "erru"),
+                scalar(&e, "errl"),
+            )
+        })
+    };
+
+    let (r_seq, l_seq, erru_seq, errl_seq) = run_in_pool(1);
+    let (r_par, l_par, erru_par, errl_par) = run_in_pool(4);
+
+    assert!(erru_seq <= 1e-10, "seq upper recon err {erru_seq:.3e}");
+    assert!(errl_seq <= 1e-10, "seq lower recon err {errl_seq:.3e}");
+    assert!(erru_par <= 1e-10, "par upper recon err {erru_par:.3e}");
+    assert!(errl_par <= 1e-10, "par lower recon err {errl_par:.3e}");
+
+    let rel_fro = |x: &Matrix, y: &Matrix| -> f64 {
+        let diff_sq: f64 = x
+            .data()
+            .iter()
+            .zip(y.data())
+            .map(|(a, b)| (a - b).powi(2))
+            .sum();
+        let ref_sq: f64 = y.data().iter().map(|v| v * v).sum();
+        diff_sq.sqrt() / ref_sq.sqrt()
+    };
+    let rel_r = rel_fro(&r_par, &r_seq);
+    let rel_l = rel_fro(&l_par, &l_seq);
+    assert!(rel_r <= 1e-12, "par vs seq R rel diff {rel_r:.3e}");
+    assert!(rel_l <= 1e-12, "par vs seq L rel diff {rel_l:.3e}");
+
+    let n = 400usize;
+    let rd = r_par.data();
+    let ld = l_par.data();
+    for j in 0..n {
+        assert!(rd[j * n + j] > 0.0, "R diag {j} not positive");
+        assert!(ld[j * n + j] > 0.0, "L diag {j} not positive");
+        for i in (j + 1)..n {
+            assert_eq!(rd[j * n + i], 0.0, "R not upper at ({i},{j})");
+            assert_eq!(ld[i * n + j], 0.0, "L not lower at ({j},{i})");
+        }
+    }
+}
+
+#[test]
+fn chol_parallel_300_non_spd_errors() {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let setup = "A = eye(300); A(200, 200) = -1;";
+        let mut e = Engine::default();
+        let err = e.execute(&format!("{setup} chol(A);")).unwrap_err();
+        assert!(
+            err.ends_with("Matrix must be positive definite."),
+            "unexpected error: {err}"
+        );
+        e.execute(&format!("{setup} [R, p] = chol(A);")).unwrap();
+        assert_eq!(scalar(&e, "p"), 200.0);
+    });
+}
+
+/// Runs `src` with `A` preset inside a pool of `threads` workers: 1 worker takes the single
+/// sequential faer call, more take the blocked task-parallel factorization (n >= 256).
+fn chol_in_pool(a: &Matrix, threads: usize, src: &str) -> Result<Engine, String> {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        assert_eq!(rayon::current_num_threads(), threads);
+        let mut e = Engine::default();
+        e.variables.insert("A".into(), a.clone());
+        e.execute(src).map_err(|err| err.to_string())?;
+        Ok(e)
+    })
+}
+
+/// Blocked parallel chol against the sequential factor, element by element, for one order.
+/// Bound per element: 4*n*eps*norm(A,1). Higham, Accuracy and Stability, 2nd ed., Theorem 10.3:
+/// |A - R'*R| <= gamma_(n+1)*|R'|*|R|, whose elements stay near sqrt(a_ii*a_jj) <= norm(A,1);
+/// forming R'*R in the check adds gamma_n of the same.
+fn chol_blocked_matches_sequential(n: usize) {
+    let base = run(&format!(
+        "n={n}; i=(1:n)'; j=1:n; B=sin(i*1.3+j*0.7)+0.5*cos(i.*j*0.017); A=B'*B+n*eye(n);"
+    ));
+    let a = base.variables["A"].clone();
+    let norm1 = (0..n)
+        .map(|j| {
+            a.data()[j * n..(j + 1) * n]
+                .iter()
+                .map(|v| v.abs())
+                .sum::<f64>()
+        })
+        .fold(0.0, f64::max);
+    let bound = 4.0 * n as f64 * f64::EPSILON * norm1;
+    let src = "[R,pu]=chol(A); [L,pl]=chol(A,'lower'); \
+               Eu=abs(R'*R-A); erru=max(Eu(:)); El=abs(L*L'-A); errl=max(El(:));";
+    let seq = chol_in_pool(&a, 1, src).unwrap();
+    for threads in [2, 4, 7] {
+        let par = chol_in_pool(&a, threads, src).unwrap();
+        assert_eq!(scalar(&par, "pu"), 0.0);
+        assert_eq!(scalar(&par, "pl"), 0.0);
+        for name in ["erru", "errl"] {
+            let err = scalar(&par, name);
+            assert!(
+                err <= bound,
+                "n={n} threads={threads} {name}={err:e} bound={bound:e}"
+            );
+        }
+        let (r, l) = (&par.variables["R"], &par.variables["L"]);
+        assert_eq!((r.rows(), r.cols()), (n, n));
+        assert_eq!((l.rows(), l.cols()), (n, n));
+        let (rd, ld) = (r.data(), l.data());
+        for j in 0..n {
+            assert!(rd[j * n + j] > 0.0, "R diag {j} not positive");
+            assert!(ld[j * n + j] > 0.0, "L diag {j} not positive");
+            for i in (j + 1)..n {
+                assert_eq!(rd[j * n + i], 0.0, "R not upper at ({i},{j})");
+                assert_eq!(ld[i * n + j], 0.0, "L not lower at ({j},{i})");
+            }
+        }
+        for name in ["R", "L"] {
+            let (got, want) = (par.variables[name].data(), seq.variables[name].data());
+            let worst = got
+                .iter()
+                .zip(want)
+                .map(|(g, w)| (g - w).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                worst <= bound,
+                "n={n} threads={threads} {name} differs from the sequential factor by {worst:e}, bound {bound:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chol_blocked_parallel_300_matches_sequential_within_bound() {
+    chol_blocked_matches_sequential(300);
+}
+
+#[test]
+fn chol_blocked_parallel_700_matches_sequential_within_bound() {
+    chol_blocked_matches_sequential(700);
+}
+
+#[test]
+fn chol_blocked_parallel_400_non_pd_same_p_as_sequential() {
+    let n = 400usize;
+    let base = run(&format!(
+        "n={n}; i=(1:n)'; j=1:n; B=sin(i*1.3+j*0.7)+0.5*cos(i.*j*0.017); S=B'*B+n*eye(n);"
+    ));
+    let s = base.variables["S"].clone();
+    // The pivot fails inside the first diagonal block (60), inside a later block after panel
+    // and trailing updates (250), on the first column of a block (257) and in the last block
+    // (390). (250) keeps a positive diagonal entry: only the updated pivot is negative.
+    for (at, value) in [(60usize, -1.0), (250, 1e-3), (257, -1.0), (390, 0.0)] {
+        let mut data = s.data().to_vec();
+        data[(at - 1) * n + at - 1] = value;
+        let a = Matrix::from_column_vec(n, n, data).unwrap();
+        let src = "[R,pu]=chol(A); [L,pl]=chol(A,'lower');";
+        let seq = chol_in_pool(&a, 1, src).unwrap();
+        assert_eq!(scalar(&seq, "pu"), at as f64);
+        assert_eq!(scalar(&seq, "pl"), at as f64);
+        for threads in [2, 4] {
+            let par = chol_in_pool(&a, threads, src).unwrap();
+            for name in ["pu", "pl"] {
+                assert_eq!(
+                    scalar(&par, name),
+                    scalar(&seq, name),
+                    "{name} at {at}, {threads} threads"
+                );
+            }
+            for name in ["R", "L"] {
+                let (got, want) = (&par.variables[name], &seq.variables[name]);
+                assert_eq!((got.rows(), got.cols()), (at - 1, at - 1));
+                assert_eq!(got.data(), want.data(), "{name} at {at}, {threads} threads");
+            }
+            for call in ["chol(A);", "chol(A,'lower');"] {
+                let err = chol_in_pool(&a, threads, call).err().unwrap();
+                assert!(
+                    err.ends_with("Matrix must be positive definite."),
+                    "{call} at {at}: {err}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "timing benchmark for 2000x2000 SPD chol (Seq vs rayon)"]
+fn chol_2000_timing_seq_vs_rayon() {
+    let n = 2000usize;
+    let mut state = 0x1234_5678_9abc_def0u64;
+    let mut b_data = vec![0.0; n * n];
+    for v in &mut b_data {
+        let mut x = state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        state = x;
+        let mixed = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        *v = (mixed >> 11) as f64 / ((1u64 << 53) as f64) - 0.5;
+    }
+    let b = Matrix::from_column_vec(n, n, b_data).unwrap();
+    let mut setup = Engine::default();
+    setup.variables.insert("B".into(), b);
+    setup.execute("A = B'*B + 2000*eye(2000);").unwrap();
+    let a = setup.variables["A"].clone();
+
+    let seq_pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let t_seq = seq_pool.install(|| {
+        let mut e = Engine::default();
+        e.variables.insert("A".into(), a.clone());
+        let t0 = std::time::Instant::now();
+        e.execute("R = chol(A);").unwrap();
+        t0.elapsed().as_secs_f64()
+    });
+
+    let par_threads = rayon::current_num_threads();
+    let mut e = Engine::default();
+    e.variables.insert("A".into(), a);
+    let t0 = std::time::Instant::now();
+    e.execute("R = chol(A);").unwrap();
+    let t_par = t0.elapsed().as_secs_f64();
+
+    eprintln!(
+        "chol 2000x2000: seq(1 thread)={t_seq:.3}s, rayon({par_threads} threads)={t_par:.3}s, speedup={:.2}x",
+        t_seq / t_par
+    );
+}

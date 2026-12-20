@@ -1,0 +1,161 @@
+# d1 diff and vector calculus (diff.rs). Doc-page examples print exactly as on the page; the rest
+# are checked against SymPy by tool/refs/symbolic/check_cases.py (value and 3 random points).
+# ---- diff doc page
+diff(sin(x)^2)	2*cos(x)*sin(x)
+diff(sin(5*x))	5*cos(5*x)
+diff(exp(x)*cos(x))	cos(x)*exp(x) - exp(x)*sin(x)
+diff(exp(x)*cos(x), 2)	-2*exp(x)*sin(x)
+diff(sin(x*t^2))	t^2*cos(t^2*x)
+diff(sin(x*t^2), t)	2*t*x*cos(t^2*x)
+diff(t^6, 6)	720
+diff(t^6, 4)	360*t^2
+diff(x*cos(x*y), y, 2)	-x^3*cos(x*y)
+diff(sin(x)^2 + cos(y)^2, y, x)	0
+diff([cos(a*x), sin(a*x); -sin(a*x), cos(a*x)])	[-a*sin(a*x),  a*cos(a*x)]; [-a*cos(a*x), -a*sin(a*x)]
+# ---- jacobian, hessian, gradient, curl, divergence, laplacian doc pages
+jacobian([x*y*z, y^2, x + z], [x, y, z])	[y*z, x*z, x*y]; [  0, 2*y,   0]; [  1,   0,   1]
+jacobian(x + z, [x, y, z])	[1, 0, 1]
+jacobian([r*cos(t), r*sin(t)], [r, t])	[cos(t), -r*sin(t)]; [sin(t),  r*cos(t)]
+hessian(x*y + 2*z*x, [x, y, z])	[0, 1, 2]; [1, 0, 0]; [2, 0, 0]
+gradient(2*y*z*sin(x) + 3*x*sin(z)*cos(y), [x, y, z])	[2*y*z*cos(x) + 3*cos(y)*sin(z)]; [2*z*sin(x) - 3*x*sin(y)*sin(z)]; [3*x*cos(y)*cos(z) + 2*y*sin(x)]
+curl([x^3*y^2*z, y^3*z^2*x, z^3*x^2*y], [x, y, z])	[x^2*z^3 - 2*x*y^3*z]; [x^3*y^2 - 2*x*y*z^3]; [y^3*z^2 - 2*x^3*y*z]
+divergence([x^2, 2*y, z], [x, y, z])	2*x + 3
+laplacian(1/x^3 + y^2 - log(t), [x, y, t])	1/t^2 + 12/x^5 + 2
+# ---- chain rule: every elem.rs function once. nosympy: SymPy keeps floor/ceil/mod derivatives
+# unevaluated and reads real/imag/conj/angle/nthroot at complex points; tests/diff.rs checks those at
+# real points (real-variable convention, piecewise constant -> 0 almost everywhere).
+diff(sin(x))	cos(x)
+diff(cos(x))	-sin(x)
+diff(tan(x))	tan(x)^2 + 1
+diff(cot(x))	- cot(x)^2 - 1
+diff(sec(x))	sec(x)*tan(x)
+diff(csc(x))	-cot(x)*csc(x)
+diff(asin(x))	1/(1 - x^2)^(1/2)
+diff(acos(x))	-1/(1 - x^2)^(1/2)
+diff(atan(x))	1/(x^2 + 1)
+diff(acot(x))	-1/(x^2 + 1)
+diff(asec(x))	1/(x^2*(1 - 1/x^2)^(1/2))
+diff(acsc(x))	-1/(x^2*(1 - 1/x^2)^(1/2))
+diff(sinh(x))	cosh(x)
+diff(cosh(x))	sinh(x)
+diff(tanh(x))	1 - tanh(x)^2
+diff(coth(x))	1 - coth(x)^2
+diff(sech(x))	-sech(x)*tanh(x)
+diff(csch(x))	-coth(x)*csch(x)
+diff(asinh(x))	1/(x^2 + 1)^(1/2)
+diff(acosh(x))	1/((x - 1)^(1/2)*(x + 1)^(1/2))
+diff(atanh(x))	1/(1 - x^2)
+diff(acoth(x))	1/(1 - x^2)
+# asech: MathWorks doc form, right on the cut x < 0 (mpmath diff(asech, -2) = +0.288675i; SymPy's
+# -1/(x*sqrt(1 - x^2)) has the opposite sign there): checked in stage2_fix_a.rs instead
+diff(asech(x))	-1/(x^2*(1/x - 1)^(1/2)*(1/x + 1)^(1/2)) # nosympy
+diff(acsch(x))	-1/(x^2*(1/x^2 + 1)^(1/2))
+diff(exp(x))	exp(x)
+diff(log(x))	1/x
+diff(log2(x))	1/(x*log(2))
+diff(log10(x))	1/(x*log(10))
+diff(sqrt(x))	1/(2*x^(1/2))
+diff(nthroot(x, 3))	1/(3*nthroot(x, 3)^2) # nosympy
+diff(abs(x))	sign(x)
+diff(sign(x))	2*dirac(x) # nosympy
+diff(real(x^2))	2*real(x) # nosympy
+diff(imag(x^2))	2*imag(x) # nosympy
+diff(conj(x^2))	2*conj(x) # nosympy
+diff(floor(x))	0 # nosympy
+diff(ceil(x))	0 # nosympy
+diff(round(x))	0 # nosympy
+diff(fix(x))	0 # nosympy
+diff(mod(x^2, 3))	2*x # nosympy
+diff(rem(x^2, 3))	2*x # nosympy
+diff(gamma(x))	gamma(x)*psi(x)
+diff(factorial(x))	factorial(x)*psi(x + 1)
+diff(nchoosek(n, 2), n)	nchoosek(n, 2)*(psi(n + 1) - psi(n - 1))
+diff(heaviside(x))	dirac(x) # nosympy
+diff(dirac(x))	dirac(1, x) # nosympy
+diff(dirac(2, x))	dirac(3, x) # nosympy
+diff(atan2(y, x), x)	-y/(x^2 + y^2)
+diff(atan2(y, x), y)	x/(x^2 + y^2)
+diff(angle(x))	-imag(x)/abs(x)^2 # nosympy
+diff(sinc(x))	cos(pi*x)/x - sin(pi*x)/(pi*x^2)
+diff(sinc(2*x))	2*(cos(2*pi*x)/(2*x) - sin(2*pi*x)/(4*pi*x^2))
+diff(sin(cos(tan(x))))	-cos(cos(tan(x)))*sin(tan(x))*(tan(x)^2 + 1)
+diff(exp(sin(x)^2))	2*cos(x)*exp(sin(x)^2)*sin(x)
+diff(log(cosh(3*x)))	(3*sinh(3*x))/cosh(3*x)
+# ---- powers, higher order and mixed
+diff(x^n, x)	n*x^(n - 1)
+diff(x^n, n)	x^n*log(x)
+diff(x^x)	x^x*(log(x) + 1)
+diff(x^x, 2)	x^(x - 1) + x^x*(log(x) + 1)^2
+diff(2^x)	log(2)*2^x
+diff(1/x, 3)	-6/x^4
+diff(log(x)^2)	(2*log(x))/x
+diff(exp(-x^2/2), 2)	x^2*exp(-x^2/2) - exp(-x^2/2)
+diff((x + 1)^5)	5*(x + 1)^4
+diff(x^10, 10)	3628800
+diff(x^3, 5)	0
+diff(sin(x), 0)	sin(x)
+diff(sin(x), 4)	sin(x)
+diff(x^3*y^2, x, y)	6*x^2*y
+diff(x^3*y^2, y, x)	6*x^2*y
+diff(exp(x*y), x, y, x)	x*y^2*exp(x*y) + 2*y*exp(x*y)
+diff(x^2*y^3*z, 2, x)	2*y^3*z
+diff(a*x^2 + b*x + c)	2*a*x + b
+diff(a*x^2 + b*x + c, a)	x^2
+diff(y)	1
+diff(sym(5))	0
+diff(x^2 == y, x)	2*x == 0
+diff([x^2, y^2], y)	[0, 2*y]
+diff([x; x^2; x^3], 2)	[  0]; [  2]; [6*x]
+# ---- undefined functions
+diff(f(x), x)	diff(f(x), x)
+diff(f(x), x, 2)	diff(f(x), x, x)
+diff(f(x, y), x, y)	diff(f(x, y), x, y)
+diff(f(x^2))	2*x*D(f)(x^2) # nosympy
+diff(sin(f(x)))	cos(f(x))*diff(f(x), x)
+# ---- defaults and vector shapes
+jacobian([x*y, x + y])	[y, x]; [1, 1]
+jacobian([x; y], [x, y])	[1, 0]; [0, 1]
+hessian(x^2*y)	[2*y, 2*x]; [2*x,   0]
+hessian(x^3, x)	6*x
+gradient(x^2 + y^2)	[2*x]; [2*y]
+gradient(x*y, x)	y
+curl([y*z, -x*z, x*y])	[ 2*x]; [   0]; [-2*z]
+divergence([x, y, z])	3
+divergence([a, x])	2
+curl([b, c, a])	[-1]; [-1]; [-1]
+divergence([x^2; y^2], [x; y])	2*x + 2*y
+laplacian(x^2 + y^2 + z^2)	6
+laplacian(x^4*y, x)	12*x^2*y
+# ---- corpus: varfem pdedata (u, a*grad u, -div(a grad u) + c*u, elasticity)
+diff(sin(2*x + 1/2)*cos(y + 3/10) + log2(3 + x*y), x)	y/(log(2)*(x*y + 3)) + 2*cos(y + 3/10)*cos(2*x + 1/2)
+diff(sin(2*x + 1/2)*cos(y + 3/10) + log2(3 + x*y), y)	x/(log(2)*(x*y + 3)) - sin(y + 3/10)*sin(2*x + 1/2)
+-(diff((1 + x^2 + y^2)*diff(sin(x)*cos(y), x), x) + diff((1 + x^2 + y^2)*diff(sin(x)*cos(y), y), y)) + sin(x)*cos(y)	cos(y)*sin(x) - (2*x*cos(x)*cos(y) - 2*y*sin(x)*sin(y) - 2*cos(y)*sin(x)*(x^2 + y^2 + 1))
+-laplacian(sin(pi*x)*sin(pi*y), [x, y])	2*sin(pi*x)*sin(pi*y)*pi^2
+jacobian([x^2*y, y*z, sin(z)*x], [x, y, z])	[ 2*x*y, x^2,        0]; [     0,   z,        y]; [sin(z),   0, x*cos(z)]
+divergence(gradient(x^2*exp(y)*z, [x, y, z]), [x, y, z])	x^2*z*exp(y) + 2*z*exp(y)
+diff(diff(exp(x)*sin(y), x, 2) + diff(exp(x)*sin(y), y, 2), x)	0
+# ---- corpus: optimtraj Derive (chain rule through jacobian*dz, Lagrangian derivatives)
+jacobian([x + l*sin(q); -l*cos(q)], [x; q; dx; dq])*[dx; dq; ddx; ddq]	[dq*l*cos(q) + dx]; [     dq*l*sin(q)]
+diff(m1*dx^2/2 + m2*((dx + l*cos(q)*dq)^2 + (l*sin(q)*dq)^2)/2 + m2*g*l*cos(q), dq)	(m2*(2*dq*l^2*sin(q)^2 + 2*l*cos(q)*(dq*l*cos(q) + dx)))/2
+diff(m1*dx^2/2 + m2*((dx + l*cos(q)*dq)^2 + (l*sin(q)*dq)^2)/2 + m2*g*l*cos(q), q)	(m2*(2*dq^2*l^2*cos(q)*sin(q) - 2*dq*l*sin(q)*(dq*l*cos(q) + dx)))/2 - g*l*m2*sin(q)
+jacobian(m2*(dx + l*cos(q)*dq), [q, dq])	[-dq*l*m2*sin(q), l*m2*cos(q)]
+gradient(m1*dx^2/2 + m2*g*l*cos(q), [q; dx])	[-g*l*m2*sin(q)]; [         dx*m1]
+jacobian([l1*sin(q1) + l2*sin(q1 + q2); -l1*cos(q1) - l2*cos(q1 + q2)], [q1, q2])	[l1*cos(q1) + l2*cos(q1 + q2), l2*cos(q1 + q2)]; [l1*sin(q1) + l2*sin(q1 + q2), l2*sin(q1 + q2)]
+hessian(m*(l*dq)^2/2 - m*g*l*cos(q), [q, dq])	[g*l*m*cos(q),     0]; [           0, l^2*m]
+# ---- errors
+diff(x, 1.5)	error: Number of derivatives must be a nonnegative integer. # nosympy
+diff(x, -1)	error: Number of derivatives must be a nonnegative integer. # nosympy
+diff(x^2, x, 1i)	error: Number of derivatives must be a nonnegative integer. # nosympy
+diff(x, 2, 3)	error: Specify the number of derivatives at most once. # nosympy
+diff(x*y, x, y, 2)	error: Specify either several variables or one variable and the number of derivatives. # nosympy
+diff(x < 1)	error: Unable to differentiate an inequality. Use a symbolic expression, equation or function. # nosympy
+diff(symtrue)	error: Unable to differentiate a logical expression. Use a symbolic expression, equation or function. # nosympy
+diff(x, [x, y])	error: Variable must be a scalar symbolic variable. Use jacobian for vectors of variables. # nosympy
+jacobian([x, y; y, x], [x, y])	error: First argument must be a scalar or a vector. # nosympy
+jacobian(x, [x + 1, y])	error: Second argument must be a vector of symbolic variables. # nosympy
+hessian([x, y], [x, y])	error: First argument must be a scalar. # nosympy
+gradient([x, y], [x, y])	error: First argument must be a scalar. # nosympy
+curl([x, y], [x, y])	error: Curl is defined only for vector fields of three components with three variables. # nosympy
+divergence([x, y], [x, y, z])	error: The vector field and the vector of variables must have the same number of elements. # nosympy
+laplacian([x, y])	error: First argument must be a scalar. # nosympy
+diff(piecewise(x > 0, x, 0))	piecewise(x > 0, 1, x < 0, 0) # nosympy

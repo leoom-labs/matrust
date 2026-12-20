@@ -263,6 +263,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "dashu-base"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b6683aa09e806b01f80e106d54304e6e2cfa8d435761765ee6bedbf4f1c0d38"
+dependencies = [
+ "num-modular",
+]
+
+[[package]]
+name = "dashu-float"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60a7c8fda8ea66c2b2db9ce4f2cebc5b15481bb666a2eaa512235fa2c4b8dc03"
+dependencies = [
+ "dashu-base",
+ "dashu-int",
+ "num-modular",
+ "num-order",
+ "static_assertions",
+]
+
+[[package]]
+name = "dashu-int"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b86aeafa409cdad9e685d6288db306bae232e4b5820ddae30bd4ad0a2df5fa01"
+dependencies = [
+ "cfg-if",
+ "dashu-base",
+ "num-modular",
+ "num-order",
+ "static_assertions",
+]
+
+[[package]]
+name = "dashu-ratio"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2af63dacbc3521abd07204197d330ab8380823ea3b8f569e90bf4e9eb93c7c98"
+dependencies = [
+ "dashu-base",
+ "dashu-float",
+ "dashu-int",
+ "num-modular",
+ "num-order",
+]
+
+[[package]]
 name = "debug_unsafe"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -828,6 +876,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libmimalloc-sys"
+version = "0.1.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -860,7 +917,7 @@ dependencies = [
 
 [[package]]
 name = "matrust"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -871,9 +928,16 @@ dependencies = [
  "gemm",
  "jpeg-decoder",
  "js-sys",
+ "libc",
  "libm",
  "mat5",
+ "matrust-core-model",
+ "matrust-engine",
+ "matrust-fam-b",
+ "matrust-fam-c",
+ "matsym",
  "memchr",
+ "mimalloc",
  "nalgebra",
  "openjp2",
  "quick-xml 0.41.0",
@@ -894,6 +958,96 @@ dependencies = [
 ]
 
 [[package]]
+name = "matrust-core-model"
+version = "0.1.5"
+dependencies = [
+ "blake3",
+ "bytemuck",
+ "flate2",
+ "gemm",
+ "libm",
+ "mat5",
+ "matsym",
+ "memchr",
+ "nalgebra",
+ "rayon",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "unicode-segmentation",
+ "web-time",
+ "wide",
+]
+
+[[package]]
+name = "matrust-engine"
+version = "0.1.5"
+dependencies = [
+ "faer",
+ "js-sys",
+ "libm",
+ "matrust-core-model",
+ "matsym",
+ "nalgebra",
+ "quick-xml 0.41.0",
+ "rayon",
+ "regex",
+ "robust",
+ "rustfft",
+ "serde",
+ "sha2",
+ "tempfile",
+ "wasm-bindgen",
+ "zip",
+]
+
+[[package]]
+name = "matrust-fam-b"
+version = "0.1.5"
+dependencies = [
+ "faer",
+ "libm",
+ "matrust-core-model",
+ "matrust-engine",
+ "nalgebra",
+ "quick-xml 0.41.0",
+ "rayon",
+ "regex",
+ "robust",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
+name = "matrust-fam-c"
+version = "0.1.5"
+dependencies = [
+ "bytemuck",
+ "calamine",
+ "faer",
+ "flate2",
+ "jpeg-decoder",
+ "libm",
+ "matrust-core-model",
+ "matrust-engine",
+ "matrust-fam-b",
+ "nalgebra",
+ "openjp2",
+ "rayon",
+ "robust",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+ "zip",
+]
+
+[[package]]
 name = "matrust-web"
 version = "0.1.0"
 dependencies = [
@@ -903,10 +1057,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "matsym"
+version = "0.1.0"
+dependencies = [
+ "dashu-float",
+ "dashu-int",
+ "dashu-ratio",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "mimalloc"
+version = "0.1.52"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+dependencies = [
+ "libmimalloc-sys",
+]
 
 [[package]]
 name = "miniz_oxide"
@@ -1066,6 +1238,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "num-modular"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd8e500409e6cd603b03e477c26a6caecdc27ac58979a53e881c75eafc079f44"
+
+[[package]]
+name = "num-order"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "537b596b97c40fcf8056d153049eb22f481c17ebce72a513ec9286e4986d1bb6"
+dependencies = [
+ "num-modular",
 ]
 
 [[package]]
@@ -1485,6 +1672,12 @@ name = "smallvec"
 version = "1.16.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
+
+[[package]]
+name = "static_assertions"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "strength_reduce"

@@ -1,0 +1,134 @@
+# a1 stage 3: rank, rref, null, colspace, orth, adjoint, charpoly, pinv, norm, cond, linsolve.
+# Doc-page examples first (MathWorks doc pages, printed as on the page where our printer agrees;
+# differences noted), then SymPy Matrix lines (rank, rref, nullspace, columnspace, adjugate,
+# charpoly, pinv, norm, condition_number, gauss_jordan_solve; check_cases.py). magic(4) and
+# magic(3) are written out. Text options ('fro', 'real', 'skipnormalization') and second outputs
+# need Arg::Text / nargout: tests/linalg.rs.
+# ---- rref: doc examples
+rref([16, 2, 3, 13; 5, 11, 10, 8; 9, 7, 6, 12; 4, 14, 15, 1])	[1, 0, 0,  1]; [0, 1, 0,  3]; [0, 0, 1, -3]; [0, 0, 0,  0]
+# doc: [1, 0, -(- c^2 + a*b)/(- b^2 + a*c)]; [0, 1, -(- a^2 + b*c)/(- b^2 + a*c)]; [0, 0, 0] (same values)
+rref([a, b, c; b, c, a; a + b, b + c, c + a])	[1, 0, (c^2 - a*b)/(a*c - b^2)]; [0, 1, (a^2 - b*c)/(a*c - b^2)]; [0, 0,                       0]
+# ---- rank: doc example (A = sym(hilb(15)), written out)
+rank([1, 1/2, 1/3, 1/4, 1/5, 1/6, 1/7, 1/8, 1/9, 1/10, 1/11, 1/12, 1/13, 1/14, 1/15; 1/2, 1/3, 1/4, 1/5, 1/6, 1/7, 1/8, 1/9, 1/10, 1/11, 1/12, 1/13, 1/14, 1/15, 1/16; 1/3, 1/4, 1/5, 1/6, 1/7, 1/8, 1/9, 1/10, 1/11, 1/12, 1/13, 1/14, 1/15, 1/16, 1/17; 1/4, 1/5, 1/6, 1/7, 1/8, 1/9, 1/10, 1/11, 1/12, 1/13, 1/14, 1/15, 1/16, 1/17, 1/18; 1/5, 1/6, 1/7, 1/8, 1/9, 1/10, 1/11, 1/12, 1/13, 1/14, 1/15, 1/16, 1/17, 1/18, 1/19; 1/6, 1/7, 1/8, 1/9, 1/10, 1/11, 1/12, 1/13, 1/14, 1/15, 1/16, 1/17, 1/18, 1/19, 1/20; 1/7, 1/8, 1/9, 1/10, 1/11, 1/12, 1/13, 1/14, 1/15, 1/16, 1/17, 1/18, 1/19, 1/20, 1/21; 1/8, 1/9, 1/10, 1/11, 1/12, 1/13, 1/14, 1/15, 1/16, 1/17, 1/18, 1/19, 1/20, 1/21, 1/22; 1/9, 1/10, 1/11, 1/12, 1/13, 1/14, 1/15, 1/16, 1/17, 1/18, 1/19, 1/20, 1/21, 1/22, 1/23; 1/10, 1/11, 1/12, 1/13, 1/14, 1/15, 1/16, 1/17, 1/18, 1/19, 1/20, 1/21, 1/22, 1/23, 1/24; 1/11, 1/12, 1/13, 1/14, 1/15, 1/16, 1/17, 1/18, 1/19, 1/20, 1/21, 1/22, 1/23, 1/24, 1/25; 1/12, 1/13, 1/14, 1/15, 1/16, 1/17, 1/18, 1/19, 1/20, 1/21, 1/22, 1/23, 1/24, 1/25, 1/26; 1/13, 1/14, 1/15, 1/16, 1/17, 1/18, 1/19, 1/20, 1/21, 1/22, 1/23, 1/24, 1/25, 1/26, 1/27; 1/14, 1/15, 1/16, 1/17, 1/18, 1/19, 1/20, 1/21, 1/22, 1/23, 1/24, 1/25, 1/26, 1/27, 1/28; 1/15, 1/16, 1/17, 1/18, 1/19, 1/20, 1/21, 1/22, 1/23, 1/24, 1/25, 1/26, 1/27, 1/28, 1/29])	15
+# ---- charpoly: doc examples
+charpoly([1, 1, 0; 0, 1, 0; 0, 0, 1])	[1, -3, 3, -1]
+charpoly([1, 1, 0; 0, 1, 0; 0, 0, 1], x)	x^3 - 3*x^2 + 3*x - 1
+# ---- linsolve: doc examples (second output R and warnings: tests/linalg.rs)
+linsolve([2, 1, 1; -1, 1, -1; 1, 2, 3], [2; 3; -10])	[ 3]; [ 1]; [-5]
+linsolve([a, 0, 0; 0, a, 0; 0, 0, 1], [x; y; z])	[x/a]; [y/a]; [  z]
+linsolve([a, 0, 1; 1, b, 0], [x; y])	[            x/a]; [(a*y - x)/(a*b)]; [              0]
+# ---- norm: doc examples (A = inv(sym(magic(3))); 'fro' = 39/160 in tests/linalg.rs)
+norm([x, y, z])	(abs(x)^2 + abs(y)^2 + abs(z)^2)^(1/2)
+norm(inv([8, 1, 6; 3, 5, 7; 4, 9, 2]))	3^(1/2)/6
+norm(inv([8, 1, 6; 3, 5, 7; 4, 9, 2]), 1)	16/45
+norm(inv([8, 1, 6; 3, 5, 7; 4, 9, 2]), Inf)	16/45
+norm([Vx; Vy; Vz], 1)	abs(Vx) + abs(Vy) + abs(Vz)
+norm([Vx; Vy; Vz])	(abs(Vx)^2 + abs(Vy)^2 + abs(Vz)^2)^(1/2)
+norm([Vx; Vy; Vz], 3)	(abs(Vx)^3 + abs(Vy)^3 + abs(Vz)^3)^(1/3)
+norm([Vx; Vy; Vz], Inf)	max(abs(Vx), abs(Vy), abs(Vz))
+norm([Vx; Vy; Vz], -Inf)	min(abs(Vx), abs(Vy), abs(Vz))
+# ---- orth: doc example; doc prints column 3 as -(2^(1/2)*15^(1/2))/30 etc. (same values)
+orth([2, -3, -1; 1, 1, -1; 0, 1, -1])	[(2*5^(1/2))/5, -6^(1/2)/6, -30^(1/2)/30]; [    5^(1/2)/5,  6^(1/2)/3,  30^(1/2)/15]; [            0,  6^(1/2)/6,  -30^(1/2)/6]
+# ---- pinv: doc examples; doc prints the leading "- 7/32" with MATLAB's sign spacing.
+# pinv([1, a; -a, 1]) with assume(a, 'real') is in tests/linalg.rs; for complex a the doc prints
+# conj(a) terms, while a nonsingular square A gives inv(A) here (same value where 1 + a^2 ~= 0).
+pinv([1, 1i, 3; 1, 3, 2])	[ 7/96 + 1i/32, 1/24 - 1i/32]; [-7/32 - 5i/96, 5/16 + 7i/96]; [ 7/24 + 1i/16, 1/96 - 3i/32]
+# ---- null / colspace / adjoint / rank: doc examples
+null([16, 2, 3, 13; 5, 11, 10, 8; 9, 7, 6, 12; 4, 14, 15, 1])	[-1]; [-3]; [ 3]; [ 1]
+null([1, 1/2, 1/3; 1/2, 1/3, 1/4; 1/3, 1/4, 1/5])	Empty sym: 1-by-0
+# ---- cond: doc examples (A = inv(sym(magic(3))); 'fro' in tests/linalg.rs)
+cond(inv([8, 1, 6; 3, 5, 7; 4, 9, 2]))	(5*3^(1/2))/2
+cond(inv([8, 1, 6; 3, 5, 7; 4, 9, 2]), 1)	16/3
+cond(inv([8, 1, 6; 3, 5, 7; 4, 9, 2]), Inf)	16/3
+cond([1, 1/2, 1/3; 1/2, 1/3, 1/4; 1/3, 1/4, 1/5], 1)	748
+colspace([16, 2, 3, 13; 5, 11, 10, 8; 9, 7, 6, 12; 4, 14, 15, 1])	[1, 0,  0]; [0, 1,  0]; [0, 0,  1]; [1, 3, -3]
+colspace([2, 0; 3, 4; 0, 5])	[    1,   0]; [    0,   1]; [-15/8, 5/4]
+adjoint([x, y, z; 2, 1, 0; 1, 0, 2])	[ 2,    -2*y,      -z]; [-4, 2*x - z,     2*z]; [-1,       y, x - 2*y]
+rank([a, b; c, d])	2
+rank([16, 2, 3, 13; 5, 11, 10, 8; 9, 7, 6, 12; 4, 14, 15, 1])	3
+# ---- rank: SymPy
+rank([1, 1; 1, 1])	1
+rank([x, x^2; 1, x])	1
+rank([1, 2, 3; 4, 5, 6; 7, 8, 9])	2
+rank([1/2, 1/3; 1/4, 1/5])	2
+rank([sin(x)^2, cos(x)^2; 1, -1])	2
+rank([1, 2; 2, 4; 3, 6])	1
+# ---- rref: SymPy
+rref([1, 2, 3; 4, 5, 6; 7, 8, 9])	[1, 0, -1]; [0, 1,  2]; [0, 0,  0]
+rref([1/2, 1/3; 1/4, 1/5])	[1, 0]; [0, 1]
+rref([1, x; x, 1])	[1, 0]; [0, 1]
+rref([a, b; c, d])	[1, 0]; [0, 1]
+rref([1, 2, 1, 3; 2, 4, 0, 2; 1, 2, 3, 7])	[1, 2, 0, 1]; [0, 0, 1, 2]; [0, 0, 0, 0]
+rref([a, 2*a, 1; b, 2*b, 1])	[1, 2, 0]; [0, 0, 1]
+rref([0, 0, 1; 0, 1, 0])	[0, 1, 0]; [0, 0, 1]
+# ---- null: SymPy nullspace
+null([1, 2, 3; 4, 5, 6; 7, 8, 9])	[ 1]; [-2]; [ 1]
+null([1, 2, 1, 3; 2, 4, 0, 2])	[-2, -1]; [ 1,  0]; [ 0, -2]; [ 0,  1]
+null([a, b; 2*a, 2*b])	[-b/a]; [   1]
+null([1, x, x^2])	[-x, -x^2]; [ 1,    0]; [ 0,    1]
+null([1/2, 1/4; 2, 1])	[-1/2]; [   1]
+null([1, 0; 0, 1])	Empty sym: 1-by-0
+# ---- colspace: doc basis (rref of A.'), span checked against SymPy columnspace
+colspace([1, 2, 3; 4, 5, 6; 7, 8, 9])	[ 1, 0]; [ 0, 1]; [-1, 2]
+colspace([a, 2*a; b, 2*b])	[  1]; [b/a]
+colspace([1/2, 1; 1/3, 2/3; 1, 2])	[  1]; [2/3]; [  2]
+# ---- adjoint: SymPy adjugate
+adjoint([a, b; c, d])	[ d, -b]; [-c,  a]
+adjoint([1, 2, 3; 4, 5, 6; 7, 8, 9])	[-3,   6, -3]; [ 6, -12,  6]; [-3,   6, -3]
+adjoint([1/2, 1/3; 1/4, 1/5])	[ 1/5, -1/3]; [-1/4,  1/2]
+adjoint([1, 2, 3, 4; 0, 1, x, 2; 3, 0, 1, 1; 1, 1, 1, y])	[    x + y - 3,  3 - 2*y, 2*x*y - 4*x - 3*y + 6,   3 - 2*x]; [3*x*y - x - 4, 10 - 8*y,         4*x - x*y - 4, 16 - 11*x]; [      7 - 3*y, 6*y - 13,                 y - 2,        -1]; [      2 - 3*x,        4,                 2 - x,   6*x - 8]
+adjoint(x)	1
+# ---- charpoly: SymPy charpoly
+charpoly([a, b; c, d])	[1, - a - d, a*d - b*c]
+charpoly([a, b; c, d], s)	a*d - a*s - b*c - d*s + s^2
+charpoly([1, 2, 3; 4, 5, 6; 7, 8, 10], x)	x^3 - 16*x^2 - 12*x + 3
+charpoly([1/2, 1/3; 1/4, 1/5])	[1, -7/10, 1/60]
+charpoly([2, 1, 0, 0; 1, 2, 1, 0; 0, 1, 2, 1; 0, 0, 1, 2], x)	x^4 - 8*x^3 + 21*x^2 - 20*x + 5
+charpoly([x, 1, 0; 1, x, 1; 0, 1, x])	[1, -3*x, 3*x^2 - 2, 2*x - x^3]
+charpoly([0, 1, 0, 0, 0; 0, 0, 1, 0, 0; 0, 0, 0, 1, 0; 0, 0, 0, 0, 1; a, b, c, d, e], t)	t^5 - e*t^4 - d*t^3 - c*t^2 - b*t - a
+charpoly(7)	[1, -7]
+# ---- pinv: SymPy pinv
+pinv([1, 2; 3, 4])	[ -2,    1]; [3/2, -1/2]
+pinv([1, 2; 2, 4])	[1/25, 2/25]; [2/25, 4/25]
+pinv([1, 2, 3; 4, 5, 6])	[-17/18,  4/9]; [  -1/9,  1/9]; [ 13/18, -2/9]
+pinv([1; 2; 3])	[1/14, 1/7, 3/14]
+pinv([1, 0; 0, 0])	[1, 0]; [0, 0]
+pinv([a, 0; 0, b])	[1/a,   0]; [  0, 1/b]
+pinv([1/2, 1/3; 1, 2/3])	[18/65, 36/65]; [12/65, 24/65]
+# ---- norm: SymPy Matrix.norm
+norm([1, 2; 3, 4])	(221^(1/2) + 15)^(1/2)
+norm([1, 2; 3, 4], 1)	6
+norm([1, 2; 3, 4], Inf)	7
+norm([3; 4])	5
+norm([1, -2, 3], 1)	6
+norm([1, -2, 3], Inf)	3
+norm([1, 2; 2, 1])	3
+norm([1/2, 1/3; 1/4, 1/5], 1)	3/4
+norm([1/2, 1/3; 1/4, 1/5], Inf)	5/6
+norm([a, b], 4)	(abs(a)^4 + abs(b)^4)^(1/4)
+norm([1, 2, 2], 3)	17^(1/3)
+norm([3, 0; 0, 4])	4
+# ---- cond: SymPy condition_number (2-norm), norm(A,p)*norm(inv(A),p) for p = 1, Inf
+cond([1, 2; 3, 4])	((221^(1/2) + 15)/4)^(1/2)*(221^(1/2) + 15)^(1/2)
+cond([1, 2; 3, 4], 1)	21
+cond([1, 2; 3, 4], Inf)	21
+cond([2, 0; 0, 3])	3/2
+cond([1, 2; 2, 4])	Inf
+cond([1/2, 1/3; 1/4, 1/5], 1)	75/2
+# ---- linsolve: SymPy solve / gauss_jordan_solve with free parameters 0
+linsolve([1, 2; 3, 4], [5; 6])	[ -4]; [9/2]
+linsolve([1, 2; 2, 4], [1; 2])	[1]; [0]
+linsolve([1, 2; 2, 4], [1; 3])	[Inf]; [Inf]
+linsolve([1, 1, 1; 1, 2, 3], [6; 14])	[-2]; [ 8]; [ 0]
+linsolve([1, 1; 1, -1; 2, 1], [2; 0; 3])	[1]; [1]
+linsolve([a, b; c, d], [x; y])	[(d*x - b*y)/(a*d - b*c)]; [(a*y - c*x)/(a*d - b*c)]
+linsolve([1, 2; 3, 4], [1, 0; 0, 1])	[ -2,    1]; [3/2, -1/2]
+linsolve([1/2, 1/3; 1/4, 1/5], [1; 1])	[-8]; [15]
+# ---- det / inv: singular, symbolic-parameter and 1x1 inputs
+det([x])	x
+inv([0, 0; 0, 0])	[Inf, Inf]; [Inf, Inf]
+inv([a, 0; 0, a])	[1/a,   0]; [  0, 1/a]
+det([1, 2; 2, 4])	0
+inv([x])	1/x
+det([a, a; b, b])	0
+inv([1, a; 0, 1])	[1, -a]; [0,  1]

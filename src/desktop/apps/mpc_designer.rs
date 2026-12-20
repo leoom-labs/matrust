@@ -556,13 +556,13 @@ impl App for MpcDesigner {
                 }
                 for c in &mut controllers {
                     c.value = mpc_app_hooks::snapshot(engine, &c.spec.name)?;
-                    let (a, b, cc, _, _) = matrust::engine::mpc_prediction_ss(engine, &c.spec.name)
+                    let (a, b, cc, _, _) = matrust::mpc_prediction_ss(engine, &c.spec.name)
                         .ok_or("Missing discrete prediction model")?;
                     if a.rows() > 128 || b.cols() > 128 || cc.rows() > 128 {
                         return Err("Prediction model dimensions exceed 128".into());
                     }
                     c.plant_size = [a.rows(), b.cols(), cc.rows()];
-                    let model = matrust::engine::mpc_prediction_model(engine, &c.spec.name)?;
+                    let model = matrust::mpc_prediction_model(engine, &c.spec.name)?;
                     c.size = [model.a.rows(), model.bu.cols(), model.c.rows()];
                     c.summary = engine
                         .execute(&format!("disp({});", c.spec.name))?

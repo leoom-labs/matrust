@@ -1,0 +1,43 @@
+[package]
+name = "matrust-engine"
+version.workspace = true
+edition = "2024"
+description = "MATLAB-compatible interpreter, runtime engine, help, symbolic glue, signal, linear algebra, and graphics for MatRust"
+license = "GPL-3.0-or-later"
+publish = false
+
+[features]
+default = []
+audio = ["dep:cpal", "dep:libloading"]
+plot-export = ["matrust-core-model/plot-export"]
+# Exposes test-only helpers needed by unit tests in higher workspace crates.
+test-support = []
+
+[dependencies]
+faer = { version = "=0.24.4", default-features = false, features = ["std", "sparse-linalg"] }
+libm = "0.2"
+matrust-core-model = { path = "../matrust-core-model", default-features = false }
+matsym = { path = "../matsym" }
+nalgebra = { version = "0.34.1", default-features = false, features = ["std"] }
+quick-xml = { version = "=0.41.0", default-features = false }
+rayon = "1.11"
+regex = { version = "=1.13.1", default-features = false, features = ["std", "perf", "unicode-case"] }
+robust = "1"
+rustfft = "=6.4.1"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+tempfile = "3"
+zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "linux")))'.dependencies]
+cpal = { version = "=0.17.3", optional = true, default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = { version = "=0.8.9", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+
+[dev-dependencies]
+matrust-core-model = { path = "../matrust-core-model", default-features = false, features = ["test-support"] }

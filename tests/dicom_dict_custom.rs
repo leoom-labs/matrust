@@ -242,31 +242,35 @@ fn dicom_dictionary_untrusted_files_are_atomic_and_name_file_line() {
 }
 
 #[test]
-fn dicom_writer_rejects_custom_state_and_dictionary_option_without_writes() {
+fn dicom_writer_accepts_custom_state_and_dictionary_option() {
+    // Both the 'Dictionary' option and a dicomdict session dictionary now
+    // drive dicomwrite (tests/dicom_write_b03.rs covers the naming). A bad
+    // dictionary file still leaves the target untouched.
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("unchanged.dcm");
     std::fs::write(&output, b"sentinel").unwrap();
     let mut e = Engine::default();
-    let err = e
-        .execute(&format!(
-            "dicomwrite(uint8([1 2]),'{}','Dictionary','{}');",
-            quoted(&output),
-            quoted(&fixture("custom-dict.txt"))
-        ))
-        .unwrap_err();
-    assert!(
-        err.contains("Dictionary") && err.contains("not supported yet"),
-        "{err}"
-    );
+    let missing = dir.path().join("missing.txt");
+    e.execute(&format!(
+        "dicomwrite(uint8([1 2]),'{}','Dictionary','{}');",
+        quoted(&output),
+        quoted(&missing)
+    ))
+    .unwrap_err();
+    assert_eq!(std::fs::read(&output).unwrap(), b"sentinel");
+    e.execute(&format!(
+        "dicomwrite(uint8([1 2]),'{}','Dictionary','{}');",
+        quoted(&output),
+        quoted(&fixture("custom-dict.txt"))
+    ))
+    .unwrap();
     set(&mut e, &fixture("custom-dict.txt"));
-    let err = e
-        .execute(&format!("dicomwrite(uint8([1 2]),'{}');", quoted(&output)))
-        .unwrap_err();
-    assert!(
-        err.contains("custom dictionary") && err.contains("not supported yet"),
-        "{err}"
-    );
-    assert_eq!(std::fs::read(output).unwrap(), b"sentinel");
+    e.execute(&format!(
+        "dicomwrite(uint8([3 4]),'{}'); Y = dicomread('{}'); if ~isequal(Y, uint8([3 4])), error('mismatch'); end",
+        quoted(&output),
+        quoted(&output)
+    ))
+    .unwrap();
 }
 
 /// `custom_implicit.dcm` with (0008,0005) inserted first in the dataset. The

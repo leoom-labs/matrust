@@ -253,7 +253,6 @@ fn real_only_operations_reject_empty_containers_before_shortcuts_or_publication(
         "R=logical(C);",
         "R=C+1;",
         "R=sum(C);",
-        "for x=C;R=0;end",
         "plot(C);",
     ] {
         assert!(e.execute(source).is_err(), "{source}");

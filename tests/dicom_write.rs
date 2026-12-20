@@ -334,18 +334,18 @@ fn class_rank_and_dimension_errors_are_explicit() {
         ("dicomwrite(uint8(zeros(2,0,1,2)),'out.dcm')", "1..65535"),
         ("dicomwrite(uint8(zeros(65536,1,3)),'out.dcm')", "65535"),
         ("dicomwrite(uint8(zeros(1,65536,1,2)),'out.dcm')", "65535"),
-        // Indexed images stay explicit, whatever the class of X.
+        // Indexed images: X must index cmap rows (dicom_write_b03 covers writes).
         (
             "dicomwrite(uint8([1 2]),[0 0 0;1 1 1],'out.dcm')",
-            "indexed images dicomwrite(X,cmap,filename) are not supported yet",
+            "zero-based rows of cmap",
         ),
         (
             "dicomwrite([1 2],[0 0 0;1 1 1],'out.dcm')",
-            "indexed images dicomwrite(X,cmap,filename) are not supported yet",
+            "X of class double is not supported",
         ),
         (
-            "dicomwrite(uint8([1 2]),single([0 0 0;1 1 1]),'out.dcm',struct('PatientID','x'))",
-            "indexed images dicomwrite(X,cmap,filename) are not supported yet",
+            "dicomwrite(uint8([1 2]),single([0 0 0;1 1 2]),'out.dcm',struct('PatientID','x'))",
+            "cmap must be a c-by-3",
         ),
     ] {
         let error = e.execute(source).unwrap_err();
@@ -594,12 +594,12 @@ fn validation_and_outputs_never_publish_or_leave_temps() {
         "dicomwrite(uint8(1),'out.dcm',struct('PatientID',{'a','b'}))",
         "dicomwrite(uint8(1),'out.dcm','TransferSyntax')",
         "dicomwrite(uint8(1),'out.dcm','TransferSyntax',9)",
-        "dicomwrite(uint8(1),'out.dcm','TransferSyntax','1.2.840.10008.1.2.4.50')",
+        "dicomwrite(uint8(1),'out.dcm','TransferSyntax','1.2.840.10008.1.2.4.80')",
         "dicomwrite(uint8(1),'out.dcm','TransferSyntax','unknown')",
         "dicomwrite(uint8(1),'out.dcm','TransferSyntax','1.2.840.10008.1.2','transfersyntax','1.2.840.10008.1.2')",
         "dicomwrite(uint8(1),'out.dcm','CreateMode','copy')",
         "dicomwrite(uint8(1),'out.dcm','CompressionMode','JPEG')",
-        "dicomwrite(uint8(1),'out.dcm',struct('SOPClassUID','1.2.840.10008.5.1.4.1.1.2'))",
+        "dicomwrite(uint8(1),'out.dcm',struct('SOPClassUID','1.2.840.10008.5.1.4.1.1.1'))",
         "dicomwrite(uint8(1),'out.dcm',struct('Rows',2))",
         "dicomwrite(uint8(1),'out.dcm',struct('Columns',2))",
         "dicomwrite(uint8(1),'out.dcm',struct('BitsAllocated',16))",
@@ -631,7 +631,6 @@ fn validation_and_outputs_never_publish_or_leave_temps() {
         "dicomwrite(uint8(1),'out.dcm',struct('InstanceNumber','2147483648'))",
         "dicomwrite(uint8(1),'out.dcm',struct('SpecificCharacterSet','ISO_IR 100'))",
         "dicomwrite(uint8(1),'out.dcm',struct('SpecificCharacterSet','ISO_IR 6','PatientName','Éva'))",
-        "status=dicomwrite(uint8(1),'out.dcm')",
         "[a,b]=dicomwrite(uint8(1),'out.dcm')",
     ];
     for exists in [false, true] {
@@ -797,8 +796,8 @@ fn output_handles_copy_mode_and_io_failures_preserve_destinations() {
             std::fs::write(&path, b"sentinel").unwrap();
         }
         for source in [
-            "x=f(uint8(1),'out.dcm')",
-            "x=feval('dicomwrite',uint8(1),'out.dcm')",
+            "[x,y]=f(uint8(1),'out.dcm')",
+            "[x,y]=feval('dicomwrite',uint8(1),'out.dcm')",
         ] {
             assert!(e.execute(source).is_err(), "{source}");
             if exists {

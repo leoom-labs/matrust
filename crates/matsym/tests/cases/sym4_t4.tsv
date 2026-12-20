@@ -1,0 +1,87 @@
+# Stage 4 t4: fourier and ifourier (default FourierParameters = [1, -1]).
+# Checked by both tests/cases.rs (exact MATLAB display) and tool/refs/symbolic/check_cases.py (SymPy/mpmath).
+# ---- fourier: constants, powers, polynomials
+fourier(0, x, w)	0
+fourier(1)	2*pi*dirac(w)
+fourier(5, x, w)	10*pi*dirac(w)
+fourier(x, x, w)	pi*dirac(1, w)*2i
+fourier(x^2, x, w)	-2*pi*dirac(2, w)
+fourier(x^3, x, w)	-pi*dirac(3, w)*2i
+# ---- fourier: default variable rules
+fourier(exp(-x^2))	exp(-w^2/4)*pi^(1/2)
+fourier(exp(-t^2))	exp(-w^2/4)*pi^(1/2)
+fourier(exp(-w^2))	exp(-v^2/4)*pi^(1/2)
+fourier(exp(-x^2), u)	exp(-u^2/4)*pi^(1/2)
+# ---- fourier: Gaussians and x^n * Gaussian
+fourier(exp(-3*x^2), x, w)	(exp(-w^2/12)*3^(1/2)*pi^(1/2))/3
+fourier(exp(-x^2 - a^2), x, w)	exp(-a^2)*exp(-w^2/4)*pi^(1/2)
+fourier(x*exp(-x^2), x, w)	-(w*exp(-w^2/4)*pi^(1/2)*1i)/2
+fourier(x^2*exp(-x^2), x, w)	-((w^2*exp(-w^2/4)*pi^(1/2))/4 - (exp(-w^2/4)*pi^(1/2))/2)
+# ---- fourier: complex exponentials and frequency shift
+fourier(exp(i*a*x), x, w)	2*pi*dirac(w - a)
+fourier(exp(-2*i*x), x, w)	2*pi*dirac(w + 2)
+fourier(exp(3*i*x)*exp(-x^2), x, w)	exp(-(w - 3)^2/4)*pi^(1/2)
+fourier(exp(2*i*x)*rectangularPulse(x), x, w)	piecewise(w - 2 == 0, 1, (2*sin((w - 2)/2))/(w - 2))
+# ---- fourier: two-sided exponential, Lorentzian, one-sided exponential
+fourier(exp(-abs(x)), x, w)	2/(w^2 + 1)
+fourier(exp(-3*abs(x)), x, w)	6/(w^2 + 9)
+fourier(sign(x)*exp(-2*abs(x)), x, w)	-(w*2i)/(w^2 + 4)
+fourier(1/(x^2 + 1), x, w)	pi*exp(-abs(w))
+fourier(1/(x^2 + 4), x, w)	(pi*exp(-2*abs(w)))/2
+fourier(x/(x^2 + 4), x, w)	-pi*exp(-2*abs(w))*sign(w)*1i
+fourier(exp(-2*x)*heaviside(x), x, w)	1/(w*1i + 2)
+fourier(exp(3*x)*heaviside(-x), x, w)	1/(3 - w*1i)
+fourier(x*exp(-2*x)*heaviside(x), x, w)	1/(w*1i + 2)^2
+# ---- fourier: dirac, heaviside, sign, 1/x, abs
+fourier(dirac(x), x, w)	1
+fourier(dirac(x - a), x, w)	exp(-a*w*1i)
+fourier(dirac(2*x - 4), x, w)	exp(-w*2i)/2
+fourier(dirac(1, x), x, w)	w*1i
+fourier(dirac(2, x - 1), x, w)	-w^2*exp(-w*1i)
+fourier(heaviside(x), x, w)	pi*dirac(w) - 1i/w
+fourier(heaviside(-x), x, w)	pi*dirac(w) + 1i/w
+fourier(sign(x), x, w)	-2i/w
+fourier(1/x, x, w)	-pi*sign(w)*1i
+fourier(1/(x - 2), x, w)	-pi*exp(-w*2i)*sign(w)*1i
+fourier(1/x^2, x, w)	-pi*abs(w)
+fourier(abs(x), x, w)	-2/w^2
+# ---- fourier: trig, sinc, pulses, piecewise
+fourier(cos(a*x), x, w)	pi*(dirac(a + w) + dirac(w - a))
+fourier(sin(a*x), x, w)	pi*(dirac(a + w) - dirac(w - a))*1i
+fourier(sin(3*x)/x, x, w)	pi*rectangularPulse(-3, 3, w)
+fourier(sinc(x), x, w)	rectangularPulse(-pi, pi, w)
+fourier(sinc(2*x), x, w)	rectangularPulse(-2*pi, 2*pi, w)/2
+fourier(rectangularPulse(x), x, w)	piecewise(w == 0, 1, (2*sin(w/2))/w)
+fourier(rectangularPulse(-2, 2, x), x, w)	piecewise(w == 0, 4, (2*sin(2*w))/w)
+fourier(triangularPulse(x), x, w)	piecewise(w == 0, 1, (4*sin(w/2)^2)/w^2)
+fourier(piecewise(-1 <= x & x <= 1, 1, 0), x, w)	piecewise(w == 0, 2, (2*sin(w))/w)
+fourier(piecewise(x < 0, 0, x >= 0, exp(-2*x)), x, w)	1/(w*1i + 2)
+# ---- fourier: diff & unevaluated
+fourier(diff(f(x), x), x, w)	w*fourier(f(x), x, w)*1i
+fourier(f(x), x, w)	fourier(f(x), x, w)
+# ---- ifourier: table, residues, duality, matrices
+ifourier(0, w, x)	0
+ifourier(1)	dirac(x)
+ifourier(w, w, x)	-dirac(1, x)*1i
+ifourier(dirac(w), w, t)	1/(2*pi)
+ifourier(dirac(w - a), w, x)	exp(a*x*1i)/(2*pi)
+ifourier(dirac(1, w), w, x)	-(x*1i)/(2*pi)
+ifourier(heaviside(w), w, x)	(pi*dirac(x) + 1i/x)/(2*pi)
+ifourier(sign(w), w, x)	1i/(pi*x)
+ifourier(1/w, w, x)	(sign(x)*1i)/2
+ifourier(exp(-w^2/4))	exp(-x^2)/pi^(1/2)
+ifourier(exp(-w^2 - a^2))	(exp(-a^2)*exp(-x^2/4))/(2*pi^(1/2))
+ifourier(exp(-x^2/4))	exp(-t^2)/pi^(1/2)
+ifourier(exp(-abs(w)), w, x)	1/(pi*(x^2 + 1))
+ifourier(1/(2 + i*w), w, x)	exp(-2*x)*heaviside(x)
+ifourier(1/(2 + i*w)^2, w, x)	x*exp(-2*x)*heaviside(x)
+ifourier(1/(3 - i*w), w, x)	exp(3*x)*heaviside(-x)
+ifourier(1/(w^2 + 1), w, x)	exp(-abs(x))/2
+ifourier(rectangularPulse(-1, 1, w), w, x)	piecewise(x == 0, 1/pi, sin(x)/(pi*x))
+ifourier(triangularPulse(w), w, x)	piecewise(x == 0, 1/(2*pi), (2*sin(x/2)^2)/(pi*x^2))
+ifourier(cos(a*w), w, x)	(dirac(a + x) + dirac(x - a))/2
+ifourier(sin(a*w), w, x)	((dirac(x - a) - dirac(a + x))*1i)/2
+ifourier(exp(i*a*w), w, x)	dirac(a + x)
+ifourier(fourier(f(x), x, w), w, x)	f(x)
+fourier([1, dirac(x)], x, w)	[2*pi*dirac(w), 1]
+ifourier([dirac(w), exp(-w^2/4)], w, x)	[1/(2*pi), exp(-x^2)/pi^(1/2)]

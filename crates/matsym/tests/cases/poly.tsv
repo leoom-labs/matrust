@@ -1,0 +1,190 @@
+# c4 polynomial algebra: input<TAB>expected (MATLAB display text). Rows joined with "; ".
+# Doc-page examples first (expand, collect, coeffs, horner, simplifyFraction), then SymPy-derived edges.
+# Values printed by matsym and checked against SymPy by tool/refs/symbolic/check_cases.py.
+# "# nosympy": error lines. numden lines show the numerator (first output); denominators are in tests/poly.rs.
+expand((x - 2)*(x - 4))	x^2 - 6*x + 8
+expand(cos(x + y))	cos(x)*cos(y) - sin(x)*sin(y)
+expand(exp((x + y)^2))	exp(x^2)*exp(y^2)*exp(2*x*y)
+expand((x + 1)^3)	x^3 + 3*x^2 + 3*x + 1
+expand(sin(2*x))	2*cos(x)*sin(x)
+expand(cos(2*x))	2*cos(x)^2 - 1
+expand(sin(3*x))	4*sin(x)*cos(x)^2 - sin(x)
+expand(tan(x + y))	(tan(x) + tan(y))/(1 - tan(x)*tan(y))
+expand(tan(2*x))	(2*tan(x))/(1 - tan(x)^2)
+expand((x + y)^2)	x^2 + 2*x*y + y^2
+expand((x - y)*(x + y))	x^2 - y^2
+expand(x*(x + 1)*(x + 2))	x^3 + 3*x^2 + 2*x
+expand(1/(x + 1)^2)	1/(x^2 + 2*x + 1)
+expand((x + 1)/(x - 1))	x/(x - 1) + 1/(x - 1)
+expand((a + b + c)^2)	a^2 + 2*a*b + 2*a*c + b^2 + 2*b*c + c^2
+expand((x/2 + 1/3)^2)	x^2/4 + x/3 + 1/9
+expand((x + 1)^2*(y - 1))	x^2*y - x^2 + 2*x*y - 2*x + y - 1
+expand(sin(x + pi/2))	cos(x)
+expand(exp(x + 1))	exp(1)*exp(x)
+expand(sinh(x + y))	cosh(x)*sinh(y) + cosh(y)*sinh(x)
+expand(cosh(x + y))	cosh(x)*cosh(y) + sinh(x)*sinh(y)
+expand((sin(x) + 1)^2)	2*sin(x) + sin(x)^2 + 1
+expand((x^(1/2) + 1)*(x^(1/2) - 1))	x - 1
+expand(sym(0))	0
+expand(sym(5))	5
+expand((x + 1)^2 == y)	x^2 + 2*x + 1 == y
+expand([x*(x + 1), (y - 1)^2])	[x^2 + x, y^2 - 2*y + 1]
+expand(f(x + 1)*(x + 1))	x*f(x + 1) + f(x + 1)
+expand((2*x + 3*y + 5*z)^2)	4*x^2 + 12*x*y + 20*x*z + 9*y^2 + 30*y*z + 25*z^2
+expand((x + 1/x)^2)	x^2 + 1/x^2 + 2
+expand(sin(x + y + z))	cos(x)*cos(y)*sin(z) + cos(x)*cos(z)*sin(y) + cos(y)*cos(z)*sin(x) - sin(x)*sin(y)*sin(z)
+expand(exp(x + y + z))	exp(x)*exp(y)*exp(z)
+expand((x + 1i)^2)	x^2 + x*2i - 1
+expand(x^-2*(x + 1)^2)	2/x + 1/x^2 + 1
+collect((x - a)*(x - b))	a*b + x^2 + x*(- a - b)
+collect(x^2*y + y*x - x^2 - 2*x, x)	x^2*(y - 1) + x*(y - 2)
+collect(x^2*y + y*x - x^2 - 2*x, y)	y*(x^2 + x) - x^2 - 2*x
+collect(x^2*y + y*x - x^2 - 2*x)	x^2*(y - 1) + x*(y - 2)
+collect(exp(x)*y + exp(x)*z + x, exp(x))	x + exp(x)*(y + z)
+collect((x + y)^2, [x y])	x^2 + 2*x*y + y^2
+collect(x*y + x*z + 2*x, x)	x*(y + z + 2)
+coeffs(16*x^2 + 19*x + 11)	[11, 19, 16]
+coeffs(x^3 + 2*x^2*y + 3*x*y^2 + 4*y^3, x)	[4*y^3, 3*y^2, 2*y, 1]
+coeffs(x^3 + 2*x^2*y + 3*x*y^2 + 4*y^3, y)	[x^3, 2*x^2, 3*x, 4]
+coeffs(x^3 + 2*x^2*y + 3*x*y^2 + 4*y^3, [x y])	[4, 3, 2, 1]
+coeffs(x^3 + 2*x^2*y + 3*x*y^2 + 4*y^3, [y x])	[1, 2, 3, 4]
+coeffs((x + 1)^3)	[1, 3, 3, 1]
+coeffs(a*x^2 + b*x + c, x)	[c, b, a]
+coeffs(sym(7))	7
+coeffs(sin(x)*x^2 + 2*x, x)	error: Unable to compute coefficients: input must be a polynomial in the specified variables. # nosympy
+coeffs(x/2 + 3/4)	[3/4, 1/2]
+numden(sym(4/5))	4
+numden(x/y + y/x)	x^2 + y^2
+numden(x/2 + 1/3)	3*x + 2
+numden((x^2 - 1)/(x + 1))	x - 1
+numden(1/x + 1/(x + 1))	2*x + 1
+numden(sym(3))	3
+numden(x)	x
+numden(2/(2*x + 4))	1
+numden(-1/(1 - x))	1
+horner(x^3 - 6*x^2 + 11*x - 6)	x*(x*(x - 6) + 11) - 6
+horner(x^2 + 2*x + 1)	x*(x + 2) + 1
+horner(x^3 + 1)	x^3 + 1
+horner(2*x^2 + 4*x)	x*(2*x + 4)
+horner(a*x^2 + b*x + c, x)	c + x*(a*x + b)
+horner(x^2*y + x*y + y^2*x + 1, [x y])	x*(x*y + y*(y + 1)) + 1
+poly2sym([1 2 3])	x^2 + 2*x + 3
+poly2sym(sym([1 0 -2 5]))	x^3 - 2*x + 5
+poly2sym([1 2 3], y)	y^2 + 2*y + 3
+poly2sym([1/2 1/3])	x/2 + 1/3
+poly2sym(sym([0 0 1]))	1
+gcd(sym(12), sym(18))	6
+gcd(sym(-4), sym(6))	2
+gcd(sym(1/2), sym(1/3))	1/6
+gcd(sym(0), sym(0))	0
+gcd(sym(0), sym(5))	5
+gcd(x^2 - 1, x^2 + 2*x + 1)	x + 1
+gcd(x^3 - 1, x^2 - 1)	x - 1
+gcd(2*x + 2, 4*x + 4)	2*x + 2
+gcd(6, 2*x + 4)	2
+gcd(x^2*y - x*y^2, x*y)	x*y
+gcd(x^2 - y^2, x^2 + 2*x*y + y^2)	x + y
+gcd((x + 1)*(y + 2)*(z - 3), (x + 1)*(z - 3)^2)	x*z - 3*x + z - 3
+gcd(x^4 - 1, x^6 - 1, x^2 - 1)	x^2 - 1
+gcd([x^2 - 1, x^3 - x], x - 1)	[x - 1, x - 1]
+gcd(sin(x)^2 - 1, sin(x) - 1)	sin(x) - 1
+gcd(x, y)	1
+gcd(x^2 + 1, x - 1)	1
+lcm(sym(4), sym(6))	12
+lcm(sym(1/2), sym(1/3))	1
+lcm(x^2 - 1, x + 1)	x^2 - 1
+lcm(x, y)	x*y
+lcm(x^2 - 1, x^2 + 2*x + 1)	x^3 + x^2 - x - 1
+lcm(2*x, 3*x^2)	6*x^2
+lcm(sym(0), x)	0
+simplifyFraction((x^2 - 1)/(x + 1))	x - 1
+simplifyFraction((x^3 - 1)/(x - 1))	x^2 + x + 1
+simplifyFraction((x^2 + 2*x + 1)/(x^2 - 1))	(x + 1)/(x - 1)
+simplifyFraction(1/x + 1/y)	(x + y)/(x*y)
+simplifyFraction((x*y + x)/(y + 1))	x
+simplifyFraction(sym(6/4))	3/2
+simplifyFraction((x^2 - y^2)/(x - y))	x + y
+simplifyFraction((sin(x)^2 - 1)/(sin(x) + 1))	sin(x) - 1
+simplifyFraction(((y + 1)^3*x)/((x^3 - x*(x + 1)*(x - 1))*y))	(y + 1)^3/y
+polynomialDegree(x^3 + 2*x + 1)	3
+polynomialDegree(x^2*y + y^3, [x])	2
+polynomialDegree(x^2*y^3 + x)	5
+polynomialDegree(sym(5))	0
+sym2poly(x^3 - 2*x - 5)	[1, 0, -2, -5]
+sym2poly(sym(3))	3
+sym2poly(x^2/2 + 1)	[1/2, 0, 1]
+sym2poly(sin(x))	error: Not a polynomial. # nosympy
+sym2poly(x*y)	error: Input has more than one symbolic variable. # nosympy
+sym2poly(x + 1/x)	error: Not a polynomial. # nosympy
+sym2poly(a*x)	error: Input has more than one symbolic variable. # nosympy
+coeffs(x + 1/x, x)	error: Unable to compute coefficients: input must be a polynomial in the specified variables. # nosympy
+expand((x + y)^100000)	error: Expression is too large. The maximum size is 1000000 nodes. # nosympy
+expand((x - 1)^10)	x^10 - 10*x^9 + 45*x^8 - 120*x^7 + 210*x^6 - 252*x^5 + 210*x^4 - 120*x^3 + 45*x^2 - 10*x + 1
+expand((x + y + z)^3)	x^3 + 3*x^2*y + 3*x^2*z + 3*x*y^2 + 6*x*y*z + 3*x*z^2 + y^3 + 3*y^2*z + 3*y*z^2 + z^3
+expand((x + 1)*(x^2 - x + 1))	x^3 + 1
+expand((x^2 + 1)^-1*(x + 1))	x/(x^2 + 1) + 1/(x^2 + 1)
+expand(sin(x)*(cos(x) + 1))	sin(x) + cos(x)*sin(x)
+expand(sin(-2*x))	-2*cos(x)*sin(x)
+expand(cos(3*x))	4*cos(x)^3 - 3*cos(x)
+expand(sin(2*x + y))	2*sin(y)*cos(x)^2 - sin(y) + 2*cos(x)*cos(y)*sin(x)
+expand((exp(x) + 1)^2)	2*exp(x) + exp(x)^2 + 1
+expand(x*(y + z)*(w + 1))	w*x*y + w*x*z + x*y + x*z
+expand((x + 2^(1/2))^2)	x^2 + 2*x*2^(1/2) + 2
+expand((x + pi)^2)	x^2 + 2*pi*x + pi^2
+expand((x/3 - y/2)^3)	x^3/27 - (x^2*y)/6 + (x*y^2)/4 - y^3/8
+expand(4*(x + 1)^2 - 4*x^2)	8*x + 4
+collect(x*sin(y) + 2*x + sin(y), x)	x*(sin(y) + 2) + sin(y)
+collect(x^3 + a*x^3 + b*x - 2, x)	x^3*(a + 1) + b*x - 2
+coeffs(x^5 - 1)	[-1, 1]
+coeffs(x*y*z + 2*x*y + 3*z, [x y z])	[3, 2, 1]
+coeffs(sym(0))	Empty sym: 1-by-0 # nosympy
+coeffs(exp(x)^2 + 3*exp(x) + 1, exp(x))	[1, 3, 1]
+coeffs((x + 1/2)^2, x)	[1/4, 1, 1]
+numden(1/x + 1/y + 1/z)	x*y + x*z + y*z
+numden((x + 1)^2/(x^2 - 1))	x + 1
+numden(sin(x)/(x + 1) + 1)	x + sin(x) + 1
+numden(x^(1/2)/(x + 1))	x^(1/2)
+numden(3/(4*x))	3
+horner(x^4 + x^3 + x^2 + x + 1)	x*(x*(x*(x + 1) + 1) + 1) + 1
+horner(x^2/2 + x/3 + 1/4)	x*(x/2 + 1/3) + 1/4
+gcd(x^10 - 1, x^15 - 1)	x^5 - 1
+gcd(x*y*z + x*y, x*z + x)	x*z + x
+gcd(x/2 + 1/2, x + 1)	x + 1
+gcd(2*x + 3, x + 3/2)	x + 3/2
+gcd(-x - 1, x + 1)	x + 1
+gcd(sym(0), -x)	x
+gcd(x^2 + 2*x*y + y^2, (x + y)*(x - y)^2, x^3 + y^3)	x + y
+gcd(sym([12 15]), sym(9))	[3, 3]
+gcd((x + 1)^5, (x + 1)^3*(x - 1))	x^3 + 3*x^2 + 3*x + 1
+gcd(x^3*y^2*z, x^2*y^3*z^2)	x^2*y^2*z
+lcm(x/2 + 1/2, x + 1)	x + 1
+lcm(-x, x^2)	x^2
+lcm(x^2 + x, x^2 - x)	x^3 - x
+lcm(sym([2 3]), sym(4))	[4, 12]
+simplifyFraction((1 - exp(x)^4)/(1 + exp(x))^4)	(exp(x)^2 - exp(x) - exp(x)^3 + 1)/(exp(x) + 1)^3
+simplifyFraction((x^4 - 1)/(x^2 + 1))	x^2 - 1
+simplifyFraction((x^2 - 1)*(x + 2)/((x + 1)*(x + 2)^2))	(x - 1)/(x + 2)
+simplifyFraction((x*y + y)/(x^2*y + 2*x*y + y))	1/(x + 1)
+simplifyFraction(x/(x + 1) + 1/(x + 1))	1
+polynomialDegree(x^3*y^2 + x*y^4, [x y])	5
+polynomialDegree(x^3*y^2 + x*y^4, y)	4
+polynomialDegree((x + 1)^7)	7
+poly2sym([3 0 0 1], z)	3*z^3 + 1
+sym2poly((x + 1)^3)	[1, 3, 3, 1]
+sym2poly(x^2*pi + 1)	[pi, 0, 1]
+simplifyFraction((x + 1)^2 - x^2 - 2*x - 1)	0
+numden((x + 1)^2 - x^2 - 2*x - 1)	0
+simplifyFraction((x + 1)^2/(x + 1) - x)	1
+# doc pages: expand of a vector, gcd of arrays (one argument folds all elements), matrices, polynomials
+expand([sin(2*t), cos(2*t)])	[2*cos(t)*sin(t), 2*cos(t)^2 - 1]
+gcd(sym([4420 -128 8984 -488]))	4
+gcd(sym([4420 -128; 8984 -488]))	4
+gcd(sym([1/4 1/3 1/2 2/3 3/4]))	1/12
+gcd(sym([3 + 1i, 4 - 2i, -5 - 5i]))	3 + 1i # nosympy
+gcd(sym([309 186; 486 224]), sym([558 444; 1024 1984]))	[3,  6]; [2, 32]
+gcd(sym([309 186; 486 224]), 200)	[1, 2]; [2, 8]
+gcd(x^3 - 3*x^2 + 3*x - 1, x^2 - 5*x + 4)	x - 1
+gcd([x^2*y + x^3, (x + y)^2, x^2 + x*y^2 + x*y + x + y^3 + y])	x + y
+lcm(sym([2 3 4]))	12
+lcm(sym(2 + 1i), sym(3))	6 + 3i # nosympy
+gcd(sym(1 + 1i), sym(1/2 + 1i))	error: gcd and lcm of non-integer complex numbers are not supported yet. # nosympy

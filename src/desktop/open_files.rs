@@ -89,8 +89,8 @@ fn prepare_inner(
         "png" | "jpg" | "jpeg" | "bmp" | "svg" => Kind::Image,
         "pdf" | "tif" | "tiff" => Kind::PagedImage,
         "eps" => Kind::Eps,
-        "mrsim" | "slx" => Kind::Model,
-        _ => return Err("Supported: .mr, .m, .txt, supported .mat, .csv, .tsv, .dat, .xlsx, .mrfig, .mfig, supported 2-D .fig, .mrsim, PNG, JPEG, BMP, TIFF, static SVG, PDF and configured EPS previews (Windows). SLX import supports explicit scalar single-rate discrete graphs; .mdl and other Simulink semantics are unsupported.".into()),
+        "mrsim" | "slx" | "mdl" => Kind::Model,
+        _ => return Err("Supported: .mr, .m, .txt, supported .mat, .csv, .tsv, .dat, .xlsx, .mrfig, .mfig, supported 2-D .fig, .mrsim, .slx, and .mdl models, PNG, JPEG, BMP, TIFF, static SVG, PDF and configured EPS previews (Windows).".into()),
     };
     check()?;
     Ok(Prepared::File(path, kind))
@@ -223,18 +223,7 @@ impl Workspace {
                         }
                     }
                     Kind::Model => {
-                        if !self.toolkits.request_open(path.clone()) {
-                            self.status = self.toolkits.message.clone();
-                            self.console.push(format!(
-                                "Open {}: {}",
-                                crate::path_label::display(&path),
-                                self.status
-                            ));
-                            return;
-                        }
-                        if !activate_document {
-                            self.document_save.suppress_model_activation();
-                        }
+                        self.bd_open_file(path.clone(), activate_document);
                     }
                 }
                 path
@@ -245,7 +234,6 @@ impl Workspace {
         self.recent.insert(0, path);
         self.recent.truncate(20);
         self.recovery_dirty = true;
-        self.advance_model_read();
     }
 }
 
@@ -263,16 +251,17 @@ pub(super) enum PickerKind {
     FigurePaneSelect,
     FigurePaneCopy,
     Image,
+    Model,
 }
 impl PickerKind {
-    fn filters(self) -> &'static [(&'static str, &'static [&'static str])] {
+    pub(super) fn filters(self) -> &'static [(&'static str, &'static [&'static str])] {
         match self {
             Self::Supported => &[(
                 "Supported files",
                 &[
                     "mr", "m", "txt", "mat", "csv", "tsv", "dat", "xlsx", "mrfig", "mfig", "fig",
-                    "mrsim", "slx", "png", "jpg", "jpeg", "bmp", "tif", "tiff", "svg", "pdf",
-                    "eps",
+                    "mrsim", "slx", "mdl", "png", "jpg", "jpeg", "bmp", "tif", "tiff", "svg",
+                    "pdf", "eps",
                 ],
             )],
             Self::WorkspaceCurrentFolder | Self::WorkspaceDefaultDirectory => {
@@ -288,6 +277,11 @@ impl PickerKind {
                     "png", "jpg", "jpeg", "bmp", "tif", "tiff", "svg", "pdf", "eps",
                 ],
             )],
+            Self::Model => &[
+                ("Block Diagram Models", &["slx", "mrsim", "mdl"]),
+                ("Simulink Models", &["slx", "mdl"]),
+                ("MatRust Models", &["mrsim"]),
+            ],
         }
     }
     fn starts_in_current_folder(self) -> bool {

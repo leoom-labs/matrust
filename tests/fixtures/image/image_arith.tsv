@@ -1,0 +1,114 @@
+imadd_uint8_array	imadd(uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),uint8(reshape([10 100 5 255 2 2 0 4],[2 4])))	uint8	2 4	255 200 8 255 9 3 0 13
+imadd_uint8_scalar	imadd(uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),2.5)	uint8	2 4	253 103 6 255 10 4 3 12
+imsubtract_uint8_array	imsubtract(uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),uint8(reshape([10 100 5 255 2 2 0 4],[2 4])))	uint8	2 4	240 0 0 0 5 0 0 5
+imsubtract_uint8_scalar	imsubtract(uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),0.5)	uint8	2 4	250 100 3 255 7 1 0 9
+immultiply_uint8_array	immultiply(uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),uint8(reshape([10 100 5 255 2 2 0 4],[2 4])))	uint8	2 4	255 255 15 255 14 2 0 36
+immultiply_uint8_scalar	immultiply(uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),0.5)	uint8	2 4	125 50 2 128 4 1 0 5
+imdivide_uint8_array	imdivide(uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),uint8(reshape([10 100 5 255 2 2 0 4],[2 4])))	uint8	2 4	25 1 1 1 4 1 0 2
+imdivide_uint8_scalar	imdivide(uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),4)	uint8	2 4	63 25 1 64 2 0 0 2
+imabsdiff_uint8_array	imabsdiff(uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),uint8(reshape([10 100 5 255 2 2 0 4],[2 4])))	uint8	2 4	240 0 2 0 5 1 0 5
+imlincomb_uint8_avg	imlincomb(0.5,uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),0.5,uint8(reshape([10 100 5 255 2 2 0 4],[2 4])))	uint8	2 4	130 100 4 255 5 2 0 7
+imlincomb_uint8_offset	imlincomb(1,uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),-1,uint8(reshape([10 100 5 255 2 2 0 4],[2 4])),128)	uint8	2 4	255 128 126 128 133 127 128 133
+imlincomb_uint8_three	imlincomb(0.5,uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),0.25,uint8(reshape([10 100 5 255 2 2 0 4],[2 4])),-1.5,uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),3.5)	uint8	2 4	0 0 2 0 0 3 4 0
+imlincomb_uint8_todouble	imlincomb(2.5,uint8(reshape([250 100 3 255 7 1 0 9],[2 4])),'double')	double	2 4	625 250 7.5 637.5 17.5 2.5 0 22.5
+imadd_uint16_array	imadd(uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),uint16(reshape([10 1000 5 65535 2 2 0 4],[2 4])))	uint16	2 4	65535 2000 8 65535 9 3 0 13
+imadd_uint16_scalar	imadd(uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),2.5)	uint16	2 4	65533 1003 6 65535 10 4 3 12
+imsubtract_uint16_array	imsubtract(uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),uint16(reshape([10 1000 5 65535 2 2 0 4],[2 4])))	uint16	2 4	65520 0 0 0 5 0 0 5
+imsubtract_uint16_scalar	imsubtract(uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),0.5)	uint16	2 4	65530 1000 3 65535 7 1 0 9
+immultiply_uint16_array	immultiply(uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),uint16(reshape([10 1000 5 65535 2 2 0 4],[2 4])))	uint16	2 4	65535 65535 15 65535 14 2 0 36
+immultiply_uint16_scalar	immultiply(uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),0.5)	uint16	2 4	32765 500 2 32768 4 1 0 5
+imdivide_uint16_array	imdivide(uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),uint16(reshape([10 1000 5 65535 2 2 0 4],[2 4])))	uint16	2 4	6553 1 1 1 4 1 0 2
+imdivide_uint16_scalar	imdivide(uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),4)	uint16	2 4	16383 250 1 16384 2 0 0 2
+imabsdiff_uint16_array	imabsdiff(uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),uint16(reshape([10 1000 5 65535 2 2 0 4],[2 4])))	uint16	2 4	65520 0 2 0 5 1 0 5
+imlincomb_uint16_avg	imlincomb(0.5,uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),0.5,uint16(reshape([10 1000 5 65535 2 2 0 4],[2 4])))	uint16	2 4	32770 1000 4 65535 5 2 0 7
+imlincomb_uint16_offset	imlincomb(1,uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),-1,uint16(reshape([10 1000 5 65535 2 2 0 4],[2 4])),128)	uint16	2 4	65535 128 126 128 133 127 128 133
+imlincomb_uint16_three	imlincomb(0.5,uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),0.25,uint16(reshape([10 1000 5 65535 2 2 0 4],[2 4])),-1.5,uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),3.5)	uint16	2 4	0 0 2 0 0 3 4 0
+imlincomb_uint16_todouble	imlincomb(2.5,uint16(reshape([65530 1000 3 65535 7 1 0 9],[2 4])),'double')	double	2 4	163825 2500 7.5 163837.5 17.5 2.5 0 22.5
+imadd_int16_array	imadd(int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),int16(reshape([10 32767 10 -32768 -2 2 0 -4],[2 4])))	int16	2 4	32767 32762 -32750 -32765 5 1 0 5
+imadd_int16_scalar	imadd(int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),2.5)	int16	2 4	32763 -3 -32758 6 10 2 3 12
+imsubtract_int16_array	imsubtract(int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),int16(reshape([10 32767 10 -32768 -2 2 0 -4],[2 4])))	int16	2 4	32750 -32768 -32768 32767 9 -3 0 13
+imsubtract_int16_scalar	imsubtract(int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),0.5)	int16	2 4	32760 -6 -32761 3 7 -2 -1 9
+immultiply_int16_array	immultiply(int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),int16(reshape([10 32767 10 -32768 -2 2 0 -4],[2 4])))	int16	2 4	32767 -32768 -32768 -32768 -14 -2 0 -36
+immultiply_int16_scalar	immultiply(int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),0.5)	int16	2 4	16380 -3 -16380 2 4 -1 0 5
+imdivide_int16_array	imdivide(int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),int16(reshape([10 32767 10 -32768 -2 2 0 -4],[2 4])))	int16	2 4	3276 0 -3276 0 -4 -1 0 -2
+imdivide_int16_scalar	imdivide(int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),4)	int16	2 4	8190 -1 -8190 1 2 0 0 2
+imabsdiff_int16_array	imabsdiff(int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),int16(reshape([10 32767 10 -32768 -2 2 0 -4],[2 4])))	int16	2 4	32750 32767 32767 32767 9 3 0 13
+imlincomb_int16_avg	imlincomb(0.5,int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),0.5,int16(reshape([10 32767 10 -32768 -2 2 0 -4],[2 4])))	int16	2 4	16385 16381 -16375 -16383 3 1 0 3
+imlincomb_int16_offset	imlincomb(1,int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),-1,int16(reshape([10 32767 10 -32768 -2 2 0 -4],[2 4])),128)	int16	2 4	32767 -32644 -32642 32767 137 125 128 141
+imlincomb_int16_three	imlincomb(0.5,int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),0.25,int16(reshape([10 32767 10 -32768 -2 2 0 -4],[2 4])),-1.5,int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),3.5)	int16	2 4	-32754 8200 32766 -8192 -4 5 4 -7
+imlincomb_int16_todouble	imlincomb(2.5,int16(reshape([32760 -5 -32760 3 7 -1 0 9],[2 4])),'double')	double	2 4	81900 -12.5 -81900 7.5 17.5 -2.5 0 22.5
+imadd_int8_array	imadd(int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),int8(reshape([10 127 10 -128 -2 2 0 -4],[2 4])))	int8	2 4	127 122 -110 -125 5 1 0 5
+imadd_int8_scalar	imadd(int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),2.5)	int8	2 4	123 -3 -118 6 10 2 3 12
+imsubtract_int8_array	imsubtract(int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),int8(reshape([10 127 10 -128 -2 2 0 -4],[2 4])))	int8	2 4	110 -128 -128 127 9 -3 0 13
+imsubtract_int8_scalar	imsubtract(int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),0.5)	int8	2 4	120 -6 -121 3 7 -2 -1 9
+immultiply_int8_array	immultiply(int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),int8(reshape([10 127 10 -128 -2 2 0 -4],[2 4])))	int8	2 4	127 -128 -128 -128 -14 -2 0 -36
+immultiply_int8_scalar	immultiply(int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),0.5)	int8	2 4	60 -3 -60 2 4 -1 0 5
+imdivide_int8_array	imdivide(int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),int8(reshape([10 127 10 -128 -2 2 0 -4],[2 4])))	int8	2 4	12 0 -12 0 -4 -1 0 -2
+imdivide_int8_scalar	imdivide(int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),4)	int8	2 4	30 -1 -30 1 2 0 0 2
+imabsdiff_int8_array	imabsdiff(int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),int8(reshape([10 127 10 -128 -2 2 0 -4],[2 4])))	int8	2 4	110 127 127 127 9 3 0 13
+imlincomb_int8_avg	imlincomb(0.5,int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),0.5,int8(reshape([10 127 10 -128 -2 2 0 -4],[2 4])))	int8	2 4	65 61 -55 -63 3 1 0 3
+imlincomb_int8_offset	imlincomb(1,int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),-1,int8(reshape([10 127 10 -128 -2 2 0 -4],[2 4])),128)	int8	2 4	127 -4 -2 127 127 125 127 127
+imlincomb_int8_three	imlincomb(0.5,int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),0.25,int8(reshape([10 127 10 -128 -2 2 0 -4],[2 4])),-1.5,int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),3.5)	int8	2 4	-114 40 126 -32 -4 5 4 -7
+imlincomb_int8_todouble	imlincomb(2.5,int8(reshape([120 -5 -120 3 7 -1 0 9],[2 4])),'double')	double	2 4	300 -12.5 -300 7.5 17.5 -2.5 0 22.5
+imadd_single_array	imadd(single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),single(reshape([3.0000000054977558e+38 0.5 3.0000000054977558e+38 0.75 0.20000000298023224 3 0 7],[2 4])))	single	2 4	Inf 2 0 3 0.30000001192092896 2 0 7.000999927520752
+imadd_single_scalar	imadd(single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),2.5)	single	2 4	3.0000000054977558e+38 4 -3.0000000054977558e+38 4.75 2.5999999046325684 1.5 2.5 2.500999927520752
+imsubtract_single_array	imsubtract(single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),single(reshape([3.0000000054977558e+38 0.5 3.0000000054977558e+38 0.75 0.20000000298023224 3 0 7],[2 4])))	single	2 4	0 1 -Inf 1.5 -0.10000000149011612 -4 0 -6.999000072479248
+imsubtract_single_scalar	imsubtract(single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),0.5)	single	2 4	3.0000000054977558e+38 1 -3.0000000054977558e+38 1.75 -0.4000000059604645 -1.5 -0.5 -0.49900001287460327
+immultiply_single_array	immultiply(single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),single(reshape([3.0000000054977558e+38 0.5 3.0000000054977558e+38 0.75 0.20000000298023224 3 0 7],[2 4])))	single	2 4	Inf 0.75 -Inf 1.6875 0.020000001415610313 -3 0 0.007000000216066837
+immultiply_single_scalar	immultiply(single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),0.5)	single	2 4	1.5000000027488779e+38 0.75 -1.5000000027488779e+38 1.125 0.05000000074505806 -0.5 0 0.0005000000237487257
+imdivide_single_array	imdivide(single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),single(reshape([3.0000000054977558e+38 0.5 3.0000000054977558e+38 0.75 0.20000000298023224 3 0 7],[2 4])))	single	2 4	1 3 -1 3 0.5 -0.3333333432674408 NaN 0.00014285715587902814
+imdivide_single_scalar	imdivide(single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),4)	single	2 4	7.500000013744389e+37 0.375 -7.500000013744389e+37 0.5625 0.02500000037252903 -0.25 0 0.0002500000118743628
+imabsdiff_single_array	imabsdiff(single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),single(reshape([3.0000000054977558e+38 0.5 3.0000000054977558e+38 0.75 0.20000000298023224 3 0 7],[2 4])))	single	2 4	0 1 Inf 1.5 0.10000000149011612 4 0 6.999000072479248
+imlincomb_single_avg	imlincomb(0.5,single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),0.5,single(reshape([3.0000000054977558e+38 0.5 3.0000000054977558e+38 0.75 0.20000000298023224 3 0 7],[2 4])))	single	2 4	3.0000000054977558e+38 1 0 1.5 0.15000000596046448 1 0 3.500499963760376
+imlincomb_single_offset	imlincomb(1,single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),-1,single(reshape([3.0000000054977558e+38 0.5 3.0000000054977558e+38 0.75 0.20000000298023224 3 0 7],[2 4])),128)	single	2 4	128 129 -Inf 129.5 127.9000015258789 124 128 121.0009994506836
+imlincomb_single_three	imlincomb(0.5,single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),0.25,single(reshape([3.0000000054977558e+38 0.5 3.0000000054977558e+38 0.75 0.20000000298023224 3 0 7],[2 4])),-1.5,single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),3.5)	single	2 4	-2.2499999027112688e+38 2.125 Inf 1.4375 3.450000047683716 5.25 3.5 5.249000072479248
+imlincomb_single_todouble	imlincomb(2.5,single(reshape([3.0000000054977558e+38 1.5 -3.0000000054977558e+38 2.25 0.10000000149011612 -1 0 0.0010000000474974513],[2 4])),'double')	double	2 4	7.50000001374439e+38 3.75 -7.50000001374439e+38 5.625 0.2500000037252903 -2.5 0 0.0025000001187436283
+imadd_double_array	imadd(reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),reshape([1e+308 0.5 3.5 0.75 0.2 3 0 7],[2 4]))	double	2 4	Inf 2 1 3 0.30000000000000004 2 0 7.001
+imadd_double_scalar	imadd(reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),2.5)	double	2 4	1e+308 4 0 4.75 2.6 1.5 2.5 2.501
+imsubtract_double_array	imsubtract(reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),reshape([1e+308 0.5 3.5 0.75 0.2 3 0 7],[2 4]))	double	2 4	0 1 -6 1.5 -0.1 -4 0 -6.999
+imsubtract_double_scalar	imsubtract(reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),0.5)	double	2 4	1e+308 1 -3 1.75 -0.4 -1.5 -0.5 -0.499
+immultiply_double_array	immultiply(reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),reshape([1e+308 0.5 3.5 0.75 0.2 3 0 7],[2 4]))	double	2 4	Inf 0.75 -8.75 1.6875 0.020000000000000004 -3 0 0.007
+immultiply_double_scalar	immultiply(reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),0.5)	double	2 4	5e+307 0.75 -1.25 1.125 0.05 -0.5 0 0.0005
+imdivide_double_array	imdivide(reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),reshape([1e+308 0.5 3.5 0.75 0.2 3 0 7],[2 4]))	double	2 4	1 3 -0.7142857142857143 3 0.5 -0.3333333333333333 NaN 0.00014285714285714287
+imdivide_double_scalar	imdivide(reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),4)	double	2 4	2.5e+307 0.375 -0.625 0.5625 0.025 -0.25 0 0.00025
+imabsdiff_double_array	imabsdiff(reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),reshape([1e+308 0.5 3.5 0.75 0.2 3 0 7],[2 4]))	double	2 4	0 1 6 1.5 0.1 4 0 6.999
+imlincomb_double_avg	imlincomb(0.5,reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),0.5,reshape([1e+308 0.5 3.5 0.75 0.2 3 0 7],[2 4]))	double	2 4	1e+308 1 0.5 1.5 0.15000000000000002 1 0 3.5005
+imlincomb_double_offset	imlincomb(1,reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),-1,reshape([1e+308 0.5 3.5 0.75 0.2 3 0 7],[2 4]),128)	double	2 4	128 129 122 129.5 127.9 124 128 121.001
+imlincomb_double_three	imlincomb(0.5,reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),0.25,reshape([1e+308 0.5 3.5 0.75 0.2 3 0 7],[2 4]),-1.5,reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),3.5)	double	2 4	-7.5e+307 2.125 6.875 1.4375 3.45 5.25 3.5 5.249
+imlincomb_double_todouble	imlincomb(2.5,reshape([1e+308 1.5 -2.5 2.25 0.1 -1 0 0.001],[2 4]),'double')	double	2 4	Inf 3.75 -6.25 5.625 0.25 -2.5 0 0.0025
+imadd_outclass_uint16	imadd(uint8(reshape([250 100 3 255],[2 2])),uint8(reshape([10 100 5 255],[2 2])),'uint16')	uint16	2 2	260 200 8 510
+imadd_outclass_int8	imadd(uint8(reshape([250 100 3 255],[2 2])),uint8(reshape([10 100 5 255],[2 2])),'int8')	int8	2 2	127 127 8 127
+imadd_logical	imadd(logical(reshape([1 0 0 1 1 1],[2 3])),logical(reshape([1 0 1 1 0 0],[2 3])))	double	2 3	2 0 1 2 1 1
+imsubtract_logical	imsubtract(logical(reshape([1 0 0 1 1 1],[2 3])),logical(reshape([1 0 1 1 0 0],[2 3])))	double	2 3	0 0 -1 0 1 1
+imabsdiff_logical	imabsdiff(logical(reshape([1 0 0 1 1 1],[2 3])),logical(reshape([1 0 1 1 0 0],[2 3])))	double	2 3	0 0 1 0 1 1
+imdivide_logical_scalar	imdivide(logical(reshape([1 0 0 1 1 1],[2 3])),2)	double	2 3	0.5 0 0 0.5 0.5 0.5
+imadd_logical_scalar	imadd(logical(reshape([1 0 0 1 1 1],[2 3])),0.25)	double	2 3	1.25 0.25 0.25 1.25 1.25 1.25
+immultiply_logical_logical	immultiply(logical(reshape([1 0 0 1 1 1],[2 3])),logical(reshape([1 0 1 1 0 0],[2 3])))	logical	2 3	1 0 0 1 0 0
+immultiply_mask_uint8	immultiply(logical(reshape([1 0 0 1 1 1],[2 3])),uint8(reshape([200 4 7 255 9 3],[2 3])))	uint8	2 3	200 0 0 255 9 3
+immultiply_uint8_mask	immultiply(uint8(reshape([200 4 7 255 9 3],[2 3])),logical(reshape([1 0 1 1 0 0],[2 3])))	uint8	2 3	200 0 7 255 0 0
+immultiply_logical_scalar	immultiply(logical(reshape([1 0 0 1 1 1],[2 3])),2.5)	double	2 3	2.5 0 0 2.5 2.5 2.5
+imlincomb_logical	imlincomb(2,logical(reshape([1 0 0 1 1 1],[2 3])),3,logical(reshape([1 0 1 1 0 0],[2 3])))	double	2 3	5 0 3 5 2 2
+imadd_nd	imadd(uint8(reshape([40 80 120 160 200 240 280 320],[2 2 2])),uint8(reshape([40 80 120 160 200 240 280 320],[2 2 2])))	uint8	2 2 2	80 160 240 255 255 255 255 255
+doc_imadd	imadd(uint8(reshape([255 44 10 225 75 100],[2 3])),uint8(reshape([50 50 50 50 50 50],[2 3])))	uint8	2 3	255 94 60 255 125 150
+doc_imsubtract	imsubtract(uint8(reshape([255 44 10 225 75 100],[2 3])),uint8(reshape([50 50 50 50 50 50],[2 3])))	uint8	2 3	205 0 0 175 25 50
+doc_imabsdiff	imabsdiff(uint8(reshape([255 44 10 225 75 100],[2 3])),uint8(reshape([50 50 50 50 50 50],[2 3])))	uint8	2 3	205 6 40 175 25 50
+doc_imdivide	imdivide(uint8(reshape([255 44 10 225 75 100],[2 3])),uint8(reshape([50 50 20 50 50 50],[2 3])))	uint8	2 3	5 1 1 5 2 2
+doc_chained_imadd_imdivide	imdivide(imadd(uint8(reshape([255 44 10 225 75 100],[2 3])),uint8(reshape([50 50 20 50 50 50],[2 3]))),2)	uint8	2 3	128 47 15 128 63 75
+doc_imlincomb_average	imlincomb(.5,uint8(reshape([255 44 10 225 75 100],[2 3])),.5,uint8(reshape([50 50 20 50 50 50],[2 3])))	uint8	2 3	153 47 15 138 63 75
+imapplymatrix_gray_uint8	imapplymatrix(reshape([0.3 0.59 0.11],[1 3]),uint8(reshape([255 19 218 154 241 0 255 204 17 157 66 0 255 242 207 201 43 0],[2 3 3])))	uint8	2 3	255 153 98 161 116 0
+imapplymatrix_offset_uint8	imapplymatrix(reshape([1 -0.25 -1 0.75 0.5 2],[2 3]),uint8(reshape([255 19 218 154 241 0 255 204 17 157 66 0 255 242 207 201 43 0],[2 3 3])),reshape([10 -20.5],[1 2]))	uint8	2 3 2	138 0 255 108 207 10 255 255 255 255 55 0
+imapplymatrix_offset_double_out	imapplymatrix(reshape([1 -0.25 -1 0.75 0.5 2],[2 3]),uint8(reshape([255 19 218 154 241 0 255 204 17 157 66 0 255 242 207 201 43 0],[2 3 3])),reshape([10 -20.5],[1 2]),'double')	double	2 3 2	137.5 -54 314.5 107.5 206.5 10 617 611.75 351.75 460.75 54.75 -20.5
+imapplymatrix_int16_out	imapplymatrix(reshape([300 -75 -300 225 150 600],[2 3]),uint8(reshape([255 19 218 154 241 0 255 204 17 157 66 0 255 242 207 201 43 0],[2 3 3])),'int16')	int16	2 3 2	32767 -19200 32767 29250 32767 0 32767 32767 32767 32767 22575 0
+imapplymatrix_uint16	imapplymatrix(reshape([1 -0.25 -1 0.75 0.5 2],[2 3]),uint16(reshape([65535 4883 56026 39578 61937 0 65535 52428 4369 40349 16962 0 65535 62194 53199 51657 11051 0],[2 3 3])),reshape([10 -20.5],[1 2]))	uint16	2 3 2	32778 0 65535 25068 50511 10 65535 65535 65535 65535 19319 0
+imapplymatrix_int16	imapplymatrix(reshape([1 -0.25 -1 0.75 0.5 2],[2 3]),int16(reshape([16256 -13952 11520 3328 14464 -16384 16256 9728 -14208 3712 -7936 -16384 16256 14592 10112 9344 -10880 -16384],[2 3 3])),reshape([10 -20.5],[1 2]))	int16	2 3 2	8138 -16374 30794 4298 16970 -8182 32767 32767 6668 20620 -31349 -32768
+imapplymatrix_single	imapplymatrix(reshape([1 -0.25 -1 0.75 0.5 2],[2 3]),single(reshape([1 0.07450980693101883 0.8549019694328308 0.6039215922355652 0.9450980424880981 0 1 0.800000011920929 0.06666667014360428 0.615686297416687 0.25882354378700256 0 1 0.9490196108818054 0.8117647171020508 0.7882353067398071 0.16862745583057404 0],[2 3 3])),reshape([10 -20.5],[1 2]))	single	2 3 2	10.5 9.749019622802734 11.194117546081543 10.382352828979492 10.770587921142578 10 -18 -18.020587921142578 -19.04019546508789 -18.61274528503418 -20.20490264892578 -20.5
+imapplymatrix_double	imapplymatrix(reshape([1 -0.25 -1 0.75 0.5 2],[2 3]),reshape([1 0.07450980392156863 0.8549019607843137 0.6039215686274509 0.9450980392156862 0 1 0.8 0.06666666666666667 0.615686274509804 0.2588235294117647 0 1 0.9490196078431372 0.8117647058823529 0.788235294117647 0.16862745098039217 0],[2 3 3]),reshape([10 -20.5],[1 2]))	double	2 3 2	10.5 9.749019607843136 11.194117647058823 10.382352941176471 10.770588235294118 10 -18 -18.020588235294117 -19.04019607843137 -18.612745098039216 -20.204901960784312 -20.5
+imapplymatrix_single_channel	imapplymatrix(2,uint8(reshape([33 217 252 73],[2 2])),-0.5)	uint8	2 2	66 255 255 146
+intlut_uint8	intlut(uint8(reshape([0 1 255 1 0 254],[2 3])),uint8(255:-1:0))	uint8	2 3	255 254 0 254 255 1
+intlut_uint8_column_lut	intlut(uint8(reshape([0 1 255 1 0 254],[2 3])),uint8(min(max(2*(0:255)+1,0),255))')	uint8	2 3	1 3 255 3 1 255
+intlut_int8	intlut(int8(reshape([-128 1 127 -127 0 126],[2 3])),int8(127:-1:-128))	int8	2 3	127 -2 -128 126 -1 -127
+intlut_int8_column_lut	intlut(int8(reshape([-128 1 127 -127 0 126],[2 3])),int8(min(max(2*(-128:127)+1,-128),127))')	int8	2 3	-128 3 127 -128 1 127
+intlut_uint16	intlut(uint16(reshape([0 1 65535 1 0 65534],[2 3])),uint16(65535:-1:0))	uint16	2 3	65535 65534 0 65534 65535 1
+intlut_uint16_column_lut	intlut(uint16(reshape([0 1 65535 1 0 65534],[2 3])),uint16(min(max(2*(0:65535)+1,0),65535))')	uint16	2 3	1 3 65535 3 1 65535
+intlut_int16	intlut(int16(reshape([-32768 1 32767 -32767 0 32766],[2 3])),int16(32767:-1:-32768))	int16	2 3	32767 -2 -32768 32766 -1 -32767
+intlut_int16_column_lut	intlut(int16(reshape([-32768 1 32767 -32767 0 32766],[2 3])),int16(min(max(2*(-32768:32767)+1,-32768),32767))')	int16	2 3	-32768 3 32767 -32768 1 32767

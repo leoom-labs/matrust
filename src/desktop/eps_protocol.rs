@@ -15,7 +15,7 @@ pub struct Request {
     pub side: usize,
 }
 impl Request {
-    pub fn validate(&self) -> matrust::Result<()> {
+    pub fn validate(&self) -> matrust_core_model::Result<()> {
         if !self.renderer.is_absolute()
             || self.renderer.as_os_str().len() > 32768
             || !self
@@ -37,7 +37,7 @@ impl Request {
 }
 /// Reject additional pages/trailing output before decoding. This validates the
 /// PNG container only; PostScript is interpreted exclusively by Ghostscript.
-pub fn single_png(bytes: &[u8], side: usize) -> matrust::Result<()> {
+pub fn single_png(bytes: &[u8], side: usize) -> matrust_core_model::Result<()> {
     if bytes.len() > MAX_PNG || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("EPS renderer did not return a bounded PNG".into());
     }

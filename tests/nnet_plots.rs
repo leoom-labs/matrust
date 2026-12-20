@@ -55,7 +55,7 @@ fn confusion_plot_grid_text_colors_orientation_and_multiple_pairs() {
     run(&mut e, THREE);
     run(
         &mut e,
-        "old=figure; f=plotconfusion(t,y,'Training',t,y,'Test'); assert(strcmp(get(old,'Type'),'figure') && strcmp(get(f,'Type'),'figure')); axes_h=findobj(f,'Type','axes'); assert(numel(axes_h)==2); a=axes_h(1); title_text=get(get(a,'Title'),'String'); xlab=get(get(a,'XLabel'),'String'); ylab=get(get(a,'YLabel'),'String'); children=get(a,'Children'); texts={}; positions=[]; patches=0; for k=1:numel(children); if strcmp(get(children(k),'Type'),'text'); texts{end+1}=get(children(k),'String'); positions=[positions;get(children(k),'Position')]; else; patches=patches+1; end; end; assert(patches==3); assert(numel(texts)==38); assert(any(strcmp(texts,'25.0%')) && any(strcmp(texts,'66.7%')) && any(strcmp(texts,'50.0%')));",
+        "old=figure; f=plotconfusion(t,y,'Training',t,y,'Test'); assert(strcmp(get(old,'Type'),'figure') && strcmp(get(f,'Type'),'figure')); axes_h=findobj(f,'Type','axes'); axes_h=axes_h(end:-1:1); assert(numel(axes_h)==2); a=axes_h(1); title_text=get(get(a,'Title'),'String'); xlab=get(get(a,'XLabel'),'String'); ylab=get(get(a,'YLabel'),'String'); children=get(a,'Children'); texts={}; positions=[]; patches=0; for k=1:numel(children); if strcmp(get(children(k),'Type'),'text'); texts{end+1}=get(children(k),'String'); positions=[positions;get(children(k),'Position')]; else; patches=patches+1; end; end; assert(patches==3); assert(numel(texts)==38); assert(any(strcmp(texts,'25.0%')) && any(strcmp(texts,'66.7%')) && any(strcmp(texts,'50.0%')));",
     );
     assert_eq!(string(&e, "title_text"), "Training Confusion Matrix");
     assert_eq!(string(&e, "xlab"), "Target Class");
@@ -84,9 +84,12 @@ fn confusion_plot_categorical_preserves_unused_categories() {
 fn roc_plot_curves_diagonal_titles_and_legend() {
     let mut e = Engine::default();
     run(&mut e, THREE);
+    // findobj searches the object hierarchy in Children order (newest first): a(end:-1:1) gives
+    // the axes in creation order, and the
+    // diagonal plotted after the three ROC curves is h(1).
     run(
         &mut e,
-        "f=plotroc(t,y,'Training',t,y,'Test'); a=findobj(f,'Type','axes'); assert(numel(a)==2); title_text=get(get(a(1),'Title'),'String'); h=findobj(a(1),'Type','line','DisplayName','Class 1'); assert(isequal(get(h,'XData'),[0 0 .2 .2 .2 .6 1 1])); assert(max(abs(get(h,'YData')-[0 1/3 1/3 2/3 1 1 1 1]))<1e-14); h=findobj(a(1),'Type','line'); assert(numel(h)==4); diag=h(end); assert(isequal(get(diag,'XData'),[0 1]) && isequal(get(diag,'YData'),[0 1])); assert(strcmp(get(diag,'LineStyle'),'--')); lg=legend(a(1),'show'); entries=get(lg,'String'); assert(isequal(entries,{'Class 1';'Class 2';'Class 3'}));",
+        "f=plotroc(t,y,'Training',t,y,'Test'); a=findobj(f,'Type','axes'); a=a(end:-1:1); assert(numel(a)==2); title_text=get(get(a(1),'Title'),'String'); h=findobj(a(1),'Type','line','DisplayName','Class 1'); assert(isequal(get(h,'XData'),[0 0 .2 .2 .2 .6 1 1])); assert(max(abs(get(h,'YData')-[0 1/3 1/3 2/3 1 1 1 1]))<1e-14); h=findobj(a(1),'Type','line'); assert(numel(h)==4); diag=h(1); assert(isequal(get(diag,'XData'),[0 1]) && isequal(get(diag,'YData'),[0 1])); assert(strcmp(get(diag,'LineStyle'),'--')); lg=legend(a(1),'show'); entries=get(lg,'String'); assert(isequal(entries,{'Class 1';'Class 2';'Class 3'}));",
     );
     assert_eq!(string(&e, "title_text"), "Training ROC");
 }
@@ -95,7 +98,7 @@ fn regression_numpy_fit_reference_line_multiple_pairs_and_labels() {
     let mut e = Engine::default();
     run(
         &mut e,
-        "f=plotregression([1 2 3 4],[2 3 5 4],'Training',[1 2 3],[2 4 6],'Test'); a=findobj(f,'Type','axes'); assert(numel(a)==2); title_text=get(get(a(1),'Title'),'String'); ylab=get(get(a(1),'YLabel'),'String'); h=findobj(a(1),'Type','line','DisplayName','Fit'); assert(max(abs(get(h,'YData')-[2.3 4.7]))<1e-14); assert(isequal(get(h,'XData'),[1 4])); h=findobj(a(1),'Type','line','DisplayName','Y = T'); assert(isequal(get(h,'YData'),[1 4]) && strcmp(get(h,'LineStyle'),'--')); children=get(a(1),'Children'); h=children(end); assert(strcmp(get(h,'DisplayName'),'Data'));  assert(isequal(get(h,'XData'),[1 2 3 4]) && isequal(get(h,'YData'),[2 3 5 4])); assert(strcmp(get(h,'Type'),'line'));  lg=legend(a(1),'show'); assert(isequal(get(lg,'String'),{'Data';'Fit';'Y = T'}));",
+        "f=plotregression([1 2 3 4],[2 3 5 4],'Training',[1 2 3],[2 4 6],'Test'); a=findobj(f,'Type','axes'); a=a(end:-1:1); assert(numel(a)==2); title_text=get(get(a(1),'Title'),'String'); ylab=get(get(a(1),'YLabel'),'String'); h=findobj(a(1),'Type','line','DisplayName','Fit'); assert(max(abs(get(h,'YData')-[2.3 4.7]))<1e-14); assert(isequal(get(h,'XData'),[1 4])); h=findobj(a(1),'Type','line','DisplayName','Y = T'); assert(isequal(get(h,'YData'),[1 4]) && strcmp(get(h,'LineStyle'),'--')); children=get(a(1),'Children'); h=children(end); assert(strcmp(get(h,'DisplayName'),'Data'));  assert(isequal(get(h,'XData'),[1 2 3 4]) && isequal(get(h,'YData'),[2 3 5 4])); assert(strcmp(get(h,'Type'),'line'));  lg=legend(a(1),'show'); assert(isequal(get(lg,'String'),{'Data';'Fit';'Y = T'}));",
     );
     assert_eq!(string(&e, "title_text"), "Training: R=0.80000");
     assert_eq!(string(&e, "ylab"), "Output ~= 0.80000*Target + 1.50000");
@@ -163,7 +166,7 @@ fn training_state_record_stacked_axes_final_values_and_optional_mu() {
     run(&mut e, RECORD);
     run(
         &mut e,
-        "f=plottrainstate(tr); a=findobj(f,'Type','axes'); assert(numel(a)==3); title_text=get(get(a(1),'Title'),'String'); assert(strcmp(get(a(1),'YScale'),'log')); assert(strcmp(get(a(2),'YScale'),'log')); assert(strcmp(get(a(3),'YScale'),'linear')); h=get(a(3),'Children'); assert(isequal(get(h,'YData'),[0 0 1])); last_title=get(get(a(3),'Title'),'String'); tr=rmfield(tr,'mu'); f=plottrainstate(tr); a=findobj(f,'Type','axes'); assert(numel(a)==2);",
+        "f=plottrainstate(tr); a=findobj(f,'Type','axes'); a=a(end:-1:1); assert(numel(a)==3); title_text=get(get(a(1),'Title'),'String'); assert(strcmp(get(a(1),'YScale'),'log')); assert(strcmp(get(a(2),'YScale'),'log')); assert(strcmp(get(a(3),'YScale'),'linear')); h=get(a(3),'Children'); assert(isequal(get(h,'YData'),[0 0 1])); last_title=get(get(a(3),'Title'),'String'); tr=rmfield(tr,'mu'); f=plottrainstate(tr); a=findobj(f,'Type','axes'); a=a(end:-1:1); assert(numel(a)==2);",
     );
     assert_eq!(string(&e, "title_text"), "Gradient = 0.02, at epoch 2");
     assert_eq!(

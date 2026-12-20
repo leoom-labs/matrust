@@ -91,14 +91,14 @@ impl Workspace {
                 return;
             }
         }
-        if self.pending_quit && self.toolkits.model_dirty() && !self.toolkits.save_model() {
-            self.status = self.toolkits.message.clone();
-            self.advance_model_read();
-            return;
-        }
         if self.pending_quit {
-            self.allow_close = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if self.has_dirty_block_models() {
+                self.bd_begin_save_flow(crate::bd_app::BdSaveMode::Quit, ctx);
+            } else {
+                self.pending_quit = false;
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         } else if let Some(i) = self.pending_close {
             self.remove_document(i);
         }

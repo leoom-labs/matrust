@@ -25,8 +25,25 @@ pub(super) fn caption_semibold(ui: &Ui) -> egui::FontId {
     semibold_font(ui, tokens::CAPTION)
 }
 
-/// Accent square with "M" and the product name.
-pub(super) fn brand(ui: &mut Ui) {
+fn brand_word(ui: &Ui) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(
+        "MatRust".to_owned(),
+        semibold_font(ui, tokens::HEADING),
+        palette(ui.ctx()).text,
+    )
+}
+
+/// Width `brand` takes; without the word mark only the 20 px logo.
+pub(super) fn brand_width(ui: &Ui, word_mark: bool) -> f32 {
+    if word_mark {
+        20. + tokens::S + brand_word(ui).size().x
+    } else {
+        20.
+    }
+}
+
+/// Accent square with "M" and, when there is room, the product name.
+pub(super) fn brand(ui: &mut Ui, word_mark: bool) {
     let p = palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.), Sense::hover());
     ui.painter()
@@ -38,12 +55,14 @@ pub(super) fn brand(ui: &mut Ui) {
         semibold_font(ui, tokens::BODY),
         p.on_accent,
     );
-    ui.add_space(tokens::S);
-    ui.label(
-        RichText::new("MatRust")
-            .font(semibold_font(ui, tokens::HEADING))
-            .color(p.text),
-    );
+    if word_mark {
+        ui.add_space(tokens::S);
+        ui.label(
+            RichText::new("MatRust")
+                .font(semibold_font(ui, tokens::HEADING))
+                .color(p.text),
+        );
+    }
 }
 
 /// The 2 px accent ring of keyboard focus, from the theme's focus visuals.
@@ -137,7 +156,12 @@ pub(super) fn primary_button(ui: &mut Ui, label: &str, shortcut: &str, enabled: 
 
 /// Current folder in mono: muted parents, the last segment in text colour.
 /// A click asks for another folder (Browse).
-pub(super) fn crumb(ui: &mut Ui, path: &std::path::Path) -> Response {
+/// Most characters the folder crumb shows before its parent is elided.
+const CRUMB_CHARS: usize = 24;
+
+/// `leaf_only` (paused in the debugger) shows just the folder name, so the
+/// debug group keeps its labels; the full path stays in the hover text.
+pub(super) fn crumb(ui: &mut Ui, path: &std::path::Path, leaf_only: bool) -> Response {
     let p = palette(ui.ctx());
     let text = crate::path_label::display(path).to_string();
     let split = text
@@ -146,12 +170,21 @@ pub(super) fn crumb(ui: &mut Ui, path: &std::path::Path) -> Response {
         .map_or(0, |i| i + 1);
     let font = egui::FontId::monospace(tokens::SMALL_CODE);
     let mut job = egui::text::LayoutJob::default();
-    let parent = if ui.ctx().content_rect().width() < tokens::OVERFLOW_WIDTH {
+    let parent = if leaf_only || ui.ctx().content_rect().width() < tokens::OVERFLOW_WIDTH {
         ""
     } else {
         &text[..split]
     };
-    for (part, color) in [(parent, p.text_muted), (&text[split..], p.text)] {
+    // A long parent is cut from the left ("…" + its tail) so the crumb has the
+    // same width on every platform and never pushes toolstrip groups into More.
+    let leaf = text[split..].chars().count();
+    let keep = CRUMB_CHARS.saturating_sub(leaf + 1);
+    let parent = match parent.char_indices().rev().nth(keep) {
+        Some((i, c)) if keep > 0 => format!("…{}", &parent[i + c.len_utf8()..]),
+        Some(_) => String::new(),
+        None => parent.to_string(),
+    };
+    for (part, color) in [(parent.as_str(), p.text_muted), (&text[split..], p.text)] {
         job.append(
             part,
             0.,
@@ -514,25 +547,27 @@ impl Workspace {
         ui.visuals_mut().override_text_color = Some(p.text_muted);
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = tokens::L;
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.;
-                let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.), Sense::hover());
-                ui.painter().circle_filled(
-                    dot.center(),
-                    4.,
-                    if self.busy { p.accent } else { p.success },
-                );
-                // While busy the status text says what is running.
-                if !self.busy {
-                    ui.label("Ready");
-                }
-            });
+            let bd_paused = self.bd_run_paused();
+            if self.busy && !bd_paused {
+                ui.add(egui::Spinner::new().size(12.).color(p.accent));
+            } else {
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.;
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.), Sense::hover());
+                    ui.painter().circle_filled(
+                        dot.center(),
+                        4.,
+                        if self.busy { p.accent } else { p.success },
+                    );
+                    // While busy the status text says what is running.
+                    if !self.busy {
+                        ui.label("Ready");
+                    }
+                });
+            }
             if self.recovery_blocked {
                 ui.colored_label(p.error, "Recovery disabled")
                     .on_hover_text("Session recovery was incomplete. The earlier checkpoint is preserved. Save current work explicitly; see the command window for details.");
-            }
-            if self.busy {
-                ui.spinner();
             }
             // The open app's status (filter design summary) sits here, not
             // in its work area.
@@ -546,8 +581,13 @@ impl Workspace {
                     ui.colored_label(status.color(ui.ctx()), text);
                 }
             }
-            if !self.status.is_empty() {
-                ui.add(egui::Label::new(&self.status).truncate());
+            let status_text = if bd_paused && (self.status.is_empty() || self.status == chrome::RUNNING) {
+                "Paused"
+            } else {
+                self.status.as_str()
+            };
+            if !status_text.is_empty() {
+                ui.add(egui::Label::new(status_text).truncate());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label("UTF-8");

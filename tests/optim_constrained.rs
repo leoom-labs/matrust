@@ -2882,12 +2882,12 @@ fn fmincon_fminunc_derivative_check_off_is_silent_and_active_warns_once() {
 
 #[test]
 fn fmincon_callback_outputs_do_not_add_up_in_the_calling_statement() {
-    // 75 nonlcon calls each return a 1000-element c: 7.5e4 elements over the
-    // run, above this 5e4 budget, though each result is dropped after use.
+    // 45 nonlcon calls each return a 1000-element c: 4.5e4 elements over the
+    // run, above this 4e4 budget, though each result is dropped after use.
     // Before callback outputs were released this failed with the evaluation
     // limit; one callback evaluation (about 3e3 elements) still fits.
     let mut e = Engine::with_limits(matrust::engine::Limits {
-        evaluation_units: Some(50_000),
+        evaluation_units: Some(40_000),
         ..matrust::engine::Limits::browser()
     });
     run(
@@ -2898,7 +2898,7 @@ fn fmincon_callback_outputs_do_not_add_up_in_the_calling_statement() {
          [x, fv, flag, out] = fmincon(f, [0; 0], [], [], [], [], [], [], nl, o); \
          n = out.funcCount; r = norm(x);",
     );
-    assert!(scalar(&e, "n") * 1000. > 50_000., "{}", scalar(&e, "n"));
+    assert!(scalar(&e, "n") * 1000. > 40_000., "{}", scalar(&e, "n"));
     assert_eq!(scalar(&e, "flag"), 1.);
     // The unconstrained minimum (0, 2) is outside the unit disc: c is active.
     close(&[scalar(&e, "r")], &[1.], 1e-6);
@@ -2946,4 +2946,34 @@ fn fmincon_signed_infinite_bounds() {
     );
     assert!(scalar(&e, "fl") > 0.);
     close(&values(&e, "xs"), &[0., 2.], 1e-3);
+}
+
+#[test]
+fn fmincon_sqp_trial_points_skip_fd_derivatives() {
+    let mut e = Engine::default();
+    // Rosenbrock with a unit-disk constraint, starting far outside at [-2; 2]
+    // without analytic gradients so the SQP merit line search backtracks.
+    // Before splitting ocn_point into values + derivatives, this converged in
+    // 10 iterations with funcCount == 156 to x = [0.786415162961588, 0.617698301085668].
+    run(
+        &mut e,
+        "f = @(x) (1 - x(1))^2 + 100*(x(2) - x(1)^2)^2; \
+         nl = @(x) deal(x(1)^2 + x(2)^2 - 1, []); \
+         o = optimoptions('fmincon', 'Display', 'off'); \
+         [x, fv, flag, out] = fmincon(f, [-2; 2], [], [], [], [], [], [], nl, o); \
+         fc = out.funcCount; it = out.iterations;",
+    );
+    assert!(scalar(&e, "flag") > 0., "flag={}", scalar(&e, "flag"));
+    close(
+        &values(&e, "x"),
+        &[0.786415162961588, 0.617698301085668],
+        1e-6,
+    );
+    close(&[scalar(&e, "fv")], &[0.0456748087560104], 1e-6);
+    assert_eq!(scalar(&e, "it"), 10.);
+    assert!(
+        scalar(&e, "fc") < 156.,
+        "expected funcCount < 156 (baseline), got {}",
+        scalar(&e, "fc")
+    );
 }

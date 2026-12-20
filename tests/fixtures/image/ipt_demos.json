@@ -1,0 +1,37 @@
+{
+  "morphology": {
+    "n_regions": 3,
+    "total_area": 343,
+    "centroids": [
+      [
+        18.0,
+        20.0
+      ],
+      [
+        32.0,
+        48.0
+      ],
+      [
+        44.0,
+        22.0
+      ]
+    ]
+  },
+  "geometry": {
+    "applied_angle_deg": 15.0,
+    "half_size": [
+      32,
+      32
+    ]
+  },
+  "color_segmentation": {
+    "km_clusters": 4,
+    "ws_regions": 2,
+    "max_hsv": 0.95
+  },
+  "roi_display": {
+    "n_circ": 149,
+    "n_poly": 196,
+    "fill_mean": 0.5
+  }
+}

@@ -1,7 +1,4 @@
-use matrust::{
-    Engine,
-    engine::{MeshOpts, TriMesh, pde_model::attach_tri_mesh_for_test},
-};
+use matrust::{Engine, MeshOpts, TriMesh, engine::pde_model::attach_tri_mesh_for_test};
 
 pub(super) const UNIT_DISK: &str = "C1 = [1; 0; 0; 1]; dl = decsg(C1);\n";
 

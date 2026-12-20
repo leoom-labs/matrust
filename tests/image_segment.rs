@@ -386,3 +386,258 @@ fn segmentation_benchmark_and_cancellation() {
     e.cancellation().store(false, Ordering::Relaxed);
     e.execute("bwdist(true(5));").unwrap();
 }
+
+#[test]
+fn imbinarize_global_and_explicit_thresholds() {
+    // Reference: Octave `pkg load image; I=zeros(20,20); I(:,11:20)=1; nnz(imbinarize(I))==200;
+    // isequal(imbinarize(I), imbinarize(I,'global'))` and hand-derived scalar/array thresholds.
+    let mut e = run("I = zeros(20, 20); I(:, 11:20) = 1;");
+    assert_eq!(values(&mut e, "isa(imbinarize(I), 'logical')"), [1.]);
+    assert_eq!(values(&mut e, "nnz(imbinarize(I))"), [200.]);
+    assert_eq!(
+        values(&mut e, "isequal(imbinarize(I), imbinarize(I, 'global'))"),
+        [1.]
+    );
+    assert_eq!(values(&mut e, "isequal(imbinarize(I, 0.5), I > 0.5)"), [1.]);
+    e.execute("T = repmat(linspace(0, 1, 20), 20, 1); B = imbinarize(I, T);")
+        .unwrap();
+    assert_eq!(values(&mut e, "isa(B, 'logical')"), [1.]);
+    assert_eq!(values(&mut e, "isequal(B, I > T)"), [1.]);
+}
+
+#[test]
+fn imbinarize_adaptive_sensitivity_and_polarity() {
+    // Reference: Octave `pkg load image; I=zeros(20,20); I(:,11:20)=1; nnz(imbinarize(I,'adaptive'))==20`
+    // and cross-check against adaptthresh (window 2*floor(size/16)+1, Bradley scaling).
+    let mut e = run("I = zeros(20, 20); I(:, 11:20) = 1;");
+    assert_eq!(
+        values(&mut e, "isa(imbinarize(I, 'adaptive'), 'logical')"),
+        [1.]
+    );
+    assert_eq!(values(&mut e, "nnz(imbinarize(I, 'adaptive'))"), [20.]);
+    assert_eq!(
+        values(
+            &mut e,
+            "isequal(imbinarize(I, 'adaptive'), I > adaptthresh(I))"
+        ),
+        [1.]
+    );
+    // Sensitivity monotonicity on a smooth gradient image.
+    e.execute(
+        "G = repmat(linspace(0, 1, 32), 32, 1); \
+         B_lo = imbinarize(G, 'adaptive', 'Sensitivity', 0.2); \
+         B_hi = imbinarize(G, 'adaptive', 'Sensitivity', 0.8);",
+    )
+    .unwrap();
+    assert!(values(&mut e, "nnz(B_hi)")[0] >= values(&mut e, "nnz(B_lo)")[0]);
+    assert_eq!(
+        values(&mut e, "isequal(B_lo, G > adaptthresh(G, 0.2))"),
+        [1.]
+    );
+    // ForegroundPolarity = 'dark' cross-checked with adaptthresh.
+    e.execute(
+        "B_dark = imbinarize(G, 'adaptive', 'Sensitivity', 0.4, 'ForegroundPolarity', 'dark'); \
+         T_dark = adaptthresh(G, 0.4, 'ForegroundPolarity', 'dark');",
+    )
+    .unwrap();
+    assert_eq!(values(&mut e, "isa(B_dark, 'logical')"), [1.]);
+    assert_eq!(values(&mut e, "isequal(B_dark, G < T_dark)"), [1.]);
+}
+
+#[test]
+fn imbinarize_all_supported_input_classes() {
+    // Reference: MathWorks imbinarize doc (double, single, uint8, uint16, logical)
+    // and cross-check with Octave `imbinarize(I)` / `imbinarize(I, 'adaptive')`.
+    let mut e = run("I = zeros(20, 20); I(:, 11:20) = 1;");
+    for expr in [
+        "I",
+        "single(I)",
+        "uint8(I * 255)",
+        "uint16(I * 65535)",
+        "logical(I)",
+    ] {
+        e.execute(&format!(
+            "X = {expr}; \
+             Bg = imbinarize(X); \
+             Bg2 = imbinarize(X, 'global'); \
+             Bt = imbinarize(X, 0.5); \
+             Ba = imbinarize(X, 'adaptive');"
+        ))
+        .unwrap();
+        assert_eq!(
+            values(
+                &mut e,
+                "[isa(Bg,'logical') isa(Bg2,'logical') isa(Bt,'logical') isa(Ba,'logical')]"
+            ),
+            [1.; 4],
+            "{expr}"
+        );
+        assert_eq!(values(&mut e, "nnz(Bg)"), [200.], "{expr} global");
+        assert_eq!(values(&mut e, "isequal(Bg, Bg2)"), [1.], "{expr} global eq");
+        assert_eq!(values(&mut e, "nnz(Bt)"), [200.], "{expr} scalar T");
+        assert_eq!(values(&mut e, "nnz(Ba)"), [20.], "{expr} adaptive");
+    }
+}
+
+#[test]
+fn imbinarize_3d_grayscale_volume_and_errors() {
+    // Reference: MathWorks imbinarize doc for 3-D grayscale volumes and cross-check with adaptthresh.
+    let mut e = run("V = zeros(20, 20, 3); V(:, 11:20, :) = 1;");
+    e.execute(
+        "Bg = imbinarize(V); \
+         Bt = imbinarize(V, 0.5); \
+         Ba = imbinarize(V, 'adaptive', 'Sensitivity', 0.6); \
+         Ta = adaptthresh(V, 0.6); \
+         Bl = imbinarize(logical(V), 'adaptive');",
+    )
+    .unwrap();
+    assert_eq!(values(&mut e, "size(Bg)"), [20., 20., 3.]);
+    assert_eq!(values(&mut e, "size(Ba)"), [20., 20., 3.]);
+    assert_eq!(values(&mut e, "size(Bl)"), [20., 20., 3.]);
+    assert_eq!(values(&mut e, "isa(Ba, 'logical')"), [1.]);
+    assert_eq!(values(&mut e, "isequal(Bg, Bt)"), [1.]);
+    assert_eq!(values(&mut e, "isequal(Ba, V > Ta)"), [1.]);
+    assert_eq!(values(&mut e, "isequal(imbinarize(V, Ta), V > Ta)"), [1.]);
+    // Error paths.
+    assert!(
+        Engine::default()
+            .execute("imbinarize(ones(5), 'badmethod')")
+            .unwrap_err()
+            .to_string()
+            .contains("unknown method")
+    );
+    assert!(
+        Engine::default()
+            .execute("imbinarize(ones(5), 'adaptive', 'Sensitivity', 2)")
+            .unwrap_err()
+            .to_string()
+            .contains("sensitivity")
+    );
+    assert!(
+        Engine::default()
+            .execute("imbinarize(ones(5), 'adaptive', 'ForegroundPolarity', 'sideways')")
+            .unwrap_err()
+            .to_string()
+            .contains("ForegroundPolarity")
+    );
+}
+
+#[test]
+fn hough_single_pixel_sinusoid_and_lines_and_axes() {
+    // Reference: tool/refs/image/hough.py (scikit-image transform.hough_line) and
+    // Octave image `houghtf(bw, -90:89)`.
+    // Convention mapping: skimage uses x = col (0-based), y = row (0-based),
+    // rho = x*cos(theta) + y*sin(theta), theta in [-90, 90) deg, with rho padded
+    // to [-ceil(hypot(M, N)), ceil(hypot(M, N))]; slicing skimage's output to
+    // |rho| <= D = ceil(hypot(M-1, N-1)) matches documented `hough` exactly.
+    let mut e = run("BW = false(10, 10); BW(3, 4) = true; [H, T, R] = hough(BW);");
+    assert_eq!(values(&mut e, "size(H)"), [27., 180.]);
+    assert_eq!(values(&mut e, "size(T)"), [1., 180.]);
+    assert_eq!(values(&mut e, "size(R)"), [1., 27.]);
+    assert_eq!(values(&mut e, "[T(1) T(end)]"), [-90., 89.]);
+    assert_eq!(values(&mut e, "[R(1) R(end)]"), [-13., 13.]);
+    for (deg, expected_rho) in [(-90, -2.), (-45, 1.), (0, 3.), (45, 4.), (89, 2.)] {
+        let col = deg + 91;
+        let max_val = values(&mut e, &format!("max(H(:, {col}))"))[0];
+        let r_idx = values(&mut e, &format!("find(H(:, {col}) == 1, 1)"))[0] as usize;
+        let got_rho = values(&mut e, &format!("R({r_idx})"))[0];
+        assert_eq!(max_val, 1., "deg={deg}");
+        assert_eq!(got_rho, expected_rho, "deg={deg}");
+    }
+
+    // Horizontal line (row 5, cols 2..12 -> y=4, rho=-4 at theta=-90) and
+    // vertical line (col 8, rows 3..13 -> x=7, rho=7 at theta=0) in 20x20.
+    e.execute(
+        "BW2 = false(20, 20); BW2(5, 2:12) = true; BW2(3:13, 8) = true; \
+         [H2, T2, R2] = hough(BW2);",
+    )
+    .unwrap();
+    assert_eq!(values(&mut e, "H2(R2 == -4, T2 == -90)"), [11.]);
+    assert_eq!(values(&mut e, "H2(R2 == 7, T2 == 0)"), [11.]);
+
+    // 10x20 image with RhoResolution=0.5 and custom Theta=-45:0.5:45.
+    e.execute("[H3, T3, R3] = hough(false(10, 20), 'RhoResolution', 0.5, 'Theta', -45:0.5:45);")
+        .unwrap();
+    assert_eq!(values(&mut e, "size(H3)"), [87., 181.]);
+    assert_eq!(values(&mut e, "[R3(1) R3(end)]"), [-21.5, 21.5]);
+    assert_eq!(values(&mut e, "[T3(1) T3(end)]"), [-45., 45.]);
+}
+
+#[test]
+fn houghpeaks_synthetic_suppression_threshold_and_wrap() {
+    // Reference: documented greedy peak picking with neighbourhood suppression,
+    // Threshold, and antisymmetric theta-edge wrap-around.
+    let mut e = run("H = zeros(15, 21); \
+         H(4, 6) = 20; \
+         H(5, 7) = 19; \
+         H(11, 15) = 14; \
+         H(12, 2) = 8; \
+         P1 = houghpeaks(H, 3, 'NHoodSize', [3 3]); \
+         P2 = houghpeaks(H, 3, 'NHoodSize', [3 3], 'Threshold', 10);");
+    // (5,7) is suppressed by (4,6)'s 3x3 neighbourhood; (12,2) is below default threshold 10 (0.5*20).
+    assert_eq!(values(&mut e, "P1"), [4., 11., 6., 15.]);
+    assert_eq!(values(&mut e, "P2"), [4., 11., 6., 15.]);
+
+    // Lower threshold admits (12, 2).
+    e.execute("P3 = houghpeaks(H, 3, 'NHoodSize', [3 3], 'Threshold', 5);")
+        .unwrap();
+    assert_eq!(values(&mut e, "P3"), [4., 11., 12., 6., 15., 2.]);
+
+    // Antisymmetric wrap-around: peak at (row=3, col=1) in 11x11 with NHoodSize=[3 3]
+    // wraps col 0 -> col 11 and reflects row 3 -> 11 + 1 - 3 = 9.
+    e.execute(
+        "Hw = zeros(11, 11); Hw(3, 1) = 10; Hw(9, 11) = 9; Hw(8, 8) = 8; \
+         Pw = houghpeaks(Hw, 2, 'NHoodSize', [3 3], 'Threshold', 5);",
+    )
+    .unwrap();
+    assert_eq!(values(&mut e, "Pw"), [3., 8., 1., 8.]);
+}
+
+#[test]
+fn houghlines_segments_fillgap_and_minlength() {
+    // Reference: documented houghlines segment merging and length filtering on a 50x50 image.
+    let mut e = run("BW = false(50, 50); \
+         BW(25, 5:19) = true; \
+         BW(25, 25:44) = true; \
+         [H, T, R] = hough(BW); \
+         P = houghpeaks(H, 1); \
+         Lm = houghlines(BW, T, R, P, 'FillGap', 10, 'MinLength', 10); \
+         Ls = houghlines(BW, T, R, P, 'FillGap', 4, 'MinLength', 10); \
+         Lf = houghlines(BW, T, R, P, 'FillGap', 4, 'MinLength', 18);");
+    // Gap between col 19 and col 25 is 6 pixels: merged when FillGap=10, split when FillGap=4.
+    assert_eq!(values(&mut e, "numel(Lm)"), [1.]);
+    assert_eq!(values(&mut e, "Lm(1).point1"), [5., 25.]);
+    assert_eq!(values(&mut e, "Lm(1).point2"), [44., 25.]);
+    assert_eq!(values(&mut e, "[Lm(1).theta Lm(1).rho]"), [-90., -24.]);
+
+    assert_eq!(values(&mut e, "numel(Ls)"), [2.]);
+    assert_eq!(values(&mut e, "Ls(1).point1"), [5., 25.]);
+    assert_eq!(values(&mut e, "Ls(1).point2"), [19., 25.]);
+    assert_eq!(values(&mut e, "Ls(2).point1"), [25., 25.]);
+    assert_eq!(values(&mut e, "Ls(2).point2"), [44., 25.]);
+
+    // First segment has length 14 < 18, dropped; second has length 19 >= 18, kept.
+    assert_eq!(values(&mut e, "numel(Lf)"), [1.]);
+    assert_eq!(values(&mut e, "Lf(1).point1"), [25., 25.]);
+    assert_eq!(values(&mut e, "Lf(1).point2"), [44., 25.]);
+}
+
+#[test]
+fn hough_family_error_cases() {
+    for (cmd, needle) in [
+        ("hough(ones(2, 2, 2))", "2-D"),
+        ("hough(ones(4, 4), 'Theta', [-91 0])", "Theta"),
+        ("hough(ones(4, 4), 'Theta', [0 90])", "Theta"),
+        ("hough(ones(4, 4), 'RhoResolution', 0)", "RhoResolution"),
+        ("hough(ones(4, 4), 'RhoResolution', 10)", "RhoResolution"),
+        ("houghpeaks(ones(4, 4), 'NHoodSize', [2 3])", "NHoodSize"),
+        ("houghpeaks(ones(4, 4), 0)", "numpeaks"),
+        (
+            "houghlines(ones(4, 4), -90:89, -5:5, [1 1], 'FillGap', 0)",
+            "FillGap",
+        ),
+    ] {
+        let msg = Engine::default().execute(cmd).unwrap_err().to_string();
+        assert!(msg.contains(needle), "{cmd}: {msg}");
+    }
+}

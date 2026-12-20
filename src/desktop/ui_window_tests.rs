@@ -15,8 +15,12 @@ mod ui_window_helpers {
 
     pub(super) fn install_ui_viewport_backend(ctx: &egui::Context) -> ViewportHarness {
         let shown = Rc::new(RefCell::new(Vec::new()));
-        let inputs = Rc::new(RefCell::new(BTreeMap::<egui::ViewportId, egui::RawInput>::new()));
-        let outputs = Rc::new(RefCell::new(BTreeMap::<egui::ViewportId, egui::FullOutput>::new()));
+        let inputs = Rc::new(RefCell::new(
+            BTreeMap::<egui::ViewportId, egui::RawInput>::new(),
+        ));
+        let outputs = Rc::new(RefCell::new(
+            BTreeMap::<egui::ViewportId, egui::FullOutput>::new(),
+        ));
         let shown_c = shown.clone();
         let inputs_c = inputs.clone();
         let outputs_c = outputs.clone();
@@ -24,14 +28,17 @@ mod ui_window_helpers {
         egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
             let id = viewport.ids.this;
             shown_c.borrow_mut().push(id);
-            let mut input = inputs_c.borrow_mut().remove(&id).unwrap_or_else(|| egui::RawInput {
-                viewport_id: id,
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(920., 680.),
-                )),
-                ..Default::default()
-            });
+            let mut input = inputs_c
+                .borrow_mut()
+                .remove(&id)
+                .unwrap_or_else(|| egui::RawInput {
+                    viewport_id: id,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(920., 680.),
+                    )),
+                    ..Default::default()
+                });
             input.viewport_id = id;
             if input.screen_rect.is_none() {
                 input.screen_rect = Some(egui::Rect::from_min_size(
@@ -53,7 +60,7 @@ mod ui_window_helpers {
 
     pub(super) fn step_frame(app: &mut Workspace, ctx: &egui::Context) -> egui::FullOutput {
         app.receive();
-        crate::headless::run(
+        let output = crate::headless::run(
             ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -63,10 +70,31 @@ mod ui_window_helpers {
                 ..Default::default()
             },
             |ui| app.ui(ui),
-        )
+        );
+        // A native backend runs deferred figure callbacks independently of root.
+        // Feed them through the same CPU renderer/input queue as UI viewports.
+        for (id, child) in &output.viewport_output {
+            if let Some(callback) = &child.viewport_ui_cb {
+                ctx.show_viewport_immediate(*id, child.builder.clone(), |ui, _class| callback(ui));
+            }
+        }
+        output
+    }
+
+    pub(super) fn viewport_for(app: &Workspace, fig_key: usize) -> egui::ViewportId {
+        app.ui_windows
+            .snapshot()
+            .windows
+            .iter()
+            .find(|w| w.fig_key == fig_key && w.is_classic)
+            .and_then(|w| w.classic_fig_id)
+            .and_then(|id| app.detached.viewport_of(id))
+            .unwrap_or_else(|| ui_windows::UiWindows::viewport_id(fig_key))
     }
 
     pub(super) fn wait_idle(app: &mut Workspace, ctx: &egui::Context) {
+        // Deferred child input reaches the worker on the following root frame.
+        step_frame(app, ctx);
         let deadline = Instant::now() + Duration::from_secs(10);
         while (app.busy || app.ui_events_pending) && Instant::now() < deadline {
             step_frame(app, ctx);
@@ -246,7 +274,7 @@ fn ui_window_demo_opens_with_widgets_and_interactive_callbacks() {
         "expected exact 25 UI nodes in demo, got {}",
         snap.nodes.len()
     );
-    let vp_id = ui_windows::UiWindows::viewport_id(fig_key);
+    let vp_id = viewport_for(&app, fig_key);
     assert!(harness.shown.borrow().contains(&vp_id));
 
     // 2. Synthetic click on push button fires ButtonPushedFcn (label text changes).
@@ -275,8 +303,16 @@ fn ui_window_demo_opens_with_widgets_and_interactive_callbacks() {
     replace_text_and_enter(&mut app, &ctx, &harness, vp_id, num_rect.center(), "42");
     wait_idle(&mut app, &ctx);
     step_frame(&mut app, &ctx);
-    assert_eq!(var_scalar(&app, "lastNumPrev"), Some(10.0), "PreviousValue should be 10");
-    assert_eq!(var_scalar(&app, "lastNumVal"), Some(42.0), "Value should be 42");
+    assert_eq!(
+        var_scalar(&app, "lastNumPrev"),
+        Some(10.0),
+        "PreviousValue should be 10"
+    );
+    assert_eq!(
+        var_scalar(&app, "lastNumVal"),
+        Some(42.0),
+        "Value should be 42"
+    );
 
     // 4. Bad numeric entry keeps the old value.
     let after_num = viewport_texts(&harness, vp_id);
@@ -312,7 +348,14 @@ fn ui_window_demo_opens_with_widgets_and_interactive_callbacks() {
         .find(|(t, _)| t == "44")
         .map(|(_, r)| *r)
         .expect("table cell '44' must be rendered");
-    replace_text_and_enter(&mut app, &ctx, &harness, vp_id, tbl_cell_rect.center(), "99");
+    replace_text_and_enter(
+        &mut app,
+        &ctx,
+        &harness,
+        vp_id,
+        tbl_cell_rect.center(),
+        "99",
+    );
     wait_idle(&mut app, &ctx);
     step_frame(&mut app, &ctx);
     assert_eq!(var_vec(&app, "lastCellEdit"), Some(vec![2.0, 2.0, 99.0]));
@@ -346,7 +389,7 @@ fn ui_window_close_calls_close_request_fcn_and_delete_closes() {
     step_frame(&mut app, &ctx);
     assert_eq!(app.ui_windows.window_count(), 1);
     let fig_key = app.ui_windows.snapshot().windows[0].fig_key;
-    let vp_id = ui_windows::UiWindows::viewport_id(fig_key);
+    let vp_id = viewport_for(&app, fig_key);
 
     // Simulate OS window close button.
     let mut close_input = egui::RawInput {
@@ -407,8 +450,7 @@ fn ui_window_uiconfirm_and_uiwait_uiresume_round_trip() {
     while Instant::now() < deadline {
         step_frame(&mut app, &ctx);
         if app.ui_windows.window_count() == 1 {
-            let vp_id =
-                ui_windows::UiWindows::viewport_id(app.ui_windows.snapshot().windows[0].fig_key);
+            let vp_id = viewport_for(&app, app.ui_windows.snapshot().windows[0].fig_key);
             vp_id_found = Some(vp_id);
             let texts = viewport_texts(&harness, vp_id);
             if let Some((_, rect)) = texts.iter().find(|(t, _)| t == "Beta") {
@@ -452,7 +494,7 @@ fn ui_window_uiconfirm_and_uiwait_uiresume_round_trip() {
             .iter()
             .find(|w| w.title == "WaitHost")
         {
-            let id = ui_windows::UiWindows::viewport_id(win.fig_key);
+            let id = viewport_for(&app, win.fig_key);
             wvp_id = Some(id);
             let texts = viewport_texts(&harness, id);
             if let Some((_, rect)) = texts.iter().find(|(t, _)| t == "ResumeNow") {
@@ -501,7 +543,7 @@ fn ui_window_callback_runs_off_ui_thread() {
     wait_idle(&mut app, &ctx);
     step_frame(&mut app, &ctx);
     let fig_key = app.ui_windows.snapshot().windows[0].fig_key;
-    let vp_id = ui_windows::UiWindows::viewport_id(fig_key);
+    let vp_id = viewport_for(&app, fig_key);
     let btn_pos = viewport_texts(&harness, vp_id)
         .into_iter()
         .find(|(t, _)| t == "SlowWork")
@@ -552,7 +594,18 @@ fn ui_window_classic_figure_with_uicontrol_opens_and_fires() {
     step_frame(&mut app, &ctx);
     assert_eq!(app.ui_windows.window_count(), 1);
     let fig_key = app.ui_windows.snapshot().windows[0].fig_key;
-    let vp_id = ui_windows::UiWindows::viewport_id(fig_key);
+    let vp_id = viewport_for(&app, fig_key);
+    assert_eq!(
+        app.detached.ids().len(),
+        1,
+        "controls-only figure has one normal window"
+    );
+    assert!(
+        !harness
+            .shown
+            .borrow()
+            .contains(&ui_windows::UiWindows::viewport_id(fig_key))
+    );
     let btn_pos = viewport_texts(&harness, vp_id)
         .into_iter()
         .find(|(t, _)| t == "ClassicGo")
@@ -577,7 +630,7 @@ fn ui_window_demo_confirm_and_progress_button_runs_to_done() {
     step_frame(&mut app, &ctx);
 
     let fig_key = app.ui_windows.snapshot().windows[0].fig_key;
-    let vp_id = ui_windows::UiWindows::viewport_id(fig_key);
+    let vp_id = viewport_for(&app, fig_key);
     let dlg_btn_pos = viewport_texts(&harness, vp_id)
         .into_iter()
         .find(|(t, _)| t == "Confirm & Progress")
@@ -649,7 +702,7 @@ fn ui_window_uialert_nonblocking_with_closefcn_uiresume_and_uiwait() {
             .iter()
             .find(|w| w.title == "AlertHost")
         {
-            let vp_id = ui_windows::UiWindows::viewport_id(win.fig_key);
+            let vp_id = viewport_for(&app, win.fig_key);
             vp_id_found = Some(vp_id);
             let texts = viewport_texts(&harness, vp_id);
             if let Some((_, rect)) = texts.iter().find(|(t, _)| t == "OK") {
@@ -712,7 +765,7 @@ close(d);"#
             .iter()
             .find(|w| w.title == "ProgressHost")
         {
-            let vp_id = ui_windows::UiWindows::viewport_id(win.fig_key);
+            let vp_id = viewport_for(&app, win.fig_key);
             vp_id_found = Some(vp_id);
             let texts = viewport_texts(&harness, vp_id);
             if let Some((_, rect)) = texts.iter().find(|(t, _)| t == "Cancel") {
@@ -771,7 +824,7 @@ fn ui_window_classic_figure_uiwait_uiresume_via_gcbf_and_props() {
                 win.title
             );
             assert_eq!(win.position, [120.0, 140.0, 480.0, 320.0]);
-            let vp_id = ui_windows::UiWindows::viewport_id(win.fig_key);
+            let vp_id = viewport_for(&app, win.fig_key);
             vp_id_found = Some(vp_id);
             let texts = viewport_texts(&harness, vp_id);
             if let Some((_, rect)) = texts.iter().find(|(t, _)| t == "ResumeClassic") {
@@ -822,7 +875,7 @@ fn ui_window_classic_radiobutton_click_toggles_and_fires_callback() {
     step_frame(&mut app, &ctx);
 
     let fig_key = app.ui_windows.snapshot().windows[0].fig_key;
-    let vp_id = ui_windows::UiWindows::viewport_id(fig_key);
+    let vp_id = viewport_for(&app, fig_key);
     let radio_pos = viewport_texts(&harness, vp_id)
         .into_iter()
         .find(|(t, _)| t == "EnableMode")
@@ -953,7 +1006,7 @@ finalHits = hits;"
             .iter()
             .find(|w| w.title == "ExposeSkip")
         {
-            let vp_id = ui_windows::UiWindows::viewport_id(win.fig_key);
+            let vp_id = viewport_for(&app, win.fig_key);
             vp_id_found = Some(vp_id);
             let texts = viewport_texts(&harness, vp_id);
             if let Some((_, rect)) = texts.iter().find(|(t, _)| t == "GoExpose") {
@@ -1017,7 +1070,7 @@ fn ui_window_classic_figure_without_uicontrols_uialert_and_uiconfirm() {
             .iter()
             .find(|w| w.title.contains("PlainClassic"))
         {
-            let vp_id = ui_windows::UiWindows::viewport_id(win.fig_key);
+            let vp_id = viewport_for(&app, win.fig_key);
             vp_id_found = Some(vp_id);
             let texts = viewport_texts(&harness, vp_id);
             if texts.iter().any(|(t, _)| t == "Plain alert body")
@@ -1064,7 +1117,7 @@ fn ui_window_classic_figure_without_uicontrols_uialert_and_uiconfirm() {
             .iter()
             .find(|w| w.title.contains("PlainClassic"))
         {
-            let vp_id = ui_windows::UiWindows::viewport_id(win.fig_key);
+            let vp_id = viewport_for(&app, win.fig_key);
             confirm_vp = Some(vp_id);
             let texts = viewport_texts(&harness, vp_id);
             if texts.iter().any(|(t, _)| t == "Proceed plain?")
@@ -1125,7 +1178,7 @@ fn ui_window_stacked_uialert_and_uiconfirm_queue_in_order() {
             .find(|w| w.title == "StackedSheets")
         {
             fig_key_found = Some(win.fig_key);
-            let vp_id = ui_windows::UiWindows::viewport_id(win.fig_key);
+            let vp_id = viewport_for(&app, win.fig_key);
             let texts = viewport_texts(&harness, vp_id);
             if texts.iter().any(|(t, _)| t == "FirstAlert")
                 && let Some((_, rect)) = texts.iter().find(|(t, _)| t == "OK")
@@ -1141,7 +1194,7 @@ fn ui_window_stacked_uialert_and_uiconfirm_queue_in_order() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let fig_key = fig_key_found.expect("StackedSheets figure");
-    let vp_id = ui_windows::UiWindows::viewport_id(fig_key);
+    let vp_id = viewport_for(&app, fig_key);
     assert!(app.busy, "uiwait(fig) must be waiting for first alert OK");
     click_at(&mut app, &ctx, &harness, vp_id, ok1_pos.expect("first OK"));
     wait_idle(&mut app, &ctx);
@@ -1355,7 +1408,7 @@ fn ui_window_uiresume_no_arg_only_resumes_gcf() {
             .iter()
             .find(|w| w.title.contains("OuterWait"))
         {
-            let vp_id = ui_windows::UiWindows::viewport_id(win.fig_key);
+            let vp_id = viewport_for(&app, win.fig_key);
             vp_id_found = Some(vp_id);
             let texts = viewport_texts(&harness, vp_id);
             bare_pos = texts
@@ -1376,7 +1429,13 @@ fn ui_window_uiresume_no_arg_only_resumes_gcf() {
     assert!(app.busy, "uiwait(f1) must be waiting");
 
     // Click BareResume: callback runs bare `uiresume` while gcf is f2 (not waiting).
-    click_at(&mut app, &ctx, &harness, vp_id, bare_pos.expect("BareResume"));
+    click_at(
+        &mut app,
+        &ctx,
+        &harness,
+        vp_id,
+        bare_pos.expect("BareResume"),
+    );
     for _ in 0..20 {
         step_frame(&mut app, &ctx);
         std::thread::sleep(Duration::from_millis(10));
@@ -1404,7 +1463,8 @@ fn ui_window_demo_layout_rects_desktop_and_narrow() {
     ) {
         match shape {
             egui::Shape::Rect(r) => {
-                let has_stroke = r.stroke.width > 0.0 && r.stroke.color != egui::Color32::TRANSPARENT;
+                let has_stroke =
+                    r.stroke.width > 0.0 && r.stroke.color != egui::Color32::TRANSPARENT;
                 out.push((r.rect, clip, has_stroke));
             }
             egui::Shape::Vec(v) => {
@@ -1475,7 +1535,7 @@ fn ui_window_demo_layout_rects_desktop_and_narrow() {
     step_frame(&mut app, &ctx);
 
     let fig_key = app.ui_windows.snapshot().windows[0].fig_key;
-    let vp_id = ui_windows::UiWindows::viewport_id(fig_key);
+    let vp_id = viewport_for(&app, fig_key);
 
     // --- 1. Desktop (920x680): uitab child inside tab body + uitable fills its grid cell ---
     let texts = viewport_texts_with_clip(&harness, vp_id);
@@ -1640,9 +1700,7 @@ fn ui_window_demo_layout_rects_desktop_and_narrow() {
         .expect("Notes tab at 480x680");
     let n_tab_frame = n_rects
         .iter()
-        .filter(|(r, _, stroked)| {
-            *stroked && r.contains(n_notes.center()) && r.height() > 150.0
-        })
+        .filter(|(r, _, stroked)| *stroked && r.contains(n_notes.center()) && r.height() > 150.0)
         .map(|(r, _, _)| *r)
         .min_by(|a, b| a.area().total_cmp(&b.area()))
         .expect("narrow TabGroup frame");
@@ -1815,7 +1873,8 @@ fn ui_window_uitable_frame_time_measure() {
         times[25]
     }
     let empty = median_frame_ms("f = uifigure('Name','Empty');");
-    let table = median_frame_ms("f = uifigure('Name','Table'); t = uitable(f,'Data',rand(10000,10));");
+    let table =
+        median_frame_ms("f = uifigure('Name','Table'); t = uitable(f,'Data',rand(10000,10));");
 
     let mut engine = matrust::Engine::default();
     engine
@@ -1834,5 +1893,297 @@ fn ui_window_uitable_frame_time_measure() {
     eprintln!(
         "UITABLE_MEASURE empty_frame_ms={empty:.3} table_frame_ms={table:.3} snapshot_ms={:.3}",
         snaps[10]
+    );
+}
+
+#[test]
+fn ui_window_classic_position_rects_use_client_bottom_left_at_two_sizes() {
+    // Reference: task's normalized/pixel Position contract, evaluated directly
+    // in a client rectangle with a nonzero origin (no desktop card inset).
+    for (size, normalized, pixels) in [
+        ([400., 300.], [50., 170., 80., 60.], [30., 240., 100., 50.]),
+        (
+            [800., 600.],
+            [90., 320., 160., 120.],
+            [30., 540., 100., 50.],
+        ),
+    ] {
+        let client = egui::Rect::from_min_size(egui::pos2(10., 20.), egui::vec2(size[0], size[1]));
+        for (position, units, expected) in [
+            ([0.1, 0.3, 0.2, 0.2], "normalized", normalized),
+            ([20., 30., 100., 50.], "pixels", pixels),
+        ] {
+            let rect = ui_windows::position_to_rect(client, position, units);
+            assert_eq!(
+                rect,
+                egui::Rect::from_min_size(
+                    egui::pos2(expected[0], expected[1]),
+                    egui::vec2(expected[2], expected[3])
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn ui_window_classic_axes_controls_share_viewport_route_clicks_and_close_once() {
+    use ui_window_helpers::*;
+    let ctx = egui::Context::default();
+    let harness = install_ui_viewport_backend(&ctx);
+    let mut app = Workspace::with_context(ctx.clone(), true);
+    app.run(
+        "controlHits=0; axesHits=0; f=figure; \
+        plot([0 1],[0 1]); title('SharedAxes'); \
+        set(f,'WindowButtonDownFcn','axesHits=axesHits+1;'); \
+        uicontrol(f,'Style','pushbutton','String','OverlayOne','Units','normalized', \
+            'Position',[.3 .4 .2 .1],'Callback','controlHits=controlHits+1;'); \
+        uicontrol(f,'Style','pushbutton','String','OverlayTwo','Position',[20 20 120 30], \
+            'Callback','controlHits=controlHits+10;');"
+            .into(),
+    );
+    wait_idle(&mut app, &ctx);
+    for _ in 0..4 {
+        step_frame(&mut app, &ctx);
+    }
+    wait_idle(&mut app, &ctx);
+    let win = app.ui_windows.snapshot().windows[0].clone();
+    let vp = viewport_for(&app, win.fig_key);
+    assert_eq!(app.detached.ids(), vec![win.classic_fig_id.unwrap()]);
+    assert_ne!(vp, ui_windows::UiWindows::viewport_id(win.fig_key));
+    harness.shown.borrow_mut().clear();
+    let output = step_frame(&mut app, &ctx);
+    assert!(output.viewport_output.contains_key(&vp));
+    assert!(
+        !output
+            .viewport_output
+            .contains_key(&ui_windows::UiWindows::viewport_id(win.fig_key))
+    );
+    assert_eq!(
+        harness
+            .shown
+            .borrow()
+            .iter()
+            .filter(|&&id| id == vp)
+            .count(),
+        1
+    );
+    let texts = viewport_texts(&harness, vp);
+    assert!(texts.iter().any(|(s, _)| s == "SharedAxes"));
+    for label in ["OverlayOne", "OverlayTwo"] {
+        let pos = viewport_texts(&harness, vp)
+            .into_iter()
+            .find(|(s, _)| s == label)
+            .unwrap()
+            .1
+            .center();
+        click_at(&mut app, &ctx, &harness, vp, pos);
+        wait_idle(&mut app, &ctx);
+    }
+    assert_eq!(var_scalar(&app, "controlHits"), Some(11.));
+    assert_eq!(var_scalar(&app, "axesHits"), Some(0.));
+    click_at(&mut app, &ctx, &harness, vp, egui::pos2(650., 250.));
+    wait_idle(&mut app, &ctx);
+    assert_eq!(var_scalar(&app, "axesHits"), Some(1.));
+
+    // Inspect painted widget text bounds at two client sizes: normalized moves
+    // proportionally; pixel Position remains anchored to the bottom-left.
+    for size in [egui::vec2(400., 300.), egui::vec2(800., 600.)] {
+        for _ in 0..2 {
+            harness.inputs.borrow_mut().insert(
+                vp,
+                egui::RawInput {
+                    viewport_id: vp,
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+            );
+            step_frame(&mut app, &ctx);
+        }
+        let texts = viewport_texts(&harness, vp);
+        for (label, expected) in [
+            ("OverlayOne", egui::pos2(size.x * 0.4, size.y * 0.55)),
+            ("OverlayTwo", egui::pos2(80., size.y - 35.)),
+        ] {
+            let center = texts.iter().find(|(s, _)| s == label).unwrap().1.center();
+            assert!(
+                center.distance(expected) < 1.5,
+                "{label} at {size:?}: {center:?} != {expected:?}"
+            );
+        }
+    }
+
+    let mut input = egui::RawInput {
+        viewport_id: vp,
+        ..Default::default()
+    };
+    input
+        .viewports
+        .entry(vp)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    harness.inputs.borrow_mut().insert(vp, input);
+    step_frame(&mut app, &ctx);
+    // Inspect the actual child-to-worker event batch. Classic close currently
+    // does not invoke CloseRequestFcn in the engine, so count admitted close
+    // events rather than asserting an unsupported callback side effect.
+    let events = app.ui_windows.show(&ctx);
+    assert_eq!(events.len(), 1);
+    assert!(matches!(&events[0], matrust::engine::UiEvent::CloseFigure {
+        fig_key, is_classic: true, classic_fig_id
+    } if *fig_key == win.fig_key && *classic_fig_id == win.classic_fig_id));
+    assert!(app.ui_windows.show(&ctx).is_empty());
+    for event in events {
+        app.worker.ui_events.send(event).unwrap();
+    }
+    app.ui_events_pending = true;
+    wait_idle(&mut app, &ctx);
+    step_frame(&mut app, &ctx);
+    assert!(!app.all_figures.contains_key(&win.classic_fig_id.unwrap()));
+    assert!(app.detached.ids().is_empty());
+    assert_eq!(app.ui_windows.window_count(), 0);
+    // A backend may still hold the retired callback. Another close must not
+    // become a second engine event or affect a subsequently reused figure ID.
+    let callback = output.viewport_output[&vp].viewport_ui_cb.as_ref().unwrap();
+    let mut stale = egui::RawInput {
+        viewport_id: vp,
+        ..Default::default()
+    };
+    stale
+        .viewports
+        .entry(vp)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    crate::headless::run(&ctx, stale, |ui| callback(ui));
+    assert!(app.ui_windows.show(&ctx).is_empty());
+}
+
+#[test]
+fn ui_window_classic_edit_owns_keyboard_over_axes() {
+    use ui_window_helpers::*;
+    let ctx = egui::Context::default();
+    let harness = install_ui_viewport_backend(&ctx);
+    let mut app = Workspace::with_context(ctx.clone(), true);
+    app.run(
+        "editHits=0; axesHits=0; f=figure; plot([0 1],[0 1]); \
+        set(f,'WindowButtonDownFcn','axesHits=axesHits+1;'); \
+        b=uicontrol(f,'Style','edit','String','seed','Position',[200 250 160 30], \
+            'Callback','editHits=editHits+1;');"
+            .into(),
+    );
+    wait_idle(&mut app, &ctx);
+    for _ in 0..3 {
+        step_frame(&mut app, &ctx);
+    }
+    wait_idle(&mut app, &ctx);
+    let key = app.ui_windows.snapshot().windows[0].fig_key;
+    let vp = viewport_for(&app, key);
+    let pos = viewport_texts(&harness, vp)
+        .into_iter()
+        .find(|(s, _)| s == "seed")
+        .unwrap()
+        .1
+        .center();
+    replace_text_and_enter(&mut app, &ctx, &harness, vp, pos, "edited");
+    wait_idle(&mut app, &ctx);
+    assert_eq!(var_scalar(&app, "editHits"), Some(1.));
+    assert_eq!(var_scalar(&app, "axesHits"), Some(0.));
+    assert!(app.ui_windows.snapshot().nodes.values().any(|node| matches!(
+        &node.widget, matrust::engine::UiWidgetSnapshot::EditField { value, .. } if value == "edited"
+    )));
+}
+
+#[test]
+fn ui_window_classic_axes_and_controls_paint_while_uiwait_owns_worker() {
+    use ui_window_helpers::*;
+    let ctx = egui::Context::default();
+    let harness = install_ui_viewport_backend(&ctx);
+    let mut app = Workspace::with_context(ctx.clone(), true);
+    app.run(
+        "f=figure; plot([1 2],[3 4]); title('WaitingAxes'); \
+        uicontrol(f,'String','ResumeAxes','Position',[20 20 120 30], \
+            'Callback','uiresume(gcbf);'); uiwait(f); resumedAxes=1;"
+            .into(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (vp, button) = loop {
+        step_frame(&mut app, &ctx);
+        if let Some(win) = app.ui_windows.snapshot().windows.first() {
+            let vp = viewport_for(&app, win.fig_key);
+            let texts = viewport_texts(&harness, vp);
+            if texts.iter().any(|(s, _)| s == "WaitingAxes")
+                && let Some((_, rect)) = texts.iter().find(|(s, _)| s == "ResumeAxes")
+            {
+                break (vp, rect.center());
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "classic axes did not paint during uiwait: {}",
+            app.status
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(app.busy, "uiwait must still own the engine worker");
+    assert_eq!(app.detached.ids().len(), 1);
+    click_at(&mut app, &ctx, &harness, vp, button);
+    wait_idle(&mut app, &ctx);
+    assert_eq!(var_scalar(&app, "resumedAxes"), Some(1.));
+}
+
+#[test]
+fn ui_window_classic_small_figure_keeps_position_size_and_minimum() {
+    use ui_window_helpers::*;
+
+    let ctx = egui::Context::default();
+    let harness = install_ui_viewport_backend(&ctx);
+    let mut app = Workspace::with_context(ctx.clone(), true);
+    app.run(
+        "f = figure('Position', [100 100 300 200]); \
+         uicontrol(f, 'Style', 'pushbutton', 'String', 'SmallNorm', \
+             'Units', 'normalized', 'Position', [0.1 0.1 0.8 0.8]);"
+            .into(),
+    );
+    wait_idle(&mut app, &ctx);
+    step_frame(&mut app, &ctx);
+    let win = app.ui_windows.snapshot().windows[0].clone();
+    let vp = viewport_for(&app, win.fig_key);
+
+    harness.inputs.borrow_mut().insert(
+        vp,
+        egui::RawInput {
+            viewport_id: vp,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300., 200.),
+            )),
+            ..Default::default()
+        },
+    );
+    let output = step_frame(&mut app, &ctx);
+    let builder = &output.viewport_output[&vp].builder;
+    assert_eq!(builder.inner_size, Some(egui::vec2(300., 200.)));
+    assert_eq!(builder.min_inner_size, Some(egui::vec2(200., 120.)));
+
+    let button_clip = harness
+        .outputs
+        .borrow()
+        .get(&vp)
+        .into_iter()
+        .flat_map(|out| out.shapes.iter())
+        .find_map(|clipped| {
+            let mut texts = Vec::new();
+            collect_texts_with_rects(&clipped.shape, &mut texts);
+            texts
+                .iter()
+                .any(|(t, _)| t == "SmallNorm")
+                .then_some(clipped.clip_rect)
+        })
+        .expect("SmallNorm button must render");
+    assert!(
+        (button_clip.width() - 240.).abs() <= 1. && (button_clip.height() - 160.).abs() <= 1.,
+        "expected 0.8 * 300x200 = 240x160 button rect, got {:?}",
+        button_clip.size()
     );
 }

@@ -1,0 +1,88 @@
+# i2 int rational functions (Hermite + log part) and exp/log towers of height 1 (integrate_rat.rs).
+# Indefinite lines: diff(expected) - f == 0 in check_cases.py; definite lines against mpmath.quad.
+# nosympy: unevaluated results whose log part needs root(...) (stage 3).
+int(1/(x^2+1)^2)	x/(2*(x^2 + 1)) + atan(x)/2
+int(1/(x^2+1)^3)	(3*atan(x))/8 + (3*x^3 + 5*x)/(8*(x^2 + 1)^2)
+int(x/(x^2+1)^2)	-1/(2*(x^2 + 1))
+int(x^2/(x^2+1)^2)	atan(x)/2 - x/(2*(x^2 + 1))
+int(x^3/(x^2+1)^2)	log(x^2 + 1)/2 + 1/(2*(x^2 + 1))
+int(x^4/(x^2+1)^2)	x + x/(2*(x^2 + 1)) - (3*atan(x))/2
+int(x^5/(x^2+1)^3)	log(x^2 + 1)/2 + (4*x^2 + 3)/(4*(x^2 + 1)^2)
+int(1/(x-1)^2/(x+1))	log(x + 1)/4 - log(x - 1)/4 - 1/(2*(x - 1))
+int(1/(x^2*(x+1)))	log(x + 1) - log(x) - 1/x
+int(1/(x^3*(x-1)))	log(x - 1) - log(x) + (2*x + 1)/(2*x^2)
+int(1/((x-1)^2*(x-2)^2))	2*log(x - 1) - 2*log(x - 2) - (2*x - 3)/(x^2 - 3*x + 2)
+int((x+2)/(x-1)^3)	-(2*x + 1)/(2*(x - 1)^2)
+int(1/(x^2+2*x+2)^2)	atan((2*x + 2)/2)/2 + (x + 1)/(2*(x^2 + 2*x + 2))
+int(1/(x^2+x+1)^2)	(4*atan((3^(1/2)*(2*x + 1))/3)*3^(1/2))/9 + (2*x + 1)/(3*(x^2 + x + 1))
+int(1/(x^2+4)^2)	x/(8*(x^2 + 4)) + atan(x/2)/16
+int(1/(2*x+1)^2/(x^2+x+1))	- 2/(3*(2*x + 1)) - (2*atan((3^(1/2)*(2*x + 1))/3)*3^(1/2))/9
+int(x/((x+1)^2*(x^2+1)))	atan(x)/2 + 1/(2*(x + 1))
+int(1/(x*(x^2+1)^2))	log(x) - log(x^2 + 1)/2 + 1/(2*(x^2 + 1))
+int((3*x^2+1)/(x^3+x+1))	log(x^3 + x + 1)
+int((4*x^3+2)/(x^4+2*x+5))	log(x^4 + 2*x + 5)
+int((x^2+1)/(x^4+x^2+1))	(atan((3^(1/2)*(2*x - 1))/3)*3^(1/2))/3 + (atan((3^(1/2)*(2*x + 1))/3)*3^(1/2))/3
+int((5*x^4)/(x^5+x+1))	int((5*x^4)/(x^5 + x + 1), x) # nosympy
+int(1/(x^3+x+1))	int(1/(x^3 + x + 1), x) # nosympy
+int(1/(x^4+1))	int(1/(x^4 + 1), x) # nosympy
+int((x^4+1)/(x^2+1)^2)	x + x/(x^2 + 1) - atan(x)
+int((x^6+x+1)/(x^2+1)^2)	x^3/3 - 2*x + 3*atan(x) - 1/(2*(x^2 + 1))
+int(1/(x^2+1)^4)	(5*atan(x))/16 + (15*x^5 + 40*x^3 + 33*x)/(48*(x^2 + 1)^3)
+int(1/(x^4-1)^2)	(3*atan(x))/8 - x/(4*(x^4 - 1)) - (3*log(x - 1))/16 + (3*log(x + 1))/16
+int(1/(1+exp(x)))	log(exp(x)) - log(exp(x) + 1)
+int(exp(x)/(exp(2*x)+1))	atan(exp(x))
+int(exp(2*x)/(exp(x)-1))	exp(x) + log(exp(x) - 1)
+int(exp(x)/(exp(x)+1)^2)	-1/(exp(x) + 1)
+int(1/(exp(x)+exp(-x)))	atan(exp(x))
+int(exp(3*x)/(exp(2*x)+1))	exp(x) - atan(exp(x))
+int(1/(1+exp(2*x)))	(log(exp(2*x)) - log(exp(2*x) + 1))/2
+int(exp(x/2)/(1+exp(x)))	2*atan(exp(x/2))
+int(1/(exp(x)-1)^2)	x - log(exp(x) - 1) - 1/(exp(x) - 1)
+int(1/(x*log(x)))	log(log(x))
+int(1/(x*(log(x)^2+1)))	atan(log(x))
+int(log(x)^3/x)	log(x)^4/4
+int(1/(x*log(x)*(log(x)+1)))	log(log(x)) - log(log(x) + 1)
+int(1/(x*log(x)^2))	-1/log(x)
+int((log(x)+1)/(x*(log(x)^2+2*log(x)+2)))	log(2*log(x) + log(x)^2 + 2)/2
+int(1/(x*(log(x)-1)^2))	-1/(log(x) - 1)
+int(log(x)/(x*(log(x)^2+1)^2))	-1/(2*(log(x)^2 + 1))
+int(1/(x^2+1)^2, 0, 1)	(pi + 2)/8
+int(1/(x^2+1)^2, -Inf, Inf)	pi/2
+int(1/(x^2+1)^3, -Inf, Inf)	(3*pi)/8
+int(1/(1+exp(x)), 0, 1)	log(2) - log(exp(1) + 1) + 1
+int(x^2/(x^2+1)^2, 0, Inf)	pi/4
+int(1/(x-2)^2/(x+1), 3, 4)	(2*log(5) - 2*log(2) - 2*log(4) + 3)/18
+int(exp(x)/(exp(2*x)+1), -Inf, Inf)	pi/2
+int(1/(x*log(x)^2), exp(1), exp(2))	1 - 1/log(exp(2))
+int(1/(x*(log(x)^2+1)), 1, exp(1))	pi/4
+int(1/(x^2+x+1)^2, 0, 1)	(2*pi*3^(1/2))/27
+int((3*x^2+1)/(x^3+x+1), 0, 1)	log(3)
+int(1/(x^2*(x+1)), 1, 2)	log(3) - 2*log(2) + 1/2
+int(1/(exp(x)+exp(-x)), 0, Inf)	pi/4
+int(1/(x^4+1), 0, 1)	int(1/(x^4 + 1), x, 0, 1) # nosympy
+int(1/(x^4-1)^2, 2, 3)	(360*atan(3) - 360*atan(2) - 180*log(2) - 180*log(3) + 180*log(4) + 23)/960
+# Lazard-Rioboo-Trager: resultant roots in Q(i), atan of polynomials (Bronstein, Symbolic Integration I, ex. 2.8)
+int((x^4-3*x^2+6)/(x^6-5*x^4+5*x^2+4))	atan(x) + atan(x^3) + atan(x^5/2 - (3*x^3)/2 + x/2)
+int((x^4-3*x^2+6)/(x^6-5*x^4+5*x^2+4), 0, 1)	pi/2 - atan(1/2)
+int((3*x^2+1)/(x^6+2*x^4+x^2+1))	atan(x^3 + x)
+int((3*x^2+1)/(x^6+2*x^4+x^2+1), 0, 2)	atan(10)
+int((6*x^5+8*x^3+2*x+3*x^2+1)/(x^6+2*x^4+x^2+1))	atan(x^3 + x) + log(x^6 + 2*x^4 + x^2 + 1)
+int(1/(x^3-2))	int(1/(x^3 - 2), x) # nosympy
+# polynomials in log(x) with rational coefficients: parts from the top power (Risch-lite, primitive case)
+int(log(x)/(x+1)^2)	log(x) - log(x + 1) - log(x)/(x + 1)
+int(log(x)^2/x^2)	- 2/x - (2*log(x))/x - log(x)^2/x
+int((x^2+1)*log(x)^2)	(2*x^3)/27 + 2*x + log(x)*(- (2*x^3)/9 - 2*x) + log(x)^2*(x^3/3 + x)
+int(log(x)^3/x^3)	- 3/(8*x^2) - (3*log(x))/(4*x^2) - (3*log(x)^2)/(4*x^2) - log(x)^3/(2*x^2)
+int(log(x)*(2*x+1)/(x^2+x)^2)	log(x + 1) - log(x) - log(x)/(x^2 + x) - 1/x
+int(log(x)/(x+1)^2, 1, 2)	(5*log(2))/3 - log(3)
+int(log(x)^2/x^2, 1, Inf)	2
+int(log(x)^2/(x+1)^2)	int(log(x)^2/(x + 1)^2, x) # nosympy
+int(log(x)/(x^2+1))	int(log(x)/(x^2 + 1), x) # nosympy
+int((x^5+x^4+x+1)/(x^4+1))	x^2/2 + x
+int(log(x)*(x^2+3*x+1)/(x*(x+1)^2))	log(x) - log(x + 1) + log(x)^2/2 - log(x)/(x + 1)
+int(log(x)*(1+1/x))	x*log(x) - x + log(x)^2/2
+int(exp(x) + 1/(x^2+1)^2)	x/(2*(x^2 + 1)) + atan(x)/2 + exp(x)
+int((x-1)*exp(x)/x^2)	exp(x)/x
+int(-(x+2)*exp(-x)/(x+1)^2)	exp(-x)/(x + 1)
+int(1/(x^2-2), 0, 1)	(2^(1/2)*(log(2^(1/2)) - log(-2^(1/2)) - log(2^(1/2) + 1) + log(1 - 2^(1/2))))/4
+int(exp(x)/(exp(2*x)-2), 0, 1/4)	(2^(1/2)*(log(2^(1/2) + 1) - log(1 - 2^(1/2)) - log(exp(1/4) + 2^(1/2)) + log(exp(1/4) - 2^(1/2))))/4

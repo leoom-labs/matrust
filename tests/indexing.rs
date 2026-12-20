@@ -303,3 +303,134 @@ fn review_d1112_vector_logical_mask_keeps_source_orientation() {
     assert_eq!(sparse_full(&e, "Q"), (2, 1, vec![10., 40.]));
     assert_eq!(sparse_full(&e, "H"), (2, 1, vec![10., 40.]));
 }
+
+/// Comma-separated list expansion in indexing arguments (MathWorks "Comma-Separated Lists")
+/// and brace indexing into a table cell variable (MathWorks "Access Data in Tables").
+#[test]
+fn cs_list_subscripts_and_table_cell_brace_indexing() {
+    let mut e = Engine::default();
+    e.execute(
+        "A = reshape(1:12, 3, 4); \
+         B = reshape(1:24, 2, 3, 4); \
+         S = struct('idx', {{1:2, 2:3}, {':', 4}}); \
+         R1 = A(S(1).idx{:}); \
+         R2 = A(S(2).idx{:}); \
+         S3 = struct('idx', {{1:2, 2:3, 2:3}}); \
+         R3 = B(S3(1).idx{:}); \
+         C = {1:2, 2}; \
+         R4 = B(C{:}, end); \
+         E = {}; \
+         R5 = A(E{:}); \
+         T = table({{1:2, 2:3}; {2:3, 1:2}}, 'VariableNames', {'Sub'}); \
+         U = T.Sub{1}; \
+         R6 = A(T.Sub{1}{:}); \
+         ok = isequal(R1, A(1:2, 2:3)) && isequal(R2, A(:, 4)) && \
+              isequal(R3, B(1:2, 2:3, 2:3)) && isequal(R4, B(1:2, 2, end)) && \
+              isequal(R5, A) && isequal(U, S(1).idx) && isequal(R6, A(1:2, 2:3));",
+    )
+    .unwrap();
+    let Some(Array::Logical(ok)) = e.array("ok") else {
+        panic!("expected logical ok");
+    };
+    assert_eq!(ok.data(), &[1]);
+}
+
+#[test]
+fn sparse_cs_list_and_struct_field_subscripts() {
+    let mut e = Engine::default();
+    e.execute(
+        "S = struct('A', sparse([10 20; 30 40]), 'k', 2); \
+         R1 = S.A(S.k); \
+         A = sparse([10 20; 30 40]); \
+         C = {1, 2}; \
+         R2 = A(C{:}); \
+         E = {}; \
+         R3 = A(E{:}); \
+         R4 = S.A(E{:}); \
+         ok = issparse(R1) && isequal(R1, sparse(30)) && \
+              issparse(R2) && isequal(R2, sparse(20)) && \
+              issparse(R3) && isequal(R3, A) && \
+              issparse(R4) && isequal(R4, A);",
+    )
+    .unwrap();
+    let Some(Array::Logical(ok)) = e.array("ok") else {
+        panic!("expected logical ok");
+    };
+    assert_eq!(ok.data(), &[1]);
+}
+
+#[test]
+fn containers_with_empty_cs_list_return_unchanged() {
+    let mut e = Engine::default();
+    e.execute(
+        "E = {}; \
+         S = [\"a\", \"b\"]; RS = S(E{:}); \
+         C = {10, 20}; RC = C(E{:}); \
+         St = struct('a', {1, 2}); RSt = St(E{:}); \
+         T = table([1; 2], [3; 4]); RT = T(E{:}); \
+         C2 = {1, 2}; RT2 = T(C2{:}); \
+         ok = isequal(RS, S) && isequal(RC, C) && isequal(RSt, St) && \
+              isequal(RT, T) && isequal(RT2, T(1, 2));",
+    )
+    .unwrap();
+    let Some(Array::Logical(ok)) = e.array("ok") else {
+        panic!("expected logical ok");
+    };
+    assert_eq!(ok.data(), &[1]);
+}
+
+#[test]
+fn cs_list_end_and_left_to_right_evaluation() {
+    let mut e = Engine::default();
+    e.execute(
+        "f = @(n) struct('i', n); \
+         A = [10 20 30 40]; \
+         R1 = A(f(end).i); \
+         B = [10 20; 30 40]; \
+         R2 = B(1, f(end).i); \
+         R3 = B(f(end).i, 2); \
+         C = {1}; \
+         R4 = B(C{:}, f(end).i); \
+         E = {}; \
+         R5 = A(E{:}, f(end).i); \
+         ok = isequal(R1, 40) && isequal(R2, 20) && isequal(R3, 40) && \
+              isequal(R4, 20) && isequal(R5, 40);",
+    )
+    .unwrap();
+    let Some(Array::Logical(ok)) = e.array("ok") else {
+        panic!("expected logical ok");
+    };
+    assert_eq!(ok.data(), &[1]);
+
+    // Left-to-right subscript evaluation order and single evaluation.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("g1.m"),
+        "function idx = g1()\n  fprintf('g1 ');\n  idx = 1;\nend\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("g2.m"),
+        "function s = g2()\n  fprintf('g2 ');\n  s = struct('i', 2);\nend\n",
+    )
+    .unwrap();
+    e.execute(&format!(
+        "addpath('{}');",
+        dir.path().display().to_string().replace('\'', "''")
+    ))
+    .unwrap();
+
+    let out1 = e
+        .execute("M = [10 20; 30 40]; v1 = M(g1(), g2().i);")
+        .unwrap();
+    assert_eq!(out1.output.concat().trim(), "g1 g2");
+    assert_eq!(e.variables["v1"].data(), &[20.]);
+
+    let out2 = e.execute("v2 = M(g2().i, g1());").unwrap();
+    assert_eq!(out2.output.concat().trim(), "g2 g1");
+    assert_eq!(e.variables["v2"].data(), &[30.]);
+
+    let out3 = e.execute("v3 = M(g2().i);").unwrap();
+    assert_eq!(out3.output.concat().trim(), "g2");
+    assert_eq!(e.variables["v3"].data(), &[30.]);
+}

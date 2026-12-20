@@ -1,6 +1,6 @@
 //! Runs only in the already job-admitted, one-shot preview helper.
 use super::eps_protocol as wire;
-use matrust::Result;
+use matrust_core_model::Result;
 use std::{
     io::{Read, Write},
     process::{Child, Command, Stdio},

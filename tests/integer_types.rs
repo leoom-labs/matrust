@@ -531,13 +531,7 @@ fn char_semantics_and_integer_types_coexist() {
 
 #[test]
 fn finding_11_complex_typed_construction_errors() {
-    for expr in [
-        "complex(single(1),single(2))",
-        "complex(int8(1),int8(2))",
-        "complex(single(1))",
-        "single(1+2i)",
-        "int8(1+2i)",
-    ] {
+    for expr in ["complex(int8(1),int8(2))", "int8(1+2i)"] {
         let error = Engine::default().execute(expr).unwrap_err();
         assert!(error.contains("not supported yet"), "{expr}: {error}");
     }

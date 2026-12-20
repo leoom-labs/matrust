@@ -245,6 +245,10 @@ pub(super) struct Palette {
     pub error: Color32,
     pub warning: Color32,
     pub success: Color32,
+    /// Active debugger breakpoint dot in the editor gutter.
+    pub breakpoint: Color32,
+    /// Current execution line arrow in the editor gutter while paused.
+    pub debug_current: Color32,
     pub syntax: Syntax,
 }
 
@@ -274,6 +278,8 @@ pub(super) static LIGHT: Palette = Palette {
     // #B26A00 was 3.9:1 on surface_sunken.
     warning: hex(0x7A4A00),
     success: hex(0x15703A),
+    breakpoint: hex(0xC62828),
+    debug_current: hex(0x1B873F),
     syntax: Syntax {
         plain: Color32::from_rgb(40, 44, 52),
         comment: Color32::from_rgb(36, 110, 59),
@@ -305,6 +311,8 @@ pub(super) static DARK: Palette = Palette {
     error: hex(0xF28B82),
     warning: hex(0xF2B661),
     success: hex(0x4ADE80),
+    breakpoint: hex(0xEF5350),
+    debug_current: hex(0x4ADE80),
     syntax: Syntax {
         plain: Color32::from_rgb(224, 227, 232),
         comment: Color32::from_rgb(133, 190, 128),
@@ -324,4 +332,122 @@ pub(super) fn palette(ctx: &egui::Context) -> &'static Palette {
 
 pub(super) fn palette_for(dark: bool) -> &'static Palette {
     if dark { &DARK } else { &LIGHT }
+}
+
+/// One action or toggle button in a single-row overflowing toolbar.
+pub(super) struct ToolbarItem<'a> {
+    pub label: &'a str,
+    pub enabled: bool,
+    pub selected: Option<bool>,
+    pub hover: Option<&'a str>,
+}
+
+impl<'a> ToolbarItem<'a> {
+    pub(super) fn button(label: &'a str) -> Self {
+        Self {
+            label,
+            enabled: true,
+            selected: None,
+            hover: None,
+        }
+    }
+
+    pub(super) fn toggle(label: &'a str, on: bool) -> Self {
+        Self {
+            label,
+            enabled: true,
+            selected: Some(on),
+            hover: None,
+        }
+    }
+
+    pub(super) fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub(super) fn with_hover(mut self, hover: &'a str) -> Self {
+        self.hover = Some(hover);
+        self
+    }
+}
+
+fn toolbar_text_width(ui: &egui::Ui, label: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    ui.painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::WHITE)
+        .size()
+        .x
+}
+
+fn toolbar_item_width(ui: &egui::Ui, label: &str) -> f32 {
+    toolbar_text_width(ui, label) + 2.0 * ui.spacing().button_padding.x + 2.0
+}
+
+fn show_toolbar_item(ui: &mut egui::Ui, item: &ToolbarItem<'_>, in_menu: bool) -> bool {
+    let response = match (item.selected, in_menu) {
+        (Some(on), false) => {
+            ui.add_enabled_ui(item.enabled, |ui| toggle(ui, on, item.label))
+                .inner
+        }
+        (Some(on), true) => ui.add_enabled(item.enabled, egui::Button::selectable(on, item.label)),
+        (None, _) => ui.add_enabled(item.enabled, egui::Button::new(item.label)),
+    };
+    let response = if let Some(hover) = item.hover {
+        response.on_hover_text(hover)
+    } else {
+        response
+    };
+    response.clicked()
+}
+
+/// Renders `items` on a single horizontal row, moving any tail items that do
+/// not fit in `available` into a `"More"` menu in the same order.
+pub(super) fn overflow_toolbar_inline(
+    ui: &mut egui::Ui,
+    available: f32,
+    items: &[ToolbarItem<'_>],
+) -> Option<usize> {
+    if items.is_empty() {
+        return None;
+    }
+    let spacing = ui.spacing().item_spacing.x;
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|item| toolbar_item_width(ui, item.label))
+        .collect();
+    let total = widths.iter().sum::<f32>() + spacing * items.len().saturating_sub(1) as f32;
+    let fit = if total <= available {
+        items.len()
+    } else {
+        let more_width = toolbar_item_width(ui, "More") + 16.0;
+        let mut used = 0.0;
+        let mut count = 0;
+        for &w in &widths {
+            let next = used + w + spacing;
+            if next + more_width > available {
+                break;
+            }
+            used = next;
+            count += 1;
+        }
+        count
+    };
+    let mut clicked = None;
+    for (idx, item) in items[..fit].iter().enumerate() {
+        if show_toolbar_item(ui, item, false) {
+            clicked = Some(idx);
+        }
+    }
+    if fit < items.len() {
+        ui.menu_button("More", |ui| {
+            for (offset, item) in items[fit..].iter().enumerate() {
+                if show_toolbar_item(ui, item, true) {
+                    clicked = Some(fit + offset);
+                    ui.close();
+                }
+            }
+        });
+    }
+    clicked
 }

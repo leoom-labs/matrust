@@ -1,0 +1,43 @@
+[package]
+name = "matrust-fam-c"
+version.workspace = true
+edition = "2024"
+description = "Image processing, volume, registration, camera calibration, DICOM, video, and file readers for MatRust"
+license = "GPL-3.0-or-later"
+publish = false
+
+[features]
+default = []
+plot-export = ["matrust-core-model/plot-export", "matrust-engine/plot-export", "dep:image", "dep:tiff"]
+openexr = ["dep:exr"]
+mat-v73 = ["matrust-core-model/mat-v73"]
+
+[dependencies]
+bytemuck = "1"
+exr = { version = "1.74.3", optional = true, default-features = false }
+faer = { version = "=0.24.4", default-features = false, features = ["std", "sparse-linalg"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "bmp", "tiff"] }
+jpeg-decoder = { version = "0.3", default-features = false }
+libm = "0.2"
+matrust-core-model = { path = "../matrust-core-model", default-features = false }
+matrust-engine = { path = "../matrust-engine", default-features = false }
+matrust-fam-b = { path = "../matrust-fam-b", default-features = false }
+nalgebra = { version = "0.34.1", default-features = false, features = ["std"] }
+openjp2 = { version = "=0.7.2", default-features = false }
+rayon = "1.11"
+robust = "1"
+rustfft = "=6.4.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tempfile = "3"
+tiff = { version = "0.11.3", optional = true, default-features = false, features = ["deflate"] }
+zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+calamine = { version = "=0.37.0", default-features = false }
+uuid = { version = "=1.28.0", features = ["v4"] }
+
+[dev-dependencies]
+matrust-core-model = { path = "../matrust-core-model", default-features = false, features = ["test-support"] }
+matrust-engine = { path = "../matrust-engine", default-features = false, features = ["test-support"] }

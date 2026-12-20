@@ -1,3 +1,7 @@
+#[cfg(not(target_arch = "wasm32"))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use matrust::{
     Engine, HostIo, VERSION,
     engine::{HELP, Limits},
@@ -13,11 +17,20 @@ use std::{
 };
 
 /// First Ctrl+C cancels the running calculation; a second one within 2 s exits with 130.
-fn install_interrupt(cancel: Arc<AtomicBool>) {
+fn install_interrupt(
+    cancel: Arc<AtomicBool>,
+    reading_debug: Arc<AtomicBool>,
+    debug_interrupt: Arc<AtomicBool>,
+) {
     let last = Mutex::new(None::<Instant>);
     let result = ctrlc::set_handler(move || {
-        let now = Instant::now();
         let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+        if reading_debug.load(Ordering::SeqCst) {
+            debug_interrupt.store(true, Ordering::SeqCst);
+            *last = None;
+            return;
+        }
+        let now = Instant::now();
         if last.is_some_and(|t| now.duration_since(t) < Duration::from_secs(2)) {
             std::process::exit(130);
         }
@@ -161,12 +174,17 @@ fn run(output_error: Arc<Mutex<Option<io::Error>>>) -> Result<u8, Failure> {
     matrust::initialize_worker_pool(threads)?;
     let mut engine = Engine::with_limits(limits);
     let cancel = engine.cancellation();
+    let reading_debug = Arc::new(AtomicBool::new(false));
+    let debug_interrupt = Arc::new(AtomicBool::new(false));
     engine.set_host_io(Some(Box::new(ConsoleHost {
         output_error: output_error.clone(),
         cancel: cancel.clone(),
         failed: false,
+        debug_enabled: source.is_none(),
+        reading_debug: reading_debug.clone(),
+        debug_interrupt: debug_interrupt.clone(),
     })));
-    install_interrupt(cancel.clone());
+    install_interrupt(cancel.clone(), reading_debug, debug_interrupt);
     let directory = source_directory.unwrap_or(std::env::current_dir().map_err(|e| e.to_string())?);
     engine.set_function_directory(&directory)?;
     engine.set_file_directory(&directory)?;
@@ -191,15 +209,24 @@ fn run(output_error: Arc<Mutex<Option<io::Error>>>) -> Result<u8, Failure> {
                 io::stdout().flush().map_err(|e| e.to_string())?;
             }
             // The lock is released between commands: `input` reads stdin too.
-            let mut line = String::new();
-            if stdin
-                .lock()
-                .read_line(&mut line)
-                .map_err(|e| e.to_string())?
-                == 0
-            {
-                break;
-            }
+            let line = if interactive {
+                let mut line = String::new();
+                if stdin
+                    .lock()
+                    .read_line(&mut line)
+                    .map_err(|e| e.to_string())?
+                    == 0
+                {
+                    break;
+                }
+                line
+            } else {
+                match piped_stdin_rx().lock().unwrap().recv() {
+                    Ok(Ok(Some(line))) => line,
+                    Ok(Ok(None)) | Err(_) => break,
+                    Ok(Err(e)) => return Err(e.to_string().into()),
+                }
+            };
             let line = line.strip_suffix('\n').unwrap_or(&line);
             let line = line.strip_suffix('\r').unwrap_or(line);
             if matches!(line.trim(), "exit" | "quit") {
@@ -238,6 +265,9 @@ struct ConsoleHost {
     output_error: Arc<Mutex<Option<io::Error>>>,
     cancel: Arc<AtomicBool>,
     failed: bool,
+    debug_enabled: bool,
+    reading_debug: Arc<AtomicBool>,
+    debug_interrupt: Arc<AtomicBool>,
 }
 impl ConsoleHost {
     fn record_error(&mut self, result: io::Result<()>) -> bool {
@@ -262,10 +292,41 @@ impl HostIo for ConsoleHost {
             return None;
         }
         drop(stdout);
-        let mut line = String::new();
-        match io::stdin().lock().read_line(&mut line) {
-            Ok(0) | Err(_) => None,
-            Ok(_) => Some(line),
+        if io::stdin().is_terminal() {
+            let mut line = String::new();
+            match io::stdin().lock().read_line(&mut line) {
+                Ok(0) | Err(_) => None,
+                Ok(_) => Some(line),
+            }
+        } else {
+            match piped_stdin_rx().lock().unwrap().recv() {
+                Ok(Ok(Some(line))) => Some(line),
+                _ => None,
+            }
+        }
+    }
+    fn supports_debug_pause(&self) -> bool {
+        self.debug_enabled
+    }
+    fn debug_read(&mut self, prompt: &str) -> Option<String> {
+        let terminal = io::stdin().is_terminal();
+        if terminal {
+            let mut stdout = io::stdout().lock();
+            if !self.record_error(write!(stdout, "{prompt}").and_then(|()| stdout.flush())) {
+                return None;
+            }
+        }
+        self.debug_interrupt.store(false, Ordering::SeqCst);
+        self.reading_debug.store(true, Ordering::SeqCst);
+        let line = debug_console_line(terminal, &self.debug_interrupt);
+        self.reading_debug.store(false, Ordering::SeqCst);
+        if self.debug_interrupt.swap(false, Ordering::SeqCst) {
+            if terminal {
+                println!();
+            }
+            Some("dbquit".into())
+        } else {
+            line
         }
     }
     fn show_output(&mut self, lines: &[String], _clear: bool) -> bool {
@@ -287,6 +348,77 @@ impl HostIo for ConsoleHost {
             .write_all(text.as_bytes())
             .and_then(|()| stderr.flush());
         true
+    }
+}
+fn piped_stdin_rx() -> &'static Mutex<std::sync::mpsc::Receiver<io::Result<Option<String>>>> {
+    static RX: std::sync::OnceLock<Mutex<std::sync::mpsc::Receiver<io::Result<Option<String>>>>> =
+        std::sync::OnceLock::new();
+    RX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            loop {
+                let mut line = String::new();
+                let msg = match io::stdin().lock().read_line(&mut line) {
+                    Ok(0) => Ok(None),
+                    Ok(_) => Ok(Some(line)),
+                    Err(e) => Err(e),
+                };
+                let done = matches!(msg, Ok(None) | Err(_));
+                if tx.send(msg).is_err() || done {
+                    break;
+                }
+            }
+        });
+        Mutex::new(rx)
+    })
+}
+
+// Poll terminal input so the Ctrl+C handler can wake the debugger even when
+// the platform restarts interrupted reads. Pipes use a helper thread so
+// Ctrl+C/SIGINT can wake `recv_timeout` without dropping buffered input.
+fn debug_console_line(terminal: bool, interrupted: &AtomicBool) -> Option<String> {
+    if !terminal {
+        let rx = piped_stdin_rx().lock().unwrap();
+        loop {
+            if interrupted.load(Ordering::SeqCst) {
+                return None;
+            }
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(Ok(Some(line))) => return Some(line),
+                Ok(Ok(None))
+                | Ok(Err(_))
+                | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+    #[cfg(unix)]
+    if terminal {
+        let mut fd = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            if interrupted.load(Ordering::SeqCst) {
+                return None;
+            }
+            // SAFETY: fd points to one initialized pollfd for the duration of poll.
+            let result = unsafe { libc::poll(&mut fd, 1, 50) };
+            if result > 0 {
+                break;
+            }
+            if result < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return None;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (terminal, interrupted);
+    let mut line = String::new();
+    match io::stdin().lock().read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line),
     }
 }
 fn write_console_lines(stdout: &mut impl Write, lines: &[String]) -> io::Result<()> {

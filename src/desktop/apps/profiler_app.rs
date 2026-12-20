@@ -183,9 +183,10 @@ pub fn validate_code(code: &str) -> Result<(), String> {
                 branches,
                 otherwise,
             } => branches.iter().any(|b| definitions(&b.body)) || definitions(otherwise),
-            S::While { body, .. } | S::For { body, .. } | S::SerialBlock { body, .. } => {
-                definitions(body)
-            }
+            S::While { body, .. }
+            | S::For { body, .. }
+            | S::ParFor { body, .. }
+            | S::SerialBlock { body, .. } => definitions(body),
             S::Try { body, handler, .. } => definitions(body) || definitions(handler),
             S::Switch {
                 cases, otherwise, ..

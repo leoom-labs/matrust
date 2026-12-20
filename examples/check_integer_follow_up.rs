@@ -74,6 +74,7 @@ fn state(values: BTreeMap<String, Array>) -> matrust::session::Session {
         history: vec![],
         model: Default::default(),
         model_path: None,
+        block_diagram_model: None,
         model_baseline: None,
     }
 }

@@ -310,7 +310,6 @@ fn complex_division_rejects_unsupported_operands_without_panicking() {
     for statement in [
         "x = mrdivide({1}, 1i);",
         "x = mldivide(1i, int8(2));",
-        "x = single(2) / 1i;",
         "x = {1} / 1i;",
     ] {
         let mut engine = Engine::default();

@@ -744,14 +744,13 @@ fn first_result_is_limited_to_direct_single_target_assignment() {
         .unwrap();
     assert_eq!(e.variables["x"].data(), &[2.]);
     assert_eq!(e.variables["y"].data(), &[4.]);
-    for source in [
-        "z=c{:}+1;",
-        "z=s.a+1;",
-        "A=[1 2;3 4]; idx={2,':'}; z=A(idx{:});",
-    ] {
+    for source in ["z=c{:}+1;", "z=s.a+1;"] {
         assert!(e.execute(source).is_err(), "{source}");
         assert!(!e.contains_array("z"));
     }
+    // A cs-list used as subscripts is valid MATLAB: A(idx{:}) is A(2,:).
+    e.execute("A=[1 2;3 4]; idx={2,':'}; z=A(idx{:});").unwrap();
+    assert_eq!(e.variables["z"].data(), &[3., 4.]);
 }
 
 #[test]

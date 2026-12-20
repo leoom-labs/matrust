@@ -1,5 +1,5 @@
 //! Length-delimited, bounded messages between desktop and PDF renderer.
-use matrust::Result;
+use matrust_core_model::Result;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     io::{Read, Write},

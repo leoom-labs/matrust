@@ -250,6 +250,96 @@ impl Layout {
             Self::text(ui, "SIZE", size, font, p.text_muted);
         }
     }
+    pub(super) fn debug_header(self, ui: &mut egui::Ui) {
+        let p = tokens::palette(ui.ctx());
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(self.width, self.height), egui::Sense::hover());
+        let [name, value, size] = self.columns(rect);
+        let font = panels::caption_semibold(ui);
+        Self::text(ui, "NAME", name, font.clone(), p.text_muted);
+        Self::text(ui, "CLASS", value, font.clone(), p.text_muted);
+        if self.show_size {
+            Self::text(ui, "SIZE", size, font, p.text_muted);
+        }
+    }
+    pub(super) fn debug_row(
+        self,
+        ui: &mut egui::Ui,
+        var: &matrust::DebugVariable,
+    ) -> egui::Response {
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(self.width, self.height), egui::Sense::hover());
+        let dimensions = if var.size.is_empty() {
+            "0x0".to_owned()
+        } else {
+            var.size
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join("x")
+        };
+        let description = format!("{}, {}, {}", var.name, dimensions, var.class);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &description)
+        });
+        if ui.is_rect_visible(rect) {
+            let p = tokens::palette(ui.ctx());
+            let fill = if response.hovered() {
+                p.canvas
+            } else {
+                Color32::TRANSPARENT
+            };
+            ui.painter().rect_filled(rect, 0., fill);
+            let [name_rect, value_rect, size_rect] = self.columns(rect);
+            let body = ui.text_style_height(&egui::TextStyle::Body);
+            let chip_fits = self.show_size && {
+                let chip_width = (ui
+                    .painter()
+                    .layout_no_wrap(
+                        dimensions.clone(),
+                        egui::FontId::monospace(tokens::CAPTION),
+                        p.text_muted,
+                    )
+                    .size()
+                    .x
+                    + tokens::M)
+                    .max(tokens::SIZE_CHIP_MIN_WIDTH);
+                size_rect.right() - chip_width - tokens::S >= value_rect.left() + MIN_COLUMN
+            };
+            let chip_left = if chip_fits {
+                panels::chip(
+                    ui,
+                    egui::pos2(size_rect.right(), size_rect.center().y),
+                    &dimensions,
+                    rect,
+                )
+                .left()
+                    - tokens::S
+            } else {
+                f32::INFINITY
+            };
+            let name_rect = name_rect.with_max_x(name_rect.right().min(chip_left));
+            let name_font = panels::semibold_font(ui, body.min(tokens::BODY));
+            let shown = truncate_middle(ui, &var.name, &name_font, name_rect.width());
+            Self::text(ui, &shown, name_rect, name_font, p.text);
+            let value_rect = value_rect.with_max_x(value_rect.right().min(chip_left));
+            let class_text = if chip_fits {
+                var.class.clone()
+            } else {
+                format!("{dimensions} {}", var.class)
+            };
+            Self::text(
+                ui,
+                &class_text,
+                value_rect,
+                egui::FontId::monospace(tokens::SMALL_CODE),
+                p.text_muted,
+            );
+        }
+        response.on_hover_ui(|ui| {
+            ui.label(format!("{}\n{}, {}", var.name, var.class, dimensions));
+        })
+    }
     pub(super) fn row(
         self,
         ui: &mut egui::Ui,

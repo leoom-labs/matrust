@@ -166,3 +166,238 @@ fn script_math_dispatch_preserves_rounding_and_large_angle_behavior() {
         (-0_f64).to_bits()
     );
 }
+
+#[test]
+fn dot_power_fast_paths_and_special_values() {
+    let mut engine = Engine::default();
+    // Deterministic pseudo-random real data (both signs, including large chunk > 4096).
+    engine
+        .execute(
+            "rng(0); x = randn(1, 5000) * 10; \
+             sq_pow = x .^ 2; sq_mul = x .* x; \
+             id_pow = x .^ 1; \
+             z_pow = [x, 0, -0, NaN, Inf, -Inf] .^ 0; \
+             zm_pow = [NaN, -3, 0] .^ (-0); \
+             inv_pow = [2, -4, 0, -0, Inf, -Inf, NaN] .^ -1; \
+             pos = [0, -0, 0.25, 1, 2, 9, 1e10, Inf, NaN]; \
+             rt_pow = pos .^ 0.5; \
+             rt_sqrt = sqrt(pos); \
+             neg_zero_inv = 1 ./ ((-0) .^ 0.5); \
+             r_neg_sq = [-2 3] .^ 2; \
+             r_neg_inv = [-2 3] .^ -1; \
+             r_inf_rt = Inf .^ 0.5; \
+             r_ninf_sq = (-Inf) .^ 2; \
+             r_nan_sq = NaN .^ 2; \
+             r_ninf_nhalf = (-Inf) .^ (-0.5);",
+        )
+        .unwrap();
+
+    // x.^2 == x.*x exact (bit-for-bit) on random data
+    let sq_pow = engine.variables["sq_pow"].data();
+    let sq_mul = engine.variables["sq_mul"].data();
+    assert_eq!(sq_pow.len(), 5000);
+    for (&a, &b) in sq_pow.iter().zip(sq_mul) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+
+    // x.^1 exact
+    for (&a, &b) in engine.variables["x"]
+        .data()
+        .iter()
+        .zip(engine.variables["id_pow"].data())
+    {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+
+    // x.^0 -> 1.0 everywhere, including NaN and +-Inf
+    for &v in engine.variables["z_pow"].data() {
+        assert_eq!(v.to_bits(), 1.0_f64.to_bits());
+    }
+    for &v in engine.variables["zm_pow"].data() {
+        assert_eq!(v.to_bits(), 1.0_f64.to_bits());
+    }
+
+    // x.^-1 exact
+    let inv = engine.variables["inv_pow"].data();
+    assert_eq!(inv[0].to_bits(), 0.5_f64.to_bits());
+    assert_eq!(inv[1].to_bits(), (-0.25_f64).to_bits());
+    assert_eq!(inv[2].to_bits(), f64::INFINITY.to_bits());
+    assert_eq!(inv[3].to_bits(), f64::NEG_INFINITY.to_bits());
+    assert_eq!(inv[4].to_bits(), 0.0_f64.to_bits());
+    assert_eq!(inv[5].to_bits(), (-0.0_f64).to_bits());
+    assert!(inv[6].is_nan());
+
+    // x.^0.5 vs sqrt, with -0 -> +0 (verified via 1./result == +Inf and bits)
+    let rt_pow = engine.variables["rt_pow"].data();
+    let rt_sqrt = engine.variables["rt_sqrt"].data();
+    assert_eq!(rt_pow[0].to_bits(), 0.0_f64.to_bits());
+    assert_eq!(rt_pow[1].to_bits(), 0.0_f64.to_bits()); // -0.^0.5 == +0
+    assert_eq!(
+        engine.variables["neg_zero_inv"].data()[0].to_bits(),
+        f64::INFINITY.to_bits()
+    );
+    for i in 2..rt_pow.len() {
+        if rt_sqrt[i].is_nan() {
+            assert!(rt_pow[i].is_nan());
+        } else {
+            assert_eq!(rt_pow[i].to_bits(), rt_sqrt[i].to_bits());
+        }
+    }
+
+    // [-2 3].^2 and [-2 3].^-1 stay real
+    assert!(!engine.complex_variables.contains_key("r_neg_sq"));
+    assert_eq!(engine.variables["r_neg_sq"].data(), &[4.0, 9.0]);
+    assert!(!engine.complex_variables.contains_key("r_neg_inv"));
+    assert_eq!(engine.variables["r_neg_inv"].data(), &[-0.5, 1.0 / 3.0]);
+
+    // NaN / Inf bases
+    assert_eq!(engine.variables["r_inf_rt"].data()[0], f64::INFINITY);
+    assert_eq!(engine.variables["r_ninf_sq"].data()[0], f64::INFINITY);
+    assert!(engine.variables["r_nan_sq"].data()[0].is_nan());
+    assert!(!engine.complex_variables.contains_key("r_ninf_nhalf"));
+    assert_eq!(engine.variables["r_ninf_nhalf"].data()[0], 0.0);
+}
+
+#[test]
+fn dot_power_complex_promotion_scalar_matrix_and_expansion() {
+    let mut engine = Engine::default();
+    engine
+        .execute(
+            "c_half = [-1 4] .^ 0.5; \
+             c_cbrt = [-8 8] .^ (1/3); \
+             s_pos = 2 .^ [1 2 3]; \
+             s_neg = (-2) .^ [0.5 1]; \
+             m_pos = [2 3; 4 5] .^ [0.5 1.5; 2 0.25]; \
+             m_neg_int = [-2 3; -4 5] .^ [2 3; -1 0]; \
+             m_neg_frac = [2 3; -4 5] .^ [2 3; 0.5 1]; \
+             exp_mat = [1; 2] .^ [1 2];",
+        )
+        .unwrap();
+
+    // [-1 4].^0.5 -> complex [1i 2]
+    let c_half = engine.complex_variables["c_half"].data();
+    assert_eq!(c_half.len(), 2);
+    assert!(c_half[0].re.abs() < 1e-15);
+    assert!((c_half[0].im - 1.0).abs() < 1e-15);
+    assert!((c_half[1].re - 2.0).abs() < 1e-15);
+    assert_eq!(c_half[1].im, 0.0);
+
+    // [-8 8].^(1/3) -> complex for -8: 2*(cos(pi/3) + i*sin(pi/3)) = 1 + i*sqrt(3)
+    let c_cbrt = engine.complex_variables["c_cbrt"].data();
+    assert_eq!(c_cbrt.len(), 2);
+    assert!((c_cbrt[0].re - 1.0).abs() < 1e-14);
+    assert!((c_cbrt[0].im - 3.0_f64.sqrt()).abs() < 1e-14);
+    assert!((c_cbrt[1].re - 2.0).abs() < 1e-14);
+    assert_eq!(c_cbrt[1].im, 0.0);
+
+    // scalar .^ matrix
+    assert!(!engine.complex_variables.contains_key("s_pos"));
+    assert_eq!(engine.variables["s_pos"].data(), &[2.0, 4.0, 8.0]);
+    let s_neg = engine.complex_variables["s_neg"].data();
+    assert_eq!(s_neg.len(), 2);
+    assert!(s_neg[0].re.abs() < 1e-15);
+    assert!((s_neg[0].im - 2.0_f64.sqrt()).abs() < 1e-15);
+    assert!((s_neg[1].re + 2.0).abs() < 1e-15);
+    assert_eq!(s_neg[1].im, 0.0);
+
+    // same-shape matrix .^ matrix: all-positive stays real
+    assert!(!engine.complex_variables.contains_key("m_pos"));
+    assert_eq!(
+        (
+            engine.variables["m_pos"].rows(),
+            engine.variables["m_pos"].cols()
+        ),
+        (2, 2)
+    );
+    // negative base with integer exponents stays real
+    assert!(!engine.complex_variables.contains_key("m_neg_int"));
+    assert_eq!(
+        engine.variables["m_neg_int"].data(),
+        &[4.0, -0.25, 27.0, 1.0]
+    );
+    // one negative base with fractional exponent promotes to complex
+    let m_neg_frac = engine.complex_variables["m_neg_frac"].data();
+    assert_eq!(
+        (
+            engine.complex_variables["m_neg_frac"].rows(),
+            engine.complex_variables["m_neg_frac"].cols()
+        ),
+        (2, 2)
+    );
+    assert!((m_neg_frac[0].re - 4.0).abs() < 1e-15 && m_neg_frac[0].im == 0.0);
+    assert!(m_neg_frac[1].re.abs() < 1e-15 && (m_neg_frac[1].im - 2.0).abs() < 1e-15);
+    assert!((m_neg_frac[2].re - 27.0).abs() < 1e-15 && m_neg_frac[2].im == 0.0);
+    assert!((m_neg_frac[3].re - 5.0).abs() < 1e-15 && m_neg_frac[3].im == 0.0);
+
+    // real expansion [1;2].^[1 2] unchanged -> [1 1; 2 4] (column-major: [1, 2, 1, 4])
+    assert!(!engine.complex_variables.contains_key("exp_mat"));
+    assert_eq!(
+        (
+            engine.variables["exp_mat"].rows(),
+            engine.variables["exp_mat"].cols()
+        ),
+        (2, 2)
+    );
+    assert_eq!(engine.variables["exp_mat"].data(), &[1.0, 2.0, 1.0, 4.0]);
+}
+
+#[test]
+fn dot_power_non_special_exponents_bit_identical_to_powf() {
+    let mut engine = Engine::default();
+    let bases = [
+        0.0_f64,
+        -0.0,
+        1e-12,
+        0.3,
+        0.7,
+        1.0,
+        1.3,
+        2.5,
+        std::f64::consts::PI,
+        17.7,
+        1e5,
+        f64::INFINITY,
+        f64::NAN,
+    ];
+    let exponents = [
+        3.0_f64,
+        -2.0,
+        4.0,
+        1.5,
+        -0.5,
+        0.25,
+        -1.75,
+        2.5,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ];
+    engine.variables.insert(
+        "x".into(),
+        Matrix::from_column_vec(1, bases.len(), bases.to_vec()).unwrap(),
+    );
+    for p in exponents {
+        engine
+            .variables
+            .insert("p".into(), Matrix::from_column_vec(1, 1, vec![p]).unwrap());
+        engine.execute("y = x .^ p;").unwrap();
+        assert!(
+            !engine.complex_variables.contains_key("y"),
+            "unexpected complex promotion for p={p}"
+        );
+        let got = engine.variables["y"].data();
+        assert_eq!(got.len(), bases.len());
+        for (&x, &actual) in bases.iter().zip(got) {
+            let expected = x.powf(p);
+            if expected.is_nan() {
+                assert!(actual.is_nan(), "x={x}, p={p}: expected NaN, got {actual}");
+            } else {
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "x={x}, p={p}: got {actual} vs powf {expected}"
+                );
+            }
+        }
+    }
+}

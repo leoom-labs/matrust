@@ -1,4 +1,11 @@
-use matrust::Engine;
+use matrust::{Array, Engine};
+
+fn numeric(a: Array) -> Vec<f64> {
+    match a {
+        Array::Numeric(m) => m.data().to_vec(),
+        _ => panic!("expected a numeric array"),
+    }
+}
 
 #[test]
 fn user_launcher_functions_keep_output_targets_and_input_names() {
@@ -47,7 +54,11 @@ fn launcher_counts_expanded_inputs() {
         ("C={}; [x,y]=imtool(C{:})", "imtool: expected no outputs"),
         (
             "C={1,2}; imtool(C{:})",
-            "imtool with arguments is not supported; call imtool with no inputs",
+            "imtool display range must be two finite increasing values",
+        ),
+        (
+            "C={1,2}; fvtool(C{:})",
+            "fvtool with arguments is not supported; call fvtool with no inputs",
         ),
     ] {
         let error = engine.execute(call).unwrap_err();
@@ -121,12 +132,17 @@ fn app_launchers_require_the_desktop_and_no_inputs_or_outputs() {
                 "{call}: {error}"
             );
         }
+        // imtool/imageViewer take image inputs: see the tests below.
+        let image_app = matches!(name, "imtool" | "imageViewer");
         for call in [
             format!("{name}(1)"),
             format!("{name}(obj)"),
             format!("{name}(zeros(2,2,3))"),
             format!("{name} filename"),
         ] {
+            if image_app {
+                continue;
+            }
             let error = engine.execute(&call).unwrap_err();
             assert!(
                 error.ends_with(&format!(
@@ -154,4 +170,248 @@ fn app_launchers_require_the_desktop_and_no_inputs_or_outputs() {
             "{name}: {which}"
         );
     }
+}
+
+/// imtool doc page Syntax + Name-Value (imageViewer takes the same forms):
+/// argument errors at the call, also without the desktop (-batch).
+#[test]
+fn image_viewer_launchers_check_arguments_at_the_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("gray.png");
+    let png = png.to_str().unwrap().replace('\'', "''");
+    let mut engine = Engine::default();
+    engine
+        .execute(&format!(
+            "obj = inputParser; imwrite(uint8(magic(4)*10), '{png}');"
+        ))
+        .unwrap();
+    for name in ["imtool", "imageViewer"] {
+        for (call, expected) in [
+            (
+                "magic(4),[3 1]",
+                "display range must be two finite increasing values",
+            ),
+            (
+                "magic(4),[1 NaN]",
+                "display range must be two finite increasing values",
+            ),
+            (
+                "magic(4),'DisplayRange',[2 2]",
+                "DisplayRange must be two finite increasing values",
+            ),
+            (
+                "magic(4),'DisplayRange','x'",
+                "DisplayRange must be numeric",
+            ),
+            (
+                "uint8(magic(4)),[0 0 2; 1 1 1]",
+                "Colormap values must be in the range [0, 1]",
+            ),
+            (
+                "uint8(magic(4)),'Colormap',[0 0; 1 1]",
+                "Colormap must be an m-by-3 matrix",
+            ),
+            (
+                "rand(4,4,3),gray(4)",
+                "a colormap needs an M-by-N indexed image",
+            ),
+            (
+                "magic(4),'Foo',1",
+                "unsupported option 'foo' (supported: Colormap, DisplayRange, InitialMagnification, Interpolation)",
+            ),
+            (
+                "magic(4),'InitialMagnification','huge'",
+                "InitialMagnification must be 'adaptive', 'fit' or a positive finite scalar",
+            ),
+            (
+                "magic(4),'InitialMagnification',-5",
+                "InitialMagnification must be 'adaptive', 'fit' or a positive finite scalar",
+            ),
+            (
+                "magic(4),'Interpolation','cubic'",
+                "Interpolation must be 'nearest' or 'bilinear'",
+            ),
+            (
+                "magic(4),'DisplayRange'",
+                "name-value arguments must come in pairs",
+            ),
+            (
+                "int16(magic(4))",
+                "expected a real M-by-N or M-by-N-by-3 uint8, uint16, single, double or logical image",
+            ),
+            (
+                "complex(magic(4),1)",
+                "expected a real M-by-N or M-by-N-by-3 uint8, uint16, single, double or logical image",
+            ),
+            (
+                "zeros(2,2,2)",
+                "expected a real M-by-N or M-by-N-by-3 uint8, uint16, single, double or logical image",
+            ),
+            (
+                "obj",
+                "expected a real M-by-N or M-by-N-by-3 uint8, uint16, single, double or logical image",
+            ),
+            ("1,2,3", "or {name}(filename), then Name,Value pairs"),
+        ] {
+            let call = format!("{name}({call})");
+            let error = engine.execute(&call).unwrap_err();
+            let expected = expected.replace("{name}", name);
+            assert!(error.ends_with(&expected), "{call}: {error}");
+            assert!(!error.contains("requires the desktop"), "{call}: {error}");
+        }
+        let missing = dir.path().join("missing_1209.png");
+        let call = format!(
+            "{name}('{}')",
+            missing.to_str().unwrap().replace('\'', "''")
+        );
+        let error = engine.execute(&call).unwrap_err();
+        assert!(!error.contains("requires the desktop"), "{call}: {error}");
+        for valid in [
+            "uint8(magic(4)*10),[20 100]".to_owned(),
+            "magic(4),[]".into(),
+            "magic(4),'DisplayRange',[]".into(),
+            "rand(4,5,3)".into(),
+            "true(3,4)".into(),
+            "uint8([0 1; 1 0]),[0 0 0; 1 0 0]".into(),
+            "magic(4),'Colormap',gray(8)".into(),
+            "magic(4),'InitialMagnification',200".into(),
+            "magic(4),'InitialMagnification','fit'".into(),
+            "magic(4),InitialMagnification='adaptive',Interpolation='bilinear'".into(),
+            format!("'{png}'"),
+            format!("'{png}',[20 100]"),
+        ] {
+            let call = format!("{name}({valid})");
+            let error = engine.execute(&call).unwrap_err();
+            assert!(
+                error.ends_with(&format!("{name} requires the desktop")),
+                "{call}: {error}"
+            );
+            let error = engine.execute(&format!("x = {call};")).unwrap_err();
+            assert!(
+                error.ends_with(&format!("{name}: expected no outputs")),
+                "{call}: {error}"
+            );
+        }
+    }
+}
+
+/// The image payload sits next to the launch record; no workspace variables.
+/// magic(4) holds 1..16 (published magic-square definition, Octave magic).
+#[test]
+fn image_viewer_launch_payload_carries_the_call() {
+    use matrust::engine::app_launchers::{ImageSource, Launch, Magnification};
+    use matrust::session::ToolTab;
+    let mut engine = Engine::default();
+    let presentation = matrust::engine::app_launchers::present();
+    engine
+        .execute("imtool(uint8(magic(4)*10),[20 100],'InitialMagnification',200)")
+        .unwrap();
+    let requests = presentation.take();
+    assert_eq!(requests.launches, [Launch::App(ToolTab::ImageViewer)]);
+    let image = requests.image.unwrap();
+    assert_eq!(image.display_range, Some([20., 100.]));
+    assert_eq!(image.magnification, Magnification::Percent(200.));
+    let ImageSource::Array(array) = &image.source else {
+        panic!("array source");
+    };
+    assert_eq!((array.class(), &array.dims()[..]), ("uint8", &[4, 4][..]));
+    assert!(engine.variables.is_empty(), "no hidden variables");
+
+    for (call, range) in [
+        ("imageViewer(magic(4),[])", Some([1., 16.])),
+        ("imtool(magic(4),'DisplayRange',[])", Some([1., 16.])),
+        // [] is [min(I(:)) max(I(:))] (imtool/imageViewer doc), equal
+        // endpoints of a constant image included.
+        ("imtool(uint8(ones(3)),[])", Some([1., 1.])),
+        ("imtool(7*ones(2),[])", Some([7., 7.])),
+        ("imtool(7*ones(2),'DisplayRange',[])", Some([7., 7.])),
+        ("imageViewer(7*ones(2),[])", Some([7., 7.])),
+        ("imageViewer(7*ones(2),'DisplayRange',[])", Some([7., 7.])),
+        ("imtool(magic(4))", None),
+        // Truecolor and indexed images have no display range.
+        ("imtool(rand(3,3,3),[0 0.5])", None),
+        (
+            "imtool(uint8([0 1]),[0 0 0; 1 1 1],'DisplayRange',[0 1])",
+            None,
+        ),
+    ] {
+        engine.execute(call).unwrap();
+        let image = presentation.take().image.unwrap();
+        assert_eq!(image.display_range, range, "{call}");
+        assert_eq!(image.magnification, Magnification::Adaptive, "{call}");
+    }
+
+    engine
+        .execute("imtool(uint8([0 1; 2 1]), [0 0 0; 1 0 0; 0 0 1], 'InitialMagnification', 'fit')")
+        .unwrap();
+    let image = presentation.take().image.unwrap();
+    let map = image.map.unwrap();
+    assert_eq!(&map.dims()[..], &[3, 3]);
+    assert_eq!(numeric(map), [0., 1., 0., 0., 0., 0., 0., 0., 1.]);
+    assert!(image.colormap.is_none());
+    assert_eq!(image.magnification, Magnification::Fit);
+
+    // 'Colormap' colours an intensity image and replaces an indexed image's map.
+    engine
+        .execute("imtool(magic(4),'Colormap',[0 0 0; 1 0 0])")
+        .unwrap();
+    let image = presentation.take().image.unwrap();
+    assert!(image.map.is_none());
+    assert_eq!(numeric(image.colormap.unwrap()), [0., 1., 0., 0., 0., 0.]);
+    engine
+        .execute("imtool(uint8([0 1]),[0 0 0; 1 1 1],'Colormap',[1 0 0; 0 1 0])")
+        .unwrap();
+    let image = presentation.take().image.unwrap();
+    assert_eq!(numeric(image.map.unwrap()), [1., 0., 0., 1., 0., 0.]);
+    assert!(image.colormap.is_none());
+
+    // A later call without inputs keeps the viewer's image, also one queued
+    // earlier in the same job; other windows do not touch it.
+    for (call, launches) in [
+        ("imtool([0 1]); imtool", 1),
+        ("imageViewer([0 1]); imageViewer", 1),
+        ("imtool([0 1]); imageViewer", 1),
+        ("imtool([0 1]); imtool; imageSegmenter; imtool", 2),
+    ] {
+        engine.execute(call).unwrap();
+        let requests = presentation.take();
+        assert_eq!(requests.len(), launches, "{call}");
+        let image = requests.image.expect(call);
+        let ImageSource::Array(array) = &image.source else {
+            panic!("array source");
+        };
+        assert_eq!(numeric(array.clone()), [0., 1.], "{call}");
+    }
+    engine.execute("imtool").unwrap();
+    assert!(presentation.take().image.is_none());
+    engine.execute("imtool(magic(4)); imageSegmenter").unwrap();
+    let requests = presentation.take();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.image.is_some());
+    assert!(engine.variables.is_empty(), "no hidden variables");
+}
+
+#[test]
+fn image_viewer_launch_reads_files_at_the_call() {
+    use matrust::engine::app_launchers::ImageSource;
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = Engine::default();
+    engine.set_current_folder(dir.path()).unwrap();
+    engine
+        .execute("imwrite(uint8(magic(4)*10), 'gray.png'); clear")
+        .unwrap();
+    let presentation = matrust::engine::app_launchers::present();
+    engine.execute("imtool('gray.png', [])").unwrap();
+    let image = presentation.take().image.unwrap();
+    let ImageSource::File(path) = &image.source else {
+        panic!("file source");
+    };
+    assert_eq!(
+        path.canonicalize().unwrap(),
+        dir.path().join("gray.png").canonicalize().unwrap()
+    );
+    // [] on the file's pixels: magic(4)*10 spans 10..160.
+    assert_eq!(image.display_range, Some([10., 160.]));
+    assert!(image.map.is_none());
+    assert!(engine.variables.is_empty(), "no hidden variables");
 }

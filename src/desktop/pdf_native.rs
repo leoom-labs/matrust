@@ -1,7 +1,7 @@
 //! Windows-native PDF snapshots and page rendering, called only on the worker.
 //! The native API owns parser/render internals; encoded/output bounds are not RSS caps.
 use super::image_load::Preview;
-use matrust::Result;
+use matrust_core_model::Result;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},

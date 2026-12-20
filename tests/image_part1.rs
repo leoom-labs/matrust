@@ -639,11 +639,7 @@ fn fspecial_kernels_follow_the_published_formulas() {
     );
     run(&mut e, "z = abs(sum(sum(fspecial('log'))));");
     assert!(matrix(&e, "z").data()[0] < 1e-15);
-    assert!(
-        error(&mut e, "fspecial('disk')")
-            .contains("fspecial: the filter type 'disk' is not supported yet")
-    );
-    assert!(error(&mut e, "fspecial('motion', 9, 0)").contains("not supported yet"));
+    assert!(error(&mut e, "fspecial('uifigure')").contains("unknown filter type"));
 }
 
 #[test]
@@ -757,8 +753,8 @@ fn errors_name_the_problem() {
     );
     #[cfg(feature = "plot-export")]
     assert!(
-        error(&mut f, "imwrite(uint8(1), 'x.tif', 'Compression', 'none')")
-            .contains("imwrite: the TIFF parameter 'compression' is not supported yet")
+        error(&mut f, "imwrite(uint8(1), 'x.tif', 'BogusParam', 'none')")
+            .contains("imwrite: the TIFF parameter 'bogusparam' is not supported yet")
     );
 }
 
@@ -1129,7 +1125,7 @@ fn large_filters_stop_promptly_when_cancelled() {
 // ------------------------------------------------------- rgb2ind and GIF
 
 #[test]
-fn r5f8_rgb2ind_exact_palette_median_cut_map_and_tolerance_forms() {
+fn r5f8_rgb2ind_exact_palette_min_variance_map_and_tolerance_forms() {
     let mut e = Engine::default();
     // Four colours: red, green / blue, white / red, green (hand values).
     run(
@@ -1149,9 +1145,10 @@ fn r5f8_rgb2ind_exact_palette_median_cut_map_and_tolerance_forms() {
         0.,
     );
     assert_values(&mut e, "ok", &[1, 3], &[1.; 3], 0.);
-    // Two colours by median cut: the R side splits {blue, green} (weights
-    // 1, 2) from {red, white} (2, 1) at the weighted median; each entry is
-    // the weighted mean of its box, and pixels take the nearest entry.
+    // Two colours by minimum variance: cutting R (or G, tied; first axis wins)
+    // between {blue, green} (weights 1, 2) and {red, white} (2, 1) leaves the
+    // least squared error; each entry is the weighted mean of its box, and
+    // pixels take the nearest entry.
     run(&mut e, "[X2, map2] = rgb2ind(RGB, 2, 'dither');");
     assert_values(
         &mut e,
@@ -1166,7 +1163,7 @@ fn r5f8_rgb2ind_exact_palette_median_cut_map_and_tolerance_forms() {
     run(
         &mut e,
         "P = cat(3, [0.2 0.5 0.9 0.6], [0.2 0 0.2 0.6], [0.2 0 0.1 0.5]);
-         Xm = rgb2ind(P, [0 0 0; 1 0 0; 1 1 1; 0.5 0.5 0.5]);
+         Xm = rgb2ind(P, [0 0 0; 1 0 0; 1 1 1; 0.5 0.5 0.5], 'nodither');
          Xw = rgb2ind(uint8(cat(3, 255, 255, 255)), [zeros(299, 3); 1 1 1]);",
     );
     assert!(class_is(&mut e, "Xm", "uint8"));
@@ -1176,7 +1173,7 @@ fn r5f8_rgb2ind_exact_palette_median_cut_map_and_tolerance_forms() {
     // Tolerance: floor(1/tol)+1 levels per channel, the map holds the used ones.
     run(
         &mut e,
-        "[Xt, mapt] = rgb2ind(cat(3, [0 0.3 1 0.8], [0 0.3 1 0.1], [0 0.3 1 0.1]), 0.5);",
+        "[Xt, mapt] = rgb2ind(cat(3, [0 0.3 1 0.8], [0 0.3 1 0.1], [0 0.3 1 0.1]), 0.5, 'nodither');",
     );
     assert_values(&mut e, "Xt", &[1, 4], &[0., 1., 3., 2.], 0.);
     assert_values(
@@ -1275,7 +1272,7 @@ fn r5f8_animated_gif_writes_loop_delays_appends_and_reads_imfinfo() {
             "valid rows of the colormap",
         ),
         (
-            "imwrite(uint8(1), gray(2), 'x.gif', 'TransparentColor', 0)",
+            "imwrite(uint8(1), gray(2), 'x.gif', 'BogusParam', 0)",
             "not supported yet",
         ),
         (
@@ -1298,4 +1295,87 @@ fn r5f8_animated_gif_writes_loop_delays_appends_and_reads_imfinfo() {
         std::fs::read(dir.path().join("text.gif")).unwrap(),
         malformed
     );
+}
+
+#[test]
+fn imfinfo_tiff_bounds_shared_description_and_polls_cancel() {
+    // Craft a small little-endian TIFF with 50 IFDs all referencing one shared
+    // 64 KiB ImageDescription (~67 KiB on disk, >3 MiB if copied per IFD).
+    let num_ifds: usize = 50;
+    let desc_len: usize = 65_536;
+    let ifd_size = 2 + 4 * 12 + 4; // 4 entries + count + next-IFD offset
+    let desc_offset = 8 + num_ifds * ifd_size;
+    let mut tiff = Vec::with_capacity(desc_offset + desc_len);
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    for i in 0..num_ifds {
+        tiff.extend_from_slice(&4u16.to_le_bytes()); // 4 entries
+        // 256 ImageWidth = 1 (SHORT)
+        tiff.extend_from_slice(&256u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        // 257 ImageLength = 1 (SHORT)
+        tiff.extend_from_slice(&257u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        // 258 BitsPerSample = 8 (SHORT)
+        tiff.extend_from_slice(&258u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        // 270 ImageDescription -> shared 64 KiB ASCII string
+        tiff.extend_from_slice(&270u16.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        tiff.extend_from_slice(&(desc_len as u32).to_le_bytes());
+        tiff.extend_from_slice(&(desc_offset as u32).to_le_bytes());
+        let next = if i + 1 < num_ifds {
+            (8 + (i + 1) * ifd_size) as u32
+        } else {
+            0
+        };
+        tiff.extend_from_slice(&next.to_le_bytes());
+    }
+    assert_eq!(tiff.len(), desc_offset);
+    tiff.resize(desc_offset + desc_len - 1, b'A');
+    tiff.push(0);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.tif");
+    std::fs::write(&path, &tiff).unwrap();
+
+    // Lowered memory budget rejects the amplified copies before allocating.
+    let mut limits = matrust::engine::Limits::browser();
+    limits.memory_bytes = 512 * 1024;
+    let mut small = Engine::with_limits(limits);
+    small.set_file_directory(dir.path()).unwrap();
+    let msg = error(&mut small, "imfinfo('shared.tif')");
+    assert!(
+        msg.contains("imfinfo:") && msg.contains("memory limit"),
+        "expected imfinfo memory limit error, got: {msg}"
+    );
+
+    // Pre-cancelled engine stops cleanly in the IFD walk.
+    let mut cancelled = Engine::default();
+    cancelled.set_file_directory(dir.path()).unwrap();
+    cancelled
+        .cancellation()
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let cmsg = error(&mut cancelled, "imfinfo('shared.tif')");
+    assert!(
+        cmsg.to_ascii_lowercase().contains("cancel"),
+        "expected cancellation error, got: {cmsg}"
+    );
+    cancelled
+        .cancellation()
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+
+    // Under default limits the 50-page file succeeds.
+    run(
+        &mut cancelled,
+        "info = imfinfo('shared.tif'); n = numel(info);",
+    );
+    assert_values(&mut cancelled, "n", &[1, 1], &[50.0], 0.0);
 }

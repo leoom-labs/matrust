@@ -1,0 +1,43 @@
+[package]
+name = "matrust-core-model"
+version.workspace = true
+edition = "2024"
+description = "Core array/value types, DSP kernels, syntax parser, plot model, export, and file formats for MatRust"
+license = "GPL-3.0-or-later"
+publish = false
+
+[features]
+default = ["mat-v73"]
+plot-export = ["dep:png", "dep:resvg", "dep:svg2pdf", "dep:image", "dep:tiff"]
+mat-v73 = ["dep:hdf5", "dep:hdf5-sys"]
+# Exposes test-only helpers needed by layer_tests and unit tests in higher workspace crates.
+test-support = []
+
+[dependencies]
+blake3 = "1.8"
+bytemuck = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+gemm = { version = "0.19", default-features = false, features = ["std", "rayon"] }
+hdf5 = { package = "hdf5-metno", version = "0.15.0", default-features = false, features = ["static", "zlib"], optional = true }
+hdf5-sys = { package = "hdf5-metno-sys", version = "0.12.4", optional = true }
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "bmp", "tiff"] }
+libm = "0.2"
+mat5 = "0.1"
+matsym = { path = "../matsym" }
+memchr = "=2.8.3"
+nalgebra = { version = "0.34.1", default-features = false, features = ["std"] }
+png = { version = "0.18", optional = true }
+rayon = "1.11"
+resvg = { version = "0.45", optional = true, default-features = false, features = ["text", "system-fonts", "raster-images"] }
+rustfft = "=6.4.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+svg2pdf = { version = "0.13", optional = true, default-features = false, features = ["text"] }
+tempfile = "3"
+tiff = { version = "0.11.3", optional = true, default-features = false, features = ["deflate"] }
+unicode-segmentation = { version = "1.13.3", default-features = false }
+wide = "0.7.33"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time = "1.1"

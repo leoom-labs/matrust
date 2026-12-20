@@ -1,6 +1,8 @@
 #[path = "text_search.rs"]
 pub mod text_search;
-use matrust::{Array, Engine, Execution, Matrix, Result, files, plot::Figure, simulation::Model};
+#[cfg(test)]
+use matrust::Matrix;
+use matrust::{Array, BlocksimExt, Engine, Execution, Result, files, plot::Figure};
 #[path = "figure_documents.rs"]
 mod figure_documents;
 #[path = "figure_history.rs"]
@@ -18,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub enum Job {
+    RoiActions(Vec<matrust::engine::RoiAction>),
     SearchFolder(Box<text_search::Request>),
     OpenSearchResult(Box<SearchOpen>),
     RootedVariable(Box<super::variable_edit_job::Request>),
@@ -31,8 +34,6 @@ pub enum Job {
     ApplyDesign(String, PathBuf),
     EditWorkspace(Box<super::workspace_edit::Request>),
     ScriptIo(Box<super::script_io::Request>),
-    ModelWrite(Box<super::model_write::Request>),
-    ReadModel(super::model_read::Request),
     PrepareOpen(Box<super::open_files::EditorOpen>),
     PrepareExportBatch(Box<super::export_batch::Prepare>),
     ExportBatch(Box<super::export_batch::Run>),
@@ -55,7 +56,6 @@ pub enum Job {
     DocumentInFolder(String, PathBuf, PathBuf),
     SelectionInFolder(Arc<str>, std::ops::Range<usize>, PathBuf),
     ScriptViewContext(Box<Job>, Vec<(u32, HistoryView)>),
-    Simulate(Model),
     InspectWorkspace(PathBuf),
     LoadSelectedWorkspace(Box<files::MatCatalog>, std::collections::BTreeSet<String>),
     SaveWorkspace(PathBuf),
@@ -89,6 +89,39 @@ pub enum Job {
     ExportSnapshot(Box<ExportRequest>),
     /// Drain queued interactive UI component events on the engine thread.
     DrainUiEvents,
+    /// Apply queued gutter breakpoint operations while the engine is idle.
+    DebugBreakpoints(Vec<matrust::DebugBreakpointOp>),
+    /// Block Diagram tool: a copy of the named model (or only the model list)
+    /// unless the given Registry revision is current (bd_view.rs).
+    BlockDiagramSnapshot(Option<String>, u64),
+    /// Block Diagram tool: run MATLAB edit statements on `model` through the
+    /// engine and return its updated snapshot or the engine error text (bd_edit.rs).
+    BlockDiagramEdit(String, Vec<String>),
+    /// Block Diagram tool: attach the model's `Live` (published immediately to
+    /// `Worker::bd_live` so the UI reads traces and writes pause/stop flags while
+    /// the worker runs) and execute `set_param(model,'SimulationCommand','start')`.
+    BlockDiagramRun(String),
+    /// Block Diagram tool: create a new empty untitled blocksim model and open it.
+    BlockDiagramNew,
+    /// Block Diagram tool: build and open one of the 6 built-in demo examples.
+    BlockDiagramExample(usize),
+    /// Block Diagram tool: open a `.mrsim` (new or legacy) or `.slx` file into
+    /// the engine's Registry and return its snapshot + any conversion warnings.
+    BlockDiagramOpen(PathBuf, bool),
+    /// Filter Designer: add a designed filter block into the active Block Diagram
+    /// model (creating an untitled model if none is loaded).
+    BlockDiagramAddFilter(Option<String>, matrust::simulation::Block, String),
+    /// Block Diagram tool: save a model with external-change verification.
+    BlockDiagramSave(String, super::bd_view::BdSaveKind),
+    /// Block Diagram tool: reload a model from disk after a conflict decision.
+    BlockDiagramReload(String, PathBuf),
+    /// Block Diagram tool: close a model only if it is still clean on the worker.
+    BlockDiagramCloseIfClean(String),
+    /// Block Diagram tool: silently discard an adopted model handle after a
+    /// cancelled open without invoking `CloseFcn`.
+    BlockDiagramDiscardOpen(u64, Option<String>),
+    /// Block Diagram tool: convert a legacy pre-stage-3 session model into the Registry.
+    BlockDiagramRestoreLegacy(Box<super::bd_app::PendingLegacyModel>),
 }
 pub struct ExportRequest {
     pub vector: Option<matrust::plot::Canvas>,
@@ -119,16 +152,11 @@ impl Job {
                 }
                 Self::ScriptIo(request)
             }
-            Self::ModelWrite(mut request) => {
-                if let super::model_write::Request::Save(save) = request.as_mut() {
-                    save.path = absolute(std::mem::take(&mut save.path))?;
-                }
-                Self::ModelWrite(request)
+            Self::BlockDiagramOpen(p, activate) => Self::BlockDiagramOpen(absolute(p)?, activate),
+            Self::BlockDiagramSave(model, super::bd_view::BdSaveKind::SaveAs(p)) => {
+                Self::BlockDiagramSave(model, super::bd_view::BdSaveKind::SaveAs(absolute(p)?))
             }
-            Self::ReadModel(mut request) => {
-                request.path = absolute(request.path)?;
-                Self::ReadModel(request)
-            }
+            Self::BlockDiagramReload(model, p) => Self::BlockDiagramReload(model, absolute(p)?),
             Self::PrepareOpen(mut request) => {
                 request.file.path = absolute(request.file.path)?;
                 Self::PrepareOpen(request)
@@ -173,6 +201,51 @@ impl Job {
                 Self::ExportSnapshot(request)
             }
             Self::InspectWorkspace(p) => Self::InspectWorkspace(absolute(p)?),
+            Self::DebugBreakpoints(ops) => {
+                let mut resolved = Vec::with_capacity(ops.len());
+                for op in ops {
+                    resolved.push(match op {
+                        matrust::DebugBreakpointOp::Set {
+                            file,
+                            line,
+                            condition,
+                            enabled,
+                        } => matrust::DebugBreakpointOp::Set {
+                            file: absolute(file)?,
+                            line,
+                            condition,
+                            enabled,
+                        },
+                        matrust::DebugBreakpointOp::SetEnabled {
+                            file,
+                            line,
+                            enabled,
+                        } => matrust::DebugBreakpointOp::SetEnabled {
+                            file: absolute(file)?,
+                            line,
+                            enabled,
+                        },
+                        matrust::DebugBreakpointOp::Clear { file, line } => {
+                            matrust::DebugBreakpointOp::Clear {
+                                file: absolute(file)?,
+                                line,
+                            }
+                        }
+                        matrust::DebugBreakpointOp::ClearFile { file } => {
+                            matrust::DebugBreakpointOp::ClearFile {
+                                file: absolute(file)?,
+                            }
+                        }
+                        matrust::DebugBreakpointOp::SyncFile { file, entries } => {
+                            matrust::DebugBreakpointOp::SyncFile {
+                                file: absolute(file)?,
+                                entries,
+                            }
+                        }
+                    });
+                }
+                Self::DebugBreakpoints(resolved)
+            }
             job => job,
         })
     }
@@ -249,7 +322,7 @@ pub struct SearchOpened {
     pub result: Result<super::open_files::Prepared>,
 }
 pub struct Finished {
-    pub app_launches: Vec<matrust::engine::app_launchers::Launch>,
+    pub app_launches: matrust::engine::app_launchers::Requests,
     pub mpc_catalogue: Vec<matrust::engine::mpc_app_hooks::Source>,
     pub fuzzy_catalogue: Vec<(String, matrust::engine::fuzzy_app_hooks::System)>,
     pub registration_catalogue: Vec<matrust::engine::regest_app_hooks::GeoVariable>,
@@ -267,8 +340,6 @@ pub struct Finished {
     pub design_save: Option<Result<PathBuf>>,
     pub workspace_change: Option<super::workspace_edit::Change>,
     pub script_io: Option<super::script_io::Finished>,
-    pub model_write: Option<super::model_write::Finished>,
-    pub model_read: Option<super::model_read::Finished>,
     pub prepared_open: Option<Result<super::open_files::Prepared>>,
     pub export_plan: Option<super::export_batch::Plan>,
     pub original_copy: Option<super::original_copy::Finished>,
@@ -295,6 +366,46 @@ pub struct Finished {
     pub file_diagnostic: Option<matrust::engine::FileDiagnostic>,
     pub partial_output: Execution,
     pub ui_snapshot: matrust::engine::UiSnapshot,
+    pub pointer_policies: Vec<matrust::engine::FigurePointerPolicy>,
+    pub debug_bp_sync: Option<DebugBpSyncResult>,
+    pub breakpoints: Vec<matrust::DebugBreakpoint>,
+    pub debug_bp_applied: u64,
+    /// Registry revision after the job; the Block Diagram tool asks for a
+    /// snapshot when it changed.
+    pub block_revision: u64,
+    /// Every open block-diagram model in the Registry whose `Dirty` flag is on.
+    pub dirty_block_models: Vec<DirtyBlockModel>,
+    pub block_diagram: Option<matrust::blocksim::registry::Snapshot>,
+    pub block_diagram_edit: Option<Result<matrust::blocksim::registry::Snapshot>>,
+    pub block_diagram_save: Option<Result<super::bd_view::BdSaveOutcome>>,
+    pub block_diagram_reload: Option<Result<super::bd_convert::BdOpenOutcome>>,
+    pub block_diagram_close: Option<Result<super::bd_view::BdCloseOutcome>>,
+    pub block_diagram_run: Option<super::bd_run::RunFinished>,
+    pub block_diagram_open: Option<Result<super::bd_convert::BdOpenOutcome>>,
+}
+/// One unsaved block-diagram model reported by the worker for quit/close prompts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirtyBlockModel {
+    pub name: String,
+    pub file: Option<PathBuf>,
+}
+#[derive(Clone, Debug)]
+pub enum DebugEvent {
+    Paused {
+        stack: matrust::DebugStack,
+        variables: Vec<matrust::DebugVariable>,
+    },
+    Breakpoints(Vec<matrust::DebugBreakpoint>, u64),
+    HoverResult {
+        id: u64,
+        value: Option<matrust::DebugHoverValue>,
+    },
+    Resumed,
+}
+#[derive(Clone, Debug, Default)]
+pub struct DebugBpSyncResult {
+    pub error: Option<String>,
+    pub rejected: Vec<(PathBuf, usize)>,
 }
 /// Immutable host context bound to a job at submission, never read on the worker.
 pub struct Request {
@@ -356,9 +467,21 @@ struct CommandWindowHost {
     frames: FrameSlot,
     /// Interactive UI component events polled during `uiwait(fig)`.
     ui_events: Arc<std::sync::Mutex<Receiver<matrust::engine::UiEvent>>>,
+    /// Debugger pause/resume and breakpoint updates sent to the UI thread.
+    debug_events: mpsc::Sender<DebugEvent>,
+    /// Gutter breakpoint mutations sent from the UI while running or paused.
+    debug_bp_ops: Arc<std::sync::Mutex<Receiver<matrust::DebugBreakpointOp>>>,
+    /// Number of queued breakpoint ops already drained on the worker thread.
+    debug_bp_applied: Arc<std::sync::atomic::AtomicU64>,
+    pending_bp_ops: Vec<matrust::DebugBreakpointOp>,
+    /// Read-only hover lookup requests queued from the UI while paused.
+    debug_hover_reqs: Receiver<(u64, String)>,
+    pending_hover_reqs: Vec<(u64, String)>,
+    debug_prompt_sent: bool,
 }
 /// One-slot mailbox: a newer frame replaces an unpainted older one.
 pub type FrameSlot = Arc<std::sync::Mutex<Option<matrust::engine::GraphicsFrame>>>;
+pub type BdLiveSlot = Arc<std::sync::Mutex<Option<(String, Arc<matrust::blocksim::live::Live>)>>>;
 impl CommandWindowHost {
     fn send_edit(&self, request: EditRequest) -> bool {
         if self.edits.send(request).is_err() {
@@ -496,6 +619,120 @@ impl matrust::HostIo for CommandWindowHost {
     fn try_poll_ui_event(&mut self) -> Option<matrust::engine::UiEvent> {
         self.ui_events.lock().ok().and_then(|rx| rx.try_recv().ok())
     }
+    fn supports_debug_pause(&self) -> bool {
+        true
+    }
+    fn debug_state(&mut self, stack: &matrust::DebugStack, variables: &[matrust::DebugVariable]) {
+        let _ = self.debug_events.send(DebugEvent::Paused {
+            stack: stack.clone(),
+            variables: variables.to_vec(),
+        });
+        self.context
+            .request_repaint_of(eframe::egui::ViewportId::ROOT);
+    }
+    fn debug_breakpoints_changed(&mut self, breakpoints: &[matrust::DebugBreakpoint]) {
+        let applied = self
+            .debug_bp_applied
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let _ = self
+            .debug_events
+            .send(DebugEvent::Breakpoints(breakpoints.to_vec(), applied));
+        self.context
+            .request_repaint_of(eframe::egui::ViewportId::ROOT);
+    }
+    fn debug_resumed(&mut self) {
+        self.debug_prompt_sent = false;
+        self.pending_hover_reqs.clear();
+        while self.debug_hover_reqs.try_recv().is_ok() {}
+        let _ = self.debug_events.send(DebugEvent::Resumed);
+        self.context
+            .request_repaint_of(eframe::egui::ViewportId::ROOT);
+    }
+    fn take_debug_breakpoint_ops(&mut self) -> Vec<matrust::DebugBreakpointOp> {
+        let mut ops = std::mem::take(&mut self.pending_bp_ops);
+        let mut from_channel = 0u64;
+        if let Ok(rx) = self.debug_bp_ops.lock() {
+            while let Ok(op) = rx.try_recv() {
+                ops.push(op);
+                from_channel += 1;
+            }
+        }
+        if from_channel > 0 {
+            self.debug_bp_applied
+                .fetch_add(from_channel, std::sync::atomic::Ordering::Relaxed);
+        }
+        ops
+    }
+    fn take_debug_hover_requests(&mut self) -> Vec<(u64, String)> {
+        let mut reqs = std::mem::take(&mut self.pending_hover_reqs);
+        while let Ok(req) = self.debug_hover_reqs.try_recv() {
+            reqs.push(req);
+        }
+        if reqs.len() > 16 {
+            reqs.drain(..reqs.len() - 16);
+        }
+        reqs
+    }
+    fn debug_hover_result(&mut self, id: u64, value: Option<matrust::DebugHoverValue>) {
+        let _ = self
+            .debug_events
+            .send(DebugEvent::HoverResult { id, value });
+        self.context
+            .request_repaint_of(eframe::egui::ViewportId::ROOT);
+    }
+    fn debug_read(&mut self, prompt: &str) -> Option<String> {
+        if !self.debug_prompt_sent {
+            // An answer typed for an earlier, cancelled prompt is stale.
+            while self.answers.try_recv().is_ok() {}
+            let request = InputRequest {
+                output: std::mem::take(&mut self.output),
+                clear: std::mem::take(&mut self.clear),
+                prompt: prompt.to_owned(),
+            };
+            self.requests.send(request).ok()?;
+            self.debug_prompt_sent = true;
+            self.context
+                .request_repaint_of(eframe::egui::ViewportId::ROOT);
+        }
+        loop {
+            if self.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                self.debug_prompt_sent = false;
+                return None;
+            }
+            if let Ok(rx) = self.debug_bp_ops.lock() {
+                let mut drained = 0u64;
+                while let Ok(op) = rx.try_recv() {
+                    self.pending_bp_ops.push(op);
+                    drained += 1;
+                }
+                if drained > 0 {
+                    self.debug_bp_applied
+                        .fetch_add(drained, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            while let Ok(req) = self.debug_hover_reqs.try_recv() {
+                self.pending_hover_reqs.push(req);
+            }
+            if self.pending_hover_reqs.len() > 16 {
+                let drop_n = self.pending_hover_reqs.len() - 16;
+                self.pending_hover_reqs.drain(..drop_n);
+            }
+            if !self.pending_bp_ops.is_empty() || !self.pending_hover_reqs.is_empty() {
+                return Some(String::new());
+            }
+            match self.answers.recv_timeout(Duration::from_millis(15)) {
+                Ok(answer) => {
+                    self.debug_prompt_sent = false;
+                    return Some(answer);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.debug_prompt_sent = false;
+                    return None;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -548,13 +785,27 @@ pub struct Worker {
     pub console_width: usize,
     /// Figures a running script flushed with `drawnow` or `pause`.
     pub frames: FrameSlot,
+    /// Shared `Live` published when a Block Diagram run starts on the worker.
+    pub bd_live: BdLiveSlot,
     /// Interactive UI component events sent from the UI thread to the engine thread.
     pub ui_events: mpsc::Sender<matrust::engine::UiEvent>,
+    /// Debugger pause/resume and breakpoint updates from the worker thread.
+    pub debug_events: Receiver<DebugEvent>,
+    /// Gutter breakpoint mutations queued from the UI while running or paused.
+    pub debug_bp_ops: mpsc::Sender<matrust::DebugBreakpointOp>,
+    /// Atomic flag set after queueing to `debug_bp_ops` so running code drains them.
+    pub debug_bp_ops_pending: Arc<std::sync::atomic::AtomicBool>,
+    /// Bounded read-only hover lookup requests sent from the UI while paused.
+    pub debug_hover_reqs: mpsc::Sender<(u64, String)>,
 }
 impl Worker {
     /// Take the newest unpainted `drawnow` frame, if any.
     pub fn take_frame(&self) -> Option<matrust::engine::GraphicsFrame> {
         self.frames.lock().ok().and_then(|mut slot| slot.take())
+    }
+    /// Take the newly attached Block Diagram `Live`, if the worker published one.
+    pub fn take_bd_live(&self) -> Option<(String, Arc<matrust::blocksim::live::Live>)> {
+        self.bd_live.lock().ok().and_then(|mut slot| slot.take())
     }
     pub fn new(context: eframe::egui::Context) -> Self {
         let video_viewer = super::apps::video_viewer::OpenSlot::default();
@@ -590,10 +841,27 @@ impl Worker {
         let (ui_events, ui_events_rx) = mpsc::channel();
         let ui_events_rx = Arc::new(std::sync::Mutex::new(ui_events_rx));
         let worker_ui_events_rx = ui_events_rx.clone();
+        let (debug_event_tx, debug_events) = mpsc::channel();
+        let (debug_bp_ops, debug_bp_ops_rx) = mpsc::channel();
+        let (debug_hover_reqs, debug_hover_reqs_rx) = mpsc::channel();
+        let debug_bp_ops_rx = Arc::new(std::sync::Mutex::new(debug_bp_ops_rx));
+        let worker_debug_bp_ops_rx = debug_bp_ops_rx.clone();
+        let debug_bp_applied = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let worker_debug_bp_applied = debug_bp_applied.clone();
+        let debug_bp_ops_pending = matrust::debug_bp_ops_pending(&engine);
         let frames = FrameSlot::default();
+        let bd_live = BdLiveSlot::default();
+        let worker_bd_live = bd_live.clone();
         engine.set_host_io(Some(Box::new(CommandWindowHost {
             frames: frames.clone(),
             ui_events: ui_events_rx,
+            debug_events: debug_event_tx,
+            debug_bp_ops: debug_bp_ops_rx,
+            debug_bp_applied,
+            pending_bp_ops: Vec::new(),
+            debug_hover_reqs: debug_hover_reqs_rx,
+            pending_hover_reqs: Vec::new(),
+            debug_prompt_sent: false,
             requests: input_requests,
             dialogs: dialog_requests,
             edits: edit_requests,
@@ -615,7 +883,7 @@ impl Worker {
                 Launch::App(ToolTab::VideoViewer).record();
                 Ok(())
             });
-            let _dicom_hook = matrust::engine::present_dicom_browser(move |folder| {
+            let _dicom_hook = matrust::present_dicom_browser(move |folder| {
                 *open_dicom
                     .lock()
                     .map_err(|_| "DICOM Browser presentation lock failed")? = Some(folder);
@@ -716,13 +984,38 @@ impl Worker {
                 },
             );
             let mut documents = figure_documents::Documents::default();
+            let mut bd_versions: BTreeMap<u64, (PathBuf, super::bd_view::BdDiskVersion)> =
+                BTreeMap::new();
             let mut variable_revision = super::variable_edit_job::Token::default();
+            let drain_debug_bp_ops =
+                |engine: &mut Engine,
+                 rx: &Arc<std::sync::Mutex<Receiver<matrust::DebugBreakpointOp>>>,
+                 applied: &Arc<std::sync::atomic::AtomicU64>| {
+                    let mut queued = Vec::new();
+                    if let Ok(guard) = rx.lock() {
+                        while let Ok(op) = guard.try_recv() {
+                            queued.push(op);
+                        }
+                    }
+                    let count = queued.len() as u64;
+                    for op in queued {
+                        let _ = matrust::debug_apply_breakpoint_op(engine, op);
+                    }
+                    if count > 0 {
+                        applied.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+                    }
+                };
             while let Ok(Request {
                 job,
                 theme,
                 console_width,
             }) = requests.recv()
             {
+                drain_debug_bp_ops(
+                    &mut engine,
+                    &worker_debug_bp_ops_rx,
+                    &worker_debug_bp_applied,
+                );
                 engine.set_graphics_theme_context(theme);
                 engine.set_console_width(console_width);
                 engine.file_diagnostic = None;
@@ -752,6 +1045,19 @@ impl Worker {
                 let mut image_preview = None;
                 let mut page_preview = None;
                 let mut sample_hit = None;
+                let mut block_diagram = None;
+                let mut block_diagram_edit = None;
+                let mut block_diagram_save = None;
+                let mut block_diagram_reload = None;
+                let mut block_diagram_close = None;
+                let mut block_diagram_run = None;
+                let mut block_diagram_open = None;
+                let bd_dirty_before: BTreeMap<u64, bool> = engine
+                    .blocksim_registry_mut()
+                    .diagrams
+                    .iter()
+                    .map(|d| (d.handle.to_bits(), d.dirty))
+                    .collect();
                 let mut export_plan = None;
                 let mut original_copy = None;
                 let mut single_export = None;
@@ -759,13 +1065,12 @@ impl Worker {
                 let mut prepared_open = None;
                 let mut folder_search = None;
                 let mut search_open = None;
-                let mut model_read = None;
                 let mut design_save = None;
-                let mut model_write = None;
                 let mut script_io = None;
                 let mut workspace_change = None;
                 let mut variable_edit = None;
                 let mut cell_replacement = None;
+                let mut debug_bp_sync = None;
                 let selection = match &job {
                     Job::SelectExistingFigure(request) => {
                         Some((request.key.clone(), request.ticket))
@@ -882,14 +1187,6 @@ impl Worker {
                     engine.failed_output = Execution::default();
                     script_io = Some(super::script_io::perform(*request, &engine.cancellation()));
                     (Ok(Execution::default()), None)
-                } else if let Job::ModelWrite(request) = job {
-                    engine.diagnostic = None;
-                    engine.failed_output = Execution::default();
-                    model_write = Some(super::model_write::perform(
-                        *request,
-                        &engine.cancellation(),
-                    ));
-                    (Ok(Execution::default()), None)
                 } else if let Job::SaveDesign(request) = job {
                     engine.diagnostic = None;
                     engine.failed_output = Execution::default();
@@ -898,10 +1195,186 @@ impl Worker {
                         &engine.cancellation(),
                     ));
                     (Ok(Execution::default()), None)
-                } else if let Job::ReadModel(request) = job {
+                } else if let Job::BlockDiagramSnapshot(name, since) = job {
+                    block_diagram = Some(engine.blocksim_snapshot(name.as_deref(), since));
+                    (Ok(Execution::default()), None)
+                } else if let Job::BlockDiagramEdit(model, statements) = job {
                     engine.diagnostic = None;
                     engine.failed_output = Execution::default();
-                    model_read = Some(super::model_read::read(request, &engine.cancellation()));
+                    block_diagram_edit =
+                        Some(run_block_diagram_edit(&mut engine, &model, &statements));
+                    (Ok(Execution::default()), None)
+                } else if let Job::BlockDiagramRun(model) = job {
+                    engine.diagnostic = None;
+                    engine.failed_output = Execution::default();
+                    let result = match engine.blocksim_live(&model) {
+                        Ok(live) => {
+                            live.arm_for_start();
+                            if let Ok(mut slot) = worker_bd_live.lock() {
+                                *slot = Some((model.clone(), live.clone()));
+                            }
+                            context.request_repaint_of(eframe::egui::ViewportId::ROOT);
+                            let cmd = format!(
+                                "set_param({}, 'SimulationCommand', 'start');",
+                                super::bd_edit::matlab_char(&model)
+                            );
+                            let res = engine.execute(&cmd);
+                            live.disarm();
+                            let output_lines: &[String] = match &res {
+                                Ok(exec) => exec.output.as_slice(),
+                                Err(_) => engine.failed_output.output.as_slice(),
+                            };
+                            let warnings: Vec<String> = output_lines
+                                .iter()
+                                .filter_map(|line| {
+                                    let trimmed = line.trim();
+                                    trimmed
+                                        .strip_prefix("Warning:")
+                                        .map(|rest| rest.trim().to_string())
+                                        .filter(|s| !s.is_empty())
+                                })
+                                .collect();
+                            let stopped = live.stop.load(std::sync::atomic::Ordering::Acquire);
+                            let logs = if res.is_ok() {
+                                engine.blocksim_last_logs(&model)
+                            } else {
+                                None
+                            };
+                            let (run_err, worker_res) = match res {
+                                Ok(exec) => (None, Ok(exec)),
+                                Err(err) => (Some(err), Ok(Execution::default())),
+                            };
+                            block_diagram_run = Some(super::bd_run::RunFinished {
+                                model,
+                                live: Some(live),
+                                logs,
+                                warnings,
+                                error: run_err,
+                                stopped,
+                            });
+                            worker_res
+                        }
+                        Err(err) => {
+                            block_diagram_run = Some(super::bd_run::RunFinished {
+                                model,
+                                live: None,
+                                logs: None,
+                                warnings: Vec::new(),
+                                error: Some(err),
+                                stopped: false,
+                            });
+                            Ok(Execution::default())
+                        }
+                    };
+                    (result, None)
+                } else if matches!(job, Job::BlockDiagramNew) {
+                    engine.diagnostic = None;
+                    engine.failed_output = Execution::default();
+                    let reg = engine.blocksim_registry_mut();
+                    let name = reg.untitled_name();
+                    block_diagram_open = Some(reg.new_model(&name).map(|m| {
+                        let handle = reg.diagrams[m].handle;
+                        reg.note_open(m);
+                        let snapshot = reg.snapshot(Some(&name), 0);
+                        super::bd_convert::BdOpenOutcome {
+                            status: format!("Created new model '{name}'"),
+                            model: name,
+                            adopted_handle: Some(handle),
+                            snapshot,
+                            warnings: Vec::new(),
+                            activate: true,
+                        }
+                    }));
+                    (Ok(Execution::default()), None)
+                } else if let Job::BlockDiagramExample(index) = job {
+                    engine.diagnostic = None;
+                    engine.failed_output = Execution::default();
+                    let outcome = match super::bd_view::demo_build_script(index) {
+                        Some((title, model_name, script)) => engine.execute(&script).map(|_| {
+                            let reg = engine.blocksim_registry_mut();
+                            let adopted_handle = reg.model_index(model_name).map(|m| {
+                                reg.note_open(m);
+                                reg.diagrams[m].handle
+                            });
+                            let snapshot = reg.snapshot(Some(model_name), 0);
+                            super::bd_convert::BdOpenOutcome {
+                                status: format!("Opened example '{title}'"),
+                                model: model_name.to_string(),
+                                adopted_handle,
+                                snapshot,
+                                warnings: Vec::new(),
+                                activate: true,
+                            }
+                        }),
+                        None => Err(format!("Unknown block diagram example #{index}.")),
+                    };
+                    block_diagram_open = Some(outcome);
+                    (Ok(Execution::default()), None)
+                } else if let Job::BlockDiagramOpen(path, activate) = job {
+                    engine.diagnostic = None;
+                    engine.failed_output = Execution::default();
+                    let cancel = engine.cancellation();
+                    block_diagram_open = Some(super::bd_convert::open_into_registry(
+                        &path,
+                        &mut engine,
+                        activate,
+                        &cancel,
+                    ));
+                    (Ok(Execution::default()), None)
+                } else if let Job::BlockDiagramAddFilter(active_model, block, summary) = job {
+                    engine.diagnostic = None;
+                    engine.failed_output = Execution::default();
+                    block_diagram_open = Some(super::bd_convert::add_filter_into_registry(
+                        engine.blocksim_registry_mut(),
+                        active_model.as_deref(),
+                        &block,
+                        &summary,
+                    ));
+                    (Ok(Execution::default()), None)
+                } else if let Job::BlockDiagramSave(model, kind) = job {
+                    engine.diagnostic = None;
+                    engine.failed_output = Execution::default();
+                    block_diagram_save = Some(super::bd_app::perform_bd_save(
+                        &mut engine,
+                        &model,
+                        kind,
+                        &mut bd_versions,
+                    ));
+                    (Ok(Execution::default()), None)
+                } else if let Job::BlockDiagramReload(model, path) = job {
+                    engine.diagnostic = None;
+                    engine.failed_output = Execution::default();
+                    block_diagram_reload = Some(super::bd_app::perform_bd_reload(
+                        &mut engine,
+                        &model,
+                        &path,
+                        &mut bd_versions,
+                    ));
+                    (Ok(Execution::default()), None)
+                } else if let Job::BlockDiagramCloseIfClean(model) = job {
+                    engine.diagnostic = None;
+                    engine.failed_output = Execution::default();
+                    block_diagram_close = Some(super::bd_app::perform_bd_close_if_clean(
+                        &mut engine,
+                        &model,
+                        &mut bd_versions,
+                    ));
+                    (Ok(Execution::default()), None)
+                } else if let Job::BlockDiagramDiscardOpen(handle_bits, keep_model) = job {
+                    engine.diagnostic = None;
+                    engine.failed_output = Execution::default();
+                    engine.blocksim_discard_handle(f64::from_bits(handle_bits));
+                    bd_versions.remove(&handle_bits);
+                    block_diagram = Some(engine.blocksim_snapshot(keep_model.as_deref(), 0));
+                    (Ok(Execution::default()), None)
+                } else if let Job::BlockDiagramRestoreLegacy(legacy) = job {
+                    engine.diagnostic = None;
+                    engine.failed_output = Execution::default();
+                    block_diagram_open = Some(super::bd_app::perform_bd_restore_legacy(
+                        &mut engine,
+                        &legacy,
+                        &mut bd_versions,
+                    ));
                     (Ok(Execution::default()), None)
                 } else if matches!(
                     &job,
@@ -1153,9 +1626,36 @@ impl Worker {
                         }
                     }
                     (run_result.map(|()| out), None)
+                } else if let Job::DebugBreakpoints(ops) = job {
+                    engine.diagnostic = None;
+                    engine.failed_output = Execution::default();
+                    let mut sync = DebugBpSyncResult::default();
+                    for op in ops {
+                        let set_target = match &op {
+                            matrust::DebugBreakpointOp::Set { file, line, .. } => {
+                                Some((file.clone(), *line))
+                            }
+                            _ => None,
+                        };
+                        if let Err(err) = matrust::debug_apply_breakpoint_op(&mut engine, op) {
+                            if let Some(target) = set_target
+                                && err.contains("No executable line")
+                            {
+                                sync.rejected.push(target);
+                            }
+                            sync.error = Some(err);
+                        }
+                    }
+                    debug_bp_sync = Some(sync);
+                    (Ok(Execution::default()), None)
                 } else {
                     documents.perform(&mut engine, job)
                 };
+                drain_debug_bp_ops(
+                    &mut engine,
+                    &worker_debug_bp_ops_rx,
+                    &worker_debug_bp_applied,
+                );
                 let selected_existing =
                     selection.map(|(key, ticket)| super::figure_target::Acknowledgement {
                         key,
@@ -1179,6 +1679,7 @@ impl Worker {
                     let current = engine.current_folder()?;
                     (current != started).then(|| current.to_owned())
                 });
+                super::bd_app::sync_bd_versions(&mut engine, &bd_dirty_before, &mut bd_versions);
                 let reply = Finished {
                     app_launches: app_launchers.take(),
                     mpc_catalogue: matrust::engine::mpc_app_hooks::catalogue(&engine),
@@ -1197,8 +1698,6 @@ impl Worker {
                     design_save,
                     workspace_change,
                     script_io,
-                    model_write,
-                    model_read,
                     prepared_open,
                     export_plan,
                     original_copy,
@@ -1225,6 +1724,29 @@ impl Worker {
                     workspace_catalog,
                     elapsed: start.elapsed(),
                     ui_snapshot: matrust::engine::capture_ui_snapshot(&engine),
+                    pointer_policies: matrust::engine::figure_pointer_policies(&engine),
+                    debug_bp_sync,
+                    breakpoints: matrust::debug_breakpoints(&engine),
+                    block_revision: engine.blocksim_snapshot(None, 0).revision,
+                    dirty_block_models: engine
+                        .blocksim_registry_mut()
+                        .diagrams
+                        .iter()
+                        .filter(|d| d.dirty)
+                        .map(|d| DirtyBlockModel {
+                            name: d.name.clone(),
+                            file: d.file.clone(),
+                        })
+                        .collect(),
+                    block_diagram,
+                    block_diagram_edit,
+                    block_diagram_save,
+                    block_diagram_reload,
+                    block_diagram_close,
+                    block_diagram_run,
+                    block_diagram_open,
+                    debug_bp_applied: worker_debug_bp_applied
+                        .load(std::sync::atomic::Ordering::Relaxed),
                 };
                 if responses.send(reply).is_err() {
                     break;
@@ -1255,7 +1777,12 @@ impl Worker {
             request_context,
             console_width: matrust::display_format::DEFAULT_WIDTH,
             frames,
+            bd_live,
             ui_events,
+            debug_events,
+            debug_bp_ops,
+            debug_bp_ops_pending,
+            debug_hover_reqs,
         }
     }
     pub fn theme(&self) -> matrust::plot::BaseTheme {
@@ -1337,7 +1864,12 @@ mod opening_shutdown_tests {
             request_context: eframe::egui::Context::default(),
             console_width: matrust::display_format::DEFAULT_WIDTH,
             frames: FrameSlot::default(),
+            bd_live: BdLiveSlot::default(),
             ui_events: mpsc::channel().0,
+            debug_events: mpsc::channel().1,
+            debug_bp_ops: mpsc::channel().0,
+            debug_bp_ops_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            debug_hover_reqs: mpsc::channel().0,
         };
         worker.shutdown();
         assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
@@ -1400,9 +1932,6 @@ fn omitted_lines(entry: &str) -> Option<usize> {
         .parse()
         .ok()
 }
-fn merge(engine: &mut Engine, new: BTreeMap<String, Matrix>) -> Result<()> {
-    engine.merge_workspace(new.into_iter().map(|(name, m)| (name, m.into())).collect())
-}
 fn figure_snapshot(engine: &Engine, view: Option<[f64; 4]>) -> Result<Figure> {
     let mut figure = engine.figure.clone().ok_or("No figure to save or export")?;
     if let Some([a, b, c, d]) = view {
@@ -1417,6 +1946,13 @@ pub(crate) fn perform(engine: &mut Engine, job: Job) -> Result<Execution> {
     engine.diagnostic = None;
     engine.failed_output = Execution::default();
     let message = match job {
+        Job::RoiActions(actions) => {
+            let mut out = Execution::default();
+            for action in actions {
+                matrust::engine::apply_roi_action(engine, action, &mut out)?;
+            }
+            return Ok(out);
+        }
         Job::PrepareDetached(_) => {
             return Err("Display preparation requires the worker response channel".into());
         }
@@ -1447,11 +1983,22 @@ pub(crate) fn perform(engine: &mut Engine, job: Job) -> Result<Execution> {
         | Job::ReplaceCell(_)
         | Job::EditWorkspace(_)
         | Job::ScriptIo(_)
-        | Job::ModelWrite(_)
-        | Job::ReadModel(_)
+        | Job::BlockDiagramSnapshot(..)
+        | Job::BlockDiagramEdit(..)
+        | Job::BlockDiagramRun(..)
+        | Job::BlockDiagramNew
+        | Job::BlockDiagramExample(_)
+        | Job::BlockDiagramOpen(..)
+        | Job::BlockDiagramAddFilter(..)
+        | Job::BlockDiagramSave(..)
+        | Job::BlockDiagramReload(..)
+        | Job::BlockDiagramCloseIfClean(..)
+        | Job::BlockDiagramDiscardOpen(..)
+        | Job::BlockDiagramRestoreLegacy(..)
         | Job::SaveDesign(_)
         | Job::SearchFolder(_)
         | Job::DrainUiEvents
+        | Job::DebugBreakpoints(_)
         | Job::OpenSearchResult(_)
         | Job::PrepareOpen(_)
         | Job::OriginalCopy(_)
@@ -1535,28 +2082,6 @@ pub(crate) fn perform(engine: &mut Engine, job: Job) -> Result<Execution> {
                 .with_scalar(row, col, value, &engine.cancellation())?;
             engine.merge_workspace(BTreeMap::from([(name.clone(), matrix)]))?;
             format!("{name}({},{}) = {value}", row + 1, col + 1)
-        }
-        Job::Simulate(model) => {
-            let simulation = model.run(&engine.cancellation())?;
-            let mut vars = BTreeMap::from([("sim_t".into(), simulation.time.clone())]);
-            let mut description = Vec::new();
-            for (i, trace) in simulation.traces.iter().enumerate() {
-                let name = format!("sim_{}", i + 1);
-                description.push(format!("{name}: {}", trace.name));
-                vars.insert(name, trace.values.clone());
-            }
-            let mut figure = Figure::new(&simulation.time, &simulation.traces[0].values)?;
-            figure.title = format!("Simulation · {}", simulation.traces[0].name);
-            figure.xlabel = "Time (seconds)".into();
-            figure.ylabel = "Amplitude".into();
-            merge(engine, vars)?;
-            engine.figure = Some(figure);
-            format!(
-                "Simulated {} samples at Ts={} s. Scope outputs:\n{}",
-                model.steps,
-                model.sample_time,
-                description.join("\n")
-            )
         }
         Job::SaveWorkspace(path) => {
             files::save_array_workspace(&path, &engine.workspace(), &engine.cancellation())?;
@@ -2315,6 +2840,141 @@ mod worker_repaint_tests;
 #[cfg(test)]
 #[path = "bar_outline_worker_tests.rs"]
 mod bar_outline_worker_tests;
+
+/// Executes a Block Diagram edit batch atomically against `engine`. If any
+/// statement fails or cancellation is requested before completion, the entire
+/// blocksim `Registry` (diagrams, handle allocator, current system/block, and
+/// revision state) is rolled back so no partial edits or leaked handles remain.
+pub(crate) fn run_block_diagram_edit(
+    engine: &mut Engine,
+    model: &str,
+    statements: &[String],
+) -> Result<matrust::blocksim::registry::Snapshot> {
+    let before_models = engine.blocksim_snapshot(None, 0).models;
+    let saved = engine.blocksim_registry_mut().clone();
+    let cancel = engine.cancellation();
+    let mut edit_err = None;
+    for stmt in statements {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            edit_err = Some("Calculation cancelled".to_string());
+            break;
+        }
+        let result = if let Some(payload) = stmt.strip_prefix(super::bd_sf_edit::PREFIX) {
+            super::bd_sf_edit::apply(engine, model, payload)
+        } else {
+            engine.execute(stmt).map(|_| ())
+        };
+        if let Err(e) = result {
+            edit_err = Some(e);
+            break;
+        }
+    }
+    if edit_err.is_none() && cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        edit_err = Some("Calculation cancelled".to_string());
+    }
+    if let Some(e) = edit_err {
+        *engine.blocksim_registry_mut() = saved;
+        return Err(e);
+    }
+    let mut snap = engine.blocksim_snapshot(Some(model), 0);
+    if snap.diagram.is_none()
+        && let Some(renamed) = snap
+            .models
+            .iter()
+            .find(|n| !before_models.contains(n))
+            .cloned()
+    {
+        snap = engine.blocksim_snapshot(Some(&renamed), 0);
+    }
+    Ok(snap)
+}
+
+#[cfg(test)]
+mod bd_batch_tests {
+    use super::*;
+    use crate::bd_edit;
+    use matrust::blocksim::diagram::{BlockRec, MAX_BLOCKS};
+    use matrust::blocksim::library;
+
+    #[test]
+    fn bd_fxr_b_6_failed_batch_rolls_back_diagram_and_handles() {
+        let mut engine = Engine::default();
+        engine
+            .execute(
+                "new_system('m'); \
+                 add_block('simulink/Sources/Constant','m/C1','Position',[0 0 30 30]); \
+                 add_block('simulink/Math Operations/Gain','m/G1','Position',[60 0 90 30]);",
+            )
+            .unwrap();
+        let row = library::lookup("simulink/Sources/Constant").unwrap();
+        {
+            let reg = engine.blocksim_registry_mut();
+            let m = reg.model_index("m").unwrap();
+            let target = MAX_BLOCKS - 1;
+            for k in reg.diagrams[m].blocks.len()..target {
+                let rec = BlockRec::from_library(row, &format!("Fill{k}"));
+                reg.diagrams[m].insert_block(rec, &mut reg.handles).unwrap();
+            }
+            assert_eq!(reg.diagrams[m].blocks.len(), MAX_BLOCKS - 1);
+        }
+
+        let snap_before = engine.blocksim_snapshot(Some("m"), 0);
+        let d_before = snap_before.diagram.unwrap();
+        let c1 = d_before.block_index("C1").unwrap();
+        let g1 = d_before.block_index("G1").unwrap();
+        let clip = bd_edit::copy_selection(&d_before, &[c1, g1]).unwrap();
+        let (plan, _) = bd_edit::plan_paste(&d_before, "", &clip, [24.0, 24.0]).unwrap();
+        assert!(plan.forward.len() >= 2);
+
+        let expected_next_handle = engine.blocksim_registry_mut().handles.clone().next();
+        let rev_before = snap_before.revision;
+
+        // First insert hits MAX_BLOCKS, second fails; the whole batch must roll back.
+        let err = run_block_diagram_edit(&mut engine, "m", &plan.forward)
+            .expect_err("pasting 2 blocks into a 9999-block model must fail");
+        assert!(err.contains("maximum"), "unexpected error: {err}");
+
+        let snap_after = engine.blocksim_snapshot(Some("m"), 0);
+        let d_after = snap_after.diagram.unwrap();
+        assert_eq!(
+            d_after.blocks.len(),
+            MAX_BLOCKS - 1,
+            "failed batch must roll back the first inserted block"
+        );
+        assert_eq!(
+            snap_after.revision, rev_before,
+            "failed batch must not advance diagram revision"
+        );
+        let actual_next_handle = engine.blocksim_registry_mut().handles.clone().next();
+        assert_eq!(
+            actual_next_handle, expected_next_handle,
+            "failed batch must roll back handle allocator"
+        );
+
+        // Cancelled batch must also roll back completely.
+        let mut engine2 = Engine::default();
+        engine2
+            .execute("new_system('m2'); add_block('simulink/Sources/Constant','m2/C1');")
+            .unwrap();
+        let before2 = engine2.blocksim_snapshot(Some("m2"), 0);
+        let next_h2 = engine2.blocksim_registry_mut().handles.clone().next();
+        let cancel = engine2.cancellation();
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let stmts = vec![
+            "add_block('simulink/Sources/Constant','m2/C2');".to_string(),
+            "add_block('simulink/Sources/Constant','m2/C3');".to_string(),
+        ];
+        assert!(run_block_diagram_edit(&mut engine2, "m2", &stmts).is_err());
+        cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+        let after2 = engine2.blocksim_snapshot(Some("m2"), 0);
+        assert_eq!(after2.diagram.unwrap().blocks.len(), 1);
+        assert_eq!(after2.revision, before2.revision);
+        assert_eq!(
+            engine2.blocksim_registry_mut().handles.clone().next(),
+            next_h2
+        );
+    }
+}
 
 #[cfg(test)]
 mod output_window_tests {

@@ -335,7 +335,6 @@ mod tests {
                 let path = dir.path().join("design.m");
                 std::fs::write(&path, "existing destination").unwrap();
                 let values = app.variables.clone();
-                let model = app.toolkits.model.clone();
                 if after {
                     app.designer_save.picker = Some(|app, ctx| {
                         let path = app.folder.join("design.m");
@@ -382,7 +381,6 @@ mod tests {
                 ));
                 app.worker.send = original_send;
                 assert_eq!(std::fs::read(&path).unwrap(), b"existing destination");
-                assert!(app.toolkits.model.same_storage(&model));
                 for (name, value) in &values {
                     assert!(value.same_snapshot(&app.variables[name]));
                 }
@@ -404,7 +402,6 @@ mod tests {
         for iir in [false, true] {
             let (ctx, mut app, dir) = setup(iir, WIDE);
             let before = app.variables.clone();
-            let model = app.toolkits.model.clone();
             let documents: Vec<_> = app
                 .documents
                 .iter()
@@ -431,7 +428,6 @@ mod tests {
                 expected
             );
             assert!(app.toolkits.message.starts_with("Saved"));
-            assert!(app.toolkits.model.same_storage(&model));
             for (name, value) in &before {
                 assert!(value.same_snapshot(&app.variables[name]));
             }

@@ -171,10 +171,12 @@ fn fix16_review_native_text_and_colororder_survive_save_open() {
     }
 
     // Next held plot uses the preserved colororder, and the text object remains editable.
+    // Children are ordered newest first (doc: "newest first"), so ch(1) is the newly
+    // plotted line; select the text object explicitly by Type.
     e2.execute(
         "plot(1:2); \
-         ax = gca; ch = ax.Children; \
-         txt = ch(1); txt.String = 'edited_2';",
+         ax = gca; txt = findobj(ax, 'Type', 'text'); \
+         txt.String = 'edited_2';",
     )
     .unwrap();
     let fig = e2.figure.as_ref().unwrap();

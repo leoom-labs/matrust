@@ -679,7 +679,7 @@ fn benchmark_2000_small_files() {
 
 #[test]
 fn browser_count_is_scoped_and_preserves_public_outputs_and_warnings() {
-    use matrust::engine::with_dicom_collection_count;
+    use matrust::with_dicom_collection_count;
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("notes.txt"), b"not DICOM").unwrap();
     let mut engine = Engine::default();
@@ -713,7 +713,7 @@ fn browser_count_is_scoped_and_preserves_public_outputs_and_warnings() {
 
 #[test]
 fn browser_count_uses_collection_cap_not_dir_limit() {
-    use matrust::engine::with_dicom_collection_count;
+    use matrust::with_dicom_collection_count;
     let dir = tempfile::tempdir().unwrap();
     for i in 0..10_001 {
         std::fs::write(dir.path().join(format!("f{i}.bin")), b"").unwrap();
@@ -730,4 +730,309 @@ fn browser_count_uses_collection_cap_not_dir_limit() {
     let (result, count) = with_dicom_collection_count(|| collect_height(&mut limited, dir.path()));
     assert!(result.unwrap_err().contains("budget"));
     assert!(count.unwrap_err().contains("budget"));
+}
+
+fn fileset_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dicom/b03_fileset")
+}
+
+fn assert_table_matches_fileset_json(
+    engine: &mut Engine,
+    source: &std::path::Path,
+    strip_root: &std::path::Path,
+    extra_opts: &str,
+) {
+    let expected: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/dicom/b03_fileset_expected.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let expected_rows = expected["rows"].as_array().unwrap();
+
+    engine
+        .execute(&format!(
+            "lastwarn(''); c = dicomCollection('{}'{extra_opts}); [wmsg, wid] = lastwarn; study_dt_s = string(c.StudyDateTime, 'yyyy-MM-dd HH:mm:ss.SSSSSSSSS'); series_dt_s = string(c.SeriesDateTime, 'yyyy-MM-dd HH:mm:ss.SSSSSSSSS');",
+            quote_path(source)
+        ))
+        .unwrap();
+
+    let Array::Character(wid) = engine.array("wid").unwrap() else {
+        panic!("expected char wid");
+    };
+    let wid_text = wid
+        .to_utf8(&std::sync::atomic::AtomicBool::new(false))
+        .unwrap();
+    assert!(wid_text.is_empty(), "unexpected warning id: {wid_text}");
+
+    let Array::Table(tbl) = engine.array("c").unwrap() else {
+        panic!("expected table");
+    };
+    assert_eq!(tbl.height(), expected_rows.len());
+    assert_eq!(tbl.width(), 14);
+    let expected_row_names: Vec<String> =
+        (1..=expected_rows.len()).map(|i| format!("s{i}")).collect();
+    assert_eq!(tbl.row_names().unwrap(), expected_row_names.as_slice());
+
+    let Array::Str(study_dt) = engine.array("study_dt_s").unwrap() else {
+        panic!("study_dt_s not string");
+    };
+    let Array::Str(series_dt) = engine.array("series_dt_s").unwrap() else {
+        panic!("series_dt_s not string");
+    };
+    let Array::Cell(filenames_cell) = tbl.column(13) else {
+        panic!("Filenames not cell");
+    };
+
+    for (row_idx, exp) in expected_rows.iter().enumerate() {
+        assert_eq!(
+            trim_dt_string(study_dt.data()[row_idx].as_deref()).as_deref(),
+            exp["StudyDateTime"].as_str(),
+            "row {row_idx} StudyDateTime"
+        );
+        assert_eq!(
+            trim_dt_string(series_dt.data()[row_idx].as_deref()).as_deref(),
+            exp["SeriesDateTime"].as_str(),
+            "row {row_idx} SeriesDateTime"
+        );
+        for (col_idx, key) in [
+            (2, "PatientName"),
+            (3, "PatientSex"),
+            (4, "Modality"),
+            (5, "StudyDescription"),
+            (6, "SeriesDescription"),
+            (7, "StudyInstanceUID"),
+            (8, "SeriesInstanceUID"),
+        ] {
+            let Array::Str(col) = tbl.column(col_idx) else {
+                panic!("column {key} not string");
+            };
+            assert_eq!(
+                col.data()[row_idx].as_deref().unwrap_or(""),
+                exp[key].as_str().unwrap(),
+                "row {row_idx} {key}"
+            );
+        }
+        for (col_idx, key) in [
+            (9, "Rows"),
+            (10, "Columns"),
+            (11, "SamplesPerPixel"),
+            (12, "Frames"),
+        ] {
+            let Array::Numeric(col) = tbl.column(col_idx) else {
+                panic!("column {key} not numeric");
+            };
+            assert_eq!(
+                col.data()[row_idx],
+                exp[key].as_f64().unwrap(),
+                "row {row_idx} {key}"
+            );
+        }
+
+        let Array::Str(files) = filenames_cell.get_linear(row_idx).unwrap().as_ref() else {
+            panic!("Filenames cell {row_idx} not string array");
+        };
+        let actual_rel: Vec<String> = files
+            .data()
+            .iter()
+            .map(|item| {
+                let full = item.as_ref().unwrap().as_ref();
+                std::path::Path::new(full)
+                    .strip_prefix(strip_root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        let exp_files: Vec<String> = exp["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(actual_rel, exp_files, "row {row_idx} Filenames");
+    }
+}
+
+fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let ty = entry.file_type().unwrap();
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), &to).unwrap();
+        }
+    }
+}
+
+#[test]
+fn dicomdir_fileset_reordered_and_folder_match_pydicom() {
+    let root = fileset_dir();
+    // The engine reports paths without the Windows verbatim prefix (envx_path_text); match it.
+    let canonical = std::fs::canonicalize(&root).unwrap();
+    let canonical_root = canonical
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .filter(|rest| !rest.starts_with(r"UNC\"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or(canonical);
+    let mut engine = Engine::default();
+
+    // Direct DICOMDIR file
+    assert_table_matches_fileset_json(&mut engine, &root.join("DICOMDIR"), &root, "");
+    // Physically reordered directory records (non-DICOMDIR filename)
+    assert_table_matches_fileset_json(&mut engine, &root.join("REORDER"), &root, "");
+    // Folder containing DICOMDIR + REORDER + subfolders (no duplicate rows/files)
+    assert_table_matches_fileset_json(&mut engine, &root, &canonical_root, "");
+    // Folder with IncludeSubfolders=false still finds all series via DICOMDIR
+    assert_table_matches_fileset_json(
+        &mut engine,
+        &root,
+        &canonical_root,
+        ", 'IncludeSubfolders', false",
+    );
+}
+
+#[test]
+fn dicomdir_fallback_reads_absent_fields_from_referenced_files() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir_recursive(&fileset_dir(), dir.path());
+    let dicomdir_path = dir.path().join("DICOMDIR");
+    let mut bytes = std::fs::read(&dicomdir_path).unwrap();
+    // Hide PatientSex (0010,0040), Rows (0028,0010) and Columns (0028,0011) in-place
+    // by moving them to unrecognized private tags so byte offsets stay valid and
+    // dicomCollection must read the referenced image headers to recover them.
+    for (from, to) in [
+        ([0x10u8, 0x00, 0x40, 0x00], [0x11u8, 0x00, 0x40, 0x00]),
+        ([0x28, 0x00, 0x10, 0x00], [0x29, 0x00, 0x10, 0x00]),
+        ([0x28, 0x00, 0x11, 0x00], [0x29, 0x00, 0x11, 0x00]),
+    ] {
+        let mut count = 0usize;
+        let mut i = 0usize;
+        while i + 4 <= bytes.len() {
+            if bytes[i..i + 4] == from {
+                bytes[i..i + 4].copy_from_slice(&to);
+                count += 1;
+                i += 4;
+            } else {
+                i += 1;
+            }
+        }
+        assert!(count > 0, "expected tag {from:?} in DICOMDIR fixture");
+    }
+    std::fs::write(&dicomdir_path, &bytes).unwrap();
+
+    let mut engine = Engine::default();
+    assert_table_matches_fileset_json(&mut engine, &dicomdir_path, dir.path(), "");
+}
+
+#[test]
+fn dicomdir_inactive_record_skipped_but_next_sibling_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir_recursive(&fileset_dir(), dir.path());
+    let dicomdir_path = dir.path().join("DICOMDIR");
+    let mut bytes = std::fs::read(&dicomdir_path).unwrap();
+    // Mark the first PATIENT record inactive (0004,1410 = 0x0000); its next-sibling
+    // offset (0004,1400) must still be followed to reach Patient2^Test.
+    let in_use_tag = [0x04u8, 0x00, 0x10, 0x14, b'U', b'S', 0x02, 0x00];
+    let at = bytes
+        .windows(in_use_tag.len())
+        .position(|w| w == in_use_tag)
+        .unwrap();
+    bytes[at + 8..at + 10].copy_from_slice(&0u16.to_le_bytes());
+    std::fs::write(&dicomdir_path, &bytes).unwrap();
+
+    let mut engine = Engine::default();
+    assert_eq!(collect_height(&mut engine, &dicomdir_path).unwrap(), 1);
+    let Array::Table(tbl) = engine.array("c").unwrap() else {
+        panic!("expected table");
+    };
+    let Array::Str(names) = tbl.column(2) else {
+        panic!("expected string column");
+    };
+    assert_eq!(names.data()[0].as_deref(), Some("Åström^Zoë"));
+}
+
+#[test]
+fn dicomdir_error_missing_referenced_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let dicomdir_path = dir.path().join("DICOMDIR");
+    std::fs::copy(fileset_dir().join("DICOMDIR"), &dicomdir_path).unwrap();
+    let mut engine = Engine::default();
+    let err = collect_height(&mut engine, &dicomdir_path)
+        .expect_err("missing referenced file must error");
+    assert!(
+        err.contains("DICOMDIR") && err.contains("missing"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn dicomdir_error_cyclic_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir_recursive(&fileset_dir(), dir.path());
+    let dicomdir_path = dir.path().join("DICOMDIR");
+    let original = std::fs::read(&dicomdir_path).unwrap();
+
+    let root_tag = [0x04u8, 0x00, 0x00, 0x12, b'U', b'L', 0x04, 0x00];
+    let root_at = original
+        .windows(root_tag.len())
+        .position(|w| w == root_tag)
+        .unwrap();
+    let first_offset = u32::from_le_bytes(original[root_at + 8..root_at + 12].try_into().unwrap());
+
+    // Horizontal cycle: point the first record's NextDirectoryRecord (0004,1400) to itself.
+    let mut horiz = original.clone();
+    let next_tag = [0x04u8, 0x00, 0x00, 0x14, b'U', b'L', 0x04, 0x00];
+    let at = horiz
+        .windows(next_tag.len())
+        .position(|w| w == next_tag)
+        .unwrap();
+    horiz[at + 8..at + 12].copy_from_slice(&first_offset.to_le_bytes());
+    std::fs::write(&dicomdir_path, &horiz).unwrap();
+    let mut engine = Engine::default();
+    let err = collect_height(&mut engine, &dicomdir_path)
+        .expect_err("horizontal cyclic offset must error");
+    assert!(
+        err.contains("cyclic") && err.contains("DICOMDIR"),
+        "unexpected error: {err}"
+    );
+
+    // Vertical cycle: point the first record's LowerLevelDirectoryEntity (0004,1420) to itself.
+    let mut vert = original;
+    let lower_tag = [0x04u8, 0x00, 0x20, 0x14, b'U', b'L', 0x04, 0x00];
+    let at = vert
+        .windows(lower_tag.len())
+        .position(|w| w == lower_tag)
+        .unwrap();
+    vert[at + 8..at + 12].copy_from_slice(&first_offset.to_le_bytes());
+    std::fs::write(&dicomdir_path, &vert).unwrap();
+    let err =
+        collect_height(&mut engine, &dicomdir_path).expect_err("vertical cyclic offset must error");
+    assert!(
+        err.contains("cyclic") && err.contains("DICOMDIR"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn dicomdir_error_truncated() {
+    let original = std::fs::read(fileset_dir().join("DICOMDIR")).unwrap();
+    let mut engine = Engine::default();
+    for len in [64usize, 200, original.len() / 2, original.len() - 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let dicomdir_path = dir.path().join("DICOMDIR");
+        std::fs::write(&dicomdir_path, &original[..len]).unwrap();
+        let err = collect_height(&mut engine, &dicomdir_path)
+            .expect_err(&format!("truncated DICOMDIR ({len} bytes) must error"));
+        assert!(
+            err.contains("DICOMDIR") && (err.contains("truncated") || err.contains("invalid")),
+            "len={len} unexpected error: {err}"
+        );
+    }
 }

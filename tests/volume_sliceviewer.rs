@@ -185,12 +185,16 @@ fn volume_sliceviewer_errors_and_properties() {
         .to_string();
     assert!(err.contains("2-D, 3-D, or 4-D RGB"), "{err}");
 
-    // 4-D RGB input -> not supported yet
+    // 5-D input -> error
     let err = e
-        .execute("sliceViewer(zeros(2, 3, 4, 3));")
+        .execute("sliceViewer(zeros(2, 3, 4, 3, 2));")
         .unwrap_err()
         .to_string();
-    assert!(err.contains("not supported yet"), "{err}");
+    assert!(err.contains("2-D, 3-D, or 4-D RGB"), "{err}");
+
+    // 4-D RGB input -> supported
+    e.execute("s_rgb = sliceViewer(zeros(2, 3, 4, 3));")
+        .unwrap();
 
     // 2-D input, Parent, Tag, Visible, DisplayRange=[], ScaleFactors, Colormap
     e.execute(
@@ -482,8 +486,10 @@ fn set_parent_moves_the_same_slice_viewer_and_preserves_held_plots() {
             assert_eq!(number, *saved_number);
             assert!(figure.same_snapshot(saved), "{op}");
         }
+        // Children lists images and is ordered newest first (doc: "newest first"),
+        // so a.Children has [h; image] and h is a.Children(1).
         e.execute("assert(isequal(s.Parent,old)); assert(isequal(getAxesHandles(alias),a));
-                   assert(s.SliceNumber==2); assert(isequal(a.Children,h)); assert(isequal(b.Children,k));")
+                   assert(s.SliceNumber==2); assert(numel(a.Children)==2 && isequal(a.Children(1),h)); assert(isequal(b.Children,k));")
             .unwrap();
     }
     e.execute(

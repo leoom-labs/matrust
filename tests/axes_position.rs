@@ -136,3 +136,142 @@ fn coincident_positions_keep_handle_targets_distinct() {
     e.execute("assert(na==1 && nb==1); assert(isequal(la,[0 10])); assert(~isequal(lb,la)); ha=get(a,'Children'); hb=get(b,'Children'); ya=get(ha,'YData'); yb=get(hb,'YData'); assert(isequal(ya(:),(1:9)')); assert(isequal(yb(:),(4:6)'));")
         .unwrap();
 }
+
+// Reference for the Units tests below: the Axes Properties doc rule (Position is
+// relative to the parent figure in Units; pixel origin = parent bottom-left, as a
+// 0-based distance; changing Units converts the values; absolute-units axes keep
+// their size on a parent resize) plus arithmetic with FigureUnits (96 px/inch).
+fn row(e: &Engine, name: &str) -> Vec<f64> {
+    e.variables[name].data().to_vec()
+}
+fn assert_close(actual: &[f64], expected: &[f64]) {
+    assert_eq!(actual.len(), expected.len(), "{actual:?} vs {expected:?}");
+    for (a, b) in actual.iter().zip(expected) {
+        assert!(
+            (a - b).abs() <= 1e-12 * b.abs().max(1.),
+            "{actual:?} vs {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn axes_units_pixels_converts_default_position_without_moving() {
+    let mut e = Engine::default();
+    e.execute(
+        "f = figure('Position',[100 100 800 600]); ax = axes; n = ax.Position; \
+         ax.Units = 'pixels'; p = ax.Position; u = get(ax,'Units'); q = get(ax,'InnerPosition');",
+    )
+    .unwrap();
+    assert_eq!(row(&e, "n"), [0.13, 0.11, 0.775, 0.815]);
+    let expected = [0.13 * 800., 0.11 * 600., 0.775 * 800., 0.815 * 600.];
+    assert_close(&row(&e, "p"), &expected);
+    assert_close(&row(&e, "q"), &expected);
+    e.execute("assert(strcmp(u,'pixels'))").unwrap();
+    // The axes did not move: the drawn normalized box is unchanged.
+    let f = e.figure.as_ref().unwrap();
+    assert_eq!(
+        f.normalized_axes_positions()[0].1,
+        [0.13, 0.11, 0.775, 0.815]
+    );
+}
+
+#[test]
+fn pixel_axes_keep_size_on_figure_resize_and_normalized_axes_scale() {
+    let mut e = Engine::default();
+    e.execute(
+        "f = figure('Position',[100 100 800 600]); ax = axes; \
+         set(ax,'Units','pixels','Position',[50 60 400 300]); \
+         f.Position(3:4) = [1000 800]; p = ax.Position; fp = f.Position;",
+    )
+    .unwrap();
+    assert_eq!(row(&e, "fp"), [100., 100., 1000., 800.]);
+    assert_eq!(row(&e, "p"), [50., 60., 400., 300.]);
+    let f = e.figure.as_ref().unwrap();
+    assert_close(
+        &f.normalized_axes_positions()[0].1,
+        &[0.05, 0.075, 0.4, 0.375],
+    );
+    e.execute("ax.Units = 'normalized'; n = ax.Position; u = ax.Units;")
+        .unwrap();
+    assert_eq!(row(&e, "n"), [0.05, 0.075, 0.4, 0.375]);
+    e.execute("assert(strcmp(u,'normalized'))").unwrap();
+    // Normalized axes scale with the parent: same fractions after a resize.
+    e.execute("set(f,'Position',[100 100 500 400]); m = get(ax,'Position');")
+        .unwrap();
+    assert_eq!(row(&e, "m"), [0.05, 0.075, 0.4, 0.375]);
+}
+
+#[test]
+fn inches_centimeters_points_characters_round_trip_at_96_pixels_per_inch() {
+    let mut e = Engine::default();
+    e.execute(
+        "figure('Position',[100 100 800 600]); ax = axes('Units','inches','Position',[1 1 4 3]); \
+         i0 = ax.Position; ax.Units = 'pixels'; px = ax.Position; \
+         ax.Units = 'centimeters'; cm = ax.Position; ax.Units = 'points'; pt = ax.Position; \
+         ax.Units = 'characters'; ch = ax.Position; ax.Units = 'normalized'; nz = ax.Position; \
+         ax.Units = 'inches'; i1 = ax.Position;",
+    )
+    .unwrap();
+    assert_eq!(row(&e, "i0"), [1., 1., 4., 3.]);
+    assert_close(&row(&e, "px"), &[96., 96., 384., 288.]);
+    assert_close(&row(&e, "cm"), &[2.54, 2.54, 10.16, 7.62]);
+    assert_close(&row(&e, "pt"), &[72., 72., 288., 216.]);
+    // Character cell 5 x 13 px (FigureUnits::CHAR_CELL_PX).
+    assert_close(
+        &row(&e, "ch"),
+        &[96. / 5., 96. / 13., 384. / 5., 288. / 13.],
+    );
+    assert_close(&row(&e, "nz"), &[0.12, 0.16, 0.48, 0.48]);
+    assert_close(&row(&e, "i1"), &[1., 1., 4., 3.]);
+}
+
+#[test]
+fn axes_constructor_applies_units_and_position_in_argument_order() {
+    let mut e = Engine::default();
+    e.execute(
+        "figure('Position',[100 100 800 600]); a = axes('Units','pixels','Position',[80 60 400 300]); \
+         pa = a.Position; set(a,'Units','normalized'); na = a.Position; \
+         figure('Position',[100 100 800 600]); b = axes('Position',[0.1 0.1 0.5 0.5],'Units','pixels'); \
+         pb = b.Position; ub = get(b,'Units');",
+    )
+    .unwrap();
+    assert_eq!(row(&e, "pa"), [80., 60., 400., 300.]);
+    assert_close(&row(&e, "na"), &[0.1, 0.1, 0.5, 0.5]);
+    assert_close(&row(&e, "pb"), &[80., 60., 400., 300.]);
+    e.execute("assert(strcmp(ub,'pixels'))").unwrap();
+    assert!(e.execute("set(b,'Units','furlongs')").is_err());
+    assert!(e.execute("set(b,'Position',[0 0 -1 10])").is_err());
+}
+
+#[test]
+fn outer_position_in_pixels_is_kept_and_reported_in_units() {
+    let mut e = Engine::default();
+    e.execute(
+        "f = figure('Position',[100 100 800 600]); ax = axes; ax.Units = 'pixels'; \
+         ax.OuterPosition = [0 0 800 600]; o = ax.OuterPosition; \
+         f.Position(3:4) = [1600 1200]; o2 = ax.OuterPosition; \
+         ax.Units = 'normalized'; on = ax.OuterPosition;",
+    )
+    .unwrap();
+    // A quarter-size outer box is below the layout's minimum plot area (an
+    // older limit, also in v0.1.4), so the resize halves a full-size box.
+    assert_eq!(row(&e, "o"), [0., 0., 800., 600.]);
+    assert_eq!(row(&e, "o2"), [0., 0., 800., 600.]);
+    assert_close(&row(&e, "on"), &[0., 0., 0.5, 0.5]);
+}
+
+// Review finding 5: Units alone changes how the axes follows a figure resize,
+// so it is part of the editing snapshot the desktop reconciles.
+#[test]
+fn axes_units_change_alone_changes_the_figure_snapshot() {
+    let mut e = Engine::default();
+    e.execute("figure; ax = axes;").unwrap();
+    let before = e.figure.clone().unwrap();
+    assert!(before.same_snapshot(e.figure.as_ref().unwrap()));
+    e.execute("ax.Units = 'pixels';").unwrap();
+    let pixels = e.figure.clone().unwrap();
+    assert!(!before.same_snapshot(&pixels));
+    assert!(!before.axes.same_metadata(&pixels.axes));
+    e.execute("ax.Units = 'normalized';").unwrap();
+    assert!(!pixels.same_snapshot(e.figure.as_ref().unwrap()));
+}

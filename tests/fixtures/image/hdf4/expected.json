@@ -1,0 +1,116 @@
+{
+  "reference": "Ubuntu libhdf4 libdf DFR8setpalette/DFR8addimage/DFR8getdims/DFR8getimage; DF24setil/DF24addimage/DF24getdims/DF24reqil/DF24getimage",
+  "pixel_formula": "(37*row + 19*column + seed) % 256, zero-based",
+  "palette_formula": "[i, 255-i, (73*i+11)%256], i=0..255",
+  "images": {
+    "palette": [
+      {
+        "width": 7,
+        "height": 5,
+        "seed": 3,
+        "palette": true
+      }
+    ],
+    "gray": [
+      {
+        "width": 3,
+        "height": 2,
+        "seed": 101,
+        "palette": false
+      }
+    ],
+    "two": [
+      {
+        "width": 7,
+        "height": 5,
+        "seed": 3,
+        "palette": true
+      },
+      {
+        "width": 4,
+        "height": 3,
+        "seed": 211,
+        "palette": false
+      }
+    ],
+    "legacy": [
+      {
+        "width": 7,
+        "height": 5,
+        "seed": 3,
+        "palette": true
+      }
+    ],
+    "rle": [
+      {
+        "width": 7,
+        "height": 5,
+        "seed": 3,
+        "palette": true
+      }
+    ]
+  },
+  "rgb": {
+    "rgb": {
+      "width": 3,
+      "height": 2,
+      "interlace": 0
+    },
+    "rgb_line": {
+      "width": 5,
+      "height": 3,
+      "interlace": 1
+    },
+    "rgb_plane": {
+      "width": 5,
+      "height": 3,
+      "interlace": 2
+    }
+  },
+  "rle_extra": {
+    "rle_gray": {
+      "width": 6,
+      "height": 4,
+      "palette": false
+    },
+    "rle_edge": {
+      "width": 383,
+      "height": 1,
+      "palette": false
+    },
+    "rle24": {
+      "width": 4,
+      "height": 3,
+      "interlace": 0
+    }
+  },
+  "three": [
+    {
+      "width": 7,
+      "height": 5,
+      "bit_depth": 8,
+      "color_type": "indexed",
+      "compression": "none",
+      "interlace": "none",
+      "reference": 2
+    },
+    {
+      "width": 4,
+      "height": 3,
+      "bit_depth": 24,
+      "color_type": "truecolor",
+      "compression": "none",
+      "interlace": "pixel",
+      "reference": 1
+    },
+    {
+      "width": 6,
+      "height": 4,
+      "bit_depth": 8,
+      "color_type": "grayscale",
+      "compression": "rle",
+      "interlace": "none",
+      "reference": 3
+    }
+  ]
+}

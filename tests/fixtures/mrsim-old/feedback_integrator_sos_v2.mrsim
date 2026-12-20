@@ -1,0 +1,57 @@
+{
+  "version": 2,
+  "sample_time": 0.02,
+  "steps": 60,
+  "nodes": [
+    {
+      "name": "Ref",
+      "block": { "type": "Step", "time": 0.1, "before": 0.0, "after": 1.0 },
+      "inputs": []
+    },
+    {
+      "name": "Error",
+      "block": { "type": "Sum" },
+      "inputs": [0, 5]
+    },
+    {
+      "name": "Controller",
+      "block": { "type": "DiscreteIntegrator", "initial": 0.0, "gain": 2.0, "method": "ForwardEuler" },
+      "inputs": [1]
+    },
+    {
+      "name": "Plant",
+      "block": {
+        "type": "SosFilter",
+        "sections": [
+          [0.2, 0.2, 0.0, 1.0, -0.6, 0.0],
+          [0.5, 0.0, 0.0, 1.0, -0.5, 0.0]
+        ]
+      },
+      "inputs": [2]
+    },
+    {
+      "name": "SensorDelay",
+      "block": { "type": "UnitDelay", "initial": 0.0 },
+      "inputs": [3]
+    },
+    {
+      "name": "NegFeedback",
+      "block": { "type": "UnaryMinus" },
+      "inputs": [4]
+    },
+    {
+      "name": "Response",
+      "block": { "type": "Scope" },
+      "inputs": [3]
+    }
+  ],
+  "positions": [
+    [40.0, 100.0],
+    [180.0, 100.0],
+    [320.0, 100.0],
+    [480.0, 100.0],
+    [480.0, 220.0],
+    [180.0, 220.0],
+    [660.0, 100.0]
+  ]
+}

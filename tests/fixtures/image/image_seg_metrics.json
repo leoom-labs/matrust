@@ -1,0 +1,126 @@
+{
+  "source": "NumPy overlap counts and scipy.ndimage.distance_transform_edt",
+  "squares": {
+    "dice": 0.8333333333333334,
+    "jaccard": 0.7142857142857143,
+    "thresholds": [
+      {
+        "threshold": 0.5,
+        "score": 0.45454545454545453,
+        "precision": 0.45454545454545453,
+        "recall": 0.45454545454545453
+      },
+      {
+        "threshold": 1.0,
+        "score": 0.45454545454545453,
+        "precision": 0.45454545454545453,
+        "recall": 0.45454545454545453
+      },
+      {
+        "threshold": 2.0,
+        "score": 0.5454545454545454,
+        "precision": 0.5454545454545454,
+        "recall": 0.5454545454545454
+      },
+      {
+        "threshold": 2.5,
+        "score": 1.0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      {
+        "threshold": 3.0,
+        "score": 1.0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      {
+        "threshold": 5.0,
+        "score": 1.0,
+        "precision": 1.0,
+        "recall": 1.0
+      }
+    ],
+    "default_threshold": 0.33941125496954283,
+    "default": {
+      "score": 0.45454545454545453,
+      "precision": 0.45454545454545453,
+      "recall": 0.45454545454545453
+    }
+  },
+  "pixel_shift": {
+    "default_threshold": 1.0076271631908302,
+    "default": {
+      "score": 1.0,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    "at_one": {
+      "score": 0.0,
+      "precision": 0.0,
+      "recall": 0.0
+    }
+  },
+  "block_center": {
+    "at_half": {
+      "score": 0.0,
+      "precision": 0.0,
+      "recall": 0.0
+    },
+    "at_1_2": {
+      "score": 0.6666666666666666,
+      "precision": 0.5,
+      "recall": 1.0
+    }
+  },
+  "cube_center": {
+    "score": 0.0,
+    "precision": 0.0,
+    "recall": 0.0
+  },
+  "labels": {
+    "dice": [
+      0.6666666666666666,
+      0.5714285714285714,
+      0.5
+    ],
+    "jaccard": [
+      0.5,
+      0.4,
+      0.3333333333333333
+    ],
+    "threshold": 1.5,
+    "bfscore": {
+      "score": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "precision": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "recall": [
+        1.0,
+        1.0,
+        1.0
+      ]
+    }
+  },
+  "volume": {
+    "dice": 0.3333333333333333,
+    "jaccard": 0.2,
+    "threshold": 1.25,
+    "default_threshold": 0.053033008588991064,
+    "bfscore": {
+      "score": 0.8333333333333334,
+      "precision": 0.8333333333333334,
+      "recall": 0.8333333333333334
+    }
+  },
+  "hyper": {
+    "dice": 0.6666666666666666,
+    "jaccard": 0.5
+  }
+}

@@ -1,0 +1,108 @@
+# l1 limit (limit.rs). Doc-page examples (MathWorks limit) first, printed as on the page; every line
+# is checked by tool/refs/symbolic/check_cases.py against SymPy limit (two-sided: both sides, NaN
+# when they differ; bounded oscillation is NaN). One-sided calls need text arguments: tests/limit.rs.
+# ---- doc page
+limit(sin(x)/x, x, 0)	1
+limit((sin(x+h)-sin(x))/h, h, 0)	cos(x)
+limit(1/x, x, 0)	NaN
+limit([(1+a/x)^x, exp(-x)], x, Inf)	[exp(a), 0]
+limit(x*(1+a/x)^x*sin(3/x), x, Inf)	3*exp(a)
+# ---- syntax forms, rational functions, poles
+limit(sin(x)/x)	1
+limit(sin(x)/x, 0)	1
+limit(x^2, 3)	9
+limit(x^2 + y, x, 2)	y + 4
+limit((x^2+1)/(2*x^2-3), x, Inf)	1/2
+limit((x^3+1)/(x^2-3), x, -Inf)	-Inf
+limit((2*x+1)/(x^2+5), x, Inf)	0
+limit((x^3-8)/(x-2), x, 2)	12
+limit((x^2-1)/(x-1), x, 1)	2
+limit(1/x^2, x, 0)	Inf
+limit(-1/x^2, x, 0)	-Inf
+limit(1/(x-1), x, 1)	NaN
+limit(x/(x-1)^2, x, 1)	Inf
+limit(1/x, x, Inf)	0
+limit(5, x, 1)	5
+limit(pi*x, x, 1/2)	pi/2
+# ---- classic indeterminate forms (series at a point)
+limit((1+1/x)^x, x, Inf)	exp(1)
+limit((1+1/x)^x, x, -Inf)	exp(1)
+limit((1+x)^(1/x), x, 0)	exp(1)
+limit(x*log(x), x, 0)	0
+limit(x^2*log(x), x, 0)	0
+limit(exp(-1/x^2), x, 0)	0
+limit(exp(-1/x^2)/x^10, x, 0)	0
+limit(x^x, x, 0)	1
+limit((1-cos(x))/x^2, x, 0)	1/2
+limit((x - sin(x))/x^3, x, 0)	1/6
+limit((tan(x) - x)/x^3, x, 0)	1/3
+limit((exp(x) - 1 - x)/x^2, x, 0)	1/2
+limit(x*atan(1/x), x, 0)	0
+limit((exp(x)-1)/x)	1
+limit((3^x - 2^x)/x, x, 0)	log(3) - log(2)
+limit(x^(1/x), x, Inf)	1
+limit(log(1+x)/x, x, 0)	1
+limit((1+2/x)^(3*x), x, Inf)	exp(6)
+limit((1-1/x)^x, x, Inf)	exp(-1)
+limit(exp(1/x), x, 0)	NaN
+limit(x*exp(1/x) - x, x, Inf)	1
+limit(x^2*(exp(1/x) - 1 - 1/x), x, Inf)	1/2
+limit((sin(2*x))/(3*x), x, 0)	2/3
+limit(sin(a*x)/x, x, 0)	a
+limit((1+a*x)^(1/x), x, 0)	exp(a)
+limit(asin(x)/x, x, 0)	1
+limit((cos(x) - 1)/sin(x)^2, x, 0)	-1/2
+limit(x*(log(x+1) - log(x)), x, Inf)	1
+limit(log(2*x)-log(x), x, Inf)	log(2)
+limit(exp(-x)*sin(x), x, Inf)	0
+limit(sin(x)^2/x, x, 0)	0
+limit(x^(sin(x)), x, 0)	1
+limit((1/x)^(1/x), x, Inf)	1
+limit(x*log(1+1/x), x, Inf)	1
+limit(log(x)/log(x^2+1), x, Inf)	1/2
+limit(exp(x+exp(-x)) - exp(x), x, Inf)	1
+limit(exp(2*x)/(exp(x)+1)^2, x, Inf)	1
+# ---- growth at infinity, nested exp/log (Gruntz)
+limit(log(x)/x, x, Inf)	0
+limit(log(x)^5/x, x, Inf)	0
+limit(x^2*exp(-x), x, Inf)	0
+limit(exp(x)/x^10, x, Inf)	Inf
+limit(x^100*exp(-x), x, Inf)	0
+limit(x + sin(x), x, Inf)	Inf
+limit(exp(x)*(exp(1/x - exp(-x)) - exp(1/x)), x, Inf)	-1
+limit(exp(exp(x))/exp(exp(x-exp(-x))), x, Inf)	exp(1)
+limit(log(log(x)*x)/log(x), x, Inf)	1
+limit(log(log(x)), x, Inf)	Inf
+limit(exp(log(x)^2)/x^3, x, Inf)	Inf
+limit(atan(x), x, Inf)	pi/2
+limit(atan(x), x, -Inf)	-pi/2
+limit(tanh(x), x, Inf)	1
+limit(tanh(x), x, -Inf)	-1
+limit(x^2)	0
+limit(sqrt(x^2+x)-x, x, Inf)	1/2
+limit(sqrt(x^2+1)-x, x, -Inf)	Inf
+limit(cosh(x)/exp(x), x, Inf)	1/2
+limit(sinh(x)/cosh(x), x, Inf)	1
+limit(2^x, x, -Inf)	0
+limit(2^x, x, Inf)	Inf
+limit(x^(1/2), x, Inf)	Inf
+limit(log(x), x, 0)	-Inf
+limit(log(x), x, Inf)	Inf
+limit(exp(x), x, -Inf)	0
+limit(x/exp(sqrt(x)), x, Inf)	0
+# ---- bounded oscillation and two-sided mismatch
+limit(sin(x), x, Inf)	NaN
+limit(cos(x), x, Inf)	NaN
+limit(sin(x)/x, x, Inf)	0
+limit(x*sin(1/x), x, 0)	0
+limit(sin(1/x), x, 0)	NaN
+limit(x*sin(x), x, Inf)	NaN
+limit(tan(x), x, pi/2)	NaN
+limit(abs(x)/x, x, 0)	NaN
+limit(abs(x), x, 0)	0
+limit(x/abs(x), x, 0)	NaN
+# ---- fix round 1 (review rev1)
+limit(acot(x), x, 0)	NaN
+limit(exp(2*log(x))/x^2, x, Inf)	1
+limit(sin(x)*sin(1/x), x, Inf)	0
+limit(cos(1i*x)/x, x, Inf)	Inf

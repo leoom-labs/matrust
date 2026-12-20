@@ -1,0 +1,111 @@
+{
+  "version": 2,
+  "sample_time": 0.01,
+  "steps": 50,
+  "nodes": [
+    {
+      "name": "Const",
+      "block": { "type": "Constant", "value": 2.0 },
+      "inputs": []
+    },
+    {
+      "name": "Wave",
+      "block": { "type": "Sine", "amplitude": 1.5, "frequency_hz": 2.0, "phase": 0.25 },
+      "inputs": []
+    },
+    {
+      "name": "Pulse",
+      "block": { "type": "Step", "time": 0.1, "before": -0.5, "after": 1.5 },
+      "inputs": []
+    },
+    {
+      "name": "Scaled",
+      "block": { "type": "Gain", "gain": 0.5 },
+      "inputs": [1]
+    },
+    {
+      "name": "Combined",
+      "block": { "type": "Sum" },
+      "inputs": [0, 3, 2]
+    },
+    {
+      "name": "Mag",
+      "block": { "type": "Abs" },
+      "inputs": [4]
+    },
+    {
+      "name": "Neg",
+      "block": { "type": "UnaryMinus" },
+      "inputs": [5]
+    },
+    {
+      "name": "Ratio",
+      "block": { "type": "Product", "operations": ["*", "/"] },
+      "inputs": [4, 0]
+    },
+    {
+      "name": "Select",
+      "block": { "type": "Switch", "criteria": "u2 > Threshold", "threshold": 0.0 },
+      "inputs": [7, 2, 6]
+    },
+    {
+      "name": "Shifted",
+      "block": { "type": "Bias", "bias": 0.25 },
+      "inputs": [8]
+    },
+    {
+      "name": "Clamped",
+      "block": { "type": "Saturation", "lower": -2.0, "upper": 2.0 },
+      "inputs": [9]
+    },
+    {
+      "name": "Delayed",
+      "block": { "type": "UnitDelay", "initial": 0.5 },
+      "inputs": [10]
+    },
+    {
+      "name": "Accum",
+      "block": { "type": "DiscreteIntegrator", "initial": 0.1, "gain": 1.25, "method": "ForwardEuler" },
+      "inputs": [11]
+    },
+    {
+      "name": "Iir",
+      "block": { "type": "Filter", "b": [0.2, 0.2], "a": [1.0, -0.6] },
+      "inputs": [12]
+    },
+    {
+      "name": "Biquads",
+      "block": {
+        "type": "SosFilter",
+        "sections": [
+          [0.25, 0.5, 0.25, 1.0, -0.3, 0.1],
+          [0.5, 0.25, 0.0, 1.0, -0.25, 0.0]
+        ]
+      },
+      "inputs": [13]
+    },
+    {
+      "name": "Out",
+      "block": { "type": "Scope" },
+      "inputs": [14]
+    }
+  ],
+  "positions": [
+    [40.0, 40.0],
+    [40.0, 140.0],
+    [40.0, 240.0],
+    [180.0, 140.0],
+    [320.0, 100.0],
+    [460.0, 40.0],
+    [600.0, 40.0],
+    [460.0, 160.0],
+    [740.0, 120.0],
+    [880.0, 120.0],
+    [1020.0, 120.0],
+    [1160.0, 120.0],
+    [1300.0, 120.0],
+    [1440.0, 120.0],
+    [1580.0, 120.0],
+    [1720.0, 120.0]
+  ]
+}

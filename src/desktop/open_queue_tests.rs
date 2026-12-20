@@ -123,11 +123,10 @@ fn opening_queue_waits_for_mat_choice_and_accepts_more_drops_while_waiting() {
     assert_eq!(app.variables["answer"].scalar(0, 0).unwrap().into_real().unwrap(), 42.);
 }
 #[test]
-fn opening_queue_waits_for_dirty_model_choice_without_overwriting_it() {
+fn opening_queue_opens_mrsim_in_block_diagram_and_continues_to_queued_script() {
     let ctx = egui::Context::default();
     let dir = tempfile::tempdir().unwrap();
-    let original = dir.path().join("original.mrsim");
-    let mut app = model_app(&ctx, &original);
+    let mut app = legacy_sample_desktop(ctx.clone(), true);
     let next = dir.path().join("next.mrsim");
     matrust::simulation::Model {
         steps: 888,
@@ -138,22 +137,9 @@ fn opening_queue_waits_for_dirty_model_choice_without_overwriting_it() {
     let script = dir.path().join("last.m");
     std::fs::write(&script, "% after model").unwrap();
     app.queue_open_paths([next.clone(), script.clone()]);
-    for _ in 0..3 {
-        frame(&mut app, &ctx, vec![]);
-    }
-    finish(&mut app);
-    assert!(app.toolkits.model_file_modal_open());
-    assert_eq!(app.toolkits.model.steps, 321);
-    assert_eq!(app.open_queue.len(), 1);
-    click_label(&mut app, &ctx, "Cancel");
     finish_open_queue(&mut app, &ctx);
-    assert_eq!(app.toolkits.model.steps, 321);
-    app.queue_open_paths([next, script]);
-    frame(&mut app, &ctx, vec![]);
-    finish(&mut app);
-    click_label(&mut app, &ctx, "Discard changes");
-    finish_open_queue(&mut app, &ctx);
-    assert_eq!(app.toolkits.model.steps, 888);
+    assert!(app.toolkits.bd.open && app.toolkits.bd.diagram.is_some());
+    assert!(app.documents.iter().any(|d| d.text.contains("after model")));
 }
 #[test]
 fn opening_queue_bounds_selection_and_stop_does_not_restart_cancelled_work() {
@@ -193,35 +179,6 @@ fn opening_queue_rejects_an_oversized_drop_as_one_selection() {
     assert_eq!(app.documents.len(), 1);
     assert_eq!(app.console.len(), messages + 1);
     assert!(app.status.contains("not added"));
-}
-
-#[test]
-fn opening_queue_waits_for_filter_coefficient_editor_before_replacing_model() {
-    let ctx = egui::Context::default();
-    let mut app = legacy_sample_desktop(ctx.clone(), true);
-    app.toolkits.open_tool(toolkits::Tool::Model);
-    click_label(&mut app, &ctx, "Blocks");
-    click_label(&mut app, &ctx, "4. Lowpass");
-    click_label(&mut app, &ctx, "Parameters");
-    click_label(&mut app, &ctx, "Edit coefficients…");
-    assert!(app.file_action_pending());
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("next.mrsim");
-    matrust::simulation::Model {
-        steps: 888,
-        ..Default::default()
-    }
-    .save(&path)
-    .unwrap();
-    drop_paths(&mut app, &ctx, vec![path]);
-    for _ in 0..3 {
-        frame(&mut app, &ctx, vec![]);
-    }
-    assert_eq!(app.open_queue.len(), 1);
-    assert_eq!(app.toolkits.model.steps, 1000);
-    click_label(&mut app, &ctx, "Cancel");
-    finish_open_queue(&mut app, &ctx);
-    assert_eq!(app.toolkits.model.steps, 888);
 }
 
 #[test]

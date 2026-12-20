@@ -175,6 +175,16 @@ test.describe('console with mock transport', () => {
     await page.getByRole('button', { name:'Run', exact:true }).click();
     await expect(page.locator('#command-output')).toContainText('Loaded');
   });
+  test('a slow first engine load (over 10 s) still runs', async ({ page }) => {
+    test.setTimeout(60000);
+    await page.unroute('**/engine/worker.js');
+    await page.route('**/engine/worker.js', route => route.fulfill({ contentType:'text/javascript', body: `self.onmessage = ({data}) => setTimeout(() => self.postMessage({id:data.id,result:JSON.stringify(data.type==='workspace'?[]:{output:'Slow start ok',error:null,figures:[],ms:1})}), data.type === 'version' ? 12000 : 0);` }));
+    await page.route('**/engine/matrust_web_bg.wasm', route => route.fulfill({ contentType:'application/wasm', body:Buffer.from([0,97,115,109,1,0,0,0]) }));
+    await page.goto('/try/');
+    await page.getByRole('button', { name:'Run', exact:true }).click();
+    await expect(page.locator('#command-output')).toContainText('Slow start ok', { timeout:30000 });
+    await expect(page.locator('#command-output')).not.toContainText('Stopped after');
+  });
   test('automatically stops a runaway worker and recovers', async ({ page }) => {
     await page.unroute('**/engine/worker.js');
     await page.route('**/engine/worker.js', route => route.fulfill({ contentType:'text/javascript', body: `self.onmessage = ({data}) => { if (data.code === 'hang') return; self.postMessage({id:data.id,result:JSON.stringify(data.type==='workspace'?[]:{output:'Recovered',error:null,figures:[],ms:1})}); };` }));

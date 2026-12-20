@@ -66,7 +66,7 @@ fn named_layout_actual_menus_save_replace_restore_rename_delete_and_reset_preser
         let zoomed=*egui_plot::PlotMemory::load(&ctx,plot_id).unwrap().bounds();assert!(zoomed.width()<before.width());
         let docs=serde_json::to_vec(&app.documents).unwrap();let active=app.active;
         let figure=app.figure.clone().unwrap();let variables=app.variables.clone();
-        let model=app.toolkits.model.clone();let history=app.history.entries.clone();
+        let history=app.history.entries.clone();
         named_layout_open_action(&mut app,&ctx,size,"Save layout...",None);
         named_layout_type(&mut app,&ctx,size,"Analysis");
         named_layout_click(&mut app,&ctx,size,"Save layout",true,None);
@@ -90,7 +90,7 @@ fn named_layout_actual_menus_save_replace_restore_rename_delete_and_reset_preser
         assert_eq!(app.layout_presets.entries().len(),1);assert_eq!(app.layout_presets.get("Review").unwrap().layout().sidebar_width,Some(325.));
         named_layout_open_action(&mut app,&ctx,size,"Delete layout",Some("Review"));assert!(app.layout_presets.is_empty());
         assert_eq!(serde_json::to_vec(&app.documents).unwrap(),docs);assert_eq!(app.active,active);
-        assert_eq!(app.history.entries,history);assert!(app.toolkits.model.same_storage(&model));
+        assert_eq!(app.history.entries,history);
         assert!(figure.same_snapshot(app.figure.as_ref().unwrap()));
         assert!(figure.series[0].points.same_storage(&app.figure.as_ref().unwrap().series[0].points));
         for (name,value) in &variables { assert!(value.same_snapshot(&app.variables[name])); }

@@ -5,6 +5,10 @@ mod bench_cli;
 mod cli_contract;
 #[path = "../cli_streaming.rs"]
 mod cli_streaming;
+#[path = "../debugger_browser.rs"]
+mod debugger_browser;
+#[path = "../debugger_repl.rs"]
+mod debugger_repl;
 #[path = "../dicom_collection.rs"]
 mod dicom_collection;
 #[path = "../dicom_deflated.rs"]
@@ -13,6 +17,8 @@ mod dicom_deflated;
 mod dicom_dict_custom;
 #[path = "../dicom_dictionary.rs"]
 mod dicom_dictionary;
+#[path = "../dicom_edit.rs"]
+mod dicom_edit;
 #[path = "../dicom_info.rs"]
 mod dicom_info;
 #[path = "../dicom_jpeg.rs"]
@@ -25,10 +31,18 @@ mod dicom_jpeg_lossless;
 mod dicom_pixels;
 #[path = "../dicom_rle.rs"]
 mod dicom_rle;
+#[path = "../dicom_tools.rs"]
+mod dicom_tools;
+#[path = "../dicom_volume_contours.rs"]
+mod dicom_volume_contours;
 #[path = "../dicom_write.rs"]
 mod dicom_write;
+#[path = "../dicom_write_b03.rs"]
+mod dicom_write_b03;
 #[path = "../dicom_write_meta.rs"]
 mod dicom_write_meta;
+#[path = "../dicom_write_modes.rs"]
+mod dicom_write_modes;
 #[path = "../file_builtins.rs"]
 mod file_builtins;
 #[path = "../fn_envfiles.rs"]
@@ -51,6 +65,8 @@ mod help_system;
 mod host_io;
 #[path = "../host_limits.rs"]
 mod host_limits;
+#[path = "../image_analyze_dpx.rs"]
+mod image_analyze_dpx;
 #[path = "../native_extensions.rs"]
 mod native_extensions;
 #[path = "../probe_mode.rs"]

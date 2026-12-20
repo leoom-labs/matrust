@@ -41,6 +41,12 @@ pub(super) enum Action {
     LayoutMenu,
     /// Opens the example scripts menu; not a command of its own.
     ExamplesMenu,
+    DebugContinue,
+    DebugStep,
+    DebugStepIn,
+    DebugStepOut,
+    DebugRunToCursor,
+    DebugQuit,
     /// A built framework app; listed after `ALL` from `AppKind::built()`.
     App(apps::AppKind),
 }
@@ -109,7 +115,7 @@ impl Action {
             Self::Grid => "2 by 2 layout",
             Self::Vertical => "Vertical layout",
             Self::FilterDesigner => "Filter Designer",
-            Self::Simulation => "Block Simulation",
+            Self::Simulation => "Block Diagram",
             Self::FilteringExample => "Filtering example",
             Self::PlottingExample => "Plotting example",
             Self::Split => "Editor and figure",
@@ -119,8 +125,25 @@ impl Action {
             Self::CommandOnly => "Command Window only",
             Self::LayoutMenu => "Layout",
             Self::ExamplesMenu => "Examples",
+            Self::DebugContinue => "Continue",
+            Self::DebugStep => "Step",
+            Self::DebugStepIn => "Step In",
+            Self::DebugStepOut => "Step Out",
+            Self::DebugRunToCursor => "Run to Cursor",
+            Self::DebugQuit => "Quit Debugging",
             Self::App(kind) => kind.label(),
         }
+    }
+    fn is_debug(self) -> bool {
+        matches!(
+            self,
+            Self::DebugContinue
+                | Self::DebugStep
+                | Self::DebugStepIn
+                | Self::DebugStepOut
+                | Self::DebugRunToCursor
+                | Self::DebugQuit
+        )
     }
     /// Toolstrip tile caption: short, never wrapped or cut.
     fn strip_label(self) -> &'static str {
@@ -148,17 +171,19 @@ impl Action {
             | Self::SaveWorkspace
             | Self::SaveWorkspaceV73
             | Self::SaveFigure => Icon::Save,
-            Self::ExportFigure => Icon::Export,
-            Self::RunScript | Self::RunSelection => Icon::Run,
+            Self::ExportFigure | Self::DebugQuit => Icon::Export,
+            Self::RunScript | Self::RunSelection | Self::DebugContinue | Self::DebugRunToCursor => {
+                Icon::Run
+            }
             Self::ImportData | Self::InspectVariable => Icon::Table,
             Self::NewFigure | Self::PlotData => Icon::Plot,
             Self::CopyFigure => Icon::Copy,
-            Self::Undo => Icon::Undo,
-            Self::Redo => Icon::Redo,
+            Self::Undo | Self::DebugStepOut => Icon::Undo,
+            Self::Redo | Self::DebugStep => Icon::Redo,
             Self::ReloadFigure | Self::ReloadScript => Icon::Refresh,
             Self::Properties => Icon::Properties,
             Self::FilterDesigner => Icon::Filter,
-            Self::Simulation | Self::App(_) => Icon::Simulation,
+            Self::Simulation | Self::DebugStepIn | Self::App(_) => Icon::Simulation,
             Self::Grid
             | Self::Vertical
             | Self::Split
@@ -176,7 +201,13 @@ impl Action {
         self.enabled_with_pending(w, w.file_action_pending_without_global_search())
     }
     fn enabled_with_pending(self, w: &Workspace, pending: bool) -> bool {
-        !w.busy && self.enabled_when_idle(w, pending)
+        if self.is_debug() {
+            return w.debug_ui.paused
+                && w.answer.waiting()
+                && !pending
+                && (self != Self::DebugRunToCursor || w.debug_ui.current_location.is_some());
+        }
+        !w.main_busy() && self.enabled_when_idle(w, pending)
     }
     /// Whether the action is enabled once running work ends; the action row
     /// keeps these in place (disabled) while a script runs.
@@ -224,6 +255,29 @@ impl Action {
         }
     }
     pub(super) fn invoke(self, w: &mut Workspace, ctx: &egui::Context) {
+        if w.bd_run_active()
+            && matches!(
+                self,
+                Self::PlotData
+                    | Self::RunScript
+                    | Self::RunSelection
+                    | Self::LoadWorkspace
+                    | Self::SaveWorkspace
+                    | Self::SaveWorkspaceV73
+                    | Self::ImportData
+                    | Self::InspectVariable
+                    | Self::NewFigure
+                    | Self::ReloadFigure
+                    | Self::ExportFigure
+                    | Self::Undo
+                    | Self::Redo
+                    | Self::Grid
+                    | Self::Vertical
+            )
+        {
+            w.status = "Stop the Block Diagram run first".into();
+            return;
+        }
         match self {
             Self::PlotData => w.begin_plot_data(),
             Self::OpenImage => w.queue_root_open(ctx, open_files::PickerKind::Image),
@@ -289,7 +343,10 @@ impl Action {
                 w.submit(Job::NewLayout(grid));
             }
             Self::FilterDesigner => w.toolkits.open_tool(toolkits::Tool::Designer),
-            Self::Simulation => w.show_model_document(),
+            Self::Simulation => {
+                w.toolkits.bd.refresh();
+                w.bd_open_tab();
+            }
             Self::App(kind) => w.toolkits.open_tool(toolkits::Tool::App(kind)),
             Self::FilteringExample => {
                 w.new_document(include_str!("../../examples/streaming_filter.m"))
@@ -306,10 +363,70 @@ impl Action {
                 w.document_save.activate(document_save::Pane::Figure);
             }
             Self::ResetLayout => w.reset_layout(ctx),
+            Self::DebugContinue => {
+                w.send_debug_command("dbcont");
+            }
+            Self::DebugStep => {
+                w.send_debug_command("dbstep");
+            }
+            Self::DebugStepIn => {
+                w.send_debug_command("dbstep in");
+            }
+            Self::DebugStepOut => {
+                w.send_debug_command("dbstep out");
+            }
+            Self::DebugRunToCursor => {
+                w.debug_run_to_cursor(ctx);
+            }
+            Self::DebugQuit => {
+                w.send_debug_command("dbquit");
+            }
             // Their buttons open a menu; there is nothing to run.
             Self::LayoutMenu | Self::ExamplesMenu => {}
         }
     }
+}
+/// How a row action draws: icon and label, or icon only with the label on
+/// hover (the debug group in a short row).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StripFit {
+    Full,
+    Icon,
+}
+
+const DEBUG_ACTIONS: &[Action] = &[
+    Action::DebugContinue,
+    Action::DebugStep,
+    Action::DebugStepIn,
+    Action::DebugStepOut,
+    Action::DebugRunToCursor,
+    Action::DebugQuit,
+];
+/// Which debug icons stay inline when the row is too short for all six:
+/// Continue and Quit Debugging stay longest, the trailing steps leave first.
+const DEBUG_KEEP_ORDER: [Action; 6] = [
+    Action::DebugContinue,
+    Action::DebugQuit,
+    Action::DebugStep,
+    Action::DebugStepIn,
+    Action::DebugStepOut,
+    Action::DebugRunToCursor,
+];
+/// Splits the paused debug group into the icons that fit in `room` (at
+/// `icon` each, row order) and the actions listed in "More".
+fn debug_icon_split(actions: &[Action], room: f32, icon: f32) -> (Vec<Action>, Vec<Action>) {
+    let fit = if icon > 0. {
+        (room / icon).floor().max(0.) as usize
+    } else {
+        actions.len()
+    };
+    let kept: Vec<Action> = DEBUG_KEEP_ORDER
+        .iter()
+        .copied()
+        .filter(|a| actions.contains(a))
+        .take(fit)
+        .collect();
+    actions.iter().copied().partition(|a| kept.contains(a))
 }
 /// Editor mode's action row (plan section 5): New, Open, Save, Run section;
 /// Run is the top-bar primary and Find sits in the editor pane header (Ctrl+F).
@@ -319,6 +436,7 @@ const EDITOR_GROUPS: &[(&str, &[Action])] = &[
         &[Action::NewScript, Action::OpenScript, Action::SaveScript],
     ),
     ("EXECUTION", &[Action::RunSelection]),
+    ("DEBUG", DEBUG_ACTIONS),
 ];
 fn groups(tab: ToolstripTab) -> &'static [(&'static str, &'static [Action])] {
     use Action::*;
@@ -328,6 +446,7 @@ fn groups(tab: ToolstripTab) -> &'static [(&'static str, &'static [Action])] {
             ("EXECUTION", &[RunSelection]),
             ("WORKSPACE", &[PlotData, ImportData, SaveWorkspace]),
             ("DESKTOP", &[LayoutMenu]),
+            ("DEBUG", DEBUG_ACTIONS),
         ],
         ToolstripTab::Plots => &[
             ("WORKSPACE DATA", &[PlotData]),
@@ -380,12 +499,35 @@ impl Workspace {
             self.layout.mode = layout::PaneMode::Split;
         }
     }
-    fn toolstrip_action_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, action: Action) {
-        let run = matches!(action, Action::RunScript | Action::RunSelection);
+    fn toolstrip_action_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        action: Action,
+        fit: StripFit,
+    ) {
+        let run = matches!(
+            action,
+            Action::RunScript | Action::RunSelection | Action::DebugContinue
+        );
         let enabled = self.action_enabled(action);
         let response = ui
-            .add_enabled_ui(enabled, |ui| {
-                panels::strip_action(ui, action.strip_label(), action.icon(), run)
+            .add_enabled_ui(enabled, |ui| match fit {
+                StripFit::Full => {
+                    panels::strip_action(ui, action.strip_label(), action.icon(), run)
+                }
+                StripFit::Icon => {
+                    let response = panels::strip_action(ui, "", action.icon(), run);
+                    // Icon-only: keep the action name for screen readers.
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            response.enabled(),
+                            action.strip_label(),
+                        )
+                    });
+                    response.on_hover_text(action.strip_label())
+                }
             })
             .inner;
         if matches!(action, Action::SaveWorkspace) {
@@ -476,19 +618,24 @@ impl Workspace {
             groups(tab)
         };
         if popup {
+            let mut printed = 0usize;
             for (index, (name, actions)) in row_groups.iter().enumerate() {
-                if index > 0 {
+                if actions.iter().all(|a| a.is_debug()) && !self.debug_ui.paused {
+                    continue;
+                }
+                if printed > 0 {
                     ui.separator();
                 }
                 ui.label(RichText::new(*name).size(tokens::CAPTION).weak());
                 self.toolstrip_menu_actions(ui, ctx, index, actions);
+                printed += 1;
             }
             return;
         }
         // Actions that do nothing now are hidden, not greyed; Save stays.
         // While a script runs the row stays fixed: idle actions grey out.
         let pending = self.file_action_pending();
-        let shown: Vec<(usize, Vec<Action>)> = row_groups
+        let mut shown: Vec<(usize, Vec<Action>)> = row_groups
             .iter()
             .enumerate()
             .map(|(index, (_, actions))| {
@@ -496,30 +643,69 @@ impl Workspace {
                     .iter()
                     .copied()
                     .filter(|a| {
-                        *a == Action::SaveScript
-                            || a.enabled(self)
-                            || (self.busy && a.enabled_when_idle(self, pending))
+                        if a.is_debug() {
+                            self.debug_ui.paused
+                        } else {
+                            *a == Action::SaveScript
+                                || a.enabled(self)
+                                || (self.main_busy() && a.enabled_when_idle(self, pending))
+                        }
                     })
                     .collect::<Vec<_>>();
                 (index, visible)
             })
             .filter(|(_, actions)| !actions.is_empty())
             .collect();
+        // While paused the debug group is taken out of the fit and drawn at
+        // the end of the row, after "More"; only a row too short for its
+        // icons moves the trailing steps into "More".
+        let mut pinned = if self.debug_ui.paused {
+            shown
+                .iter()
+                .position(|(index, _)| row_groups[*index].1.iter().all(|a| a.is_debug()))
+                .map(|k| shown.remove(k))
+        } else {
+            None
+        };
         let spacing = ui.spacing().item_spacing.x;
         let divider = 2. * tokens::S + 1. + spacing;
+        let group_width = |ui: &egui::Ui, actions: &[Action]| -> f32 {
+            actions
+                .iter()
+                .map(|a| panels::strip_action_width(ui, a.strip_label()) + spacing)
+                .sum()
+        };
         let widths: Vec<f32> = shown
             .iter()
-            .map(|(_, actions)| {
-                actions
-                    .iter()
-                    .map(|a| panels::strip_action_width(ui, a.strip_label()) + spacing)
-                    .sum()
-            })
+            .map(|(_, actions)| group_width(ui, actions))
             .collect();
+        let more_width = panels::strip_action_width(ui, "More") + divider;
+        // A short row keeps the debug group inline as icons, labels on hover.
+        // When not even all icons fit after "More", the trailing steps move
+        // into "More" (full labels); "More" then leads the row, so the icons
+        // get everything after it.
+        let mut debug_more: Option<(usize, Vec<Action>)> = None;
+        let (pinned_fit, pinned_width) = match pinned.as_mut() {
+            None => (StripFit::Full, 0.),
+            Some((index, actions)) => {
+                let room = ui.available_width() - more_width - divider;
+                let full = group_width(ui, actions);
+                if full <= room {
+                    (StripFit::Full, full + divider)
+                } else {
+                    let icon = panels::strip_action_width(ui, "") + spacing;
+                    let (inline, more) =
+                        debug_icon_split(actions, ui.available_width() - more_width, icon);
+                    *actions = inline;
+                    debug_more = (!more.is_empty()).then_some((*index, more));
+                    (StripFit::Icon, actions.len() as f32 * icon + divider)
+                }
+            }
+        };
         let narrow = ui.ctx().content_rect().width() < tokens::OVERFLOW_WIDTH;
-        let available = ui.available_width() - panels::strip_action_width(ui, "More") - divider;
-        // Below the overflow width the last group always moves into "More";
-        // any group that does not fit follows it.
+        let available = ui.available_width() - more_width - pinned_width;
+        // Below the overflow width the last (non-debug) group always moves
+        // into "More"; any group that does not fit follows it.
         let mut split = shown.len();
         let mut used = 0.;
         for (k, width) in widths.iter().enumerate() {
@@ -541,27 +727,42 @@ impl Workspace {
                         panels::strip_divider(ui);
                     }
                     for action in actions {
-                        self.toolstrip_action_button(ui, ctx, *action);
+                        self.toolstrip_action_button(ui, ctx, *action, StripFit::Full);
                     }
                 }
-                if split < shown.len() {
+                // Debug actions that do not fit inline follow the moved
+                // groups, as one more group.
+                let more_shown = split < shown.len() || debug_more.is_some();
+                if more_shown {
                     if split > 0 {
                         panels::strip_divider(ui);
                     }
                     let more = panels::strip_action(ui, "More", shell::Icon::More, false);
                     egui::Popup::menu(&more).show(|ui| {
-                        for (k, (index, actions)) in shown[split..].iter().enumerate() {
+                        let moved = shown[split..]
+                            .iter()
+                            .map(|(index, actions)| (*index, actions.as_slice()))
+                            .chain(debug_more.as_ref().map(|(i, a)| (*i, a.as_slice())));
+                        for (k, (index, actions)) in moved.enumerate() {
                             if k > 0 {
                                 ui.separator();
                             }
                             ui.label(
-                                RichText::new(row_groups[*index].0)
+                                RichText::new(row_groups[index].0)
                                     .size(tokens::CAPTION)
                                     .weak(),
                             );
-                            self.toolstrip_menu_actions(ui, ctx, *index, actions);
+                            self.toolstrip_menu_actions(ui, ctx, index, actions);
                         }
                     });
+                }
+                if let Some((_, actions)) = pinned.as_ref().filter(|(_, a)| !a.is_empty()) {
+                    if split > 0 || more_shown {
+                        panels::strip_divider(ui);
+                    }
+                    for action in actions {
+                        self.toolstrip_action_button(ui, ctx, *action, pinned_fit);
+                    }
                 }
             },
         );
@@ -675,7 +876,7 @@ impl Workspace {
                     .add_enabled(self.can_new_model(), egui::Button::new("New model"))
                     .clicked()
                 {
-                    self.request_new_model();
+                    self.bd_new_model();
                     ui.close();
                 }
                 self.generic_save_menu(ui);
@@ -768,7 +969,7 @@ impl Workspace {
                     ui.close();
                 }
                 ui.separator();
-                ui.add_enabled_ui(!self.busy, |ui| {
+                ui.add_enabled_ui(!self.main_busy(), |ui| {
                     ui.menu_button("Save workspace", |ui| self.workspace_save_formats(ui, ctx));
                     if ui.button("Import data\u{2026}").clicked() {
                         self.request_import_data();
@@ -781,16 +982,25 @@ impl Workspace {
                     self.toolkits.open_tool(toolkits::Tool::Designer);
                     ui.close();
                 }
-                if ui.button("Block Simulation").clicked() {
-                    self.show_model_document();
-                    ui.close();
-                }
-                for kind in apps::AppKind::built() {
-                    if ui.button(kind.label()).clicked() {
-                        self.toolkits.open_tool(toolkits::Tool::App(kind));
-                        ui.close();
-                    }
-                }
+                self.bd_tools_menu(ui);
+                ui.separator();
+                // N14: the app list scrolls inside the window instead of
+                // running past the bottom of short screens.
+                let max_h =
+                    (ui.ctx().content_rect().bottom() - ui.next_widget_position().y - tokens::L)
+                        .max(120.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("tools_menu_apps")
+                    .max_height(max_h)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        for kind in apps::AppKind::built() {
+                            if ui.button(kind.label()).clicked() {
+                                self.toolkits.open_tool(toolkits::Tool::App(kind));
+                                ui.close();
+                            }
+                        }
+                    });
             });
             ui.menu_button("Layout", |ui| {
                 // 24 px rows already separate the entries; keep this long
@@ -826,6 +1036,62 @@ impl Workspace {
         });
     }
 
+    /// Right end of the top bar, laid out right to left: Help, Menu, Search
+    /// and, when needed, App commands, Stop and the open queue. The queue
+    /// note truncates at `floor` (x), the room kept for the mode tabs.
+    fn top_bar_right(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        expanded: bool,
+        pending: bool,
+        floor: f32,
+    ) {
+        ui.spacing_mut().item_spacing.x = tokens::S;
+        ui.add_space(tokens::XS);
+        ui.style_mut().override_text_style = None;
+        self.help_menu(ui);
+        self.app_menu(ui, ctx, expanded);
+        self.global_search_launcher(ui);
+        // Without the action row the open app's commands live in a menu.
+        if !expanded && let Some(tool) = self.docked_tool() {
+            let busy = self.busy;
+            ui.add_enabled_ui(!pending, |ui| {
+                ui.menu_button("App commands", |ui| {
+                    self.toolkits.app_commands(ui, tool, busy);
+                });
+            });
+        }
+        // Command and Editor show Stop in Run's slot.
+        // Without the action row (tools hidden, short window) Stop stays here.
+        let stop_in_row =
+            expanded && matches!(self.mode(), modes::Mode::Command | modes::Mode::Editor);
+        if ((self.busy && !stop_in_row)
+            || self.folder_browser.navigating()
+            || !self.open_queue.is_empty())
+            && ui.button("Stop").clicked()
+        {
+            self.stop_work();
+        }
+        // Elided text shows in full on hover.
+        let room = ui.available_rect_before_wrap().right() - floor;
+        if !self.open_queue.is_empty() && room >= tokens::XL {
+            ui.allocate_ui_with_layout(
+                egui::vec2(room, tokens::TOP_BAR),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(format!(
+                            "{} files waiting · Ctrl+Shift+X to clear",
+                            self.open_queue.len()
+                        ))
+                        .truncate(),
+                    )
+                },
+            );
+        }
+    }
+
     /// Top bar (40 px, surface 3: brand, mode switcher, search, Menu, Help)
     /// and the 36 px action row of the current mode (surface 2).
     pub(super) fn desktop_toolbar(&mut self, root: &mut egui::Ui, pending: bool) {
@@ -854,49 +1120,74 @@ impl Workspace {
                     |ui| {
                         ui.set_min_size(bar);
                         ui.spacing_mut().item_spacing.x = 0.;
-                        ui.add_space(tokens::M);
-                        panels::brand(ui);
-                        ui.add_space(tokens::XL);
-                        ui.add_enabled_ui(!pending, |ui| {
-                            self.mode_switcher(ui, tokens::TOP_BAR);
-                        });
-                        ui.add_space(tokens::S);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = tokens::S;
-                            ui.add_space(tokens::XS);
-                            ui.style_mut().override_text_style = None;
-                            self.help_menu(ui);
-                            self.app_menu(ui, ctx, expanded);
-                            self.global_search_launcher(ui);
-                            // Without the action row the open app's commands live in a menu.
-                            if !expanded && let Some(tool) = self.docked_tool() {
-                                let busy = self.busy;
-                                ui.add_enabled_ui(!pending, |ui| {
-                                    ui.menu_button("App commands", |ui| {
-                                        self.toolkits.app_commands(ui, tool, busy);
-                                    });
-                                });
-                            }
-                            // Command and Editor show Stop in Run's slot.
-                            // Without the action row (tools hidden, short window) Stop stays here.
-                            let stop_in_row = expanded
-                                && matches!(
-                                    self.mode(),
-                                    modes::Mode::Command | modes::Mode::Editor
-                                );
-                            if ((self.busy && !stop_in_row)
-                                || self.folder_browser.navigating()
-                                || !self.open_queue.is_empty())
-                                && ui.button("Stop").clicked()
-                            {
-                                self.stop_work();
-                            }
-                            if !self.open_queue.is_empty() {
-                                ui.label(format!(
-                                    "{} files waiting · Ctrl+Shift+X to clear",
-                                    self.open_queue.len()
-                                ));
-                            }
+                        let full = ui.max_rect();
+                        // The right block (Help, Menu, Search, Stop) is laid out
+                        // first; brand and mode tabs get only what it leaves.
+                        // It is offered the room the full-width brand and tabs
+                        // leave, so the search field shrinks before the tabs
+                        // lose their labels; fixed-size items still overflow
+                        // to the left and are measured below.
+                        let left_full = tokens::M
+                            + panels::brand_width(ui, true)
+                            + tokens::XL
+                            + modes::switcher_width(ui, true)
+                            + tokens::S;
+                        let right_rect = egui::Rect::from_min_max(
+                            egui::pos2((full.left() + left_full).min(full.right()), full.top()),
+                            full.right_bottom(),
+                        );
+                        let mut right = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(right_rect)
+                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                        );
+                        // The open-queue note never takes the room of one
+                        // tab ("More modes" at the narrowest).
+                        let floor = full.left() + tokens::M + modes::icon_tab_width(ui) + tokens::S;
+                        self.top_bar_right(&mut right, ctx, expanded, pending, floor);
+                        let right_left = right.min_rect().left().min(full.right());
+                        let left_rect = egui::Rect::from_min_max(
+                            full.left_top(),
+                            egui::pos2((right_left - tokens::S).max(full.left()), full.bottom()),
+                        );
+                        // Degrade in order: tab labels go (icons stay, label on
+                        // hover), the brand's word mark, then the M; when not
+                        // even the icon tabs fit, the last ones move into a
+                        // "More modes" tab. No tab is ever clipped.
+                        let room = left_rect.width() - tokens::M;
+                        let brand_width = |brand: Option<bool>| {
+                            brand.map_or(0., |word| panels::brand_width(ui, word) + tokens::XL)
+                        };
+                        let all = modes::Mode::ALL.len();
+                        let (brand, labels, inline) = [
+                            (Some(true), true),
+                            (Some(true), false),
+                            (Some(false), false),
+                            (None, false),
+                        ]
+                        .into_iter()
+                        .find(|&(brand, labels)| {
+                            brand_width(brand) + modes::switcher_width(ui, labels) <= room
+                        })
+                        .map_or_else(
+                            || (None, false, modes::inline_tabs(ui, room)),
+                            |(brand, labels)| (brand, labels, all),
+                        );
+                        let mut left = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(left_rect)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        );
+                        // Even if the right block took nearly everything, the
+                        // left never paints into it.
+                        left.shrink_clip_rect(left_rect);
+                        left.add_space(tokens::M);
+                        if let Some(word_mark) = brand {
+                            panels::brand(&mut left, word_mark);
+                            left.add_space(tokens::XL);
+                        }
+                        left.add_enabled_ui(!pending, |ui| {
+                            self.mode_switcher(ui, tokens::TOP_BAR, labels, inline);
                         });
                     },
                 );
@@ -998,7 +1289,7 @@ impl Workspace {
                                 if self.mode() != modes::Mode::Apps
                                     && ctx.content_rect().width() >= tokens::SEARCH_ICON_WIDTH
                                 {
-                                    let crumb = panels::crumb(ui, &self.folder);
+                                    let crumb = panels::crumb(ui, &self.folder, self.debug_ui.paused);
                                     if crumb.clicked() && self.folder_browse_context(ctx) {
                                         self.queue_folder_browse(ctx);
                                     }

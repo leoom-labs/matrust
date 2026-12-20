@@ -262,6 +262,8 @@ fn round_3_axis_manual_vis3d_fill_and_several_arguments() {
 fn series_storage_budget_admits_11000_short_traces_and_keeps_cap() {
     // MAX_PLOT_SERIES must accommodate >= 11000 short traces.
     const { assert!(MAX_PLOT_SERIES >= 11_000) };
+    // Same cap as before the workspace split (Series got smaller; the cap must not grow).
+    assert_eq!(MAX_PLOT_SERIES, 26_379);
     let mut e = Engine::default();
     e.execute("plot(zeros(2, 11000));").unwrap();
     assert_eq!(e.figure.as_ref().unwrap().series_count(), 11_000);

@@ -1181,7 +1181,7 @@ fn round_3_enumerated_values_take_case_insensitive_unique_prefixes() {
         "set(gcf,'Units','furlongs')",
         "set(gcf,'Visible','o')",
         "set(gca,'NextPlot','x')",
-        "set(gca,'Units','pixels')",
+        "set(gca,'Units','furlongs')",
     ] {
         assert!(e.execute(bad).is_err(), "{bad}");
     }
@@ -1286,4 +1286,336 @@ fn streamline_traces_uniform_and_zero_fields() {
     e.execute("[X,Y]=meshgrid(0:4,0:2); U=ones(3,5); V=zeros(3,5); c=stream2(X,Y,U,V,0,1); p=c{1}; assert(abs(p(end,1)-4)<1e-12); assert(all(abs(p(:,2)-1)<1e-12)); h=streamline(X,Y,U,V,0,1); hx=get(h,'XData'); assert(abs(hx(end)-4)<1e-12); z=stream2(X,Y,V,V,0,1); assert(isequal(z{1},[0 1])); c2=stream2(U,V,[1 2],[1 2],[0.5 3]); assert(numel(c2)==2 && size(c2{1},1)==3);").unwrap();
     assert!(e.execute("stream2(ones(2),ones(3),1,1);").is_err());
     assert!(e.execute("stream2(ones(2),ones(2),1,1,[0 10]);").is_err());
+}
+
+fn assert_children(e: &Engine, name: &str, expected: &[&str]) {
+    let actual = handles(e, name);
+    assert_eq!(actual.len(), expected.len(), "{name}");
+    for (i, expected) in expected.iter().enumerate() {
+        assert!(
+            actual
+                .get_linear(i)
+                .unwrap()
+                .same_object(handles(e, expected).scalar_handle().unwrap()),
+            "{name}[{i}] should be {expected}"
+        );
+    }
+}
+
+#[test]
+fn image_children_use_reverse_creation_order_with_lines_and_text() {
+    // Reference: MathWorks graphics-objects-overview, Children indices are
+    // assigned in reverse creation order (literal handles, no numeric oracle).
+    let mut e = Engine::default();
+    e.execute(
+        "line=plot(1:3); ax=gca; hold on; img=imshow(uint8([0 255])); \
+        txt=text(1,1,'overlay'); kids=get(ax,'Children'); dotkids=ax.Children; \
+        allkids=allchild(ax); images=findobj(ax,'Type','image'); \
+        allimages=findall(ax,'Type','image'); mixed=findall(ax,'Visible','on'); mixedimg=mixed(2); \
+        types=strcmp(get(kids(1),'Type'),'text') && strcmp(get(kids(2),'Type'),'image') \
+        && strcmp(get(kids(3),'Type'),'line');",
+    )
+    .unwrap();
+    for name in ["kids", "dotkids", "allkids"] {
+        assert_children(&e, name, &["txt", "img", "line"]);
+    }
+    assert_eq!(e.logical_variables["types"].data(), &[1]);
+    for name in ["images", "allimages", "mixedimg"] {
+        same(&e, name, "img");
+    }
+    let kinds: Vec<_> = (0..3)
+        .map(|i| handles(&e, "kids").get_linear(i).unwrap().kind())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            GraphicsKind::Text,
+            GraphicsKind::Image,
+            GraphicsKind::Series
+        ]
+    );
+
+    // imshow followed by hold/plot puts the newer line ahead of the image.
+    e.execute(
+        "figure; img2=imshow([0 1]); hold on; line2=plot(1:2); \
+        newer=plot(2:3); ax2=gca; kids=ax2.Children; \
+        lines=findobj(gca,'Type','line'); alllines=findall(gca,'Type','line');",
+    )
+    .unwrap();
+    assert_children(&e, "kids", &["newer", "line2", "img2"]);
+    for name in ["lines", "alllines"] {
+        assert_children(&e, name, &["newer", "line2"]);
+    }
+}
+
+#[test]
+fn all_axes_child_kinds_share_one_creation_order() {
+    // Reference: MathWorks Children reverse creation order, including mixed kinds.
+    let mut e = Engine::default();
+    e.execute(
+        "img=image([1 2]); ax=gca; hold on; \
+        txt=text(1,1,'older'); shape=rectangle('Position',[0 0 1 1]); \
+        level=xline(1); patchh=patch([0 1 0],[0 0 1],'r'); \
+        surfaceh=surf([0 1;1 0]); roi=drawrectangle(ax,'Position',[0 0 1 1]); \
+        line=plot(1:2); kids=ax.Children; allkids=allchild(ax); \
+        found=findobj(ax,'HandleVisibility','on'); \
+        foundkids=found(2:end); \
+        set(roi,'HandleVisibility','off'); visiblekids=ax.Children; hiddenkids=allchild(ax); \
+        foundroi=findall(ax,'Type','images.roi.Rectangle');",
+    )
+    .unwrap();
+    let order = [
+        "line", "roi", "surfaceh", "patchh", "level", "shape", "txt", "img",
+    ];
+    for name in ["kids", "allkids", "foundkids", "hiddenkids"] {
+        assert_children(&e, name, &order);
+    }
+    assert_children(
+        &e,
+        "visiblekids",
+        &["line", "surfaceh", "patchh", "level", "shape", "txt", "img"],
+    );
+    same(&e, "foundroi", "roi");
+}
+
+#[test]
+fn delete_image_retires_handle_and_redraws_without_dangling_colorbar_source() {
+    // Reference: MathWorks delete/isgraphics: deleted graphics handles are invalid.
+    let mut e = Engine::default();
+    e.execute(
+        "line=plot(1:2); ax=gca; hold on; img=imshow(uint8([0 255])); \
+        txt=text(1,1,'keep'); cb=colorbar; before=numel(ax.Children); \
+        delete(img); after=numel(ax.Children); live=isgraphics(img); \
+        found=findobj(ax,'Type','image'); allfound=findall(ax,'Type','image'); \
+        kids=ax.Children; colorbar_live=isgraphics(cb); \
+        set(ax,'CLim',[10 200]); limits=get(cb,'Limits');",
+    )
+    .unwrap();
+    assert_eq!(e.variables["before"].data(), &[3.]);
+    assert_eq!(e.variables["after"].data(), &[2.]);
+    assert_eq!(e.logical_variables["live"].data(), &[0]);
+    assert_eq!(e.logical_variables["colorbar_live"].data(), &[1]);
+    assert_eq!(e.variables["limits"].data(), &[10., 200.]);
+    assert!(handles(&e, "found").is_empty());
+    assert!(handles(&e, "allfound").is_empty());
+    assert_children(&e, "kids", &["txt", "line"]);
+    let figure = e.figure.as_ref().unwrap();
+    assert!(figure.extras.images.is_empty());
+    assert!(!figure.svg().contains("<image"));
+    let before = figure.clone();
+    assert!(e.execute("delete(img);").is_err());
+    assert!(e.figure.as_ref().unwrap().same_snapshot(&before));
+    assert!(e.execute("delete([line img]);").is_err());
+    assert!(e.figure.as_ref().unwrap().same_snapshot(&before));
+}
+
+#[test]
+fn child_queries_preserve_explicit_series_stacking() {
+    // Reference: MathWorks uistack moves an existing child without changing its handle.
+    let mut e = Engine::default();
+    e.execute(
+        "a=line(1:2,1:2); b=line(1:2,2:3); c=line(1:2,3:4); \
+        uistack(a); ax=gca; kids=ax.Children; \
+        found=findobj(ax,'Type','line'); allfound=findall(ax,'Type','line');",
+    )
+    .unwrap();
+    for name in ["kids", "found", "allfound"] {
+        assert_children(&e, name, &["a", "c", "b"]);
+    }
+    e.execute("uistack(a,'bottom'); kids=ax.Children;").unwrap();
+    assert_children(&e, "kids", &["c", "b", "a"]);
+    e.execute(
+        "figure; img=image([1 2]); hold on; a=images.roi.Circle('Center',[1 1],'Radius',1); \
+        b=images.roi.Circle('Center',[2 2],'Radius',1); \
+        c=images.roi.Rectangle('Position',[1 1 2 2]); bringToFront(a); \
+        ax=gca; kids=ax.Children; found=findobj(ax,'Type','images.roi.Circle');",
+    )
+    .unwrap();
+    assert_children(&e, "kids", &["a", "c", "b", "img"]);
+    assert_children(&e, "found", &["a", "b"]);
+}
+
+/// Names of the handles in `name`, in order; a handle not in `known` is `?`.
+fn handle_names(e: &Engine, name: &str, known: &[&str]) -> Vec<String> {
+    let actual = handles(e, name);
+    (0..actual.len())
+        .map(|i| {
+            let h = actual.get_linear(i).unwrap();
+            known
+                .iter()
+                .find(|k| h.same_object(handles(e, k).scalar_handle().unwrap()))
+                .map_or_else(|| "?".to_string(), |k| k.to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn find_and_children_order_is_depth_first_on_a_mixed_classic_figure() {
+    // Reference: MathWorks findobj/findall pages (depth-first search: an object,
+    // then its children in Children order, each followed by its subtree) and
+    // Figure Properties "Children": "front-to-back order (stacking order)", so
+    // the newest child first for axes and uicontrols alike. HandleVisibility
+    // 'off' objects are listed by allchild/findall only. Asserted constants.
+    // A classic figure cannot parent a uipanel here yet (uipanel needs a UI
+    // container), so the panel case is in the uifigure test below. findobj(h)
+    // without filters is still rejected, so the searches match every object
+    // with an always-true filter (HandleVisibility on / Visible on).
+    let mut e = Engine::default();
+    e.execute(
+        "f=figure; ax1=axes('Parent',f,'Position',[.05 .1 .4 .8]); ln=plot(1:3); hold on; \
+        img=imshow(uint8([0 255])); u=uicontrol(f,'Style','pushbutton'); \
+        ax2=axes('Parent',f,'Position',[.55 .1 .4 .8]); \
+        txt=text(ax2,1,1,'t'); hid=uicontrol(f,'Style','text','HandleVisibility','off'); \
+        kids=f.Children; getkids=get(f,'Children'); allk=allchild(f); ax1kids=ax1.Children; \
+        fo=findobj(f,'HandleVisibility','on'); fa=findall(f,'Visible','on'); controls=findobj(f,'Type','uicontrol'); \
+        allcontrols=findall(f,'Type','uicontrol');",
+    )
+    .unwrap();
+    for name in ["kids", "getkids"] {
+        assert_children(&e, name, &["ax2", "u", "ax1"]);
+    }
+    assert_children(&e, "allk", &["hid", "ax2", "u", "ax1"]);
+    assert_children(&e, "ax1kids", &["img", "ln"]);
+    assert_children(&e, "fo", &["f", "ax2", "txt", "u", "ax1", "img", "ln"]);
+    assert_children(&e, "controls", &["u"]);
+    assert_children(&e, "allcontrols", &["hid", "u"]);
+    // findall adds the hidden uicontrol and each axes' hidden title/label
+    // text objects (`?`), which follow their own axes' visible children.
+    // imshow turns ax1's Visible off, so the 'Visible','on' filter drops ax1
+    // itself but the search still descends into its visible children.
+    let known = ["f", "hid", "ax2", "txt", "u", "ax1", "img", "ln"];
+    let names = handle_names(&e, "fa", &known).join(" ");
+    assert_eq!(
+        names, "f hid ax2 txt ? ? ? ? ? u img ln ? ? ? ? ?",
+        "findall(f)"
+    );
+}
+
+#[test]
+fn find_and_children_order_is_depth_first_on_a_uifigure() {
+    // Reference: MathWorks findobj/findall pages (depth-first search) and the
+    // Figure and Panel Properties "Children" text: "front-to-back order
+    // (stacking order)", newest first; Axes/UIAxes Children newest first.
+    let mut e = Engine::default();
+    e.execute(
+        "uf=uifigure('HandleVisibility','on'); b=uibutton(uf); p=uipanel(uf); \
+        l=uilabel(p); ua=uiaxes(uf); pl=plot(ua,1:3); \
+        kids=uf.Children; getkids=get(uf,'Children'); allk=allchild(uf); \
+        panelkids=p.Children; axkids=ua.Children; fo=findobj(uf,'HandleVisibility','on'); \
+        fa=findall(uf,'Visible','on'); \
+        rootfo=findobj(0,'Type','uilabel');",
+    )
+    .unwrap();
+    for name in ["kids", "getkids", "allk"] {
+        assert_children(&e, name, &["ua", "p", "b"]);
+    }
+    assert_children(&e, "panelkids", &["l"]);
+    assert_children(&e, "axkids", &["pl"]);
+    assert_children(&e, "fo", &["uf", "ua", "pl", "p", "l", "b"]);
+    let known = ["uf", "ua", "pl", "p", "l", "b"];
+    let names = handle_names(&e, "fa", &known).join(" ");
+    assert_eq!(names, "uf ua pl p l b", "findall(uf)");
+    assert_children(&e, "rootfo", &["l"]);
+}
+
+#[test]
+fn tab_group_children_keep_tab_display_order() {
+    // Reference: MathWorks TabGroup Properties "Children": "The order of the
+    // Tab objects in this array reflects the order of the tabs displayed on
+    // the screen" (creation order). Their contents follow depth-first.
+    let mut e = Engine::default();
+    e.execute(
+        "uf=uifigure; g=uitabgroup(uf); t1=uitab(g); t2=uitab(g); \
+        b1=uibutton(t1); b2=uibutton(t2); kids=g.Children; allk=allchild(g); \
+        fo=findobj(g,'HandleVisibility','on');",
+    )
+    .unwrap();
+    for name in ["kids", "allk"] {
+        assert_children(&e, name, &["t1", "t2"]);
+    }
+    assert_children(&e, "fo", &["g", "t1", "b1", "t2", "b2"]);
+}
+
+#[test]
+fn flip_and_rot90_on_graphics_handle_arrays() {
+    // MathWorks flip/flipud/fliplr/rot90 pages reorder any array, whatever
+    // its class: handle arrays follow the cell element-order rules, keep the
+    // payload handles shared and the same objects stay live and addressable.
+    let mut e = Engine::default();
+    e.execute(
+        "f=figure(1); a=axes('Parent',f,'NextPlot','add'); \
+        l1=plot(a,1:2,1:2); l2=plot(a,1:2,2:3); l3=plot(a,1:2,3:4); \
+        h=findobj(f,'Type','line'); rev=h(end:-1:1); \
+        up=flipud(h); ok_up=isequal(up,rev); \
+        back=flipud(up); ok_back=isequal(back,h); \
+        row=rot90(h); [nr,nc]=size(row); \
+        lr=fliplr(row); ok_lr=isequal(lr,row(end:-1:1)); \
+        col=rot90(row); [mr,mc]=size(col); ok_col=isequal(col,rev); \
+        twice=rot90(h,2); ok_twice=isequal(twice,rev); \
+        g=up(1); set(g,'LineWidth',3); w=get(l1,'LineWidth'); \
+        live=isgraphics(up);",
+    )
+    .unwrap();
+    assert_eq!(e.logical_variables["ok_up"].data(), &[1]);
+    assert_eq!(e.logical_variables["ok_back"].data(), &[1]);
+    assert_eq!(e.logical_variables["ok_lr"].data(), &[1]);
+    assert_eq!(e.logical_variables["ok_col"].data(), &[1]);
+    assert_eq!(e.logical_variables["ok_twice"].data(), &[1]);
+    assert_eq!(e.variables["nr"].data(), &[1.]);
+    assert_eq!(e.variables["nc"].data(), &[3.]);
+    assert_eq!(e.variables["mr"].data(), &[3.]);
+    assert_eq!(e.variables["mc"].data(), &[1.]);
+    // flipud reorders without cloning objects: findobj lists children
+    // newest-first, so up(1) is l1 and a set through the flipped handle
+    // reaches the original line.
+    assert_eq!(e.variables["w"].data(), &[3.]);
+    assert_eq!(e.logical_variables["live"].data(), &[1, 1, 1]);
+}
+
+#[test]
+fn axes_placement_follows_figure_pixel_size() {
+    // The initial OuterPosition allocation grows the requested inner box by
+    // the pixel margins [70 60 40 70] clamped to the canvas, so the canvas
+    // must be the figure's pixel size, not a fixed 960 x 560 one.
+    let mut e = Engine::default();
+    e.execute(
+        "f=figure; a=axes('Parent',f,'Position',[0.3 0.3 0.4 0.4]); \
+        before=get(a,'OuterPosition'); \
+        f.Position(3:4)=[400 300]; after=get(a,'OuterPosition');",
+    )
+    .unwrap();
+    let close = |name: &str, expected: &[f64]| {
+        let data = e.variables[name].data();
+        assert_eq!(data.len(), 4, "{name}");
+        for (i, (&x, &y)) in data.iter().zip(expected).enumerate() {
+            assert!((x - y).abs() < 1e-9, "{name}[{i}]: {x} vs {y}");
+        }
+    };
+    // Default 960 x 560 figure: inner grown by the margins, 218/108 offset
+    // and a 494 x 354 box (identical to the old fixed-canvas geometry).
+    close(
+        "before",
+        &[218. / 960., 98. / 560., 494. / 960., 354. / 560.],
+    );
+    // A 400 x 300 figure: the same pixel margins are a larger fraction of
+    // the canvas, so the normalized outer box differs after the resize.
+    close("after", &[50. / 400., 20. / 300., 270. / 400., 250. / 300.]);
+}
+
+#[test]
+fn axes_placement_validation_uses_figure_pixel_size() {
+    // Placement and its overlap/size validation share one canvas: a small
+    // axes in a large figure stays valid under PositionConstraint
+    // 'outerposition' (a fixed 960 x 560 check halved its pixel size).
+    let mut e = Engine::default();
+    e.execute(
+        "f=figure('Visible','off'); f.Position(3:4)=[1920 1120]; \
+        a=axes('Parent',f,'Position',[0.3 0.3 0.1 0.1]); \
+        set(a,'PositionConstraint','outerposition'); p=get(a,'Position');",
+    )
+    .unwrap();
+    let p = e.variables["p"].data();
+    for (i, (&x, y)) in p.iter().zip([0.3, 0.3, 0.1, 0.1]).enumerate() {
+        assert!((x - y).abs() < 1e-9, "p[{i}]: {x} vs {y}");
+    }
 }

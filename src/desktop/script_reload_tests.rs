@@ -24,7 +24,6 @@ fn explicit_script_reload_file_menu_reads_external_text_without_saving_or_runnin
         let other = serde_json::to_string(&app.documents[1]).unwrap();
         let values = app.variables["keep"].clone();
         let figure = app.figure.as_ref().unwrap().clone();
-        let model = serde_json::to_string(&app.toolkits.model).unwrap();
         std::fs::write(&paths[0], "external_only=42;\n").unwrap();
         click_label_at(&mut app, &ctx, size, "Menu");
         click_label_at(&mut app, &ctx, size, "File");
@@ -38,7 +37,6 @@ fn explicit_script_reload_file_menu_reads_external_text_without_saving_or_runnin
         assert!(!app.documents[0].dirty && app.script_reload.is_none());
         assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "external_only=42;\n");
         assert_eq!(serde_json::to_string(&app.documents[1]).unwrap(), other);
-        assert_eq!(serde_json::to_string(&app.toolkits.model).unwrap(), model);
         assert!(values.same_snapshot(&app.variables["keep"]));
         assert!(figure.same_snapshot(app.figure.as_ref().unwrap()));
         assert!(!app.variables.contains_key("external_only"));
@@ -84,8 +82,6 @@ fn explicit_script_reload_is_disabled_for_other_documents_untitled_and_pending_a
     assert!(!app.can_reload_script());
     app.request_script_reload();
     assert!(app.script_reload.is_none());
-    app.show_model_document();
-    assert!(!app.can_reload_script());
     app.reveal_editor();
     app.busy = true;
     app.request_script_reload();
@@ -198,11 +194,11 @@ fn explicit_script_reload_errors_stop_and_retry_preserve_local_state() {
 
 #[test]
 fn explicit_script_reload_delayed_reply_does_not_steal_another_document() {
-    for target in 0..4 {
+    for target in 0..3 {
         let ctx = egui::Context::default();
         let dir = tempfile::tempdir().unwrap();
         let (mut app, paths) = script_reload_app(&ctx, dir.path());
-        if target == 3 {
+        if target == 2 {
             let image = dir.path().join("preview.png");
             std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/preview/tiff-preview/reference-1.png"), &image).unwrap();
@@ -215,7 +211,6 @@ fn explicit_script_reload_delayed_reply_does_not_steal_another_document() {
         match target {
             0 => { app.active = 1; app.reveal_editor(); }
             1 => app.show_plot_pane(),
-            2 => app.show_model_document(),
             _ => app.document_save.activate(document_save::Pane::Preview),
         }
         let active = app.active;

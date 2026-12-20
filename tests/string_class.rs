@@ -172,6 +172,7 @@ fn round4_01_checkpoint_skips_strings_and_nested_cells_and_restores_numeric() {
         history: vec![],
         model: Model::default(),
         model_path: None,
+        block_diagram_model: None,
         model_baseline: None,
     };
     SessionStore::new(&path).save(state).unwrap();

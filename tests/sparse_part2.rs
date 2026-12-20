@@ -1150,3 +1150,80 @@ fn r5s1_sparse_dense_matmul_bitwise_equal_to_reference() {
         assert_eq!(a.to_bits(), b.to_bits(), "F*S vs F*full(S): {a} vs {b}");
     }
 }
+
+#[test]
+fn small_dense_saddle_solve_matches_full_and_preserves_storage() {
+    let mut e = engine();
+    run(
+        &mut e,
+        "e10 = ones(10, 1); \
+         M = spdiags([-e10 4*e10 -e10], [-1 0 1], 10, 10); \
+         B = sparse(1:5, 1:2:10, ones(1, 5), 5, 10) + sparse(1:5, 2:2:10, 0.5*ones(1, 5), 5, 10); \
+         L = [M B'; B sparse(5, 5)]; \
+         f = (1:15).' / 3; \
+         lastwarn(''); x = L \\ f; [~, id] = lastwarn; \
+         xf = full(L) \\ f; \
+         xs = L \\ sparse(f); \
+         y = f.' / L; yf = f.' / full(L); \
+         ys = sparse(f.') / L;",
+    );
+    assert!(!is_sparse(&e, "x"));
+    assert!(is_sparse(&e, "xs"));
+    assert!(!is_sparse(&e, "y"));
+    assert!(is_sparse(&e, "ys"));
+    assert_eq!(run(&mut e, "disp(id)").trim(), "");
+    close(&var(&e, "x"), &var(&e, "xf"), 1e-12);
+    close(&var(&e, "xs"), &var(&e, "xf"), 1e-12);
+    close(&var(&e, "y"), &var(&e, "yf"), 1e-12);
+    close(&var(&e, "ys"), &var(&e, "yf"), 1e-12);
+}
+
+#[test]
+fn small_dense_singular_saddle_preserves_warning() {
+    let mut e = engine();
+    run(
+        &mut e,
+        "e10 = ones(10, 1); \
+         M = spdiags([-e10 4*e10 -e10], [-1 0 1], 10, 10); \
+         B = sparse([1:4 5], [1:4 1], ones(1, 5), 5, 10); \
+         L = [M B'; B sparse(5, 5)]; \
+         f = ones(15, 1); \
+         lastwarn(''); x = L \\ f; [msg, id] = lastwarn;",
+    );
+    assert_eq!(run(&mut e, "disp(id)").trim(), "MATLAB:singularMatrix");
+    assert_eq!(
+        run(&mut e, "disp(msg)").trim(),
+        "Matrix is singular to working precision."
+    );
+}
+
+#[test]
+fn n_33_uses_sparse_path_and_matches_full() {
+    let mut e = engine();
+    run(
+        &mut e,
+        "e22 = ones(22, 1); \
+         M = spdiags([-e22 4*e22 -e22], [-1 0 1], 22, 22); \
+         B = sparse(1:11, 1:2:22, ones(1, 11), 11, 22); \
+         L = [M B'; B sparse(11, 11)]; \
+         f = (1:33).' / 5; \
+         lastwarn(''); x = L \\ f; [~, id] = lastwarn; \
+         xf = full(L) \\ f;",
+    );
+    assert!(!is_sparse(&e, "x"));
+    assert_eq!(run(&mut e, "disp(id)").trim(), "");
+    close(&var(&e, "x"), &var(&e, "xf"), 1e-12);
+}
+
+#[test]
+fn small_dense_path_keeps_large_sparse_rhs_sparse() {
+    let mut e = engine();
+    run(
+        &mut e,
+        "A = speye(32); A(1,2) = 0.1; A(2,1) = 0.1; B = sparse(32, 2000000); X = A \\ B; \
+         sz = size(X); n = nnz(X);",
+    );
+    assert!(is_sparse(&e, "X"));
+    assert_eq!(e.variables["sz"].data(), [32.0, 2000000.0]);
+    assert_eq!(e.variables["n"].data(), [0.0]);
+}

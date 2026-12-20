@@ -36,7 +36,7 @@ fn dicominfo_exposes_previously_unknown_standard_field() {
 }
 
 // Exercise the same immutable implementation without exposing a public Rust API.
-#[path = "../src/engine/dicom/dictionary.rs"]
+#[path = "../crates/matrust-fam-c/src/engine/dicom/dictionary.rs"]
 mod dictionary;
 
 fn fixture(name: &str) -> std::path::PathBuf {
@@ -65,7 +65,7 @@ fn scalar(engine: &Engine, name: &str) -> f64 {
 
 #[test]
 fn generated_counts_sorted_unique_and_keyword_round_trips() {
-    let generated = include_str!("../src/engine/dicom/dictionary_data.rs");
+    let generated = include_str!("../crates/matrust-fam-c/src/engine/dicom/dictionary_data.rs");
     let counts = generated
         .lines()
         .find(|line| line.starts_with("// Counts:"))

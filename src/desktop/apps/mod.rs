@@ -7,7 +7,10 @@
 use crate::theme::ThemedScrollArea;
 use crate::toolkits::{Action, AppStatus};
 use eframe::egui;
-use matrust::{Array, engine::app_launchers::Launch};
+use matrust::{
+    Array,
+    engine::app_launchers::{Launch, Requests},
+};
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -106,10 +109,14 @@ pub(crate) mod window_designer;
 /// Apply each window's final request after any figure reveal in the same job.
 pub(super) fn receive_launches(
     workspace: &mut crate::Workspace,
-    launches: Vec<Launch>,
+    requests: Requests,
     mut profiler_viewer: Option<matrust::Result<Array>>,
 ) {
     use matrust::session::ToolTab;
+    let Requests {
+        launches,
+        mut image,
+    } = requests;
     for launch in launches {
         match launch {
             Launch::App(ToolTab::ComparisonTool) => workspace.receive_comparison_tool(),
@@ -134,6 +141,12 @@ pub(super) fn receive_launches(
                 workspace.toolkits.deselect_tool();
                 workspace.apps_home = true;
                 workspace.layout.toolstrip = matrust::session::ToolstripTab::Apps;
+            }
+            Launch::App(ToolTab::ImageViewer) => {
+                if let Some(image) = image.take() {
+                    image_viewer::open_call(&mut workspace.toolkits.apps.image, image);
+                }
+                workspace.open_app(crate::toolkits::Tool::App(AppKind::ImageViewer));
             }
             Launch::RandomSamples | Launch::App(ToolTab::DistributionExplorer) => {
                 workspace.toolkits.apps.explorer.app.mode = if launch == Launch::RandomSamples {
@@ -896,6 +909,11 @@ pub(crate) trait App {
     }
     /// Workspace variables the script reads.
     fn inputs(&self) -> Vec<String>;
+    /// Arrays the private run reads that are not workspace variables (name,
+    /// array, version); never part of an export.
+    fn private_inputs(&self) -> Vec<(String, Array, u64)> {
+        Vec::new()
+    }
     /// Graphics setup for a figure companion in its private Engine only.
     fn preview_setup(&self) -> String {
         String::new()
@@ -971,6 +989,7 @@ impl<A: App> Host<A> {
                 None => Err(format!("Workspace variable {name} does not exist")),
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let private = self.app.private_inputs();
         // The probe runs before the script's local functions, which end it.
         let (body, functions) = split_local_functions(&script);
         let setup = self.app.preview_setup();
@@ -982,6 +1001,11 @@ impl<A: App> Host<A> {
         for (name, _) in &inputs {
             name.hash(&mut hasher);
             ws.version(name).hash(&mut hasher);
+        }
+        let mut inputs = inputs;
+        for (name, array, version) in private {
+            (&name, version).hash(&mut hasher);
+            inputs.push((name, array));
         }
         Ok(Request {
             key: hasher.finish(),

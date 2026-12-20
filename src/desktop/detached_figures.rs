@@ -79,6 +79,7 @@ struct Presentation {
     view: Option<worker::HistoryView>,
 }
 struct Child {
+    ui_windows: Arc<Mutex<ui_windows::WindowState>>,
     key: Key,
     viewport: egui::ViewportId,
     presentation: Arc<Presentation>,
@@ -123,6 +124,21 @@ pub(super) struct Registry {
     docked: docked_scenes::Coordinator,
     tiles: tiles::Tiles,
     preparation_in_flight: bool,
+    preview_prepare: Option<PreviewPrepare>,
+}
+// A script inside uiwait owns the engine worker. Prepare its classic preview
+// on one bounded, cancellable display thread, using the same geometry/cache limits.
+// This is serialized with ordinary worker preparation; never one pool per window.
+struct PreviewPrepare {
+    key: Key,
+    source: Figure,
+    cancel: Arc<AtomicBool>,
+    receive: std::sync::mpsc::Receiver<Prepared>,
+}
+impl Drop for PreviewPrepare {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 pub struct Prepare {
     // None preserves the detached owner; explicit IDs belong to a docked scene.
@@ -183,7 +199,43 @@ fn callback(
     state.focused = focused;
     let close_requested = ctx.input(|i| i.viewport().close_requested());
     let presentation = state.presentation.clone();
-    let enabled = !presentation.busy && !presentation.modal && state.mailbox.command.is_none();
+    let ui_windows = state.ui_windows.clone();
+    let classic = ui_windows.lock().unwrap().classic_window(state.key.number);
+    if let Some(win) = &classic
+        && !super::figure_pointer::active_in_figure(&ctx, &presentation.figure)
+    {
+        if state.close_intent != Some((frame, presentation.revision)) {
+            state.close_intent = None;
+        }
+        if close_requested {
+            state.close_intent = Some((frame, presentation.revision));
+        }
+        if state.close_intent.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ui_windows.lock().unwrap().queue_classic_close(&ctx, win);
+            if !ctx.will_discard() {
+                state.close_intent = None;
+            }
+            return;
+        }
+    }
+    // A classic figure's Position is relative to its entire client area. Native
+    // chrome supplies its title/close controls; desktop toolbars must not inset it.
+    let client = ctx.content_rect();
+    let mut classic_ui = ui.new_child(egui::UiBuilder::new().max_rect(client));
+    classic_ui.set_clip_rect(client);
+    let ui = if classic.is_some() {
+        &mut classic_ui
+    } else {
+        ui
+    };
+    let classic_modal = classic
+        .as_ref()
+        .is_some_and(|win| ui_windows.lock().unwrap().classic_overlay(ui, client, win));
+    let enabled = !classic_modal
+        && !presentation.busy
+        && !presentation.modal
+        && state.mailbox.command.is_none();
     if state.close_intent != Some((frame, presentation.revision)) || !enabled {
         state.close_intent = None;
     }
@@ -193,96 +245,86 @@ fn callback(
     let closed = close_requested || state.close_intent.is_some();
     let mut command = state.close_intent.map(|_| Command::Action(Action::Close));
     let mut stop = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.add(egui::Label::new(egui::RichText::new(&presentation.caption).strong()).truncate())
+    if classic.is_none() {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::Label::new(egui::RichText::new(&presentation.caption).strong()).truncate(),
+            )
             .on_hover_text(&presentation.caption);
-        ui.add_enabled_ui(enabled, |ui| {
-            for (label, action) in [
-                ("Save", Action::Save),
-                ("Save as", Action::SaveAs),
-                ("Export", Action::Export),
-                ("Properties", Action::Properties),
-            ] {
-                if ui.button(label).clicked() {
-                    command = Some(Command::Action(action));
-                }
-            }
-            if ui
-                .add_enabled(presentation.history.0 > 0, egui::Button::new("Undo"))
-                .clicked()
-            {
-                command = Some(Command::Action(Action::Undo));
-            }
-            if ui
-                .add_enabled(presentation.history.1 > 0, egui::Button::new("Redo"))
-                .clicked()
-            {
-                command = Some(Command::Action(Action::Redo));
-            }
-            if ui
-                .button("Dock figure")
-                .on_hover_text("Move this view into the desktop; keep its document and edits")
-                .clicked()
-            {
-                command = Some(Command::Action(Action::Dock));
-            }
-            if ui
-                .button("Close figure")
-                .on_hover_text("Close this document, with Save / Discard / Cancel when modified")
-                .clicked()
-            {
-                command = Some(Command::Action(Action::Close));
+            let items = [
+                tokens::ToolbarItem::button("Save").with_enabled(enabled),
+                tokens::ToolbarItem::button("Save as").with_enabled(enabled),
+                tokens::ToolbarItem::button("Export").with_enabled(enabled),
+                tokens::ToolbarItem::button("Properties").with_enabled(enabled),
+                tokens::ToolbarItem::button("Undo")
+                    .with_enabled(enabled && presentation.history.0 > 0),
+                tokens::ToolbarItem::button("Redo")
+                    .with_enabled(enabled && presentation.history.1 > 0),
+                tokens::ToolbarItem::button("Dock figure")
+                    .with_enabled(enabled)
+                    .with_hover("Move this view into the desktop; keep its document and edits"),
+                tokens::ToolbarItem::button("Close figure")
+                    .with_enabled(enabled)
+                    .with_hover("Close this document, with Save / Discard / Cancel when modified"),
+                tokens::ToolbarItem::button("Stop").with_enabled(presentation.busy),
+            ];
+            let available = ui.available_width();
+            match tokens::overflow_toolbar_inline(ui, available, &items) {
+                Some(0) => command = Some(Command::Action(Action::Save)),
+                Some(1) => command = Some(Command::Action(Action::SaveAs)),
+                Some(2) => command = Some(Command::Action(Action::Export)),
+                Some(3) => command = Some(Command::Action(Action::Properties)),
+                Some(4) => command = Some(Command::Action(Action::Undo)),
+                Some(5) => command = Some(Command::Action(Action::Redo)),
+                Some(6) => command = Some(Command::Action(Action::Dock)),
+                Some(7) => command = Some(Command::Action(Action::Close)),
+                Some(8) => stop = true,
+                _ => {}
             }
         });
-        if ui
-            .add_enabled(presentation.busy, egui::Button::new("Stop"))
-            .clicked()
-        {
-            stop = true;
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.add_enabled_ui(enabled, |ui| {
-            if ui.button("Reset view").clicked() {
-                command = Some(Command::Action(Action::Reset));
-            }
-            ui.menu_button("View options", |ui| {
-                for (label, action) in [
-                    ("Toggle grid", Action::Grid),
-                    ("Toggle legend", Action::Legend),
-                    ("Toggle hold", Action::Hold),
-                    ("Toggle X scale", Action::ScaleX),
-                    ("Toggle Y scale", Action::ScaleY),
-                ] {
-                    if ui.button(label).clicked() {
-                        command = Some(Command::Action(action));
-                        ui.close();
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                if ui.button("Reset view").clicked() {
+                    command = Some(Command::Action(Action::Reset));
+                }
+                ui.menu_button("View options", |ui| {
+                    for (label, action) in [
+                        ("Toggle grid", Action::Grid),
+                        ("Toggle legend", Action::Legend),
+                        ("Toggle hold", Action::Hold),
+                        ("Toggle X scale", Action::ScaleX),
+                        ("Toggle Y scale", Action::ScaleY),
+                    ] {
+                        if ui.button(label).clicked() {
+                            command = Some(Command::Action(action));
+                            ui.close();
+                        }
                     }
+                });
+            });
+            if presentation.busy {
+                // Worker completion refreshes the root and its child presentation.
+                // Keep status/Stop without an idle child animation repaint loop.
+                ui.label("Working...");
+            }
+            if presentation.modal {
+                ui.label("Finish or cancel the decision in the desktop.");
+            }
+        });
+        if let Some(sample) = &presentation.sample {
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(sample);
+                if ui.button("Copy sample").clicked() {
+                    ctx.copy_text(sample.clone());
+                }
+                if ui
+                    .add_enabled(enabled, egui::Button::new("Clear sample"))
+                    .clicked()
+                {
+                    command = Some(Command::Action(Action::ClearSample));
                 }
             });
-        });
-        if presentation.busy {
-            // Worker completion refreshes the root and its child presentation.
-            // Keep status/Stop without an idle child animation repaint loop.
-            ui.label("Working...");
         }
-        if presentation.modal {
-            ui.label("Finish or cancel the decision in the desktop.");
-        }
-    });
-    if let Some(sample) = &presentation.sample {
-        ui.horizontal_wrapped(|ui| {
-            ui.monospace(sample);
-            if ui.button("Copy sample").clicked() {
-                ctx.copy_text(sample.clone());
-            }
-            if ui
-                .add_enabled(enabled, egui::Button::new("Clear sample"))
-                .clicked()
-            {
-                command = Some(Command::Action(Action::ClearSample));
-            }
-        });
     }
     let mut view = None;
     let mut stale_geometry = false;
@@ -362,7 +404,7 @@ fn callback(
     if !state.notice.is_empty() {
         ui.add(egui::Label::new(&state.notice).wrap());
     }
-    if focused && enabled {
+    if focused && enabled && !ctx.egui_wants_keyboard_input() {
         let shortcut = ctx.input_mut(|i| {
             if i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::S) {
                 Some(Action::SaveAs)
@@ -386,6 +428,12 @@ fn callback(
     // the viewport until the root has completed document closure.
     if closed {
         command = Some(Command::Action(Action::Close));
+    }
+    if let Some(win) = &classic
+        && matches!(command, Some(Command::Action(Action::Close)))
+    {
+        ui_windows.lock().unwrap().queue_classic_close(&ctx, win);
+        command = None;
     }
     let mut wake = false;
     if !ctx.will_discard() && state.last_frame != Some(frame) {
@@ -478,6 +526,21 @@ fn live(app: &Workspace, key: &Key) -> bool {
 fn revision(app: &Workspace, id: u32) -> Option<u64> {
     app.figure_documents.get(&id).map(|d| d.revision)
 }
+fn scene_revision(app: &Workspace, id: u32) -> Option<u64> {
+    revision(app, id).or_else(|| {
+        // Preview frames precede document metadata. They may paint controls and
+        // axes, but cannot authorize document actions through revision().
+        app.all_figures.get(&id)?;
+        (app.busy
+            && app
+                .ui_windows
+                .snapshot()
+                .windows
+                .iter()
+                .any(|w| w.is_classic && w.classic_fig_id == Some(id)))
+        .then_some(0)
+    })
+}
 fn presentation(app: &Workspace, id: u32) -> Option<Presentation> {
     let figure = app.all_figures.get(&id)?;
     let caption = app
@@ -502,7 +565,7 @@ fn presentation(app: &Workspace, id: u32) -> Option<Presentation> {
     let dirty = app.figure_dirty(id);
     Some(Presentation {
         figure: figure.clone(),
-        revision: revision(app, id)?,
+        revision: scene_revision(app, id)?,
         caption: format!("{caption}{}", if dirty { " *" } else { "" }),
         dirty,
         history: app.figure_history.get(&id).copied().unwrap_or_default(),
@@ -520,6 +583,20 @@ fn root_cache_bytes(app: &Workspace) -> usize {
         .sum::<usize>()
         + app.subplot_canvas.retained_point_bytes()
 }
+fn classic_minimum_size(app: &Workspace, id: u32) -> egui::Vec2 {
+    let has_classic_ui = app
+        .ui_windows
+        .snapshot()
+        .windows
+        .iter()
+        .any(|w| w.is_classic && w.classic_fig_id == Some(id));
+    if has_classic_ui {
+        egui::vec2(200., 120.)
+    } else {
+        egui::vec2(440., 320.)
+    }
+}
+
 impl Registry {
     /// Retained display-point capacity across root, docked and detached scenes.
     /// Temporary conversion buffers/legend tokens are not a whole-process heap quota.
@@ -584,7 +661,7 @@ impl Registry {
         fits(self.retained_bytes())
     }
     pub(super) fn reserve_root_cache(&mut self, root: usize, incoming: usize) -> bool {
-        let pending = if self.preparation_in_flight {
+        let pending = if self.preparation_in_flight || self.preview_prepare.is_some() {
             figure_geometry::ONE_CACHE_BYTES
         } else {
             0
@@ -615,12 +692,15 @@ impl Registry {
     }
     /// Called after final-pass tile reconciliation and preparation admission.
     pub fn capture_ready(&self) -> bool {
-        !self.preparation_in_flight && self.docked.capture_ready()
+        !self.preparation_in_flight && self.preview_prepare.is_none() && self.docked.capture_ready()
     }
     pub fn has_transition(&self) -> bool {
         self.pending.is_some()
     }
     pub fn cancel_pending(&mut self) {
+        if let Some(preview) = &self.preview_prepare {
+            preview.cancel.store(true, Ordering::Relaxed);
+        }
         self.docked.cancel();
         self.tiles.cancel_pending();
         self.pending = None;
@@ -717,7 +797,7 @@ impl Registry {
             self.preparation_in_flight = false;
             let request = &prepared.request;
             if !live(app, &request.key)
-                || revision(app, request.key.number) != Some(request.revision)
+                || scene_revision(app, request.key.number) != Some(request.revision)
                 || !app.all_figures[&request.key.number].same_snapshot(&request.original)
                 || (request.surface.is_some() && !self.docked.accepts(request))
                 || (request.surface.is_none()
@@ -740,7 +820,7 @@ impl Registry {
             }
             let request = prepared.request;
             if live(app, &request.key)
-                && revision(app, request.key.number) == Some(request.revision)
+                && scene_revision(app, request.key.number) == Some(request.revision)
                 && app.all_figures[&request.key.number].same_snapshot(&request.original)
                 && let Some(child) = self.windows.get(&request.key.number)
                 && let Ok(mut child) = child.lock()
@@ -865,6 +945,11 @@ impl Registry {
             let new_size = new.figure.export_svg_size();
             let new_resize = new.figure.resize;
             let new_state = new.figure.window_state;
+            let target_minimum = classic_minimum_size(app, id);
+            let minimum_changed = child.minimum_size != target_minimum;
+            if minimum_changed {
+                child.minimum_size = target_minimum;
+            }
             let minimum = child.minimum_size;
             if changed {
                 child.presentation = Arc::new(new);
@@ -874,7 +959,10 @@ impl Registry {
             for id in forget {
                 figure_view::forget_prepared(ctx, id);
             }
-            if size_changed {
+            if minimum_changed {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::MinInnerSize(minimum));
+            }
+            if size_changed || minimum_changed {
                 ctx.send_viewport_cmd_to(
                     viewport,
                     egui::ViewportCommand::InnerSize(egui::vec2(
@@ -1085,11 +1173,13 @@ impl Registry {
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
         }
     }
-    fn prepare(&mut self, app: &mut Workspace) {
-        if app.busy || app.file_action_pending() {
+    fn prepare(&mut self, app: &mut Workspace, ctx: &egui::Context) {
+        if self.preview_prepare.is_some() || self.preparation_in_flight || app.file_action_pending()
+        {
             return;
         }
-        if self.pending.is_none()
+        if !app.busy
+            && self.pending.is_none()
             && let Some(surface) = self.docked.candidate()
         {
             let admitted = self.reserve(root_cache_bytes(app), figure_geometry::ONE_CACHE_BYTES);
@@ -1112,7 +1202,15 @@ impl Registry {
             .iter()
             .filter_map(|(&id, child)| {
                 let child = child.lock().ok()?;
-                ((child.prepare_requested && !child.minimized || preferred == Some(id))
+                let can_prepare = !app.busy
+                    || app
+                        .ui_windows
+                        .snapshot()
+                        .windows
+                        .iter()
+                        .any(|w| w.is_classic && w.classic_fig_id == Some(id));
+                (can_prepare
+                    && (child.prepare_requested && !child.minimized || preferred == Some(id))
                     && child.geometry.is_none())
                 .then_some((preferred == Some(id), child.touched, id))
             })
@@ -1135,16 +1233,79 @@ impl Registry {
         let request = Prepare {
             surface: None,
             key: child.key.clone(),
-            revision: revision(app, id).unwrap(),
+            revision: scene_revision(app, id).unwrap(),
             original: app.all_figures[&id].clone(),
         };
         child.prepare_requested = false;
         drop(child);
-        app.submit(Job::PrepareDetached(Box::new(request)));
-        self.preparation_in_flight = app.busy;
+        if app.busy {
+            let (send, receive) = std::sync::mpsc::sync_channel(1);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let checkpoint = cancel.clone();
+            let context = ctx.clone();
+            let key = request.key.clone();
+            let source = request.original.clone();
+            match std::thread::Builder::new()
+                .name("classic-figure-preview".into())
+                .spawn(move || {
+                    let geometry =
+                        Geometry::prepare(request.key.number, &request.original, &checkpoint);
+                    let _ = send.send(Prepared { request, geometry });
+                    context.request_repaint_of(egui::ViewportId::ROOT);
+                }) {
+                Ok(_) => {
+                    self.preview_prepare = Some(PreviewPrepare {
+                        key,
+                        source,
+                        cancel,
+                        receive,
+                    })
+                }
+                Err(error) => {
+                    self.notice(id, &format!("Could not prepare figure preview: {error}"))
+                }
+            }
+        } else {
+            app.submit(Job::PrepareDetached(Box::new(request)));
+            self.preparation_in_flight = app.busy;
+        }
     }
     fn advance(&mut self, app: &mut Workspace, ctx: &egui::Context) {
         self.sync(app, ctx);
+        if let Some(preview) = &self.preview_prepare {
+            if !self.windows.contains_key(&preview.key.number)
+                || !app
+                    .all_figures
+                    .get(&preview.key.number)
+                    .is_some_and(|f| f.same_snapshot(&preview.source))
+                || app.worker.cancel.load(Ordering::Relaxed)
+            {
+                preview.cancel.store(true, Ordering::Relaxed);
+            }
+            match preview.receive.try_recv() {
+                Ok(prepared) => {
+                    let request = &prepared.request;
+                    let stale = scene_revision(app, request.key.number) != Some(request.revision)
+                        || !app
+                            .all_figures
+                            .get(&request.key.number)
+                            .is_some_and(|f| f.same_snapshot(&request.original));
+                    if stale
+                        && let Some(child) = self.windows.get(&request.key.number)
+                        && let Ok(mut child) = child.lock()
+                        && child.key.same(&request.key)
+                    {
+                        child.prepare_requested = !child.minimized;
+                    }
+                    self.preview_prepare = None;
+                    self.complete(app, None, Some(prepared));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.preview_prepare = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
         let frame = ctx.cumulative_frame_nr();
         if ctx.will_discard() || self.last_frame == Some(frame) {
             return;
@@ -1283,7 +1444,7 @@ impl Registry {
                 self.execute(app, ctx, pending.envelope);
             }
         }
-        self.prepare(app);
+        self.prepare(app, ctx);
         self.sync(app, ctx);
     }
 }
@@ -1297,6 +1458,21 @@ fn toggle_scale(scale: matrust::plot::AxisScale) -> matrust::plot::AxisScale {
 impl Workspace {
     pub(super) fn detached_frame(&mut self, ctx: &egui::Context) {
         let mut registry = std::mem::take(&mut self.detached);
+        // Classic UI snapshots describe overlays, never a second window. Use
+        // the normal figure registry even for a controls-only figure or uiwait.
+        if !self.allow_close {
+            let ids: Vec<_> = self
+                .ui_windows
+                .snapshot()
+                .windows
+                .iter()
+                .filter(|w| w.is_classic)
+                .filter_map(|w| w.classic_fig_id)
+                .collect();
+            for id in ids {
+                registry.create_window(self, id, ctx, true);
+            }
+        }
         registry.advance(self, ctx);
         registry.register(ctx, &self.worker.cancel);
         self.detached = registry;
@@ -1364,10 +1540,6 @@ impl Workspace {
     }
 }
 
-#[cfg(test)]
-#[path = "detached_figure_tests.rs"]
-mod tests;
-
 impl Registry {
     fn create_window(&mut self, app: &mut Workspace, id: u32, ctx: &egui::Context, activate: bool) {
         if self.windows.contains_key(&id) {
@@ -1403,6 +1575,7 @@ impl Registry {
         });
         let prepare_requested = geometry.is_none();
         let child = Child {
+            ui_windows: app.ui_windows.shared(),
             key,
             viewport,
             presentation: Arc::new(presentation),
@@ -1422,7 +1595,7 @@ impl Registry {
             capture: None,
             capture_size: None,
             activate,
-            minimum_size: egui::vec2(440., 320.),
+            minimum_size: classic_minimum_size(app, id),
             placement_pending: !self.capture_mode,
             last_native: None,
         };
@@ -1444,5 +1617,169 @@ impl Registry {
             }
         }
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+#[path = "detached_figure_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+mod toolbar_tests {
+    use super::*;
+
+    fn collect_text_rects<'a>(
+        shape: &egui::epaint::Shape,
+        labels: &[&'a str],
+        out: &mut Vec<(&'a str, egui::Rect)>,
+    ) {
+        match shape {
+            egui::epaint::Shape::Text(t) => {
+                let text = t.galley.text();
+                if let Some(&label) = labels.iter().find(|&&l| l == text) {
+                    out.push((label, egui::Rect::from_min_size(t.pos, t.galley.size())));
+                }
+            }
+            egui::epaint::Shape::Vec(v) => {
+                for s in v {
+                    collect_text_rects(s, labels, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn text_rects<'a>(output: &egui::FullOutput, labels: &[&'a str]) -> Vec<(&'a str, egui::Rect)> {
+        let mut found = Vec::new();
+        for clipped in &output.shapes {
+            collect_text_rects(&clipped.shape, labels, &mut found);
+        }
+        found
+    }
+
+    fn assert_single_row(rects: &[(&str, egui::Rect)], context: &str) {
+        assert!(!rects.is_empty(), "{context}: expected visible buttons");
+        let min_y = rects
+            .iter()
+            .map(|(_, r)| r.center().y)
+            .fold(f32::INFINITY, f32::min);
+        let max_y = rects
+            .iter()
+            .map(|(_, r)| r.center().y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_y - min_y <= 4.0,
+            "{context}: buttons wrapped across rows: {rects:?}"
+        );
+    }
+
+    fn finish(app: &mut Workspace) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.busy && Instant::now() < deadline {
+            app.receive();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!app.busy, "{}", app.status);
+    }
+
+    fn root_frame(app: &mut Workspace, ctx: &egui::Context) -> egui::FullOutput {
+        crate::headless::run(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| app.ui(ui),
+        )
+    }
+
+    fn child_at_width(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        id: u32,
+        width: f32,
+    ) -> egui::FullOutput {
+        let output = root_frame(app, ctx);
+        let viewport = app.detached.windows[&id].lock().unwrap().viewport;
+        let callback = output.viewport_output[&viewport]
+            .viewport_ui_cb
+            .as_ref()
+            .unwrap()
+            .clone();
+        let mut input = egui::RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 600.),
+            )),
+            ..Default::default()
+        };
+        let info = input.viewports.entry(viewport).or_default();
+        info.parent = Some(egui::ViewportId::ROOT);
+        info.focused = Some(true);
+        crate::headless::run(ctx, input, move |ui| callback(ui))
+    }
+
+    #[test]
+    fn toolbar_figure_window_one_row_at_500_and_800() {
+        let labels = [
+            "Save",
+            "Save as",
+            "Export",
+            "Properties",
+            "Undo",
+            "Redo",
+            "Dock figure",
+            "Close figure",
+            "Stop",
+        ];
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        crate::theme::configure(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.folder = dir.path().into();
+        app.run("figure(1);plot([1 2 3]);".into());
+        finish(&mut app);
+        app.undock_figure(1, &ctx);
+        for _ in 0..4 {
+            finish(&mut app);
+            root_frame(&mut app, &ctx);
+        }
+        finish(&mut app);
+
+        // At 800 px: all 9 toolbar items on one row, no More.
+        for _ in 0..2 {
+            child_at_width(&mut app, &ctx, 1, 800.);
+        }
+        let out800 = child_at_width(&mut app, &ctx, 1, 800.);
+        assert!(
+            text_rects(&out800, &["More"]).is_empty(),
+            "no More menu expected in figure toolbar at 800 px"
+        );
+        let rects800 = text_rects(&out800, &labels);
+        assert_eq!(
+            rects800.len(),
+            labels.len(),
+            "all figure toolbar items expected at 800 px: {rects800:?}"
+        );
+        assert_single_row(&rects800, "figure toolbar at 800 px");
+
+        // At 500 px: one row with overflow into More.
+        for _ in 0..2 {
+            child_at_width(&mut app, &ctx, 1, 500.);
+        }
+        let out500 = child_at_width(&mut app, &ctx, 1, 500.);
+        let more500 = text_rects(&out500, &["More"]);
+        assert!(
+            !more500.is_empty(),
+            "expected More menu in figure toolbar at 500 px"
+        );
+        let mut rects500 = text_rects(&out500, &labels);
+        rects500.extend(more500);
+        assert_single_row(&rects500, "figure toolbar at 500 px");
     }
 }

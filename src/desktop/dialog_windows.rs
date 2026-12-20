@@ -58,6 +58,7 @@ enum Shown {
 #[derive(Default)]
 pub(super) struct DialogWindows {
     pending: Option<Pending>,
+    pointer: super::figure_pointer::Pointer,
     shown: BTreeMap<u32, Shown>,
     /// `uiwait` callers per window.
     waiters: Vec<(u32, Sender<DialogReply>)>,
@@ -74,6 +75,11 @@ impl DialogWindows {
             }
         };
         match request {
+            DialogRequest::FigurePointer(request) => {
+                if let Some(reply) = reply {
+                    self.pointer.begin(request, reply);
+                }
+            }
             DialogRequest::OpenFile {
                 title,
                 filters,
@@ -243,11 +249,13 @@ impl DialogWindows {
     /// The run ended or was stopped: forms it waited for go away; message and
     /// progress windows stay, as in MATLAB, until the user closes them.
     pub(super) fn end_run(&mut self) {
+        self.pointer.clear();
         self.pending = None;
         self.waiters.clear();
     }
 
     pub(super) fn show(&mut self, ctx: &egui::Context) {
+        self.pointer.install(ctx);
         let mut closed = Vec::new();
         for (index, (&id, shown)) in self.shown.iter().enumerate() {
             let offset = egui::vec2(tokens::XL, tokens::XL) * (index % 8) as f32;

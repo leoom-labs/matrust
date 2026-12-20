@@ -1,0 +1,24 @@
+BRISQUE LIVE regression model and feature ranges
+
+Source: OpenCV contrib 4.12.0, modules/quality/samples/
+  https://github.com/opencv/opencv_contrib/blob/4.12.0/modules/quality/samples/brisque_model_live.yml
+  https://github.com/opencv/opencv_contrib/blob/4.12.0/modules/quality/samples/brisque_range_live.yml
+OpenCV distribution license: Apache-2.0; see LICENSE-OpenCV.txt in this folder.
+
+Modified representation: MatRust converts the two YAML data files, without
+retraining or rounding, to brisque_live.bin. It contains magic BRISQUE1,
+little-endian u32 support count, f64 Bias and Scale, 72 f64 feature minima
+and maxima in row order, f64 dual coefficients, and column-major f64
+support vectors (originally OpenCV float32, exactly promoted to f64).
+Conversion and original SHA-256 hashes: tool/refs/image/image_brisque.py
+and tests/fixtures/image/brisque.json. The original YAML model is 567815
+bytes; the compact representation is 229708 bytes.
+
+Original method and LIVE image quality database:
+A. Mittal, A. K. Moorthy and A. C. Bovik, "No-Reference Image Quality
+Assessment in the Spatial Domain", IEEE Transactions on Image Processing,
+21(12), December 2012, 4695-4708, doi:10.1109/TIP.2012.2214050.
+Laboratory for Image and Video Engineering (LIVE) and Center for Perceptual
+Systems, The University of Texas at Austin.
+
+This model is not the MATLAB BRISQUE model. Its scores and properties differ.

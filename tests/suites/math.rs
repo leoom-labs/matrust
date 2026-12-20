@@ -5,12 +5,16 @@ mod calculus_functions;
 mod comm_wave;
 #[path = "../complex_arithmetic_oracle.rs"]
 mod complex_arithmetic_oracle;
+#[path = "../complex_single.rs"]
+mod complex_single;
 #[path = "../corpus_r3j.rs"]
 mod corpus_r3j;
 #[path = "../curve_fit.rs"]
 mod curve_fit;
 #[path = "../delaunay_triangulation.rs"]
 mod delaunay_triangulation;
+#[path = "../dense_square_solve.rs"]
+mod dense_square_solve;
 #[path = "../fix22_review_optim.rs"]
 mod fix22_review_optim;
 #[path = "../fn_cplx1.rs"]
@@ -69,6 +73,8 @@ mod rng_state;
 mod smoothing_spline;
 #[path = "../sparse_containers.rs"]
 mod sparse_containers;
+#[path = "../sparse_eigs.rs"]
+mod sparse_eigs;
 #[path = "../sparse_names.rs"]
 mod sparse_names;
 #[path = "../sparse_part1.rs"]
@@ -77,6 +83,20 @@ mod sparse_part1;
 mod sparse_part2;
 #[path = "../spline_toolbox.rs"]
 mod spline_toolbox;
+#[path = "../sym4_fxb_engine.rs"]
+mod sym4_fxb_engine;
+#[path = "../sym_builtins.rs"]
+mod sym_builtins;
+#[path = "../sym_display_opt.rs"]
+mod sym_display_opt;
+#[path = "../sym_export.rs"]
+mod sym_export;
+#[path = "../sym_functions.rs"]
+mod sym_functions;
+#[path = "../sym_transforms.rs"]
+mod sym_transforms;
+#[path = "../sym_values.rs"]
+mod sym_values;
 #[path = "../text_format.rs"]
 mod text_format;
 #[path = "../trig.rs"]

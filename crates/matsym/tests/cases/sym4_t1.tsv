@@ -1,0 +1,98 @@
+# Stage 4 t1: heaviside, dirac, kroneckerDelta, rectangularPulse, triangularPulse, piecewise.
+# Checked by both tests/cases.rs (exact MATLAB display) and tool/refs/symbolic/check_cases.py (SymPy/mpmath).
+# ---- heaviside
+heaviside(-3)	0
+heaviside(0)	1/2
+heaviside(5)	1
+heaviside(Inf)	1
+heaviside(-Inf)	0
+heaviside(NaN)	NaN
+heaviside(pi - 3)	1
+heaviside(3 - pi)	0
+heaviside([-2, 0, 3])	[0, 1/2, 1]
+subs(heaviside(x), x, -1)	0
+subs(heaviside(x), x, 0)	1/2
+subs(heaviside(x), x, 4)	1
+# ---- dirac
+dirac(0)	Inf # nosympy
+dirac(3)	0
+dirac(-2)	0
+dirac(Inf)	0 # nosympy
+dirac(-Inf)	0 # nosympy
+dirac(NaN)	NaN
+dirac(0, x)	dirac(x)
+dirac(1, 5)	0
+dirac(2, -3)	0
+dirac(-x)	dirac(x)
+dirac(1, -x)	-dirac(1, x)
+dirac(2, -x)	dirac(2, x)
+dirac(2*x)	dirac(x)/2
+dirac(-3*x)	dirac(x)/3
+subs(dirac(x - 2), x, 2)	Inf # nosympy
+subs(dirac(x - 2), x, 5)	0
+# ---- kroneckerDelta
+kroneckerDelta(3, 3)	1
+kroneckerDelta(3, 4)	0
+kroneckerDelta(0)	1
+kroneckerDelta(5)	0
+kroneckerDelta(x, x)	1
+kroneckerDelta(x, x + 1)	0
+kroneckerDelta(n, m)	kroneckerDelta(m, n)
+kroneckerDelta([1, 2, 3], 2)	[0, 1, 0]
+subs(kroneckerDelta(m, n), [m, n], [4, 4])	1
+subs(kroneckerDelta(m, n), [m, n], [4, 5])	0
+# ---- rectangularPulse
+rectangularPulse(-1)	0
+rectangularPulse(-1/2)	1/2
+rectangularPulse(0)	1
+rectangularPulse(1/2)	1/2
+rectangularPulse(1)	0
+rectangularPulse(1, 3, 2)	1
+rectangularPulse(1, 3, 1)	1/2
+rectangularPulse(1, 3, 4)	0
+rectangularPulse(2, 2, 2)	0
+rectangularPulse(1, 3, [0, 1, 2, 3, 4])	[0, 1/2, 1, 1/2, 0]
+# ---- triangularPulse
+triangularPulse(-2)	0
+triangularPulse(-1)	0
+triangularPulse(-1/2)	1/2
+triangularPulse(0)	1
+triangularPulse(1/2)	1/2
+triangularPulse(1)	0
+triangularPulse(0, 2, 1)	1
+triangularPulse(0, 2, 1/2)	1/2
+triangularPulse(0, 1, 4, 2)	2/3
+triangularPulse(0, 0, 2, 0)	1/2
+triangularPulse(0, 0, 2, 1)	1/2
+triangularPulse(0, 2, 2, 2)	1/2
+triangularPulse(1, 1, 1, 1)	0
+# ---- piecewise eval, subs, diff, int, limit, simplify, expand
+piecewise(1 < 2, 5, 10)	5
+piecewise(1 > 2, 5, 10)	10
+piecewise(1 > 2, 5)	NaN
+subs(piecewise(x < 0, -x, x >= 0, x^2), x, -3)	3
+subs(piecewise(x < 0, -x, x >= 0, x^2), x, 2)	4
+subs(piecewise(x < 0, -1, x > 0, 1), x, 0)	NaN
+diff(piecewise(x < 0, -x, x >= 0, x^2), x)	piecewise(x < 0, -1, x > 0, 2*x)
+int(piecewise(x < 0, -x, x >= 0, x^2), x)	piecewise(x < 0, -x^2/2, x >= 0, x^3/3)
+int(piecewise(x < 0, -x, x >= 0, x^2), x, -2, 3)	11
+int(piecewise(x < 0, -x, x >= 0, x), x, -1, 2)	5/2
+int(dirac(x - 2)*sin(x), x, -Inf, Inf)	sin(2)
+int(dirac(1, x - 1)*x^3, x, -Inf, Inf)	-3
+int(dirac(2, x - 1)*x^3, x, -Inf, Inf)	6
+int(dirac(x - 5)*x^2, x, 0, 3)	0
+int(heaviside(x - 2), x)	heaviside(x - 2)*(x - 2)
+int(heaviside(x - 1) - heaviside(x - 4), x, -5, 5)	3
+int(rectangularPulse(1, 4, x), x, -5, 5)	3
+int(rectangularPulse(x), x, -Inf, Inf)	1
+int(triangularPulse(x), x, -Inf, Inf)	1
+int(triangularPulse(0, 2, 6, x), x, -10, 10)	3
+limit(heaviside(x), x, 0)	NaN
+limit(heaviside(x), x, Inf)	1
+limit(heaviside(x), x, -Inf)	0
+limit(piecewise(x < 0, -x, x >= 0, x^2), x, 0)	0
+limit(piecewise(x < 0, -1, x >= 0, 1), x, 0)	NaN # nosympy
+limit(rectangularPulse(x), x, 1/2)	NaN # nosympy
+limit(triangularPulse(x), x, 0)	1
+simplify(piecewise(x < 0, sin(x)^2 + cos(x)^2, x >= 0, (x^2 - 1)/(x - 1)))	piecewise(x < 0, 1, x >= 0, x + 1)
+expand(piecewise(x < 0, (x + 1)^2, x >= 0, (x - 1)^2))	piecewise(x < 0, x^2 + 2*x + 1, x >= 0, x^2 - 2*x + 1)

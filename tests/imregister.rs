@@ -520,7 +520,12 @@ fn optimizer_and_metric_arguments_are_checked() {
     error_has(
         &mut e,
         "imregtform(cat(3, moving, moving, moving), fixed, 'rigid', optimizer, metric)",
-        "moving must be a 2-D grayscale image",
+        "fixed must have the same dimensionality as moving",
+    );
+    error_has(
+        &mut e,
+        "imregtform(cat(3, moving, moving, moving), Rf, fixed, Rf, 'rigid', optimizer, metric)",
+        "moving must be a 2-D grayscale image to go with an imref2d object",
     );
     error_has(
         &mut e,

@@ -630,7 +630,7 @@ mod dicom_browser_tests {
         let captured = Arc::new(std::sync::Mutex::new(vec![]));
         let sink = captured.clone();
         {
-            let _hook = matrust::engine::present_dicom_browser(move |p| {
+            let _hook = matrust::present_dicom_browser(move |p| {
                 sink.lock().unwrap().push(p);
                 Ok(())
             });

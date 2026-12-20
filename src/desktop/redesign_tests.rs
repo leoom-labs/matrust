@@ -382,45 +382,22 @@ fn redesign_figure_card_is_one_header_with_export_and_an_overflow_menu() {
 }
 
 #[test]
-fn block_simulation_diagram_takes_sixty_percent_of_the_tab_at_1024x700() {
+fn block_diagram_canvas_takes_majority_of_the_tab_at_1024x700() {
     let size = egui::vec2(1024., 700.);
     for theme in REDESIGN_THEMES {
         let (ctx, mut app) = redesign_app(theme);
-        app.show_model_document();
-        for _ in 0..6 {
+        app.bd_new_model();
+        finish(&mut app);
+        for _ in 0..4 {
             frame_at(&mut app, &ctx, size, vec![]);
+            finish(&mut app);
         }
-        let (tab, _) = app.toolkits.model_document_region().expect("model tab");
-        // The diagram canvas runs from the guidance line to the tab bottom; the
-        // model check sits in the status bar below the tab.
-        let output = frame_at(&mut app, &ctx, size, vec![]);
-        let line = |text: &str| {
-            let mut found = None;
-            for s in &output.shapes {
-                fn walk(shape: &egui::Shape, text: &str, found: &mut Option<egui::Rect>) {
-                    match shape {
-                        egui::Shape::Text(t) if t.galley.text().starts_with(text) => {
-                            *found = Some(t.visual_bounding_rect());
-                        }
-                        egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, text, found)),
-                        _ => {}
-                    }
-                }
-                walk(&s.shape, text, &mut found);
-            }
-            found.unwrap_or_else(|| panic!("Missing {text}"))
-        };
-        let top = line("Select a block to edit").bottom();
-        let bottom = tab.bottom();
-        let share = (bottom - top) / tab.height();
+        let tab = app.toolkits.bd_region().expect("block diagram tab");
+        let canvas = app.toolkits.bd.canvas_rect.expect("block diagram canvas");
+        let share = canvas.height() / tab.height();
         assert!(
             share >= 0.6,
-            "{theme:?}: diagram {top}..{bottom} of tab {tab:?} = {share:.3}"
-        );
-        assert!(
-            line("Model valid").top() >= tab.bottom(),
-            "the model check sits in the status bar: {:?} below {tab:?}",
-            line("Model valid")
+            "{theme:?}: canvas {canvas:?} of tab {tab:?} = {share:.3}"
         );
     }
 }
@@ -442,7 +419,7 @@ fn welcome_cards_stay_hidden_while_a_tool_tab_is_selected() {
         let (ctx, mut app) = redesign_app(session::DesktopTheme::Light);
         let output = redesign_frames(&mut app, &ctx, size);
         assert!(redesign_painted(&output, "Try an example"));
-        app.show_model_document();
+        app.bd_open_tab();
         let output = redesign_frames(&mut app, &ctx, size);
         for card in ["New script", "Open folder", "Try an example"] {
             // "New script" is also a toolstrip tile at 1366; the cards' detail text is unique.
@@ -1087,7 +1064,7 @@ fn small_window_with_editor_and_figure_keeps_six_console_lines_and_marks_the_sho
     app.figure = None;
     redesign_frames(&mut app, &ctx, size);
     assert_eq!(app.current_layout_preset(), Some(None));
-    app.show_model_document();
+    app.bd_open_tab();
     assert_eq!(
         app.current_layout_preset(),
         None,
@@ -1100,7 +1077,7 @@ fn fable_collapsed_drawer_keeps_one_live_prompt_inside_its_36px_bounds() {
     for theme in REDESIGN_THEMES {
         for size in [egui::vec2(1024., 640.), egui::vec2(1600., 1000.)] {
             let (ctx, mut app) = redesign_app(theme);
-            for tool in [toolkits::Tool::Designer, toolkits::Tool::Model] {
+            for tool in [toolkits::Tool::Designer, toolkits::Tool::BlockDiagram] {
                 app.open_app(tool);
                 redesign_frames(&mut app, &ctx, size);
                 let drawer = redesign_panel(&ctx, "console").unwrap();
@@ -1115,122 +1092,6 @@ fn fable_collapsed_drawer_keeps_one_live_prompt_inside_its_36px_bounds() {
             }
         }
     }
-}
-
-#[test]
-fn fable_model_inspector_uses_a_sheet_when_the_navigator_leaves_a_narrow_work_area() {
-    for theme in REDESIGN_THEMES {
-        let (ctx, mut app) = redesign_app(theme);
-        app.open_app(toolkits::Tool::Model);
-        let small = egui::vec2(1024., 640.);
-        let output = redesign_frames(&mut app, &ctx, small);
-        assert!(redesign_painted(&output, "Inspector"));
-        assert!(!redesign_painted(&output, "Parameters"));
-        let canvas_action = value_column_texts(&output)
-            .into_iter()
-            .find(|(text, _, _)| text == "Edit blocks")
-            .unwrap()
-            .1;
-        click_label_at(&mut app, &ctx, small, "Inspector");
-        let output = redesign_frames(&mut app, &ctx, small);
-        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, small);
-        for label in [
-            "INSPECTOR",
-            "Close",
-            "Parameters",
-            "Blocks",
-            "Delete selected block",
-        ] {
-            let (_, rect, clip) = value_column_texts(&output)
-                .into_iter()
-                .find(|(text, _, _)| text == label)
-                .unwrap_or_else(|| panic!("{label}"));
-            assert!(
-                viewport.contains_rect(rect) && clip.contains_rect(rect),
-                "{label}: {rect:?}"
-            );
-            assert!(
-                rect.left() >= 680.,
-                "sheet anchored to work area's right edge"
-            );
-        }
-        assert_eq!(
-            value_column_texts(&output)
-                .into_iter()
-                .find(|(text, _, _)| text == "Edit blocks")
-                .unwrap()
-                .1,
-            canvas_action
-        );
-        frame_at(
-            &mut app,
-            &ctx,
-            small,
-            vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        assert!(!redesign_painted(
-            &redesign_frames(&mut app, &ctx, small),
-            "Parameters"
-        ));
-        click_label_at(&mut app, &ctx, small, "Inspector");
-        redesign_frames(&mut app, &ctx, small);
-        click_label_at(&mut app, &ctx, small, "Close");
-        assert!(!redesign_painted(
-            &redesign_frames(&mut app, &ctx, small),
-            "Parameters"
-        ));
-        let output = redesign_frames(&mut app, &ctx, egui::vec2(1600., 1000.));
-        assert!(redesign_painted(&output, "Parameters"));
-        assert!(redesign_painted(&output, "Blocks"));
-        // No sheet: the INSPECTOR caption is the inline pane's title.
-        let sheet = egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::new("model_inspector_sheet"),
-        );
-        assert!(!ctx.memory(|m| m.areas().is_visible(&sheet)));
-        assert!(redesign_painted(&output, "INSPECTOR"));
-    }
-}
-
-#[test]
-fn fable_model_sheet_keeps_focused_canvas_shortcuts_available() {
-    let size = egui::vec2(1024., 640.);
-    let (ctx, mut app) = redesign_app(session::DesktopTheme::Light);
-    app.open_app(toolkits::Tool::Model);
-    redesign_frames(&mut app, &ctx, size);
-    click_label_at(&mut app, &ctx, size, "Inspector");
-    redesign_frames(&mut app, &ctx, size);
-    // Route to the real registered canvas focus target, as focus traversal does.
-    ctx.read_response(egui::Id::new("model_diagram_keyboard"))
-        .unwrap()
-        .request_focus();
-    redesign_frames(&mut app, &ctx, size);
-    assert_eq!(
-        ctx.memory(|m| m.focused()),
-        Some(egui::Id::new("model_diagram_keyboard"))
-    );
-    let original = app.toolkits.model.clone();
-    let shortcut = |key| egui::Event::Key {
-        key,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::CTRL,
-    };
-    frame_at(&mut app, &ctx, size, vec![shortcut(egui::Key::D)]);
-    assert_eq!(app.toolkits.model.nodes.len(), original.nodes.len() + 1);
-    frame_at(&mut app, &ctx, size, vec![shortcut(egui::Key::Z)]);
-    assert!(app.toolkits.model.same_storage(&original));
-    assert!(redesign_painted(
-        &redesign_frames(&mut app, &ctx, size),
-        "Parameters"
-    ));
 }
 
 #[test]

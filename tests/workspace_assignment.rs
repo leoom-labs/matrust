@@ -1,3 +1,4 @@
+use matrust::engine::{Limits, ws_bytes_hint_reset_stats, ws_bytes_hint_stats};
 use matrust::{Array, Engine, LogicalMatrix, Matrix};
 use std::sync::atomic::Ordering;
 
@@ -86,4 +87,141 @@ fn single_output_failures_and_output_budget_keep_prior_assignment_semantics() {
     assert!(error.contains("output"));
     assert_eq!(e.failed_output.output.len(), 2000);
     assert_eq!(e.variables["A"].data(), &[2001.]);
+}
+
+#[test]
+fn scalar_loop_10000_writes_into_20_variables_matches_exact_workspace() {
+    let mut e = Engine::default();
+    let mut script = String::new();
+    for i in 0..20 {
+        script.push_str(&format!("v{i}=0;\n"));
+    }
+    script.push_str("for k=1:500\n");
+    for i in 0..20 {
+        script.push_str(&format!("  v{i}=k+{i};\n"));
+    }
+    script.push_str("end\n");
+    e.execute(&script).unwrap();
+    assert_eq!(e.workspace_count(), 21);
+    assert_eq!(e.workspace_bytes(), 21 * 8);
+    assert_eq!(e.variables["k"].data(), &[500.]);
+    for i in 0..20 {
+        assert_eq!(e.variables[&format!("v{i}")].data(), &[(500 + i) as f64]);
+    }
+}
+
+#[test]
+fn memory_limit_fires_at_same_assignment_when_filling_with_1mib_arrays() {
+    let mut hinted = Engine::default();
+    let mut script = String::from("chunk=zeros(1,131072);\n");
+    for i in 1..=260 {
+        script.push_str(&format!("a{i}=chunk;\n"));
+    }
+    let hinted_err = hinted.execute(&script).unwrap_err();
+
+    let mut fresh = Engine::default();
+    fresh.execute("chunk=zeros(1,131072);").unwrap();
+    let mut fresh_err = None;
+    for i in 1..=260 {
+        if let Err(err) = fresh.execute(&format!("a{i}=chunk;")) {
+            fresh_err = Some(err);
+            break;
+        }
+    }
+    let fresh_err = fresh_err.expect("expected 256 MiB workspace limit error");
+    fn strip_loc(s: &str) -> &str {
+        s.split_once(": ").map_or(s, |(_, msg)| msg)
+    }
+    assert_eq!(strip_loc(&hinted_err), strip_loc(&fresh_err));
+    assert_eq!(
+        hinted_err,
+        "Line 257, column 1: Workspace exceeds its 256 MiB logical storage limit; use clear"
+    );
+    assert_eq!(hinted.workspace_count(), 256);
+    assert_eq!(hinted.workspace_count(), fresh.workspace_count());
+    assert_eq!(hinted.workspace_bytes(), 256 * 1024 * 1024);
+    assert_eq!(hinted.workspace_bytes(), fresh.workspace_bytes());
+}
+
+#[test]
+fn write_after_clear_and_after_big_local_function_return_checked_exactly() {
+    let limits = Limits {
+        evaluation_units: None,
+        ..Limits::browser()
+    };
+
+    let mut after_clear = Engine::with_limits(limits);
+    after_clear
+        .execute(
+            "t1=zeros(1,10485760);\n\
+             t2=zeros(1,10485760);\n\
+             clear;\n\
+             after=zeros(1,16777216);",
+        )
+        .unwrap();
+    assert_eq!(after_clear.workspace_count(), 1);
+    assert_eq!(after_clear.workspace_bytes(), 128 * 1024 * 1024);
+
+    let mut after_fn = Engine::with_limits(limits);
+    after_fn
+        .execute_script(
+            "big_local();\n\
+             after=zeros(1,16777216);\n\
+             function big_local()\n\
+               t1=zeros(1,10485760);\n\
+               t2=zeros(1,10485760);\n\
+             end\n",
+        )
+        .unwrap();
+    assert_eq!(after_fn.workspace_count(), 1);
+    assert_eq!(after_fn.workspace_bytes(), 128 * 1024 * 1024);
+}
+
+#[test]
+fn ws_bytes_hint_1e5_loop_walk_counts() {
+    let mut e1 = Engine::default();
+    ws_bytes_hint_reset_stats();
+    e1.execute("for k=1:1e5, a=k; b=a+1; end").unwrap();
+    let (exact_scalar, skipped_scalar) = ws_bytes_hint_stats();
+    assert_eq!(e1.variables["a"].data(), &[1e5]);
+    assert_eq!(e1.variables["b"].data(), &[1e5 + 1.]);
+
+    let mut e2 = Engine::default();
+    ws_bytes_hint_reset_stats();
+    e2.execute("for k=1:1e5, a=[k,k]; b=a+1; end").unwrap();
+    let (exact_arr, skipped_arr) = ws_bytes_hint_stats();
+    assert_eq!(e2.variables["a"].data(), &[1e5, 1e5]);
+    assert_eq!(e2.variables["b"].data(), &[1e5 + 1., 1e5 + 1.]);
+    assert!(
+        skipped_arr > exact_arr * 30,
+        "expected hint to skip >30x exact walks, got exact={exact_arr}, skipped={skipped_arr}"
+    );
+    eprintln!(
+        "WS_HINT_STATS scalar_1e5=(exact={exact_scalar}, skipped={skipped_scalar}) array_1e5=(exact={exact_arr}, skipped={skipped_arr})"
+    );
+}
+
+#[test]
+fn in_place_linear_growth_is_recorded_for_later_admission() {
+    // `a(31457280)=1` grows `a` in place to 240 MiB; a following 32 MiB
+    // assignment must exceed the 256 MiB limit exactly as a fresh recount does.
+    let mut hinted = Engine::default();
+    let hinted_err = hinted
+        .execute("a=0; a(31457280)=1; b=zeros(1,4194304);")
+        .unwrap_err();
+    let mut fresh = Engine::default();
+    fresh.execute("a=0;").unwrap();
+    fresh.execute("a(31457280)=1;").unwrap();
+    let fresh_err = fresh.execute("b=zeros(1,4194304);").unwrap_err();
+    fn strip_loc(s: &str) -> &str {
+        s.split_once(": ").map_or(s, |(_, msg)| msg)
+    }
+    assert_eq!(
+        strip_loc(&hinted_err),
+        "Workspace exceeds its 256 MiB logical storage limit; use clear"
+    );
+    assert_eq!(strip_loc(&hinted_err), strip_loc(&fresh_err));
+    assert!(!hinted.variables.contains_key("b"));
+    assert_eq!(hinted.workspace_bytes(), 240 * 1024 * 1024);
+    assert_eq!(hinted.workspace_bytes(), fresh.workspace_bytes());
 }

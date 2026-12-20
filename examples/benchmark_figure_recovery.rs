@@ -54,6 +54,7 @@ fn state(count: usize) -> Session {
         history: vec![],
         model: Model::default(),
         model_path: None,
+        block_diagram_model: None,
         model_baseline: None,
         layout: Default::default(),
         figure_manifest: None,

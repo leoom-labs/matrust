@@ -448,8 +448,8 @@ impl Workspace {
             || self.script_io.pending()
             || self.script_conflict.is_some()
             || self.script_reload.is_some()
-            || self.toolkits.model_file_modal_open()
             || self.figure_conflict.is_some()
+            || self.bd_close.saving.is_some()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
@@ -477,8 +477,9 @@ impl Workspace {
                 });
                 self.status.clear();
             }
-        } else if self.documents.iter().any(|d| d.dirty) || self.toolkits.model_dirty() {
+        } else if self.documents.iter().any(|d| d.dirty) || self.has_dirty_block_models() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.bd_close.pending = None;
             self.pending_quit = true;
             // The dialog shows status for save results only, not the last run's.
             self.status.clear();
@@ -495,7 +496,7 @@ impl Workspace {
             Closing::Figure(id) => self.close_existing_figure_document(id),
             Closing::All => self.run("close all;".into()),
             Closing::Application => {
-                if self.documents.iter().any(|d| d.dirty) || self.toolkits.model_dirty() {
+                if self.documents.iter().any(|d| d.dirty) || self.has_dirty_block_models() {
                     self.pending_quit = true;
                     self.status.clear();
                 } else {
@@ -535,7 +536,11 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        let model_dirty = quitting && self.toolkits.model_dirty();
+        let models = if quitting {
+            self.unsaved_model_names(true)
+        } else {
+            Vec::new()
+        };
         let mut save = false;
         let mut discard = false;
         let mut cancel = false;
@@ -544,7 +549,7 @@ impl Workspace {
             "Saving figures"
         } else if close_all {
             "Close all figures"
-        } else if quitting && (!scripts.is_empty() || model_dirty) {
+        } else if quitting && (!scripts.is_empty() || !models.is_empty()) {
             "Unsaved work"
         } else {
             "Unsaved figures"
@@ -578,8 +583,8 @@ impl Workspace {
                     for name in &scripts {
                         ui.add(egui::Label::new(format!("Script: {name}")).truncate());
                     }
-                    if model_dirty {
-                        ui.label("Block model: unsaved changes");
+                    for name in &models {
+                        ui.add(egui::Label::new(format!("Model: {name}")).truncate());
                     }
                 });
             if save_only {
@@ -587,7 +592,7 @@ impl Workspace {
             } else {
                 ui.add_enabled_ui(!self.busy, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        let items = dirty.len() + scripts.len() + usize::from(model_dirty);
+                        let items = dirty.len() + scripts.len() + models.len();
                         save = ui
                             .button(if items > 1 { "Save all" } else { "Save" })
                             .clicked();
@@ -635,7 +640,9 @@ impl Workspace {
                 for doc in &mut self.documents {
                     doc.discard();
                 }
-                self.toolkits.discard_model();
+                self.toolkits.bd.discard_dirty_models();
+                self.bd_close.pending = None;
+                self.bd_close.saving = None;
             }
             self.finish_figure_close(ctx);
             return;

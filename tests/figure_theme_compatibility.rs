@@ -450,6 +450,7 @@ fn session_store_restores_exact_theme_intent_and_typed_aliases_under_a_new_host_
         history: vec![],
         model: Model::default(),
         model_path: None,
+        block_diagram_model: None,
         model_baseline: None,
     };
     SessionStore::new(&path).save(state).unwrap();

@@ -33,6 +33,7 @@ fn main() -> Result<(), String> {
         ],
         model: Model::default(),
         model_path: None,
+        block_diagram_model: None,
         model_baseline: Some(Model::default()),
     }
     .save(&folder.join("session.json"))?;

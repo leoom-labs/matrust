@@ -210,7 +210,6 @@ fn unsupported_shapes_options_and_budget_errors_preserve_destination_and_aliases
         "fft([1 2],1048577)",
         "fft([1 2],[],3)",
         "fft([1 2],[],0)",
-        "ifft([1 2],'symmetric')",
         "ifft([1 2],[],1,'nonsymmetric')",
         "fft('abc')",
         "fft({1})",
@@ -330,4 +329,139 @@ fn large_prime_and_power_of_two_round_trips_match_in_one_and_eight_worker_pools(
             assert!(input.same_snapshot(&alias));
         }
     }
+}
+
+#[test]
+fn symmetric_inverse_reconstructs_conjugate_half_and_matches_numpy_reference() {
+    let mut e = Engine::default();
+    // Red case: [1 2+1i 3 99] -> irfft([1, 2+1j, 3], 4) = [2, -1, 0, 0]
+    e.execute(
+        "R=ifft([1 2+1i 3 99],'symmetric');\
+         R2=ifft([1 2+1i 3 -500i],'symmetric');\
+         PadCol=ifft([1;2],4,'symmetric');\
+         M=[1+2i 3-1i 5i; 4+1.5i -2+0.5i 1.25-0.75i];\
+         Lanes1=ifft(M,5,1,'symmetric');\
+         Lanes2=ifft(M,5,2,'symmetric');\
+         Odd5=ifft([2-9i -0.5+1.25i 1.5-0.75i 99-99i -42+7i],'symmetric');\
+         Trunc3=ifft([1.5+4i -0.25+0.5i 99+99i 12-3i -8+4i],3,'symmetric');\
+         N1=ifft(3.5-8i,'symmetric');\
+         N2=ifft([3.5-8i -1.5+4i],'symmetric');\
+         N0=ifft([1 2+1i],0,'symmetric');\
+         E0=ifft([],'symmetric');\
+         E03=ifft(zeros(0,3),'symmetric');\
+         E30=ifft(zeros(3,0),'symmetric');\
+         EP=ifft(zeros(0,3),4,'symmetric');\
+         RealIn=ifft([1 2 3 99],'symmetric');\
+         LogIn=ifft(logical([1 0 1 1]),'symmetric');",
+    )
+    .unwrap();
+
+    let assert_real_values = |name: &str, shape: (usize, usize), expected: &[f64]| {
+        let a = e.array(name).unwrap_or_else(|| panic!("missing {name}"));
+        assert!(
+            matches!(a, Array::Numeric(_)),
+            "{name} should be real double Matrix, got {a:?}"
+        );
+        assert_eq!((a.rows(), a.cols()), shape, "{name} shape");
+        let expected_c: Vec<Complex64> = expected.iter().map(|&x| Complex64::new(x, 0.)).collect();
+        compare(&values(&a), &expected_c, 1e-13);
+    };
+
+    assert_real_values("R", (1, 4), &[2.0, -1.0, 0.0, 0.0]);
+    assert_real_values("R2", (1, 4), &[2.0, -1.0, 0.0, 0.0]);
+    assert_real_values("PadCol", (4, 1), &[1.25, 0.25, -0.75, 0.25]);
+    assert_real_values(
+        "Lanes1",
+        (5, 3),
+        &[
+            1.8,
+            0.12379328122282383,
+            -1.4470983423753998,
+            -0.7417560396244322,
+            1.2650611007770083,
+            -0.2,
+            0.16257510124101135,
+            1.1296565450414633,
+            1.3647706459584528,
+            0.5429977077590727,
+            0.5,
+            0.43982545207601975,
+            -0.2281729214997318,
+            -0.5808440728752157,
+            -0.13080845770107233,
+        ],
+    );
+    assert_real_values(
+        "Lanes2",
+        (2, 5),
+        &[
+            1.4000000000000001,
+            0.5,
+            -0.22432750481694796,
+            0.13440217974127955,
+            1.3664067402573594,
+            1.1988480873403908,
+            -2.908047526757233,
+            2.0045960980344724,
+            1.3659682913168218,
+            0.1621536348838571,
+        ],
+    );
+    assert_real_values(
+        "Odd5",
+        (1, 5),
+        &[
+            0.8,
+            -0.4464062779597928,
+            0.16800401446517538,
+            1.3264231765347407,
+            0.15197908695987686,
+        ],
+    );
+    assert_real_values(
+        "Trunc3",
+        (1, 3),
+        &[0.3333333333333333, 0.29465819873852045, 0.8720084679281461],
+    );
+    assert_real_values("N1", (1, 1), &[3.5]);
+    assert_real_values("N2", (1, 2), &[1.0, 2.5]);
+    assert_real_values("N0", (1, 0), &[]);
+    assert_real_values("E0", (0, 0), &[]);
+    assert_real_values("E03", (0, 3), &[]);
+    assert_real_values("E30", (3, 0), &[]);
+    assert_real_values("EP", (4, 3), &[0.0; 12]);
+    assert_real_values("RealIn", (1, 4), &[2.0, -0.5, 0.0, -0.5]);
+    assert_real_values("LogIn", (1, 4), &[0.5, 0.0, 0.5, 0.0]);
+
+    // Invalid dimensions, oversize, and alias-preserving error handling
+    e.execute("saved=[7 8];Alias=saved;").unwrap();
+    for expression in [
+        "ifft([1 2],[],3,'symmetric')",
+        "ifft([1 2],[],0,'symmetric')",
+        "ifft([1 2],1048577,'symmetric')",
+        "ifft('symmetric')",
+    ] {
+        assert!(
+            e.execute(&format!("saved={expression};")).is_err(),
+            "{expression}"
+        );
+        assert!(
+            e.array("saved")
+                .unwrap()
+                .same_snapshot(&e.array("Alias").unwrap())
+        );
+    }
+
+    // Budget and cancellation checks on dsp::fourier_symmetric
+    let input: Array = Matrix::scalar(1.).into();
+    assert!(
+        dsp::fourier_symmetric(&input, FftOptions::default(), 1, &AtomicBool::new(false))
+            .unwrap_err()
+            .contains("budget")
+    );
+    let stopped = AtomicBool::new(true);
+    assert_eq!(
+        dsp::fourier_symmetric(&input, FftOptions::default(), BUDGET, &stopped).unwrap_err(),
+        "Calculation cancelled"
+    );
 }

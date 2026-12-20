@@ -319,32 +319,25 @@ fn write_private_false_true_and_custom_dictionary_vr() {
     let length = std::fs::read(dir.path().join("length.dcm")).unwrap();
     let element = [9, 0, 6, 0, b'U', b'N', 0, 0, 2, 0, 0, 0, 5, 6];
     assert!(contains(&length, &element) && length.len() == plain.len() + element.len());
-    // A custom session dictionary is read only for the VR of private tags.
+    // A custom session dictionary names fields; without WritePrivate its
+    // private fields are dropped like any private data.
     let custom = fixture("custom-dict.txt");
     e.execute(&format!("dicomdict('set','{custom}'); S=struct({SC},'PrivateCount',513,'PrivateLabel','PRIVATE','Private_0011_10xx_Creator','ACME','Private_0011_1003',uint8([9;8]));")).unwrap();
-    for refused in [
-        "dicomwrite(uint8([1 2 3;4 5 6]),'bad.dcm',S,'CreateMode','copy')",
-        "dicomwrite(uint8([1 2 3;4 5 6]),'bad.dcm',S,'CreateMode','copy','WritePrivate',false)",
-    ] {
-        let error = e.execute(refused).unwrap_err();
-        assert!(
-            error.contains("custom dictionary") && error.contains("not supported yet"),
-            "{error}"
-        );
-    }
-    let error = e
-        .execute(&format!("dicomwrite(uint8(1),'bad.dcm',S,'CreateMode','copy','WritePrivate',true,'Dictionary','{custom}')"))
-        .unwrap_err();
-    assert!(
-        error.contains("Dictionary") && error.contains("not supported yet"),
-        "{error}"
-    );
-    // Custom keywords of standard tags are not writer names.
-    let error = e
-        .execute(&format!("dicomwrite(uint8(1),'bad.dcm',struct({SC},'CustomOverlayRows_0',4),'CreateMode','copy','WritePrivate',true)"))
-        .unwrap_err();
-    assert!(error.contains("CustomOverlayRows_0"), "{error}");
-    assert!(!dir.path().join("bad.dcm").exists());
+    e.execute("dicomwrite(uint8([1 2 3;4 5 6]),'noprivate.dcm',S,'CreateMode','copy','WritePrivate',false);").unwrap();
+    let noprivate = std::fs::read(dir.path().join("noprivate.dcm")).unwrap();
+    assert!(!contains(&noprivate, &[0x11, 0, 1, 0x10]));
+    // The per-call Dictionary option works the same way.
+    e.execute(&format!("dicomwrite(uint8(1),'option.dcm',S,'CreateMode','copy','WritePrivate',true,'Dictionary','{custom}')")).unwrap();
+    assert!(contains(
+        &std::fs::read(dir.path().join("option.dcm")).unwrap(),
+        &[0x11, 0, 1, 0x10, b'U', b'S', 2, 0, 1, 2]
+    ));
+    // Custom keywords of standard tags name the standard tag (factory VR).
+    e.execute(&format!("dicomwrite(uint8(1),'overlay.dcm',struct({SC},'CustomOverlayRows_0',uint16(4)),'CreateMode','copy','WritePrivate',true)")).unwrap();
+    assert!(contains(
+        &std::fs::read(dir.path().join("overlay.dcm")).unwrap(),
+        &[0, 0x60, 0x10, 0, b'U', b'S', 2, 0, 4, 0]
+    ));
     e.execute("dicomwrite(uint8([1 2 3;4 5 6]),'custom.dcm',S,'CreateMode','copy','WritePrivate',true); J=dicominfo('custom.dcm'); Y=dicomread('custom.dcm');").unwrap();
     all(
         &mut e,
@@ -442,33 +435,26 @@ fn vr_endian_and_transfer_syntax_combinations_and_conflicts() {
         (",'WritePrivate','yes'", "WritePrivate must be"),
         (",'WritePrivate',2", "WritePrivate must be"),
         (
-            ",'CompressionMode','JPEG lossless'",
-            "CompressionMode 'JPEG lossless' is not supported yet",
+            ",'CompressionMode','bogus'",
+            "CompressionMode 'bogus' is not supported",
         ),
         (
-            ",'CompressionMode','RLE','TransferSyntax','1.2.840.10008.1.2.1'",
-            "CompressionMode 'RLE' is not supported yet",
+            ",'UseMetadataBitDepths','yes'",
+            "UseMetadataBitDepths must be a logical scalar",
         ),
         (
-            ",'UseMetadataBitDepths',true",
-            "UseMetadataBitDepths true is not supported yet",
+            ",'MultiframeSingleFile','no'",
+            "MultiframeSingleFile must be a logical scalar",
         ),
         (
-            ",'MultiframeSingleFile',false",
-            "MultiframeSingleFile false is not supported yet",
+            ",'ObjectType','Ultrasound Image Storage'",
+            "ObjectType 'Ultrasound Image Storage' is not supported",
         ),
         (
-            ",'ObjectType','CT Image Storage'",
-            "ObjectType 'CT Image Storage' is not supported yet",
+            ",'SOPClassUID','1.2.840.10008.5.1.4.1.1.1'",
+            "unsupported SOPClassUID '1.2.840.10008.5.1.4.1.1.1'",
         ),
-        (
-            ",'SOPClassUID','1.2.840.10008.5.1.4.1.1.2'",
-            "SOPClassUID '1.2.840.10008.5.1.4.1.1.2' is not supported yet",
-        ),
-        (
-            ",'Dictionary','d.txt'",
-            "Dictionary option is not supported yet",
-        ),
+        (",'Dictionary','d.txt'", "Dictionary options"),
         (",'Bogus',1", "unsupported option 'Bogus'"),
         (",'VR'", "name/value pairs"),
     ] {

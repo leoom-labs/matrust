@@ -142,6 +142,7 @@ fn main() {
                     history: vec!["size(complex_data)".into()],
                     model: Model::default(),
                     model_path: None,
+                    block_diagram_model: None,
                     model_baseline: None,
                 };
                 SessionStore::new(&path).save(state).unwrap();
@@ -293,6 +294,7 @@ fn tiling_sessions_with_style(output: PathBuf, axes_colors: bool) {
                         history: vec!["figure(1)".into()],
                         model: Model::default(),
                         model_path: None,
+                        block_diagram_model: None,
                         model_baseline: None,
                     })
                     .unwrap();

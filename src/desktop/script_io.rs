@@ -310,10 +310,14 @@ impl Workspace {
         match result {
             Ok(Outcome::Saved(mut saved)) => {
                 // Keep edits made while the submitted snapshot was being saved.
+                let doc_id = self.documents[index].id;
+                let old_path = self.documents[index].path.clone();
                 saved.text = std::mem::take(&mut self.documents[index].text);
                 saved.changed();
+                let still_dirty = saved.dirty;
                 let path = saved.path.clone().unwrap();
                 self.documents[index] = saved;
+                self.on_document_saved(doc_id, old_path.as_deref(), &path, still_dirty);
                 self.recent.retain(|p| p != &path);
                 self.recent.insert(0, path.clone());
                 self.recent.truncate(20);

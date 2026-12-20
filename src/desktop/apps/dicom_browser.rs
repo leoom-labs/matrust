@@ -779,7 +779,7 @@ impl App for DicomBrowser {
                     )?;
                 }
                 let (outputs, skipped) =
-                    matrust::engine::with_dicom_collection_count(|| super::run(engine, request));
+                    matrust::with_dicom_collection_count(|| super::run(engine, request));
                 let outputs = outputs?;
                 let cancel = engine.cancellation();
                 let prepared = match job {

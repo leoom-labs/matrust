@@ -102,6 +102,7 @@ enum Kind {
     Rectangle,
     Placeholder,
     UiComponent,
+    Roi(crate::plot::RoiShape),
 }
 impl From<GraphicsKind> for Kind {
     fn from(k: GraphicsKind) -> Self {
@@ -124,6 +125,7 @@ impl From<GraphicsKind> for Kind {
             GraphicsKind::NumericRuler => Self::NumericRuler,
             GraphicsKind::ConstantLine => Self::ConstantLine,
             GraphicsKind::Rectangle => Self::Rectangle,
+            GraphicsKind::Roi(shape) => Self::Roi(shape),
             GraphicsKind::Placeholder => Self::Placeholder,
             GraphicsKind::UiComponent => Self::UiComponent,
         }
@@ -150,6 +152,7 @@ impl From<Kind> for GraphicsKind {
             Kind::NumericRuler => Self::NumericRuler,
             Kind::ConstantLine => Self::ConstantLine,
             Kind::Rectangle => Self::Rectangle,
+            Kind::Roi(shape) => Self::Roi(shape),
             Kind::Placeholder => Self::Placeholder,
             Kind::UiComponent => Self::UiComponent,
         }

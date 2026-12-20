@@ -115,8 +115,108 @@ fn canny_finds_thin_closed_edges() {
 }
 
 #[test]
+fn log_edge_matches_step_and_disk_and_options() {
+    // Reference: Octave `pkg load image; [x,y]=meshgrid(1:16,1:16); D=double((x-8.5).^2+(y-8.5).^2<=25);
+    // [bw,t]=edge(D,'log',[],1)` -> 32-pixel closed ring around the disk; and 8x8 step
+    // `A=zeros(8,8); A(:,5:8)=1; [bw,t]=edge(A,'log')` (default sigma=2, replicated borders).
+    let mut e = run("A = zeros(8, 8); A(:, 5:8) = 1; [bw, t] = edge(A, 'log');");
+    assert_eq!(values(&mut e, "isa(bw, 'logical')"), [1.]);
+    assert_eq!(values(&mut e, "find(any(bw, 1))"), [4.]);
+    assert_eq!(values(&mut e, "nnz(bw)"), [8.]);
+    let t = values(&mut e, "t");
+    assert_eq!(t.len(), 1);
+    assert!(t[0] > 0. && t[0] < 1., "auto threshold {t:?}");
+
+    e.execute(
+        "[x, y] = meshgrid(1:16, 1:16); D = double((x - 8.5).^2 + (y - 8.5).^2 <= 25); \
+         [bwd, td] = edge(D, 'log', [], 1);",
+    )
+    .unwrap();
+    assert_eq!(values(&mut e, "isa(bwd, 'logical')"), [1.]);
+    assert_eq!(values(&mut e, "nnz(bwd)"), [32.]);
+    assert!(values(&mut e, "td")[0] > 0.);
+    // Explicit threshold and sigma return exact threshold; flat image has no edges.
+    e.execute("[bw2, t2] = edge(A, 'log', 0.01, 1.5);").unwrap();
+    assert_eq!(values(&mut e, "t2"), [0.01]);
+    assert_eq!(values(&mut e, "nnz(edge(ones(8), 'log'))"), [0.]);
+    // Bad options.
+    assert!(error("edge(magic(4), 'log', -1)").contains("nonnegative"));
+    assert!(error("edge(magic(4), 'log', [], 0)").contains("sigma"));
+    assert!(error("edge(magic(4), 'log', [], 'horizontal')").contains("unsupported option"));
+}
+
+#[test]
+fn zerocross_edge_matches_octave_on_step_and_disk() {
+    // Reference: Octave `pkg load image; A=zeros(8,8); A(:,5:8)=1; h=[0 1 0; 1 -4 1; 0 1 0];
+    // [bw,t]=edge(A,'zerocross',[],h)` -> nnz=8 at col 4; and
+    // `[x,y]=meshgrid(1:16,1:16); D=double((x-8.5).^2+(y-8.5).^2<=25); [bw,t]=edge(D,'zerocross',0.1,h)` -> nnz=32.
+    let mut e = run(
+        "A = zeros(8, 8); A(:, 5:8) = 1; h = [0 1 0; 1 -4 1; 0 1 0]; \
+         [bw, t] = edge(A, 'zerocross', [], h);",
+    );
+    assert_eq!(values(&mut e, "isa(bw, 'logical')"), [1.]);
+    assert_eq!(values(&mut e, "find(any(bw, 1))"), [4.]);
+    assert_eq!(values(&mut e, "nnz(bw)"), [8.]);
+    // Auto threshold: 0.75 * mean(|b|) = 0.75 * (16 / 64) = 0.1875.
+    assert!((values(&mut e, "t")[0] - 0.1875).abs() < 1e-12);
+
+    e.execute(
+        "[x, y] = meshgrid(1:16, 1:16); D = double((x - 8.5).^2 + (y - 8.5).^2 <= 25); \
+         [bwd, td] = edge(D, 'zerocross', 0.1, h);",
+    )
+    .unwrap();
+    assert_eq!(values(&mut e, "isa(bwd, 'logical')"), [1.]);
+    assert_eq!(values(&mut e, "nnz(bwd)"), [32.]);
+    assert_eq!(values(&mut e, "td"), [0.1]);
+    assert_eq!(
+        values(&mut e, "nnz(edge(ones(8), 'zerocross', [], h))"),
+        [0.]
+    );
+    // Bad options.
+    assert!(error("edge(magic(4), 'zerocross')").contains("requires a filter"));
+    assert!(
+        error("edge(magic(4), 'zerocross', -1, [0 1 0; 1 -4 1; 0 1 0])").contains("nonnegative")
+    );
+    assert!(error("edge(magic(4), 'zerocross', [], 'vertical')").contains("unsupported option"));
+}
+
+#[test]
+fn approxcanny_edge_finds_clean_step_and_disk_edges() {
+    // Reference: MathWorks edge(I, 'approxcanny') documented behaviour (exact edge set on clean steps).
+    let mut e = run("A = zeros(20); A(:, 11:20) = 1; [bw, t] = edge(A, 'approxcanny');");
+    assert_eq!(values(&mut e, "isa(bw, 'logical')"), [1.]);
+    assert_eq!(values(&mut e, "find(any(bw, 1))"), [10.]);
+    assert_eq!(values(&mut e, "nnz(bw)"), [20.]);
+    let t = values(&mut e, "t");
+    assert_eq!(t.len(), 2);
+    assert!((t[0] - 0.4 * t[1]).abs() < 1e-12 && t[1] > 0. && t[1] < 1.);
+
+    // Horizontal step and disk with explicit thresholds and sigma.
+    e.execute("H = zeros(20); H(11:20, :) = 1; bwh = edge(H, 'approxcanny');")
+        .unwrap();
+    assert_eq!(values(&mut e, "find(any(bwh, 2))"), [10.]);
+    assert_eq!(values(&mut e, "nnz(bwh)"), [20.]);
+    e.execute(
+        "[x, y] = meshgrid(1:32); D = double((x - 16.5).^2 + (y - 16.5).^2 < 100); \
+         [bwd, td] = edge(D, 'approxcanny', [0.05 0.2], 2); \
+         r = sqrt((x(bwd) - 16.5).^2 + (y(bwd) - 16.5).^2);",
+    )
+    .unwrap();
+    assert_eq!(values(&mut e, "td"), [0.05, 0.2]);
+    let n = values(&mut e, "nnz(bwd)")[0];
+    assert!((50. ..=90.).contains(&n), "{n}");
+    assert_eq!(values(&mut e, "all(abs(r - 10) < 1.5)"), [1.]);
+    assert_eq!(values(&mut e, "nnz(edge(ones(8), 'approxcanny'))"), [0.]);
+    // Bad options.
+    assert!(error("edge(magic(4), 'approxcanny', [0.5 0.2])").contains("low < high"));
+    assert!(error("edge(magic(4), 'approxcanny', [], 0)").contains("sigma"));
+    assert!(
+        error("edge(magic(4), 'approxcanny', [], 'horizontal')").contains("unsupported option")
+    );
+}
+
+#[test]
 fn edge_reports_unsupported_methods_and_bad_arguments() {
-    assert!(error("edge(magic(4), 'log')").contains("not supported yet"));
     assert!(error("edge(magic(4), 'foo')").contains("unknown method"));
     assert!(error("edge(magic(4), 'canny', [0.5 0.2])").contains("low < high"));
     assert!(error("edge(magic(4), 'sobel', -1)").contains("nonnegative"));

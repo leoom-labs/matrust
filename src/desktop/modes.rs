@@ -97,8 +97,8 @@ const APPS: [(toolkits::Tool, &str); 2] = [
         "FIR and IIR filters in Hz: response, coefficients, design scripts.",
     ),
     (
-        toolkits::Tool::Model,
-        "Block diagrams: sources, filters and scopes, simulated in steps.",
+        toolkits::Tool::BlockDiagram,
+        "Block diagrams: continuous and discrete blocks, subsystems, and live scopes.",
     ),
 ];
 
@@ -204,21 +204,44 @@ impl Workspace {
         }
     }
 
-    /// Segmented switcher in the top bar: icon and label; the active mode is
-    /// text 1 on a 2 px accent underline.
-    pub(super) fn mode_switcher(&mut self, ui: &mut Ui, height: f32) {
+    /// Segmented switcher in the top bar: icon and label (icon only when
+    /// `labels` is off; the label stays on hover); the active mode is text 1
+    /// on a 2 px accent underline. Only the first `inline` tabs are drawn;
+    /// the rest live in a "More modes" tab (underlined when it holds the
+    /// active mode).
+    pub(super) fn mode_switcher(&mut self, ui: &mut Ui, height: f32, labels: bool, inline: usize) {
         let current = self.mode();
-        let compact = ui.ctx().content_rect().width() < 820.;
-        for mode in Mode::ALL {
-            let response = switcher_tab(ui, mode, mode == current, height, compact).on_hover_text(
-                format!("{} ({})\n{}", mode.label(), mode.shortcut(), mode.hint()),
-            );
+        let compact = switcher_compact(ui);
+        let (shown, moved) = Mode::ALL.split_at(inline.min(Mode::ALL.len()));
+        let mut chosen = None;
+        for &mode in shown {
+            let response = switcher_tab(ui, Some(mode), mode == current, height, compact, labels)
+                .on_hover_text(mode_hover(mode));
             if response.clicked() {
-                if self.global_search.is_open() {
-                    self.global_search.close(ui.ctx());
-                }
-                self.set_mode(mode);
+                chosen = Some(mode);
             }
+        }
+        if !moved.is_empty() {
+            let more = switcher_tab(ui, None, moved.contains(&current), height, compact, false)
+                .on_hover_text(OVERFLOW_LABEL);
+            egui::Popup::menu(&more).show(|ui| {
+                for &mode in moved {
+                    if ui
+                        .selectable_label(mode == current, mode.label())
+                        .on_hover_text(mode_hover(mode))
+                        .clicked()
+                    {
+                        chosen = Some(mode);
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if let Some(mode) = chosen {
+            if self.global_search.is_open() {
+                self.global_search.close(ui.ctx());
+            }
+            self.set_mode(mode);
         }
     }
 
@@ -278,15 +301,10 @@ impl Workspace {
     pub(super) fn open_app(&mut self, tool: toolkits::Tool) {
         self.apps_home = false;
         self.navigation.drawer_collapsed = true;
-        match tool {
-            toolkits::Tool::Designer | toolkits::Tool::App(_) => {
-                if self.toolkits.is_open(tool) {
-                    self.select_tool_tab(tool);
-                } else {
-                    self.toolkits.open_tool(tool);
-                }
-            }
-            toolkits::Tool::Model => self.show_model_document(),
+        if self.toolkits.is_open(tool) {
+            self.select_tool_tab(tool);
+        } else {
+            self.toolkits.open_tool(tool);
         }
     }
 
@@ -485,10 +503,73 @@ pub(super) fn nav_row(
     (response, close)
 }
 
-fn switcher_tab(ui: &mut Ui, mode: Mode, selected: bool, height: f32, compact: bool) -> Response {
+fn switcher_compact(ui: &Ui) -> bool {
+    ui.ctx().content_rect().width() < 820.
+}
+
+fn switcher_label(ui: &Ui, mode: Mode, color: egui::Color32) -> std::sync::Arc<egui::Galley> {
+    let font = panels::semibold_font(ui, tokens::BODY);
+    ui.painter()
+        .layout_no_wrap(mode.label().to_owned(), font, color)
+}
+
+fn switcher_tab_width(ui: &Ui, mode: Mode, compact: bool, labels: bool) -> f32 {
+    let pad = if compact { tokens::S } else { tokens::M };
+    let icon = 16.;
+    if labels {
+        let text = switcher_label(ui, mode, egui::Color32::PLACEHOLDER)
+            .size()
+            .x;
+        pad + icon + tokens::S + text + pad
+    } else {
+        pad + icon + pad
+    }
+}
+
+/// Width of the whole mode switcher, with or without tab labels.
+pub(super) fn switcher_width(ui: &Ui, labels: bool) -> f32 {
+    let compact = switcher_compact(ui);
+    Mode::ALL
+        .into_iter()
+        .map(|mode| switcher_tab_width(ui, mode, compact, labels))
+        .sum()
+}
+
+/// Width of one icon-only tab; the "More modes" tab has the same width.
+pub(super) fn icon_tab_width(ui: &Ui) -> f32 {
+    switcher_tab_width(ui, Mode::Command, switcher_compact(ui), false)
+}
+
+/// Icon tabs drawn before the "More modes" tab when the whole icon
+/// switcher does not fit in `room`; at least none, at most all but one.
+pub(super) fn inline_tabs(ui: &Ui, room: f32) -> usize {
+    let fit = (room / icon_tab_width(ui)).floor().max(0.) as usize;
+    fit.saturating_sub(1).min(Mode::ALL.len() - 1)
+}
+
+/// Stable id of a mode tab, so an icon-only tab can still be found.
+pub(super) fn mode_tab_id(label: &str) -> egui::Id {
+    egui::Id::new(("mode_tab", label))
+}
+
+/// Hover text and id label of the overflow tab of the mode switcher.
+pub(super) const OVERFLOW_LABEL: &str = "More modes";
+
+fn mode_hover(mode: Mode) -> String {
+    format!("{} ({})\n{}", mode.label(), mode.shortcut(), mode.hint())
+}
+
+/// A switcher tab; `None` is the icon-only "More modes" overflow tab.
+fn switcher_tab(
+    ui: &mut Ui,
+    mode: Option<Mode>,
+    selected: bool,
+    height: f32,
+    compact: bool,
+    labels: bool,
+) -> Response {
     let p = palette(ui.ctx());
     let enabled = ui.is_enabled();
-    let font = panels::semibold_font(ui, tokens::BODY);
     let color = if !enabled {
         p.text_disabled
     } else if selected {
@@ -496,15 +577,19 @@ fn switcher_tab(ui: &mut Ui, mode: Mode, selected: bool, height: f32, compact: b
     } else {
         p.text_muted
     };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(mode.label().to_owned(), font, color);
+    let label = mode.map_or(OVERFLOW_LABEL, Mode::label);
     let icon = 16.;
     let pad = if compact { tokens::S } else { tokens::M };
-    let width = pad + icon + tokens::S + galley.size().x + pad;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let labels = labels && mode.is_some();
+    let width = mode.map_or(pad + icon + pad, |mode| {
+        switcher_tab_width(ui, mode, compact, labels)
+    });
+    let size = Vec2::new(width, height);
+    let (_, space) = ui.allocate_space(size);
+    let rect = Rect::from_center_size(space.center(), size);
+    let response = ui.interact(rect, mode_tab_id(label), Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, selected, mode.label())
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, selected, label)
     });
     if enabled && response.hovered() && !selected {
         ui.painter().rect_filled(
@@ -534,25 +619,29 @@ fn switcher_tab(ui: &mut Ui, mode: Mode, selected: bool, height: f32, compact: b
         mode,
         if selected && enabled { p.accent } else { color },
     );
-    ui.painter().galley(
-        egui::pos2(
-            icon_rect.right() + tokens::S,
-            rect.center().y - galley.size().y * 0.5,
-        ),
-        galley,
-        color,
-    );
+    if let Some(mode) = mode.filter(|_| labels) {
+        let galley = switcher_label(ui, mode, color);
+        ui.painter().galley(
+            egui::pos2(
+                icon_rect.right() + tokens::S,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            color,
+        );
+    }
     response
 }
 
-/// Phosphor glyphs of the four modes.
-fn mode_icon(ui: &Ui, rect: Rect, mode: Mode, color: egui::Color32) {
+/// Phosphor glyphs of the four modes and of the overflow tab (`None`).
+fn mode_icon(ui: &Ui, rect: Rect, mode: Option<Mode>, color: egui::Color32) {
     use super::icons::{self, Icon};
     let icon = match mode {
-        Mode::Command => Icon::Terminal,
-        Mode::Editor => Icon::Code,
-        Mode::Figures => Icon::ChartLine,
-        Mode::Apps => Icon::SquaresFour,
+        Some(Mode::Command) => Icon::Terminal,
+        Some(Mode::Editor) => Icon::Code,
+        Some(Mode::Figures) => Icon::ChartLine,
+        Some(Mode::Apps) => Icon::SquaresFour,
+        None => Icon::DotsThree,
     };
     icons::paint(
         ui,

@@ -13,6 +13,220 @@ use std::{ops::Range, sync::Arc};
 pub fn id(document: u64) -> egui::Id {
     egui::Id::new(("script_buffer", document))
 }
+pub fn gutter_id(document: u64, line: usize) -> egui::Id {
+    egui::Id::new(("script_gutter", document, line))
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GutterMarker {
+    pub line: usize,
+    pub condition: String,
+    pub enabled: bool,
+    pub valid: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GutterAction {
+    Toggle(usize),
+    EditCondition(usize),
+    SetEnabled(usize, bool),
+    Clear(usize),
+    ClearAll,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LineEdit {
+    Insert {
+        line: usize,
+        at_line_start: bool,
+        added_lines: usize,
+    },
+    Delete {
+        start_line: usize,
+        at_line_start: bool,
+        removed_lines: usize,
+        ends_with_newline: bool,
+    },
+}
+pub struct DebugGutter<'a> {
+    pub markers: &'a [GutterMarker],
+    pub current_line: Option<usize>,
+    pub caller_line: Option<usize>,
+    pub dirty_or_unsaved: bool,
+    pub hover_paused: bool,
+    pub hovered_ident: Option<(String, egui::Pos2)>,
+    pub action: Option<GutterAction>,
+    pub line_edits: Vec<LineEdit>,
+}
+
+/// Extract a MATLAB identifier or scalar struct field chain (`a.b.c`) at
+/// `char_idx` in `text`. Rejects comments, strings, keywords, numbers, and
+/// indexed chains such as `a(1).b`.
+pub fn identifier_at_char(text: &str, char_idx: usize) -> Option<String> {
+    let byte_idx = editor::char_byte(text, char_idx);
+    if byte_idx >= text.len() {
+        return None;
+    }
+    let ch = text[byte_idx..].chars().next()?;
+    if !(ch.is_ascii_alphanumeric() || ch == '_') {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut line_start = byte_idx;
+    while line_start > 0 && !matches!(bytes[line_start - 1], b'\n' | b'\r') {
+        line_start -= 1;
+    }
+    let mut line_end = byte_idx;
+    while line_end < bytes.len() && !matches!(bytes[line_end], b'\n' | b'\r') {
+        line_end += 1;
+    }
+    let rel_byte = byte_idx - line_start;
+    for (range, style) in editor::highlights(&text[line_start..line_end]) {
+        if range.contains(&rel_byte) {
+            if matches!(
+                style,
+                Style::Comment | Style::String | Style::Keyword | Style::Number
+            ) {
+                return None;
+            }
+            break;
+        }
+    }
+    let mut ident_start = byte_idx;
+    while ident_start > line_start
+        && (bytes[ident_start - 1].is_ascii_alphanumeric() || bytes[ident_start - 1] == b'_')
+    {
+        ident_start -= 1;
+    }
+    let mut ident_end = byte_idx + 1;
+    while ident_end < line_end
+        && (bytes[ident_end].is_ascii_alphanumeric() || bytes[ident_end] == b'_')
+    {
+        ident_end += 1;
+    }
+    if !bytes[ident_start].is_ascii_alphabetic() {
+        return None;
+    }
+    let mut chain_start = ident_start;
+    let mut parts = 1usize;
+    while let Some(without_dot) = text[line_start..chain_start].strip_suffix('.') {
+        if parts >= 16 || without_dot.is_empty() {
+            return None;
+        }
+        let wbytes = without_dot.as_bytes();
+        let last = wbytes[wbytes.len() - 1];
+        if !(last.is_ascii_alphanumeric() || last == b'_') {
+            return None;
+        }
+        let mut seg_start = wbytes.len();
+        while seg_start > 0
+            && (wbytes[seg_start - 1].is_ascii_alphanumeric() || wbytes[seg_start - 1] == b'_')
+        {
+            seg_start -= 1;
+        }
+        if !wbytes[seg_start].is_ascii_alphabetic() {
+            return None;
+        }
+        chain_start = line_start + seg_start;
+        parts += 1;
+    }
+    if ident_end - chain_start > 256 {
+        return None;
+    }
+    Some(text[chain_start..ident_end].to_owned())
+}
+
+/// Hit-test `pointer_pos` against the TextEdit galley at `galley_pos` and
+/// return the hovered identifier or struct field chain (`a.b.c`), if any.
+pub fn hovered_identifier(
+    text: &str,
+    galley: &egui::Galley,
+    galley_pos: egui::Pos2,
+    pointer_pos: egui::Pos2,
+) -> Option<String> {
+    let rel = pointer_pos - galley_pos;
+    if rel.x < 0.0 || rel.y < 0.0 {
+        return None;
+    }
+    let row = galley
+        .rows
+        .iter()
+        .find(|r| rel.y >= r.pos.y && rel.y < r.pos.y + r.size.y)?;
+    if rel.x < row.pos.x || rel.x > row.pos.x + row.size.x {
+        return None;
+    }
+    let ccursor = galley.cursor_from_pos(rel);
+    let mut char_idx = ccursor.index.0;
+    let caret = galley.pos_from_cursor(ccursor);
+    if char_idx > 0 && rel.x < caret.left() {
+        char_idx -= 1;
+    }
+    identifier_at_char(text, char_idx)
+}
+fn count_line_breaks(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut count = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' => {
+                count += 1;
+                i += 1;
+            }
+            b'\r' => {
+                count += 1;
+                i += if bytes.get(i + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                };
+            }
+            _ => i += 1,
+        }
+    }
+    count
+}
+fn diff_line_edit(before: &str, after: &str) -> Option<LineEdit> {
+    if before == after {
+        return None;
+    }
+    let mut prefix = 0;
+    for (a, b) in before.chars().zip(after.chars()) {
+        if a != b {
+            break;
+        }
+        prefix += a.len_utf8();
+    }
+    let mut suffix = 0;
+    let b_rem = &before[prefix..];
+    let a_rem = &after[prefix..];
+    for (a, b) in b_rem.chars().rev().zip(a_rem.chars().rev()) {
+        if a != b {
+            break;
+        }
+        suffix += a.len_utf8();
+    }
+    let removed_slice = &before[prefix..before.len() - suffix];
+    let added_slice = &after[prefix..after.len() - suffix];
+    let removed_lines = count_line_breaks(removed_slice);
+    let added_lines = count_line_breaks(added_slice);
+    if removed_lines == 0 && added_lines == 0 {
+        return None;
+    }
+    let line = 1 + count_line_breaks(&before[..prefix]);
+    let at_line_start = prefix == 0 || before[..prefix].ends_with(['\n', '\r']);
+    if added_lines >= removed_lines {
+        Some(LineEdit::Insert {
+            line,
+            at_line_start,
+            added_lines: added_lines - removed_lines,
+        })
+    } else {
+        Some(LineEdit::Delete {
+            start_line: line,
+            at_line_start,
+            removed_lines: removed_lines - added_lines,
+            ends_with_newline: removed_slice.ends_with(['\n', '\r']),
+        })
+    }
+}
 fn cursor(range: Range<usize>) -> CCursorRange {
     CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end))
 }
@@ -22,6 +236,8 @@ pub struct Editor {
     scale: f32,
     dark: bool,
     pub jump: Option<(u64, Range<usize>)>,
+    pub scroll_to_line: Option<(u64, usize)>,
+    pending_line_edits: Vec<LineEdit>,
     search_open: bool,
     replace_open: bool,
     focus_search: bool,
@@ -32,6 +248,10 @@ pub struct Editor {
     context: Option<egui::Context>,
     #[cfg(test)]
     search_observation: Option<(egui::Id, egui::Rect, bool, egui::ViewportId, u64)>,
+    #[cfg(test)]
+    pub(super) last_galley_pos: Option<egui::Pos2>,
+    #[cfg(test)]
+    pub(super) last_galley: Option<Arc<egui::Galley>>,
 }
 impl Editor {
     #[cfg(test)]
@@ -71,6 +291,13 @@ impl Editor {
         }
         if self.jump.as_ref().is_some_and(|(doc, _)| *doc == document) {
             self.jump = None;
+        }
+        if self
+            .scroll_to_line
+            .as_ref()
+            .is_some_and(|(doc, _)| *doc == document)
+        {
+            self.scroll_to_line = None;
         }
     }
     pub(super) fn selection(&self, ctx: &egui::Context, doc: &Document) -> Range<usize> {
@@ -123,6 +350,9 @@ impl Editor {
         let before = cursor(self.selection(ctx, doc));
         let mut undo = state.undoer();
         undo.add_undo(&(before, doc.text.clone()));
+        if let Some(edit) = diff_line_edit(&doc.text, &text) {
+            self.pending_line_edits.push(edit);
+        }
         doc.text = text;
         doc.changed();
         let after = cursor(range.clone());
@@ -163,11 +393,23 @@ impl Editor {
         false
     }
     /// Returns the current character selection and whether content changed.
+    #[cfg(test)]
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         doc: &mut Document,
         error_line: Option<usize>,
+    ) -> (Option<Range<usize>>, bool) {
+        self.show_with_debug(ui, doc, error_line, None)
+    }
+    /// Returns the current character selection and whether content changed,
+    /// rendering optional debugger gutter markers and capturing gutter actions/line edits.
+    pub fn show_with_debug(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &mut Document,
+        error_line: Option<usize>,
+        mut debug: Option<&mut DebugGutter<'_>>,
     ) -> (Option<Range<usize>>, bool) {
         self.context = Some(ui.ctx().clone());
         let ctx = ui.ctx().clone();
@@ -264,6 +506,16 @@ impl Editor {
             state.store(&ctx, editor_id);
             ctx.memory_mut(|m| m.request_focus(editor_id));
         }
+        let scroll_to_line = self
+            .scroll_to_line
+            .take()
+            .filter(|(d, _)| *d == doc.id)
+            .map(|(_, line)| line);
+        if let Some(d) = debug.as_deref_mut() {
+            d.line_edits.append(&mut self.pending_line_edits);
+        } else {
+            self.pending_line_edits.clear();
+        }
         let mut selection = None;
         let font = FontId::monospace(super::tokens::EDITOR);
         let scale = ctx.pixels_per_point();
@@ -274,6 +526,8 @@ impl Editor {
         let dark = ui.visuals().dark_mode;
         let palette = super::tokens::palette_for(dark);
         let old_dark = &mut self.dark;
+        #[cfg(test)]
+        let mut last_galley_snap: Option<(egui::Pos2, Arc<egui::Galley>)> = None;
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _width: f32| {
             let text = buf.as_str();
             if let Some(galley) = cache
@@ -330,7 +584,8 @@ impl Editor {
                 ui.spacing_mut().item_spacing.x = super::tokens::S;
                 ui.horizontal_top(|ui| {
                     let gutter = ui.allocate_space(egui::vec2(50., 0.)).1;
-                    let mut buffer = BoundedBuffer(&mut doc.text, false);
+                    let mut line_edits = Vec::new();
+                    let mut buffer = BoundedBuffer(&mut doc.text, false, &mut line_edits);
                     let output = egui::TextEdit::multiline(&mut buffer)
                         .id(editor_id)
                         .code_editor()
@@ -341,6 +596,26 @@ impl Editor {
                         .lock_focus(true)
                         .layouter(&mut layouter)
                         .show(ui);
+                    // TextEdit can flag cursor-only IME mutations as changed.
+                    // Track actual bounded-buffer writes without copying text.
+                    changed |= buffer.1;
+                    #[cfg(test)]
+                    let test_galley_snap = (output.galley_pos, output.galley.clone());
+                    if let Some(d) = debug.as_deref_mut() {
+                        d.line_edits.extend(line_edits);
+                        if d.hover_paused
+                            && output.response.hovered()
+                            && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+                            && let Some(ident) = hovered_identifier(
+                                &doc.text,
+                                &output.galley,
+                                output.galley_pos,
+                                pos,
+                            )
+                        {
+                            d.hovered_ident = Some((ident, pos));
+                        }
+                    }
                     let clip = ui.clip_rect();
                     let first = output.galley.rows.partition_point(|row| {
                         output.galley_pos.y + row.pos.y + row.size.y < clip.top()
@@ -350,7 +625,9 @@ impl Editor {
                         if y > clip.bottom() {
                             break;
                         }
-                        let color = if error_line == Some(i + 1) {
+                        let line = i + 1;
+                        let row_h = row.size.y.max(14.);
+                        let color = if error_line == Some(line) {
                             palette.error
                         } else {
                             palette.text_muted
@@ -358,16 +635,105 @@ impl Editor {
                         ui.painter().text(
                             egui::pos2(gutter.right() - 4., y),
                             egui::Align2::RIGHT_TOP,
-                            (i + 1).to_string(),
+                            line.to_string(),
                             FontId::monospace(super::tokens::CODE),
                             color,
                         );
-                        if error_line == Some(i + 1) {
+                        let has_debug_marker = debug.as_deref().is_some_and(|d| {
+                            d.current_line == Some(line)
+                                || d.caller_line == Some(line)
+                                || d.markers.iter().any(|m| m.line == line)
+                        });
+                        if error_line == Some(line) && !has_debug_marker {
                             ui.painter().circle_filled(
                                 egui::pos2(gutter.left() + 4., y + 7.),
                                 3.,
                                 color,
                             );
+                        }
+                        if let Some(d) = debug.as_deref_mut() {
+                            let row_rect = egui::Rect::from_min_max(
+                                egui::pos2(gutter.left(), y),
+                                egui::pos2(gutter.right(), y + row_h),
+                            );
+                            let resp = ui.interact(
+                                row_rect,
+                                gutter_id(doc.id, line),
+                                egui::Sense::click(),
+                            );
+                            let marker = d.markers.iter().find(|m| m.line == line);
+                            let resp = if let Some(m) = marker
+                                && !m.condition.is_empty()
+                            {
+                                resp.on_hover_text(format!("Condition: {}", m.condition))
+                            } else {
+                                resp
+                            };
+                            if let Some(m) = marker {
+                                let center = egui::pos2(gutter.left() + 10., y + row_h * 0.5);
+                                let dot_color = if d.dirty_or_unsaved || !m.valid {
+                                    palette.text_disabled
+                                } else {
+                                    palette.breakpoint
+                                };
+                                if m.enabled {
+                                    ui.painter().circle_filled(center, 4.5, dot_color);
+                                } else {
+                                    ui.painter().circle_stroke(
+                                        center,
+                                        4.5,
+                                        egui::Stroke::new(1.5, dot_color),
+                                    );
+                                }
+                            }
+                            if d.current_line == Some(line) {
+                                let cy = y + row_h * 0.5;
+                                let pts = vec![
+                                    egui::pos2(gutter.left() + 4., cy - 4.5),
+                                    egui::pos2(gutter.left() + 15., cy),
+                                    egui::pos2(gutter.left() + 4., cy + 4.5),
+                                ];
+                                ui.painter().add(egui::Shape::convex_polygon(
+                                    pts,
+                                    palette.debug_current,
+                                    egui::Stroke::NONE,
+                                ));
+                            } else if d.caller_line == Some(line) {
+                                let cy = y + row_h * 0.5;
+                                let pts = vec![
+                                    egui::pos2(gutter.left() + 4., cy - 4.5),
+                                    egui::pos2(gutter.left() + 15., cy),
+                                    egui::pos2(gutter.left() + 4., cy + 4.5),
+                                ];
+                                ui.painter().add(egui::Shape::closed_line(
+                                    pts,
+                                    egui::Stroke::new(1.5, palette.debug_current),
+                                ));
+                            }
+                            if resp.clicked() {
+                                d.action = Some(GutterAction::Toggle(line));
+                            }
+                            let menu_marker = marker.cloned();
+                            resp.context_menu(|ui| {
+                                if let Some(m) = &menu_marker {
+                                    if ui.button("Set/Modify Condition...").clicked() {
+                                        d.action = Some(GutterAction::EditCondition(line));
+                                        ui.close();
+                                    }
+                                    let toggle_label = if m.enabled { "Disable" } else { "Enable" };
+                                    if ui.button(toggle_label).clicked() {
+                                        d.action = Some(GutterAction::SetEnabled(line, !m.enabled));
+                                        ui.close();
+                                    }
+                                    if ui.button("Clear").clicked() {
+                                        d.action = Some(GutterAction::Clear(line));
+                                        ui.close();
+                                    }
+                                } else if ui.button("Clear All Breakpoints in File").clicked() {
+                                    d.action = Some(GutterAction::ClearAll);
+                                    ui.close();
+                                }
+                            });
                         }
                     }
                     if let Some(range) = output.cursor_range {
@@ -380,12 +746,29 @@ impl Editor {
                             .pos_from_cursor(CCursor::new(range.start))
                             .translate(output.galley_pos.to_vec2());
                         ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                    } else if let Some(target_line) = scroll_to_line {
+                        let row_idx = target_line
+                            .saturating_sub(1)
+                            .min(output.galley.rows.len().saturating_sub(1));
+                        if let Some(row) = output.galley.rows.get(row_idx) {
+                            let rect = egui::Rect::from_min_size(
+                                output.galley_pos + row.pos.to_vec2(),
+                                egui::vec2(1., row.size.y.max(1.)),
+                            );
+                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                        }
                     }
-                    // TextEdit can flag cursor-only IME mutations as changed.
-                    // Track actual bounded-buffer writes without copying text.
-                    changed |= buffer.1;
+                    #[cfg(test)]
+                    {
+                        last_galley_snap = Some(test_galley_snap);
+                    }
                 });
             });
+        #[cfg(test)]
+        if let Some((pos, galley)) = last_galley_snap {
+            self.last_galley_pos = Some(pos);
+            self.last_galley = Some(galley);
+        }
         if changed {
             doc.changed();
         }
@@ -394,7 +777,7 @@ impl Editor {
 }
 
 /// TextEdit limits characters by default; scripts are bounded in UTF-8 bytes.
-struct BoundedBuffer<'a>(&'a mut String, bool);
+struct BoundedBuffer<'a>(&'a mut String, bool, &'a mut Vec<LineEdit>);
 impl egui::TextBuffer for BoundedBuffer<'_> {
     fn type_id(&self) -> std::any::TypeId {
         std::any::TypeId::of::<BoundedBuffer<'static>>()
@@ -412,12 +795,41 @@ impl egui::TextBuffer for BoundedBuffer<'_> {
         while !text.is_char_boundary(end) {
             end -= 1;
         }
-        let inserted = egui::TextBuffer::insert_text(self.0, &text[..end], char_index);
+        let slice = &text[..end];
+        let added_lines = count_line_breaks(slice);
+        if added_lines > 0 {
+            let byte = editor::char_byte(self.0, char_index.0);
+            let line = 1 + count_line_breaks(&self.0[..byte]);
+            let at_line_start = byte == 0 || self.0[..byte].ends_with(['\n', '\r']);
+            self.2.push(LineEdit::Insert {
+                line,
+                at_line_start,
+                added_lines,
+            });
+        }
+        let inserted = egui::TextBuffer::insert_text(self.0, slice, char_index);
         self.1 |= inserted != 0;
         inserted
     }
     fn delete_char_range(&mut self, range: Range<CharIndex>) {
         let before = self.0.len();
+        let start_byte = editor::char_byte(self.0, range.start.0);
+        let end_byte = editor::char_byte(self.0, range.end.0);
+        if start_byte < end_byte {
+            let deleted = &self.0[start_byte..end_byte];
+            let removed_lines = count_line_breaks(deleted);
+            if removed_lines > 0 {
+                let start_line = 1 + count_line_breaks(&self.0[..start_byte]);
+                let at_line_start = start_byte == 0 || self.0[..start_byte].ends_with(['\n', '\r']);
+                let ends_with_newline = deleted.ends_with(['\n', '\r']);
+                self.2.push(LineEdit::Delete {
+                    start_line,
+                    at_line_start,
+                    removed_lines,
+                    ends_with_newline,
+                });
+            }
+        }
         egui::TextBuffer::delete_char_range(self.0, range);
         self.1 |= self.0.len() != before;
     }
@@ -519,7 +931,8 @@ mod tests {
     fn text_buffer_enforces_byte_limit_without_splitting_utf8() {
         use egui::TextBuffer;
         let mut text = "x".repeat(editor::MAX_BYTES - 1);
-        let mut buffer = BoundedBuffer(&mut text, false);
+        let mut edits = Vec::new();
+        let mut buffer = BoundedBuffer(&mut text, false, &mut edits);
         assert_eq!(buffer.insert_text("α", CharIndex(0)), 0);
         assert_eq!(buffer.insert_text("aα", CharIndex(0)), 1);
         assert_eq!(buffer.as_str().len(), editor::MAX_BYTES);
@@ -721,5 +1134,27 @@ mod logical_line_tests {
             );
             assert_eq!(doc.text, raw);
         }
+    }
+
+    #[test]
+    fn identifier_at_char_extracts_chains_and_rejects_indexing_and_literals() {
+        let code = "val = s.a.b + arr(1).field + 123; % val comment\nstr = 'val';\nif val\nend\n";
+        let at = |needle: &str, offset: usize| {
+            let byte = code.find(needle).unwrap() + offset;
+            let ch = code[..byte].chars().count();
+            identifier_at_char(code, ch)
+        };
+        assert_eq!(at("val =", 0).as_deref(), Some("val"));
+        assert_eq!(at("s.a.b", 0).as_deref(), Some("s"));
+        assert_eq!(at("s.a.b", 2).as_deref(), Some("s.a"));
+        assert_eq!(at("s.a.b", 4).as_deref(), Some("s.a.b"));
+        // Indexed chain must not return `field` as a standalone variable.
+        assert_eq!(at("arr(1).field", 7), None);
+        // Numbers, comments, strings, keywords return None.
+        assert_eq!(at("123", 1), None);
+        assert_eq!(at("% val", 2), None);
+        assert_eq!(at("'val'", 1), None);
+        assert_eq!(at("if val", 0), None);
+        assert_eq!(at("if val", 3).as_deref(), Some("val"));
     }
 }

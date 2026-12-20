@@ -32,10 +32,10 @@ try {
             if ($LASTEXITCODE -ne 0) {throw 'PDF worker build failed'}
         }
         # Check release cfgs for every target without linking unused examples.
-        if ($Desktop) {& $cargo check --release --all-targets --features desktop} else {& $cargo check --release --all-targets}
+        if ($Desktop) {& $cargo check --release --workspace --all-targets --features desktop} else {& $cargo check --release --workspace --all-targets}
         if ($LASTEXITCODE -ne 0) {throw 'Release target check failed'}
         if ($Desktop) {
-            & $cargo test --profile gate --no-fail-fast --lib --bin matrust --bin matrust-desktop --test '*' --features desktop
+            & $cargo test --profile gate --workspace --no-fail-fast --lib --bin matrust --bin matrust-desktop --test '*' --features desktop
             if ($LASTEXITCODE -ne 0) {throw 'Tests failed'}
             # --test '*', not --tests: --tests also runs the PDF worker's unit tests here, outside the guard below (hung 2026-11-02).
             # The PDF worker's test exe can print its result and then never exit (2026-10-30, twice): run it
@@ -58,13 +58,13 @@ try {
                 'PDF worker tests passed but the test process did not exit; stopped it'
             } elseif ($run.ExitCode -ne 0) {throw 'PDF worker tests failed'}
         } else {
-            & $cargo test --profile gate --no-fail-fast --lib --bins --tests
+            & $cargo test --profile gate --workspace --no-fail-fast --lib --bins --tests
             if ($LASTEXITCODE -ne 0) {throw 'Tests failed'}
         }
         # Explicit target selection omits doctests; retain them as a separate gate.
-        if ($Desktop) {& $cargo test --profile gate --doc --features desktop} else {& $cargo test --profile gate --doc}
+        if ($Desktop) {& $cargo test --profile gate --workspace --doc --features desktop} else {& $cargo test --profile gate --workspace --doc}
         if ($LASTEXITCODE -ne 0) {throw 'Documentation tests failed'}
-        & $cargo clippy --all-targets --features desktop -- -D warnings
+        & $cargo clippy --workspace --all-targets --features desktop -- -D warnings
         if ($LASTEXITCODE -ne 0) {throw 'Clippy failed'}
     }
     if ($Desktop) {& $cargo build --release --features desktop} else {& $cargo build --release}

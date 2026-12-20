@@ -1106,6 +1106,24 @@ impl Workspace {
         ui: &mut egui::Ui,
         index: usize,
     ) -> (usize, Option<std::ops::Range<usize>>, bool, bool) {
+        let markers = self.debug_ui.markers_for_document(&self.documents[index]);
+        let current_line = self
+            .debug_ui
+            .current_line_for_document(&self.documents[index]);
+        let caller_line = self
+            .debug_ui
+            .caller_line_for_document(&self.documents[index]);
+        let dirty_or_unsaved = self.documents[index].dirty || self.documents[index].path.is_none();
+        let mut debug_gutter = editor::DebugGutter {
+            markers: &markers,
+            current_line,
+            caller_line,
+            dirty_or_unsaved,
+            hover_paused: self.debug_ui.paused,
+            hovered_ident: None,
+            action: None,
+            line_edits: Vec::new(),
+        };
         let document = &mut self.documents[index];
         let error_line = self
             .editor_issue
@@ -1121,12 +1139,24 @@ impl Workspace {
             &mut self.editor_columns.secondary
         };
         let before = ui.memory(|m| m.focused());
-        let (selection, changed) = editor.show(ui, document, error_line);
+        let (selection, changed) =
+            editor.show_with_debug(ui, document, error_line, Some(&mut debug_gutter));
         if let Some(response) = ui.ctx().read_response(editor::id(document.id)) {
             focus_areas::register(ui, &response, focus_areas::Area::Editor(document.id));
         }
         let focused = ui.memory(|m| m.has_focus(editor::id(document.id)))
             && before != Some(editor::id(document.id));
+        if !debug_gutter.line_edits.is_empty() {
+            self.debug_ui
+                .apply_line_edits(&self.documents[index], &debug_gutter.line_edits);
+        }
+        if let Some((expr, pos)) = debug_gutter.hovered_ident {
+            let doc_id = self.documents[index].id;
+            self.debug_ui.record_hover(ui.ctx(), doc_id, expr, pos);
+        }
+        if let Some(action) = debug_gutter.action {
+            self.handle_gutter_action(index, action);
+        }
         (index, selection, changed, focused)
     }
 }

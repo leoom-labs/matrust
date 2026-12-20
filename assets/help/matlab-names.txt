@@ -78,7 +78,6 @@ align
 alim
 all
 allchild
-alpha
 alphaShape
 alphaSpectrum
 alphaTriangulation

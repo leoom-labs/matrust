@@ -1,0 +1,287 @@
+# c3 elementary functions: input<TAB>expected (MATLAB display text). Rows joined with "; ".
+# Expected values printed by matsym and checked against SymPy by check_cases.py.
+# Lines marked "# nosympy": errors, MATLAB Inf where SymPy gives zoo or AccumBounds, reductions, mod(x, n).
+sin(sym(0))	0
+sin(pi)	0
+sin(pi/2)	1
+sin(pi/3)	3^(1/2)/2
+sin(pi/4)	2^(1/2)/2
+sin(pi/6)	1/2
+sin(pi/12)	(6^(1/2) - 2^(1/2))/4
+sin(5*pi/12)	(2^(1/2) + 6^(1/2))/4
+sin(7*pi/6)	-1/2
+sin(-pi/6)	-1/2
+sin(3*pi)	0
+sin(-4*pi)	0
+sin(13*pi/6)	1/2
+sin(25*pi/12)	(6^(1/2) - 2^(1/2))/4
+sin(pi/5)	sin(pi/5)
+sin(-x)	-sin(x)
+sin(-2*x)	-sin(2*x)
+sin(1)	sin(1)
+cos(sym(0))	1
+cos(pi)	-1
+cos(pi/2)	0
+cos(pi/3)	1/2
+cos(2*pi/3)	-1/2
+cos(pi/4)	2^(1/2)/2
+cos(pi/6)	3^(1/2)/2
+cos(pi/12)	(2^(1/2) + 6^(1/2))/4
+cos(-x)	cos(x)
+cos(-pi/3)	1/2
+cos(7*pi)	-1
+cos(11*pi/6)	3^(1/2)/2
+tan(pi/4)	1
+tan(pi/3)	3^(1/2)
+tan(pi/6)	3^(1/2)/3
+tan(-pi/4)	-1
+tan(pi/12)	2 - 3^(1/2)
+cot(pi/12)	3^(1/2) + 2
+tan(5*pi/12)	3^(1/2) + 2
+tan(7*pi/12)	- 3^(1/2) - 2
+cot(11*pi/12)	- 3^(1/2) - 2
+tan(-x)	-tan(x)
+tan(sym(0))	0
+cot(pi/4)	1
+cot(pi/6)	3^(1/2)
+cot(-x)	-cot(x)
+sec(pi/3)	2
+sec(sym(0))	1
+sec(-x)	sec(x)
+csc(pi/6)	2
+csc(pi/4)	2^(1/2)
+csc(-x)	-csc(x)
+asin(sym(1/2))	pi/6
+asin(sym(1))	pi/2
+asin(sym(-1))	-pi/2
+asin(sym(0))	0
+asin(sqrt(sym(2))/2)	pi/4
+asin(sqrt(sym(3))/2)	pi/3
+asin(-x)	-asin(x)
+asin(sym(1/3))	asin(1/3)
+acos(sym(1))	0
+acos(sym(-1))	pi
+acos(sym(1/2))	pi/3
+acos(sym(-1/2))	(2*pi)/3
+acos(sym(0))	pi/2
+acos(sqrt(sym(2))/2)	pi/4
+atan(sym(1))	pi/4
+atan(sym(-1))	-pi/4
+atan(sqrt(sym(3)))	pi/3
+atan(sym(0))	0
+atan(-x)	-atan(x)
+atan(sym(2))	atan(2)
+acot(sym(1))	pi/4
+acot(sqrt(sym(3)))	pi/6
+acot(-x)	-acot(x)
+asec(sym(2))	pi/3
+asec(sym(1))	0
+asec(sym(-1))	pi
+acsc(sym(2))	pi/6
+acsc(sym(1))	pi/2
+acsc(-x)	-acsc(x)
+sinh(sym(0))	0
+sinh(-x)	-sinh(x)
+cosh(sym(0))	1
+cosh(-x)	cosh(x)
+tanh(sym(0))	0
+tanh(-x)	-tanh(x)
+sech(sym(0))	1
+sech(-x)	sech(x)
+coth(-x)	-coth(x)
+csch(-x)	-csch(x)
+asinh(sym(0))	0
+asinh(-x)	-asinh(x)
+acosh(sym(1))	0
+atanh(sym(0))	0
+atanh(-x)	-atanh(x)
+asech(sym(1))	0
+acoth(-x)	-acoth(x)
+acsch(-x)	-acsch(x)
+exp(sym(0))	1
+exp(sym(1))	exp(1)
+exp(log(x))	x
+exp(pi*1i)	-1
+exp(pi*1i/2)	1i
+exp(-pi*1i/2)	-1i
+exp(2*pi*1i)	1
+exp(x)	exp(x)
+exp(sym(2))	exp(2)
+log(sym(1))	0
+log(exp(sym(1)))	1
+log(sym(-1))	pi*1i
+log(sym(1/2))	-log(2)
+log(sym(1/10))	-log(10)
+log(sym(-2))	pi*1i + log(2)
+log(1i*sym(1))	(pi*1i)/2
+log(exp(x))	log(exp(x))
+log(x)	log(x)
+log2(sym(8))	3
+log2(sym(1/4))	-2
+log2(sym(3))	log(3)/log(2)
+log10(sym(100))	2
+log10(sym(1/1000))	-3
+log10(sym(5))	log(5)/log(10)
+sqrt(sym(8))	2*2^(1/2)
+sqrt(sym(-4))	2i
+sqrt(x)	x^(1/2)
+nthroot(sym(-8), 3)	-2
+nthroot(sym(27), 3)	3
+nthroot(sym(16), 4)	2
+nthroot(sym(-27), 3)	-3
+abs(sym(-3))	3
+abs(sym(3 + 4i))	5
+abs(-x)	abs(x)
+abs(-2*x)	2*abs(x)
+abs(pi)	pi
+abs(sym(-1/2))	1/2
+abs(sym(1i))	1
+sign(sym(-5))	-1
+sign(sym(0))	0
+sign(sym(7/3))	1
+sign(sym(3 + 4i))	3/5 + 4i/5
+sign(pi)	1
+sign(-x)	-sign(x)
+real(sym(3 + 4i))	3
+imag(sym(3 + 4i))	4
+real(x)	real(x)
+imag(x)	imag(x)
+real(2*x + 3)	2*real(x) + 3
+imag(pi)	0
+conj(sym(3 + 4i))	3 - 4i
+conj(x)	conj(x)
+angle(sym(1i))	pi/2
+angle(sym(-1))	pi
+angle(sym(1 + 1i))	pi/4
+angle(sym(1))	0
+floor(sym(7/2))	3
+floor(sym(-7/2))	-4
+ceil(sym(7/2))	4
+ceil(sym(-7/2))	-3
+round(sym(5/2))	3
+round(sym(-5/2))	-3
+round(sym(7/3))	2
+fix(sym(7/2))	3
+fix(sym(-7/2))	-3
+floor(pi)	3
+ceil(pi)	4
+round(pi)	3
+fix(-pi)	-3
+floor(sym(5))	5
+floor(x)	floor(x)
+round(sym(7/2 + 5/2i))	4 - 3i
+mod(sym(7), 3)	1
+mod(sym(-7), 3)	2
+mod(sym(7), -3)	-2
+mod(sym(7/2), 2)	3/2
+rem(sym(7), 3)	1
+rem(sym(-7), 3)	-1
+rem(sym(7), -3)	1
+mod(x, 3)	mod(x, 3)  # nosympy
+atan2(sym(1), 1)	pi/4
+atan2(sym(1), -1)	(3*pi)/4
+atan2(sym(-1), -1)	-(3*pi)/4
+atan2(sym(1), 0)	pi/2
+atan2(sym(-1), 0)	-pi/2
+atan2(sqrt(sym(3)), 1)	pi/3
+atan2(sym(0), -1)	pi
+sinc(sym(0))	1
+sinc(sym(3))	0
+sinc(sym(-2))	0
+sinc(sym(1/2))	sinc(1/2)
+sinc(x)	sinc(x)
+factorial(sym(5))	120
+factorial(sym(0))	1
+factorial(sym(20))	2432902008176640000
+factorial(sym(30))	265252859812191058636308480000000
+factorial(x)	factorial(x)
+nchoosek(sym(5), 2)	10
+nchoosek(sym(10), 5)	252
+nchoosek(sym(4), 7)	0
+nchoosek(sym(50), 25)	126410606437752
+nchoosek(n, 2)	nchoosek(n, 2)
+gamma(sym(5))	24
+gamma(sym(1))	1
+gamma(sym(1/2))	pi^(1/2)
+gamma(sym(3/2))	pi^(1/2)/2
+gamma(sym(7/2))	(15*pi^(1/2))/8
+gamma(sym(-1/2))	-2*pi^(1/2)
+gamma(sym(-3/2))	(4*pi^(1/2))/3
+gamma(x)	gamma(x)
+max(sym(2), 3)	3
+min(sym(2), 3)	2
+max(sym([1, 5, 3]))	5  # nosympy
+min(sym([1, 5, 3]))	1  # nosympy
+max(pi, sym(3))	pi
+min(pi, sym(22/7))	pi
+max(sym([1, 4]), 2)	[2, 4]
+sort(sym([3, 1, 2]))	[1, 2, 3]  # nosympy
+sort(sym([pi, 3, 4]))	[3, pi, 4]  # nosympy
+sin(sym([0, pi/2, pi]))	[0, 1, 0]
+cos([x, -y])	[cos(x), cos(y)]
+abs(sym([-1, 2; -3, 4]))	[1, 2]; [3, 4]
+mod(sym([5, 6, 7]), 3)	[2, 0, 1]
+nthroot(sym([-8, 27]), 3)	[-2, 3]
+atan2(sym([1, -1]), 1)	[pi/4, -pi/4]
+factorial(sym([3, 4; 5, 6]))	[  6,  24]; [120, 720]
+max(sym([1, 7]), [3, 2])	[3, 7]
+log2(sym([2, 4, 8, 16]))	[1, 2, 3, 4]
+# --- edge and error lines
+sec(pi/2)	Inf  # nosympy
+csc(sym(0))	Inf  # nosympy
+sin(Inf)	NaN  # nosympy
+cos(NaN)	NaN
+exp(-Inf)	0
+exp(Inf)	Inf
+log(sym(0))	-Inf  # nosympy
+log(Inf)	Inf
+atan(Inf)	pi/2
+acot(sym(0))	pi/2
+abs(-Inf)	Inf
+abs(sym(-2 + 0i))	2
+floor(Inf)	Inf
+floor(NaN)	NaN
+factorial(sym(-1))	Inf  # nosympy
+gamma(sym(0))	Inf  # nosympy
+gamma(sym(-2))	Inf  # nosympy
+mod(sym(5), 0)	5  # nosympy
+rem(sym(5), 0)	NaN  # nosympy
+atan2(sym(0), 0)	0  # nosympy
+max(sym(NaN), 2)	2  # nosympy
+sqrt(sym(12))	2*3^(1/2)
+nthroot(sym(-16), 4)	error: If X is negative, N must be an odd integer.  # nosympy
+nthroot(x, 3)	nthroot(x, 3)
+abs(x*y)	abs(x*y)
+sign(sym(-2i))	-1i
+real(1i*x)	-imag(x)
+imag(3*x)	3*imag(x)
+real(sym(-5/7))	-5/7
+angle(sym(-1i))	-pi/2
+log2(sym(1))	0
+log10(sym(1))	0
+exp(log(sym(2)))	2
+asin(sym(-1/2))	-pi/6
+acos(-sqrt(sym(3))/2)	(5*pi)/6
+atan(-sqrt(sym(3))/3)	-pi/6
+ceil(sym(-1/3))	0
+round(sym(-7/3))	-2
+fix(exp(sym(1)))	2
+mod(sym(-1/2), 1/3)	1/6
+factorial(sym(10^7))	error: Result is too large. The maximum size of a number is 1000000 bits.  # nosympy
+factorial(sym(1/2))	factorial(1/2)
+nthroot(sym(8), 0)	error: Second argument must be a nonzero integer.  # nosympy
+max(x, 1)	error: Input arguments must be convertible to floating-point numbers.  # nosympy
+min(x, y)	error: Input arguments must be convertible to floating-point numbers.  # nosympy
+sort(x)	error: Input arguments must be convertible to floating-point numbers.  # nosympy
+log(sym(2), 8)	error: Too many input arguments.  # nosympy
+sin(sym(1), 2)	error: Too many input arguments.  # nosympy
+nchoosek(sym([1, 2]), 1)	error: nchoosek of a vector (combinations) is not supported yet.  # nosympy
+round(sym(5/2) + 1e-20)	3
+acosh(sym(0))	(pi*1i)/2
+acoth(sym(0))	(pi*1i)/2
+coth(sym(0))	Inf  # nosympy
+csch(sym(0))	Inf  # nosympy
+asech(sym(0))	Inf
+acsch(sym(0))	Inf  # nosympy
+cosh(-pi)	cosh(pi)
+sinh(-2*x)	-sinh(2*x)

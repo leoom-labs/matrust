@@ -42,11 +42,10 @@ impl Workspace {
             || self.worker.opening
             || (!own_conflict && self.pending_quit)
             || (!own_conflict && self.script_save_queue.is_some())
-            || self.toolkits.modal_open()
             || self.figure_conflict.is_some()
+            || self.bd_close.conflict.is_some()
             || (!own_conflict && self.script_conflict.is_some())
             || self.script_reload.is_some()
-            || self.new_model_requested
             || (!own_conflict && self.pending_close.is_some())
             || self.figure_editor.is_some()
             || self.figure_export.is_some()
@@ -112,7 +111,6 @@ impl Workspace {
         self.cancel_root_open();
         self.cancel_root_figure_save();
         self.cancel_designer_save();
-        self.cancel_model_toolbar();
         self.cancel_folder_browse();
         self.cancel_ordinary_script_conflict();
         if let Some(dialog) = &mut self.figure_export {
@@ -131,20 +129,11 @@ impl Workspace {
         self.detached.cancel_pending();
         self.cancel_script_focus();
         self.script_reload = None;
-        self.new_model_requested = false;
-        self.toolkits.cancel_new_model();
         if self.script_io.pending() || self.script_save_queue.is_some() || self.script_io.resume {
             self.script_io.queued = None;
             self.script_io.deferred_reload = None;
             self.script_io.resume = false;
             self.script_save_queue = None;
-            self.pending_quit = false;
-            self.pending_close = None;
-            self.quit_discarded_figures.clear();
-        }
-        if self.toolkits.model_io_pending() {
-            self.toolkits.cancel_model_io();
-            self.document_save.cancel_model_activation();
             self.pending_quit = false;
             self.pending_close = None;
             self.quit_discarded_figures.clear();
@@ -157,6 +146,7 @@ impl Workspace {
         self.open_queue.clear();
         self.worker.cancel.store(true, Ordering::Relaxed);
         self.answer.cancel();
+        self.debug_ui.clear_pause();
         self.status = if self.busy {
             format!("Stopping after current operation; cancelled {queued} queued files")
         } else if navigating {

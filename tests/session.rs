@@ -24,6 +24,7 @@ fn snapshot() -> Session {
         history: vec![],
         model: Model::default(),
         model_path: None,
+        block_diagram_model: None,
         model_baseline: None,
     }
 }
@@ -138,6 +139,7 @@ fn layout_recovery_is_backward_compatible_and_cannot_hide_unsaved_work() {
         console_height: Some(240.),
         editor_fraction: Some(0.6),
         figure_width: None,
+        bd_library_width: None,
         ui_scale_percent: Some(150),
         window_layout: Some(session::WindowLayout::Docked),
         editor_window: Some(session::WindowRect {

@@ -61,18 +61,6 @@ impl Icon {
     }
 }
 
-/// One glyph as button text (e.g. an atom beside a label). Bare headless
-/// contexts may omit the icon family; they fall back to Proportional.
-pub(super) fn text(ui: &Ui, icon: Icon, size: f32) -> egui::RichText {
-    let family = egui::FontFamily::Name(FAMILY.into());
-    let family = if ui.fonts(|f| f.definitions().families.contains_key(&family)) {
-        family
-    } else {
-        egui::FontFamily::Proportional
-    };
-    egui::RichText::new(icon.glyph().to_string()).font(egui::FontId::new(size, family))
-}
-
 /// Centre the font's ink in the existing hit box; icons never change layout.
 pub(super) fn paint(ui: &Ui, rect: Rect, icon: Icon, color: Color32) {
     let family = egui::FontFamily::Name(FAMILY.into());

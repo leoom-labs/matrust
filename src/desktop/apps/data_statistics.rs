@@ -71,6 +71,9 @@ pub struct Source {
     pub figure: u32,
     pub axes: usize,
     position: [f64; 4],
+    /// Axes `Units` and `get(ax, 'Position')` in them, to find the live axes.
+    units: matrust::plot::FigureUnits,
+    unit_position: [f64; 4],
     pub label: String,
     occurrence: usize,
     identity: matrust::ObjectIdentity,
@@ -141,7 +144,18 @@ impl DataStatistics {
         self.sources.clear();
         for (&figure, f) in figures {
             let positions = f.normalized_axes_positions();
+            let parent = f.axes_parent_pixels();
             for (axes_index, (pos, axes)) in f.all_axes().enumerate() {
+                let position = positions.iter().find(|(p, _)| *p == pos).unwrap().1;
+                // Same conversion as get(ax, 'Position') in the engine.
+                let (units, unit_position) = match axes.units {
+                    Some(u) if !u.outer => (u.units, u.rect),
+                    Some(u) => (
+                        u.units,
+                        u.units.rect_from_parent_normalized(position, parent),
+                    ),
+                    None => (matrust::plot::FigureUnits::Normalized, position),
+                };
                 let mut occurrences = BTreeMap::<String, usize>::new();
                 for line in &axes.series {
                     if line.kind != PlotKind::Line || !line.z.is_empty() {
@@ -152,7 +166,9 @@ impl DataStatistics {
                     self.sources.push(Source {
                         figure,
                         axes: axes_index + 1,
-                        position: positions.iter().find(|(p, _)| *p == pos).unwrap().1,
+                        position,
+                        units,
+                        unit_position,
                         label: line.label.clone(),
                         occurrence: *occurrence,
                         identity: line.identity.clone(),
@@ -249,13 +265,21 @@ impl DataStatistics {
             ]
         });
         let position = vector(source.position.into_iter());
+        let unit_position = vector(source.unit_position.into_iter());
+        let units = quote(source.units.as_str());
+        let tolerance = 1e-10
+            * source
+                .unit_position
+                .iter()
+                .fold(1_f64, |m, v| m.max(v.abs()));
         let label = quote(&source.label);
-        // Match axes position and oldest-to-newest occurrence of DisplayName,
-        // not the currently selected axes or an unstable child-array index.
+        // Match axes position (in the axes' own Units, as get returns it) and
+        // oldest-to-newest occurrence of DisplayName, not the currently
+        // selected axes or an unstable child-array index.
         Ok(format!(
             "f = figure({figure}); aa = get(f, 'Children'); ax = [];\n\
              for k = 1:numel(aa)\n\
-               if strcmp(get(aa(k), 'Type'), 'axes') && max(abs(get(aa(k), 'Position') - {position})) < 1e-10, ax = aa(k); end\n\
+               if strcmp(get(aa(k), 'Type'), 'axes') && strcmp(get(aa(k), 'Units'), {units}) && max(abs(get(aa(k), 'Position') - {unit_position})) < {tolerance:e}, ax = aa(k); end\n\
              end\n\
              if isempty(ax), ax = axes('Parent', f, 'Position', {position}); end\n\
              cc = get(ax, 'Children'); source = []; occurrence = 0;\n\

@@ -119,10 +119,10 @@ mod focus_area_cases {
         // A selected tool tab replaces the hidden editors; Command docks below it.
         app.navigation.command=true;
         app.toolkits.open_tool(toolkits::Tool::Designer);
-        app.toolkits.open_tool(toolkits::Tool::Model);
+        app.toolkits.open_tool(toolkits::Tool::BlockDiagram);
         for _ in 0..3 { frame_at(&mut app,&ctx,size,vec![]); }
         let areas=|ctx:&egui::Context| focus_areas::observations(ctx,false).iter().map(|(a,_)|*a).collect::<Vec<_>>();
-        assert_eq!(areas(&ctx),vec![Area::Command,Area::Model]);
+        assert_eq!(areas(&ctx),vec![Area::Command,Area::BlockDiagram]);
         let docs=app.documents.clone();
         let settle=|app:&mut Workspace| for _ in 0..3 { frame_at(app,&ctx,size,vec![]); };
         // F6 walks the ring (cards included); a tool tab joins it when selected.
@@ -138,10 +138,8 @@ mod focus_area_cases {
         assert!(reach(&mut app,Area::Designer,CTRL));
         assert_eq!(app.toolkits.selected_tool(),Some(toolkits::Tool::Designer));
         assert_eq!(areas(&ctx),vec![Area::Command,Area::Designer]);
-        assert!(reach(&mut app,Area::Model,CTRL));
-        assert_eq!(app.toolkits.selected_tool(),Some(toolkits::Tool::Model));
-        assert_eq!(app.generic_save_target(),document_save::Pane::Model);
-        assert_eq!(owner(&ctx),Some(egui::Id::new("model_diagram_keyboard")));
+        assert!(reach(&mut app,Area::BlockDiagram,CTRL));
+        assert_eq!(app.toolkits.selected_tool(),Some(toolkits::Tool::BlockDiagram));
         key(&mut app,&ctx,size,egui::Key::ArrowRight,egui::Modifiers::NONE);
         assert!(app.documents.iter().zip(&docs).all(|(a,b)|a.same_snapshot(b)));
         // Shift goes back through the other tool.

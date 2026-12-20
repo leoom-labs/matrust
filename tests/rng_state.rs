@@ -183,3 +183,142 @@ fn rng_full_uint32_seed_range() {
         assert!(e.execute(&format!("rng({seed})")).is_err());
     }
 }
+
+#[test]
+fn scalar_fast_stream_matches_pre_change_mixed_draws() {
+    // Same script twice: the scalar forms (fast path) and the same draws
+    // spelled with a trailing 'double' (general random_call path). Both run on
+    // this platform, so randn's libm-dependent transform cancels out.
+    let script = |fast: bool| {
+        let d = if fast { "" } else { ", 'double'" };
+        let one = if fast { "" } else { "1, 1" };
+        let sep = if fast { "" } else { ", " };
+        format!(
+            "rng(42);
+             out = zeros(1, 1000);
+             idx = 0;
+             for k = 1:50
+                 v1 = rand({one}{d});
+                 v2 = rand(1{d});
+                 v3 = rand(1, 1{d});
+                 v4 = randn({one}{d});
+                 v5 = randn(1{d});
+                 v6 = randn(1, 1{d});
+                 v7 = randi(100{sep}{one}{d});
+                 v8 = randi([-5 15]{sep}{one}{d});
+                 v9 = randi(50, 1, 1{d});
+                 m1 = rand(2, 2);
+                 m2 = randn(1, 4);
+                 m3 = randi(20, 3, 1);
+                 chunk = [v1 v2 v3 v4 v5 v6 v7 v8 v9 reshape(m1, 1, 4) m2 reshape(m3, 1, 3)];
+                 out(idx+1:idx+20) = chunk;
+                 idx = idx + 20;
+             end"
+        )
+    };
+    let mut fast = Engine::default();
+    fast.execute(&script(true)).unwrap();
+    let mut general = Engine::default();
+    general.execute(&script(false)).unwrap();
+    let a = fast.variables["out"].data();
+    let b = general.variables["out"].data();
+    assert_eq!(a.len(), 1000);
+    assert_eq!(b.len(), 1000);
+    for i in 0..1000 {
+        assert_eq!(
+            a[i].to_bits(),
+            b[i].to_bits(),
+            "mismatch at index {i}: fast {:.17}, general {:.17}",
+            a[i],
+            b[i]
+        );
+    }
+    // Uniform draws are exact integer arithmetic: Linux-captured values hold
+    // on every platform (pre-change capture from /build/crew/r7-p1-matrust).
+    let expected_uniform = [
+        0.374_540_118_847_362_5_f64,
+        0.950_714_306_409_916_2_f64,
+        0.731_993_941_811_405_1_f64,
+    ];
+    for (i, &want) in expected_uniform.iter().enumerate() {
+        assert_eq!(a[i].to_bits(), want.to_bits(), "uniform index {i}");
+    }
+}
+
+#[test]
+fn scalar_fast_respects_script_folder_and_variable_shadowing() {
+    // Variable named `rand` still reads its value.
+    let mut e = Engine::default();
+    e.execute("rand = 3; r = rand;").unwrap();
+    assert_eq!(e.variables["r"].data(), [3.0]);
+
+    // Script-folder rand.m shadowing builtin rand (returns 7) is still called.
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("rand.m"),
+        "function y = rand(varargin)\ny = 7;\nend\n",
+    )
+    .unwrap();
+    let mut e2 = Engine::default();
+    e2.set_current_folder(dir.path()).unwrap();
+    e2.execute_document(
+        "a = rand; b = rand(1); c = rand(1, 1);",
+        &dir.path().join("caller.m"),
+    )
+    .unwrap();
+    assert_eq!(e2.variables["a"].data(), [7.0]);
+    assert_eq!(e2.variables["b"].data(), [7.0]);
+    assert_eq!(e2.variables["c"].data(), [7.0]);
+
+    // Local function named `rand` still shadows builtin rand.
+    let mut e3 = Engine::default();
+    e3.execute_document(
+        "a = rand; b = rand(1);\nfunction y = rand(varargin)\ny = 11;\nend\n",
+        &dir.path().join("local_shadow.m"),
+    )
+    .unwrap();
+    assert_eq!(e3.variables["a"].data(), [11.0]);
+    assert_eq!(e3.variables["b"].data(), [11.0]);
+}
+
+#[test]
+#[ignore]
+fn scalar_random_timing_report() {
+    let mut e = Engine::default();
+    e.execute("K = 100000; s = 0; c = {0.3};").unwrap();
+    for (label, stmt) in [
+        ("rand", "s = s + rand;"),
+        ("rand(1)", "s = s + rand(1);"),
+        ("rand(1,1)", "s = s + rand(1, 1);"),
+        ("randn", "s = s + randn;"),
+        ("randn(1)", "s = s + randn(1);"),
+        ("randi(10)", "s = s + randi(10);"),
+        ("abs(0.3) [slot]", "s = s + abs(0.3);"),
+        ("abs(c{1}) [interp]", "s = s + abs(c{1});"),
+    ] {
+        let code = format!("tic; for k = 1:K, {stmt} end; t = toc;");
+        e.execute(&code).unwrap();
+        let us = e.variables["t"].data()[0] / 100_000.0 * 1e6;
+        println!("{label:<20} {us:.2} us/call");
+    }
+}
+
+#[test]
+fn column_size_vector_errors_without_drawing() {
+    for code in ["rand([1;1])", "randn([1;1])", "randi(5, [1;1])"] {
+        let mut e = Engine::default();
+        e.execute("rng(7); s0 = rng;").unwrap();
+        let err = e.execute(&format!("r = {code};")).unwrap_err();
+        assert!(!err.is_empty(), "{code}");
+        assert!(!e.variables.contains_key("r"), "{code}");
+        assert!(
+            is_true(&mut e, "s1 = rng; isequal(s0, s1)"),
+            "{code}: rng state changed"
+        );
+    }
+    // The row form still draws one value from the stream.
+    let mut e = Engine::default();
+    e.execute("rng(7); a = rand([1 1]); rng(7); b = rand;")
+        .unwrap();
+    assert_eq!(e.variables["a"].data(), e.variables["b"].data());
+}

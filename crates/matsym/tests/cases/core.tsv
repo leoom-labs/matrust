@@ -1,0 +1,131 @@
+# c2 core cases: input<TAB>expected (MATLAB display text). Matrix rows are joined with "; ".
+# Lines marked "# nosympy" are errors or non-value outputs, skipped by check_cases.py only.
+# Shapes from c1 rules (print.rs header) and public MATLAB doc pages.
+# --- numbers and literals
+0.1	1/10
+1e-3	1/1000
+2.5e2	250
+1.5j	3i/2
+2i	2i
+3 + 2i	3 + 2i
+1/3	1/3
+-1/3	-1/3
+2^-1	1/2
+2^-3^2	1/512
+[a, b].^2.'	[a^2]; [b^2]
+2^60	1152921504606846976
+1e-20	1/100000000000000000000
+.5	1/2
+i^2	-1
+1i*1i	-1
+Inf	Inf
+-Inf	-Inf
+NaN	NaN
+1/0	Inf
+pi	pi
+pi/2	pi/2
+3*pi/4	(3*pi)/4
+# --- precedence
+-x^2	-x^2
+(-x)^2	x^2
+2^3^2	64
+-2^2	-4
+2*x^2	2*x^2
+x^-1	1/x
+x^-2	1/x^2
+2^-x	2^(-x)
+a + b*c	b*c + a
+(a + b)*c	c*(a + b)
+a - b - c	a - b - c
+a/b/c	a/(b*c)
+x*y*z	x*y*z
+x^y^z	(x^y)^z
+1 + 2*3^2	19
+x/2	x/2
+2*x/3	(2*x)/3
+-x/2	-x/2
+x\2	2/x
+x - x	0
+x + x	2*x
+x*x	x^2
+x^2 + 2*x + 1	x^2 + 2*x + 1
+1/(x + 1)	1/(x + 1)
+(x + 1)^2	(x + 1)^2
+2^(1/2)	2^(1/2)
+8^(1/2)	2*2^(1/2)
+x == 1	x == 1
+x ~= y	x ~= y
+x < 2*y	x < 2*y
+x >= 0	x >= 0
+x & y	x & y	# nosympy
+x | y	x | y	# nosympy
+~x	~x	# nosympy
+f(x)	f(x)
+f(x, y)	f(x, y)
+sin(x)^2	sin(x)^2
+exp(1)	exp(1)
+# --- arrays
+[x, y, 1]	[x, y, 1]
+[x y 1]	[x, y, 1]
+[x -y]	[x, -y]
+[x - y]	x - y
+[x -  y]	x - y
+[a, b; c, d]	[a, b]; [c, d]
+[a b; c d]	[a, b]; [c, d]
+[1, 2; 3, 4]*[x; y]	[  x + 2*y]; [3*x + 4*y]
+[1, 2; 3, 4]^2	[ 7, 10]; [15, 22]
+[a, b; c, d]^2	[a^2 + b*c, a*b + b*d]; [a*c + c*d, b*c + d^2]
+[x, y].'	[x]; [y]
+[x, 1 + 2i]'	[conj(x)]; [ 1 - 2i]
+[1, 2i]'	[  1]; [-2i]
+[x, y] + 1	[x + 1, y + 1]
+[x, y] .* [2, 3]	[2*x, 3*y]
+[x, y] ./ [2, 3]	[x/2, y/3]
+[x, y] .\ 2	[2/x, 2/y]
+[x, y] .^ 2	[x^2, y^2]
+2 .^ [x, y]	[2^x, 2^y]
+[1; 2] + [10, 20]	[11, 21]; [12, 22]
+-[x, y]	[-x, -y]
+[x, y]/2	[x/2, y/2]
+2*[x, y]	[2*x, 2*y]
+[x, y]*[x; y]	x^2 + y^2
+[x; y]*[x, y]	[x^2, x*y]; [x*y, y^2]
+[1, 1/2; 1/2, 1/3]	[  1, 1/2]; [1/2, 1/3]
+[[x, y]; [1, 2]]	[x, y]; [1, 2]
+[x, []]	x
+[]	Empty sym: 0-by-0	# nosympy
+reshape([a, b, c, d], 2, 2)	[a, c]; [b, d]
+reshape([a, b, c, d], [], 1)	[a]; [b]; [c]; [d]
+transpose([a, b])	[a]; [b]
+horzcat(x, y)	[x, y]
+vertcat(x, y)	[x]; [y]
+plus(x, 1)	x + 1
+minus(x, 1)	x - 1
+times(x, y)	x*y
+mtimes(2, x)	2*x
+rdivide(x, y)	x/y
+mrdivide(x, 2)	x/2
+power(x, 3)	x^3
+mpower(x, 3)	x^3
+uminus(x)	-x
+symvar(x + y*z + a)	[a, x, y, z]	# nosympy
+symvar(2)	Empty sym: 1-by-0	# nosympy
+size([x, y, z])	[1, 3]	# nosympy
+numel([x, y; 1, 2])	4	# nosympy
+isequal(x + 1, 1 + x)	1	# nosympy
+isequal([x, y], [x, z])	0	# nosympy
+sym(1/3)	1/3
+sym(0.1)	1/10
+double(1/4)	1/4
+# --- errors
+[x, y] + [1, 2, 3]	error: Arrays have incompatible sizes for this operation.	# nosympy
+[x, y; 1]	error: Dimensions of arrays being concatenated are not consistent.	# nosympy
+[x, y]*[1, 2]	error: Incorrect dimensions for matrix multiplication. Check that the number of columns in the first matrix matches the number of rows in the second matrix. To operate on each element of the matrix individually, use TIMES (.*) for elementwise multiplication.	# nosympy
+[x, y]^2	error: Incorrect dimensions for raising a matrix to a power. Check that the matrix is square and the power is a scalar. To operate on each element of the matrix individually, use POWER (.^) for elementwise matrix powers.	# nosympy
+[a, b; c, d]^-1	error: Negative matrix powers (matrix inverse) are not supported yet.	# nosympy
+x/[1, 2]	error: Matrix right division with a non-scalar divisor is not supported yet.	# nosympy
+reshape([x, y, z], 2, 2)	error: Number of elements must not change. Use [] as one of the size inputs to automatically calculate the appropriate size for that dimension.	# nosympy
+double(x + 1)	error: Unable to convert expression containing symbolic variables into double array.	# nosympy
+(x + 1	error: Invalid expression: unbalanced parentheses.	# nosympy
+x +	error: Invalid expression: unexpected end of input.	# nosympy
+x $ y	error: Invalid character '$' in expression.	# nosympy

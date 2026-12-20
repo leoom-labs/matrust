@@ -1,5 +1,5 @@
 //! Independent NumPy/SciPy fixtures; regenerate with tool/refs/mpc/estimator.py.
-use matrust::{Array, Engine, Matrix, engine::mpc_prediction_model};
+use matrust::{Array, Engine, Matrix, mpc_prediction_model};
 use serde_json::Value;
 
 fn mat(e: &Engine, name: &str) -> Matrix {

@@ -1,0 +1,94 @@
+# Stage 4 t3: laplace and ilaplace.
+# Checked by both tests/cases.rs (exact MATLAB display) and tool/refs/symbolic/check_cases.py (SymPy/mpmath).
+# ---- laplace: constants, powers, polynomials, exponentials
+laplace(0)	0
+laplace(1)	1/s
+laplace(5)	5/s
+laplace(a, t, s)	a/s
+laplace(t)	1/s^2
+laplace(t^2)	2/s^3
+laplace(t^3)	6/s^4
+laplace(t^4)	24/s^5
+laplace(1/sqrt(t))	pi^(1/2)/s^(1/2)
+laplace(sqrt(t))	pi^(1/2)/(2*s^(3/2))
+laplace(t^a, t, s)	s^(-(a + 1))*gamma(a + 1)
+laplace(exp(t))	1/(s - 1)
+laplace(exp(-a*t))	1/(a + s)
+laplace(exp(a*t + b), t, s)	exp(b)/(s - a)
+laplace(2^t, t, s)	1/(s - log(2))
+# ---- laplace: trig, hyperbolic, powers, frequency shift, t-mul, t-div
+laplace(sin(w*t), t, s)	w/(s^2 + w^2)
+laplace(cos(w*t), t, s)	s/(s^2 + w^2)
+laplace(sin(3*t))	3/(s^2 + 9)
+laplace(cos(3*t))	s/(s^2 + 9)
+laplace(sinh(a*t), t, s)	a/(s^2 - a^2)
+laplace(cosh(a*t), t, s)	s/(s^2 - a^2)
+laplace(sin(w*t)^2, t, s)	(2*w^2)/(s^3 + 4*s*w^2)
+laplace(cos(w*t)^2, t, s)	(s^2 + 2*w^2)/(s^3 + 4*s*w^2)
+laplace(exp(-a*t)*sin(w*t), t, s)	w/(w^2 + (a + s)^2)
+laplace(exp(-a*t)*cos(w*t), t, s)	(a + s)/(w^2 + (a + s)^2)
+laplace(t*exp(-a*t), t, s)	1/(a + s)^2
+laplace(t^2*exp(-a*t), t, s)	2/(a + s)^3
+laplace(t*sin(w*t), t, s)	(2*s*w)/(s^4 + 2*s^2*w^2 + w^4)
+laplace(t*cos(w*t), t, s)	(s^2 - w^2)/(s^4 + 2*s^2*w^2 + w^4)
+laplace(sin(a*t)/t, t, s)	atan(a/s)
+laplace((exp(-b*t) - exp(-a*t))/t, t, s)	log((a + s)/(b + s))
+laplace((1 - cos(a*t))/t, t, s)	log((a^2 + s^2)/s^2)/2
+# ---- laplace: dirac, heaviside, pulses, piecewise, special functions
+laplace(dirac(t))	1
+laplace(dirac(t - 2))	exp(-2*s)
+laplace(dirac(t + 2))	0
+laplace(dirac(1, t))	s
+laplace(dirac(2, t - 3))	s^2*exp(-3*s)
+laplace(heaviside(t))	1/s
+laplace(heaviside(t - 2))	exp(-2*s)/s
+laplace(heaviside(t + 2))	1/s
+laplace(heaviside(t - 2)*(t - 2))	exp(-2*s)/s^2
+laplace(rectangularPulse(1, 3, t), t, s)	exp(-s)/s - exp(-3*s)/s
+laplace(triangularPulse(0, 1, 2, t), t, s)	1/s^2 + exp(-2*s)/s^2 - (2*exp(-s))/s^2
+laplace(piecewise(t < 1, 1, t >= 1, 0), t, s)	1/s - exp(-s)/s
+laplace(erf(a*t), t, s)	piecewise(a > 0, (erfc(s/(2*a))*exp(s^2/(4*a^2)))/s, a < 0, -(erfc(-s/(2*a))*exp(s^2/(4*a^2)))/s, a == 0, 0)
+laplace(erfc(a/(2*sqrt(t))), t, s)	exp(-a*s^(1/2))/s
+laplace(erf(a*sqrt(t)), t, s)	a/(s*(a^2 + s)^(1/2))
+# ---- laplace: default variables, custom vars, matrices
+laplace(exp(-a*x))	1/(a + s)
+laplace(s^2)	2/z^3
+laplace(t^2, w)	2/w^3
+laplace([1, t; exp(-t), sin(t)])	[      1/s,       1/s^2]; [1/(s + 1), 1/(s^2 + 1)]
+# ---- ilaplace: constants, polynomials, rational, quadratic, repeated, improper
+ilaplace(0)	0
+ilaplace(1)	dirac(t)
+ilaplace(s)	dirac(1, t)
+ilaplace(s^2)	dirac(2, t)
+ilaplace(1/s)	1
+ilaplace(1/s^2)	t
+ilaplace(1/s^4)	t^3/6
+ilaplace(1/(s - a))	exp(a*t)
+ilaplace(1/(s + a)^3)	(t^2*exp(-a*t))/2
+ilaplace(1/((s + 1)*(s + 2)))	exp(-t) - exp(-2*t)
+ilaplace(1/(s^2 + 1))	sin(t)
+ilaplace(s/(s^2 + 1))	cos(t)
+ilaplace(1/(s^2 + w^2))	sin(t*w)/w
+ilaplace(s/(s^2 + w^2))	cos(t*w)
+ilaplace((s + 1)/(s^2 + 4*s + 13))	exp(-2*t)*(cos(3*t) - sin(3*t)/3)
+ilaplace(1/(s*(s^2 + w^2)))	1/w^2 - cos(t*w)/w^2
+ilaplace(1/(s^2 - 2))	(sinh(t*2^(1/2))*2^(1/2))/2
+ilaplace(1/(s^2 + 4)^2)	(sin(2*t)/2 - t*cos(2*t))/8
+ilaplace(s/(s^2 + w^2)^2)	(t*sin(t*w))/(2*w)
+ilaplace((s^2 + 1)/(s + 1))	dirac(1, t) - dirac(t) + 2*exp(-t)
+ilaplace(1/(s^4 - 1))	exp(t)/4 - exp(-t)/4 - sin(t)/2
+# ---- ilaplace: delays, non-rational, default variables, matrices
+ilaplace(exp(-2*s))	dirac(t - 2)
+ilaplace(exp(-2*s)/s)	heaviside(t - 2)
+ilaplace(exp(-2*s)/s^2)	heaviside(t - 2)*(t - 2)
+ilaplace(exp(-s)*s/(s^2 + 1))	cos(t - 1)*heaviside(t - 1)
+ilaplace(1/s^a, s, t)	t^(a - 1)/gamma(a)
+ilaplace(1/sqrt(s + a), s, t)	exp(-a*t)/(t^(1/2)*pi^(1/2))
+ilaplace(atan(a/s), s, t)	sin(a*t)/t
+ilaplace(log((s + a)/(s + b)), s, t)	-(exp(-a*t) - exp(-b*t))/t
+ilaplace(exp(-a*sqrt(s))/s, s, t)	erfc(a/(2*t^(1/2)))
+ilaplace(exp(-a*sqrt(s)), s, t)	(a*exp(-a^2/(4*t)))/(2*t^(3/2)*pi^(1/2))
+ilaplace(1/t^2)	x
+ilaplace(1/(s^2 + 1), x)	sin(x)
+ilaplace(1/(p^2 + 1), p, y)	sin(y)
+ilaplace([1/s, 1/s^2; 1/(s + 1), 1/(s^2 + 1)])	[      1,      t]; [exp(-t), sin(t)]

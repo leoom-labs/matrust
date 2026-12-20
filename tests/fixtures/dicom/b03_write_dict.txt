@@ -1,0 +1,18 @@
+# Replacement text dictionary for dicomwrite 'Dictionary' tests (piece 10).
+# tag VR keyword VM; renames two standard attributes and defines a private block.
+(0002,0010) UI TransferSyntaxUID 1
+(0008,0016) UI SOPClassUID 1
+(0008,0018) UI SOPInstanceUID 1
+(0010,0010) PN PatientsName 1
+(0010,0020) LO PatientIdentifier 1
+(0011,0010) LO PrivateCreatorP10 1
+(0011,1001) US PrivateCount 1
+(0028,0002) US SamplesPerPixel 1
+(0028,0004) CS PhotometricInterpretation 1
+(0028,0010) US Rows 1
+(0028,0011) US Columns 1
+(0028,0100) US BitsAllocated 1
+(0028,0101) US BitsStored 1
+(0028,0102) US HighBit 1
+(0028,0103) US PixelRepresentation 1
+(7FE0,0010) OB/OW PixelData 1

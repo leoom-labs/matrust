@@ -1,0 +1,5 @@
+# c7 vpa: input<TAB>expected (MATLAB display text). Only shapes pinned by the public vpa doc page
+# (vpa(pi), vpa(1/3) at the default 32 digits); the other display choices are in tests/float.rs.
+# check_cases.py compares SymPy N(input) with the expected decimals to the last shown digit.
+vpa(pi)	3.1415926535897932384626433832795
+vpa(1/3)	0.33333333333333333333333333333333

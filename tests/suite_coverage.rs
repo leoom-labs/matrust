@@ -36,7 +36,13 @@ fn every_test_file_is_in_a_suite() {
                 continue;
             };
             let name = rest.split('"').next().unwrap_or_default().to_owned();
-            if !top_level.contains(&name) {
+            // Shared helpers live in subdirectories (tests/common/*.rs); they only need to exist.
+            let exists = if name.contains('/') {
+                tests.join(&name).is_file()
+            } else {
+                top_level.contains(&name)
+            };
+            if !exists {
                 problems.push(format!(
                     "tests/suites/{suite} lists tests/{name}, which does not exist"
                 ));

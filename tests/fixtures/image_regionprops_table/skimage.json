@@ -1,0 +1,131 @@
+[
+  {
+    "source": "[1 1 0 2; 1 1 0 2; 0 0 0 0]",
+    "rows": [
+      {
+        "Area": 4.0,
+        "Centroid": [
+          1.5,
+          1.5
+        ],
+        "BoundingBox": [
+          0.5,
+          0.5,
+          2,
+          2
+        ],
+        "Extent": 1.0,
+        "EquivDiameter": 2.256758334191025,
+        "ConvexArea": 4,
+        "Solidity": 1.0,
+        "MaxFeretDiameter": 2.8284271247461903,
+        "MinFeretDiameter": 2.0
+      },
+      {
+        "Area": 2.0,
+        "Centroid": [
+          4.0,
+          1.5
+        ],
+        "BoundingBox": [
+          3.5,
+          0.5,
+          1,
+          2
+        ],
+        "Extent": 1.0,
+        "EquivDiameter": 1.5957691216057308,
+        "ConvexArea": 2,
+        "Solidity": 1.0,
+        "MaxFeretDiameter": 2.23606797749979,
+        "MinFeretDiameter": 1.0
+      }
+    ]
+  },
+  {
+    "source": "[0 1 0 2; 1 1 0 2; 0 0 0 2]",
+    "rows": [
+      {
+        "Area": 3.0,
+        "Centroid": [
+          1.6666666666666665,
+          1.6666666666666665
+        ],
+        "BoundingBox": [
+          0.5,
+          0.5,
+          2,
+          2
+        ],
+        "Extent": 0.75,
+        "EquivDiameter": 1.9544100476116797,
+        "ConvexArea": 4,
+        "Solidity": 0.75,
+        "MaxFeretDiameter": 2.8284271247461903,
+        "MinFeretDiameter": 2.0
+      },
+      {
+        "Area": 3.0,
+        "Centroid": [
+          4.0,
+          2.0
+        ],
+        "BoundingBox": [
+          3.5,
+          0.5,
+          1,
+          3
+        ],
+        "Extent": 1.0,
+        "EquivDiameter": 1.9544100476116797,
+        "ConvexArea": 3,
+        "Solidity": 1.0,
+        "MaxFeretDiameter": 3.1622776601683795,
+        "MinFeretDiameter": 1.0
+      }
+    ]
+  },
+  {
+    "source": "[1 0 2; 1 0 2; 1 1 2; 0 1 0]",
+    "rows": [
+      {
+        "Area": 5.0,
+        "Centroid": [
+          1.4,
+          2.6
+        ],
+        "BoundingBox": [
+          0.5,
+          0.5,
+          2,
+          4
+        ],
+        "Extent": 0.625,
+        "EquivDiameter": 2.5231325220201604,
+        "ConvexArea": 7,
+        "Solidity": 0.7142857142857143,
+        "MaxFeretDiameter": 4.47213595499958,
+        "MinFeretDiameter": 2.0
+      },
+      {
+        "Area": 3.0,
+        "Centroid": [
+          3.0,
+          2.0
+        ],
+        "BoundingBox": [
+          2.5,
+          0.5,
+          1,
+          3
+        ],
+        "Extent": 1.0,
+        "EquivDiameter": 1.9544100476116797,
+        "ConvexArea": 3,
+        "Solidity": 1.0,
+        "MaxFeretDiameter": 3.1622776601683795,
+        "MinFeretDiameter": 1.0
+      }
+    ]
+  }
+]

@@ -295,22 +295,17 @@ fn clear_panes_every_visible_pane_and_window_paints_its_title() {
             // titles its Inspector pane.
             for (tool, name) in [
                 (toolkits::Tool::Designer, "Filter Designer"),
-                (toolkits::Tool::Model, "Block Simulation"),
+                (toolkits::Tool::BlockDiagram, "Block Diagram"),
             ] {
                 app.open_app(tool);
                 let output = redesign_frames(&mut app, &ctx, size);
                 let texts = clear_panes_texts(&output);
                 assert!(painted(&texts, name), "{theme:?} {size:?}: {name} title");
                 // The designer's areas are SPECS | ANALYSIS | OUTPUT.
-                let pane = if tool == toolkits::Tool::Designer {
-                    "SPECS"
-                } else {
-                    "INSPECTOR"
-                };
-                if size.x >= 1100. {
+                if tool == toolkits::Tool::Designer && size.x >= 1100. {
                     assert!(
-                        painted(&texts, pane),
-                        "{theme:?} {size:?}: {name} {pane} title"
+                        painted(&texts, "SPECS"),
+                        "{theme:?} {size:?}: {name} SPECS title"
                     );
                 }
             }

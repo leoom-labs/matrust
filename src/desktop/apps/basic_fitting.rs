@@ -65,9 +65,14 @@ impl ResidualStyle {
 pub struct LineChoice {
     pub figure: u32,
     pub axes: Position,
+    /// One-based index into findobj(figure, 'Type', 'axes') (newest first).
     pub axis_number: usize,
-    /// One-based index within findobj(figure, 'Type', 'line').
+    /// One-based layout-order number shown to the user.
+    pub axes_label: usize,
+    /// One-based creation-order index within findobj(figure, 'Type', 'line') / seed_preview.
     pub ordinal: usize,
+    /// One-based creation-order index within its axes.
+    pub axis_ordinal: usize,
     pub label: String,
     is_3d: bool,
     identity: matrust::ObjectIdentity,
@@ -77,7 +82,7 @@ impl LineChoice {
     pub fn caption(&self) -> String {
         format!(
             "Figure {} · axes {} · {}",
-            self.figure, self.axis_number, self.label
+            self.figure, self.axes_label, self.label
         )
     }
 }
@@ -127,6 +132,9 @@ pub struct BasicFitting {
     can_apply: bool,
     eval_inputs: Vec<String>,
     seed: String,
+    /// Every axes of each figure in findobj(fig, 'Type', 'axes') order
+    /// (newest first); `LineChoice::axis_number` indexes it.
+    axes_order: BTreeMap<u32, Vec<Position>>,
     seeded: Option<(u32, usize, SeriesPoints)>,
 }
 impl Default for BasicFitting {
@@ -160,6 +168,7 @@ impl Default for BasicFitting {
             can_apply: false,
             eval_inputs: Vec::new(),
             seed: String::new(),
+            axes_order: BTreeMap::new(),
             seeded: None,
         }
     }
@@ -259,21 +268,31 @@ impl BasicFitting {
             .get(self.selected_line)
             .map(|l| l.identity.clone());
         let mut lines = Vec::new();
+        let mut axes_order = BTreeMap::new();
         for (&figure, f) in figures {
             let mut axes = f.all_axes().collect::<Vec<_>>();
             axes.sort_by_key(|(p, _)| *p);
+            // The script indexes findobj(fig, 'Type', 'axes'), newest first;
+            // the list itself stays in layout order.
+            let children = f.axes_children_order();
+            axes_order.insert(figure, children.clone());
             let mut ordinal = 0;
-            for (axis, (position, a)) in axes.into_iter().enumerate() {
+            for (layout_index, (position, a)) in axes.into_iter().enumerate() {
+                let axis = children.iter().position(|p| *p == position).unwrap_or(0);
+                let mut axis_ordinal = 0;
                 for s in &a.series {
                     if s.kind != PlotKind::Line {
                         continue;
                     }
                     ordinal += 1;
+                    axis_ordinal += 1;
                     lines.push(LineChoice {
                         figure,
                         axes: position,
                         axis_number: axis + 1,
+                        axes_label: layout_index + 1,
                         ordinal,
+                        axis_ordinal,
                         label: if s.label.is_empty() {
                             format!("data {ordinal}")
                         } else {
@@ -291,11 +310,14 @@ impl BasicFitting {
             .unwrap_or(0);
         // Metadata can change the source's ordinal or axes, so rebuild the small
         // private scene on metadata changes as well as sample-storage changes.
-        let changed = self.lines.len() != lines.len()
+        let changed = self.axes_order != axes_order
+            || self.lines.len() != lines.len()
             || self.lines.iter().zip(&lines).any(|(a, b)| {
                 a.figure != b.figure
                     || a.axes != b.axes
+                    || a.axis_number != b.axis_number
                     || a.ordinal != b.ordinal
+                    || a.axis_ordinal != b.axis_ordinal
                     || a.label != b.label
                     || a.is_3d != b.is_3d
             });
@@ -303,6 +325,7 @@ impl BasicFitting {
             self.seeded = None;
         }
         self.lines = lines;
+        self.axes_order = axes_order;
     }
     fn selection(&self) -> usize {
         if self
@@ -382,8 +405,12 @@ impl BasicFitting {
                 return Err(fail("the line needs 2 to 20000 samples"));
             }
             Ok(format!(
-                "bf_figs = findobj(0, 'Type', 'figure', 'Number', {});\nif isempty(bf_figs), error('Basic Fitting: source figure is closed'); end\nbf_fig = bf_figs(1);\nbf_lines = findobj(bf_fig, 'Type', 'line');\nif numel(bf_lines) < {}, error('Basic Fitting: source line is missing'); end\nbf_source = bf_lines({}); bf_ax = get(bf_source, 'Parent');\nbf_x = get(bf_source, 'XData'); bf_y = get(bf_source, 'YData');\n",
-                l.figure, l.ordinal, l.ordinal
+                "bf_figs = findobj(0, 'Type', 'figure', 'Number', {});\nif isempty(bf_figs), error('Basic Fitting: source figure is closed'); end\nbf_fig = bf_figs(1);\nbf_axes = findobj(bf_fig, 'Type', 'axes');\nif numel(bf_axes) < {}, error('Basic Fitting: source line is missing'); end\nbf_ax = bf_axes({});\nbf_lines = findobj(bf_ax, 'Type', 'line');\nif numel(bf_lines) < {}, error('Basic Fitting: source line is missing'); end\nbf_source = bf_lines(numel(bf_lines) - {});\nbf_x = get(bf_source, 'XData'); bf_y = get(bf_source, 'YData');\n",
+                l.figure,
+                l.axis_number,
+                l.axis_number,
+                l.axis_ordinal,
+                l.axis_ordinal - 1
             ))
         }
     }
@@ -409,27 +436,41 @@ impl BasicFitting {
         }
         self.seed = format!("figure({});\n", line.figure);
         // Only 2-D line objects are offered. Placeholders retain findobj indexes
-        // without copying any unselected line's samples.
-        let mut axis = None;
-        for l in self.lines.iter().filter(|l| l.figure == line.figure) {
-            if axis != Some(l.axes) {
-                let [left, top, right, bottom] = l.axes.rectangle();
-                let rect = [left, 1. - bottom, right - left, bottom - top];
-                self.seed += &format!(
-                    "subplot('Position', {}); hold on;\n",
-                    vector(rect.into_iter())
-                );
-                axis = Some(l.axes);
+        // without copying any unselected line's samples. Every axes is created,
+        // oldest first, so findobj (newest first) gives the same axis_number.
+        let order = self
+            .axes_order
+            .get(&line.figure)
+            .cloned()
+            .unwrap_or_default();
+        for position in order.into_iter().rev() {
+            let [left, top, right, bottom] = position.rectangle();
+            let rect = [left, 1. - bottom, right - left, bottom - top];
+            self.seed += &format!(
+                "subplot('Position', {}); hold on;\n",
+                vector(rect.into_iter())
+            );
+            let mut empty = true;
+            for l in self
+                .lines
+                .iter()
+                .filter(|l| l.figure == line.figure && l.axes == position)
+            {
+                empty = false;
+                let (x, y) = if l.ordinal == line.ordinal {
+                    (
+                        vector(l.points.iter().map(|p| p[0])),
+                        vector(l.points.iter().map(|p| p[1])),
+                    )
+                } else {
+                    ("[0 1]".into(), "[0 0]".into())
+                };
+                self.seed += &format!("plot({x}, {y});\n");
             }
-            let (x, y) = if l.ordinal == line.ordinal {
-                (
-                    vector(l.points.iter().map(|p| p[0])),
-                    vector(l.points.iter().map(|p| p[1])),
-                )
-            } else {
-                ("[0 1]".into(), "[0 0]".into())
-            };
-            self.seed += &format!("plot({x}, {y});\n");
+            if empty {
+                // Keeps a line-less axes (scatter, bar...) as a findobj index.
+                self.seed += "plot(NaN, NaN);\n";
+            }
         }
         self.seeded = Some((line.figure, line.ordinal, line.points.clone()));
     }

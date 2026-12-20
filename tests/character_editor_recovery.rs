@@ -32,6 +32,7 @@ fn session(values: BTreeMap<String, Array>) -> Session {
         history: vec![],
         model: Model::default(),
         model_path: None,
+        block_diagram_model: None,
         model_baseline: None,
     }
 }

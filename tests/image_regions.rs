@@ -596,8 +596,9 @@ fn strel_object_properties_and_errors() {
         (vec![2, 3], vec![1.; 6])
     );
     assert_eq!(nhood(&mut e, "strel(SE)"), (vec![3, 3], vec![1.; 9]));
-    assert!(error("strel('ball', 3, 3)").contains("not supported yet"));
-    assert!(error("strel('arbitrary', [1 1], [0 0])").contains("not supported yet"));
+    // Non-flat and 3-D shapes are covered in tests/image_strel_nonflat.rs.
+    assert!(error("strel('ball', 3)").contains("2 to 3 arguments"));
+    assert!(error("strel('arbitrary', [1 1], [0 0 0])").contains("size of the neighborhood"));
     assert!(error("strel('octagon', 4)").contains("multiple of 3"));
     assert!(error("strel('disk', 3, 5)").contains("0, 4, 6 or 8"));
     assert!(error("strel('blob', 3)").contains("unknown shape"));
@@ -831,7 +832,6 @@ fn bwmorph_fill_and_errors_hand() {
         text(&mut e, "class(bwmorph([0 2; 1 0], 'dilate'))"),
         "logical"
     );
-    assert!(error("bwmorph(true(3), 'skel', Inf)").contains("not supported yet"));
     assert!(error("bwmorph(true(3), 'wobble')").contains("unknown operation"));
     assert!(error("bwmorph(true(3, 3, 2), 'clean')").contains("2-D"));
 }
@@ -1453,8 +1453,15 @@ fn errors_name_the_problem() {
         msg.ends_with("bwlabel: the image must be 2-D (got an N-D array)"),
         "{msg}"
     );
-    assert!(error("regionprops(true(2, 2, 2))").contains("2-D"));
-    assert!(error("imfill(true(2, 2, 2), 'holes')").contains("2-D"));
+    assert!(error("regionprops(true(2, 2, 2), 'Perimeter')").contains("2-D"));
+    let mut fill_engine = run("");
+    assert_eq!(
+        data(
+            &mut fill_engine,
+            "isequal(imfill(true(2, 2, 2), 'holes'), true(2, 2, 2))"
+        ),
+        [1.]
+    );
     // Bad connectivity.
     let msg = error("bwlabel(true(3), 6)");
     assert!(
@@ -1469,8 +1476,8 @@ fn errors_name_the_problem() {
         msg.ends_with("regionprops: unknown property 'Foo'"),
         "{msg}"
     );
-    assert!(error("regionprops(true(3), 'Solidity')").contains("not supported yet"));
-    assert!(error("regionprops('table', true(3), 'Area')").contains("not supported yet"));
+    assert!(error("regionprops(true(3), 'uifigure')").contains("unknown property"));
+    assert!(error("regionprops('table')").contains("required"));
     assert!(error("regionprops(true(3), 'MeanIntensity')").contains("intensity image"));
     assert!(error("[a, b, c] = bwlabel(true(3))").contains("too many output"));
     assert!(error("imdilate(true(3))").contains("imdilate"));

@@ -307,6 +307,7 @@ fn simulation_arithmetic_session_recovery_keeps_parameter_bits_and_dirty_baselin
         history: vec![],
         model: model.clone(),
         model_path: Some(model_path.clone()),
+        block_diagram_model: None,
         model_baseline: Some(baseline.clone()),
     };
     let mut store = SessionStore::new(&session_path);

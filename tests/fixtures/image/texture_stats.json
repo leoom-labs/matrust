@@ -1,0 +1,623 @@
+{
+  "versions": {
+    "numpy": "2.5.4",
+    "skimage": "0.26.0"
+  },
+  "cases": [
+    {
+      "name": "mean2_double",
+      "setup": "A=reshape([1.25 0.5 -3.5 2.75 4.0 -1.0], [2 3]);B=reshape([2.0 1.5 -1.0 3.0 5.5 -0.5], [2 3]);",
+      "expr": "mean2(A)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        0.6666666666666666
+      ],
+      "source": "NumPy np.mean"
+    },
+    {
+      "name": "std2_double",
+      "setup": "A=reshape([1.25 0.5 -3.5 2.75 4.0 -1.0], [2 3]);B=reshape([2.0 1.5 -1.0 3.0 5.5 -0.5], [2 3]);",
+      "expr": "std2(A)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        2.681728298442381
+      ],
+      "source": "NumPy np.std(ddof=1)"
+    },
+    {
+      "name": "corr2_double",
+      "setup": "A=reshape([1.25 0.5 -3.5 2.75 4.0 -1.0], [2 3]);B=reshape([2.0 1.5 -1.0 3.0 5.5 -0.5], [2 3]);",
+      "expr": "corr2(A,B)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        0.9548433487725342
+      ],
+      "source": "NumPy np.corrcoef"
+    },
+    {
+      "name": "mean2_uint8",
+      "setup": "A=uint8(reshape([0.0 255.0 15.0 64.0 128.0 32.0], [2 3]));B=uint8(reshape([10.0 200.0 20.0 80.0 100.0 40.0], [2 3]));",
+      "expr": "mean2(A)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        82.33333333333333
+      ],
+      "source": "NumPy np.mean"
+    },
+    {
+      "name": "std2_uint8",
+      "setup": "A=uint8(reshape([0.0 255.0 15.0 64.0 128.0 32.0], [2 3]));B=uint8(reshape([10.0 200.0 20.0 80.0 100.0 40.0], [2 3]));",
+      "expr": "std2(A)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        96.00138887884209
+      ],
+      "source": "NumPy np.std(ddof=1)"
+    },
+    {
+      "name": "corr2_uint8",
+      "setup": "A=uint8(reshape([0.0 255.0 15.0 64.0 128.0 32.0], [2 3]));B=uint8(reshape([10.0 200.0 20.0 80.0 100.0 40.0], [2 3]));",
+      "expr": "corr2(A,B)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        0.9904806649683663
+      ],
+      "source": "NumPy np.corrcoef"
+    },
+    {
+      "name": "mean2_logical",
+      "setup": "A=logical(reshape([0.0 1.0 1.0 0.0 1.0 0.0], [2 3]));B=logical(reshape([1.0 1.0 1.0 0.0 0.0 1.0], [2 3]));",
+      "expr": "mean2(A)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        0.5
+      ],
+      "source": "NumPy np.mean"
+    },
+    {
+      "name": "std2_logical",
+      "setup": "A=logical(reshape([0.0 1.0 1.0 0.0 1.0 0.0], [2 3]));B=logical(reshape([1.0 1.0 1.0 0.0 0.0 1.0], [2 3]));",
+      "expr": "std2(A)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        0.5477225575051661
+      ],
+      "source": "NumPy np.std(ddof=1)"
+    },
+    {
+      "name": "corr2_logical",
+      "setup": "A=logical(reshape([0.0 1.0 1.0 0.0 1.0 0.0], [2 3]));B=logical(reshape([1.0 1.0 1.0 0.0 0.0 1.0], [2 3]));",
+      "expr": "corr2(A,B)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        0.0
+      ],
+      "source": "NumPy np.corrcoef"
+    },
+    {
+      "name": "mean2_nd",
+      "setup": "A=reshape([1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0 11.0 12.0], [2 3 2]);",
+      "expr": "mean2(A)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        6.5
+      ],
+      "source": "NumPy np.mean (3-D)"
+    },
+    {
+      "name": "std2_nd",
+      "setup": "A=reshape([1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0 11.0 12.0], [2 3 2]);",
+      "expr": "std2(A)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        3.605551275463989
+      ],
+      "source": "NumPy np.std(ddof=1) (3-D)"
+    },
+    {
+      "name": "corr2_const_nan",
+      "setup": "",
+      "expr": "corr2(ones(3,3), [1 2 3; 4 5 6; 7 8 9])",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        null
+      ],
+      "source": "NumPy / doc: constant input gives NaN"
+    },
+    {
+      "name": "entropy_logical",
+      "setup": "I=logical(reshape([0.0 1.0 1.0 0.0 1.0 0.0], [2 3]));",
+      "expr": "entropy(I)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        1.0
+      ],
+      "source": "NumPy bincount + skimage.measure.shannon_entropy (uint8/logical)"
+    },
+    {
+      "name": "entropy_uint8",
+      "setup": "I=uint8(reshape([0.0 1.0 2.0 0.0 20.0 2.0 20.0 20.0 30.0 255.0 255.0 80.0], [3 4]));",
+      "expr": "entropy(I)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        2.688721875540867
+      ],
+      "source": "NumPy bincount + skimage.measure.shannon_entropy (uint8/logical)"
+    },
+    {
+      "name": "entropy_uint16",
+      "setup": "I=uint16(reshape([0.0 128.0 129.0 257.0 32768.0 65535.0], [1 6]));",
+      "expr": "entropy(I)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        1.9182958340544893
+      ],
+      "source": "NumPy bincount + skimage.measure.shannon_entropy (uint8/logical)"
+    },
+    {
+      "name": "entropy_double",
+      "setup": "I=reshape([0.0 0.00196078431372549 0.001956862745098039 0.5 1.0], [1 5]);",
+      "expr": "entropy(I)",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        1.9219280948873623
+      ],
+      "source": "NumPy bincount + skimage.measure.shannon_entropy (uint8/logical)"
+    },
+    {
+      "name": "glcm_uint8_default_G",
+      "setup": "I=uint8(reshape([136.0 193.0 36.0 141.0 235.0 140.0 113.0 64.0 38.0 255.0 22.0 136.0 129.0 83.0 68.0 151.0 217.0 145.0 218.0 0.0 147.0 199.0 90.0 172.0 22.0 167.0 110.0 22.0 51.0 134.0 188.0 183.0 205.0 97.0 194.0 14.0 181.0 237.0 47.0 163.0 251.0 86.0 18.0 182.0 1.0 98.0 13.0 130.0 33.0 90.0 205.0 134.0 28.0 194.0 218.0 59.0 198.0 112.0 219.0 178.0 24.0 249.0 194.0 201.0], [8 8]));",
+      "expr": "graycomatrix(I)",
+      "dims": [
+        8,
+        8
+      ],
+      "data": [
+        4.0,
+        2.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        3.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        2.0,
+        2.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        2.0,
+        2.0,
+        1.0,
+        2.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        3.0,
+        2.0,
+        0.0,
+        0.0,
+        4.0,
+        3.0,
+        1.0,
+        2.0,
+        0.0,
+        0.0,
+        2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        3.0,
+        0.0
+      ],
+      "source": "Doc replica + skimage.feature.graycomatrix cross-check"
+    },
+    {
+      "name": "glcm_uint8_default_SI",
+      "setup": "[~,SI]=graycomatrix(uint8(reshape([136.0 193.0 36.0 141.0 235.0 140.0 113.0 64.0 38.0 255.0 22.0 136.0 129.0 83.0 68.0 151.0 217.0 145.0 218.0 0.0 147.0 199.0 90.0 172.0 22.0 167.0 110.0 22.0 51.0 134.0 188.0 183.0 205.0 97.0 194.0 14.0 181.0 237.0 47.0 163.0 251.0 86.0 18.0 182.0 1.0 98.0 13.0 130.0 33.0 90.0 205.0 134.0 28.0 194.0 218.0 59.0 198.0 112.0 219.0 178.0 24.0 249.0 194.0 201.0], [8 8])));",
+      "expr": "SI",
+      "dims": [
+        8,
+        8
+      ],
+      "data": [
+        5.0,
+        7.0,
+        2.0,
+        5.0,
+        8.0,
+        5.0,
+        4.0,
+        3.0,
+        2.0,
+        8.0,
+        1.0,
+        5.0,
+        5.0,
+        3.0,
+        3.0,
+        5.0,
+        7.0,
+        5.0,
+        7.0,
+        1.0,
+        5.0,
+        7.0,
+        3.0,
+        6.0,
+        1.0,
+        6.0,
+        4.0,
+        1.0,
+        2.0,
+        5.0,
+        6.0,
+        6.0,
+        7.0,
+        4.0,
+        7.0,
+        1.0,
+        6.0,
+        8.0,
+        2.0,
+        6.0,
+        8.0,
+        3.0,
+        1.0,
+        6.0,
+        1.0,
+        4.0,
+        1.0,
+        5.0,
+        2.0,
+        3.0,
+        7.0,
+        5.0,
+        1.0,
+        7.0,
+        7.0,
+        2.0,
+        7.0,
+        4.0,
+        7.0,
+        6.0,
+        1.0,
+        8.0,
+        7.0,
+        7.0
+      ],
+      "source": "Doc replica (floor scaling 1..8)"
+    },
+    {
+      "name": "glcm_double_opts_G",
+      "setup": "I=reshape([0.05 0.15 0.65 0.95 0.25 0.45 0.85 0.05 0.55 NaN 0.15 0.35 0.85 0.75 0.25 0.65 0.95 0.35 0.55 0.75], [4 5]);",
+      "expr": "graycomatrix(I,'GrayLimits',[0.1 0.9],'NumLevels',4,'Offset',[0 1;-1 1;-1 0;-1 -1],'Symmetric',true)",
+      "dims": [
+        4,
+        4,
+        4
+      ],
+      "data": [
+        4.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        0.0,
+        1.0,
+        1.0,
+        2.0,
+        1.0,
+        0.0,
+        3.0,
+        2.0,
+        1.0,
+        3.0,
+        2.0,
+        4.0,
+        2.0,
+        0.0,
+        1.0,
+        2.0,
+        0.0,
+        2.0,
+        0.0,
+        0.0,
+        2.0,
+        2.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        4.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        0.0,
+        1.0,
+        2.0,
+        2.0,
+        1.0,
+        0.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        0.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        0.0,
+        0.0,
+        2.0,
+        2.0,
+        0.0,
+        0.0,
+        2.0,
+        2.0,
+        2.0,
+        2.0,
+        0.0
+      ],
+      "source": "Doc replica with GrayLimits, NumLevels, multi Offset, Symmetric, NaN"
+    },
+    {
+      "name": "glcm_double_opts_SI",
+      "setup": "[~,SI]=graycomatrix(reshape([0.05 0.15 0.65 0.95 0.25 0.45 0.85 0.05 0.55 NaN 0.15 0.35 0.85 0.75 0.25 0.65 0.95 0.35 0.55 0.75], [4 5]),'GrayLimits',[0.1 0.9],'NumLevels',4);",
+      "expr": "SI",
+      "dims": [
+        4,
+        5
+      ],
+      "data": [
+        1.0,
+        1.0,
+        3.0,
+        4.0,
+        1.0,
+        2.0,
+        4.0,
+        1.0,
+        3.0,
+        null,
+        1.0,
+        2.0,
+        4.0,
+        4.0,
+        1.0,
+        3.0,
+        4.0,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "source": "Doc replica SI with NaN preserved"
+    },
+    {
+      "name": "glcm_double_autolimits_G",
+      "setup": "I=reshape([0.05 0.15 0.65 0.95 0.25 0.45 0.85 0.05 0.55 NaN 0.15 0.35 0.85 0.75 0.25 0.65 0.95 0.35 0.55 0.75], [4 5]);",
+      "expr": "graycomatrix(I,'GrayLimits',[],'NumLevels',5)",
+      "dims": [
+        5,
+        5
+      ],
+      "data": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        2.0,
+        3.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "source": "Doc replica with GrayLimits=[]"
+    },
+    {
+      "name": "glcm_double_autolimits_SI",
+      "setup": "[~,SI]=graycomatrix(reshape([0.05 0.15 0.65 0.95 0.25 0.45 0.85 0.05 0.55 NaN 0.15 0.35 0.85 0.75 0.25 0.65 0.95 0.35 0.55 0.75], [4 5]),'GrayLimits',[],'NumLevels',5);",
+      "expr": "SI",
+      "dims": [
+        4,
+        5
+      ],
+      "data": [
+        1.0,
+        1.0,
+        4.0,
+        5.0,
+        2.0,
+        3.0,
+        5.0,
+        1.0,
+        3.0,
+        null,
+        1.0,
+        2.0,
+        5.0,
+        4.0,
+        2.0,
+        4.0,
+        5.0,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "source": "Doc replica SI with GrayLimits=[]"
+    },
+    {
+      "name": "graycoprops_Contrast",
+      "setup": "G=reshape([4.0 2.0 2.0 2.0 2.0 0.0 1.0 1.0 2.0 1.0 0.0 3.0 2.0 1.0 3.0 2.0 4.0 2.0 0.0 1.0 2.0 0.0 2.0 0.0 0.0 2.0 2.0 0.0 1.0 0.0 0.0 4.0 2.0 2.0 2.0 2.0 2.0 0.0 1.0 2.0 2.0 1.0 0.0 2.0 2.0 2.0 2.0 2.0 0.0 2.0 2.0 2.0 2.0 0.0 0.0 2.0 2.0 0.0 0.0 2.0 2.0 2.0 2.0 0.0], [4 4 4]);S=graycoprops(G,'all');",
+      "expr": "S.Contrast",
+      "dims": [
+        1,
+        4
+      ],
+      "data": [
+        2.571428571428571,
+        1.3,
+        3.0,
+        3.8
+      ],
+      "source": "Haralick (1973) / doc replica + skimage cross-check (Contrast/Correlation/Energy)"
+    },
+    {
+      "name": "graycoprops_Correlation",
+      "setup": "G=reshape([4.0 2.0 2.0 2.0 2.0 0.0 1.0 1.0 2.0 1.0 0.0 3.0 2.0 1.0 3.0 2.0 4.0 2.0 0.0 1.0 2.0 0.0 2.0 0.0 0.0 2.0 2.0 0.0 1.0 0.0 0.0 4.0 2.0 2.0 2.0 2.0 2.0 0.0 1.0 2.0 2.0 1.0 0.0 2.0 2.0 2.0 2.0 2.0 0.0 2.0 2.0 2.0 2.0 0.0 0.0 2.0 2.0 0.0 0.0 2.0 2.0 2.0 2.0 0.0], [4 4 4]);S=graycoprops(G,'all');",
+      "expr": "S.Correlation",
+      "dims": [
+        1,
+        4
+      ],
+      "data": [
+        0.16000000000000006,
+        0.5446584938704027,
+        -0.012987012987012976,
+        -0.31034482758620685
+      ],
+      "source": "Haralick (1973) / doc replica + skimage cross-check (Contrast/Correlation/Energy)"
+    },
+    {
+      "name": "graycoprops_Energy",
+      "setup": "G=reshape([4.0 2.0 2.0 2.0 2.0 0.0 1.0 1.0 2.0 1.0 0.0 3.0 2.0 1.0 3.0 2.0 4.0 2.0 0.0 1.0 2.0 0.0 2.0 0.0 0.0 2.0 2.0 0.0 1.0 0.0 0.0 4.0 2.0 2.0 2.0 2.0 2.0 0.0 1.0 2.0 2.0 1.0 0.0 2.0 2.0 2.0 2.0 2.0 0.0 2.0 2.0 2.0 2.0 0.0 0.0 2.0 2.0 0.0 0.0 2.0 2.0 2.0 2.0 0.0], [4 4 4]);S=graycoprops(G,'all');",
+      "expr": "S.Energy",
+      "dims": [
+        1,
+        4
+      ],
+      "data": [
+        0.08418367346938774,
+        0.135,
+        0.07396449704142012,
+        0.10000000000000002
+      ],
+      "source": "Haralick (1973) / doc replica + skimage cross-check (Contrast/Correlation/Energy)"
+    },
+    {
+      "name": "graycoprops_Homogeneity",
+      "setup": "G=reshape([4.0 2.0 2.0 2.0 2.0 0.0 1.0 1.0 2.0 1.0 0.0 3.0 2.0 1.0 3.0 2.0 4.0 2.0 0.0 1.0 2.0 0.0 2.0 0.0 0.0 2.0 2.0 0.0 1.0 0.0 0.0 4.0 2.0 2.0 2.0 2.0 2.0 0.0 1.0 2.0 2.0 1.0 0.0 2.0 2.0 2.0 2.0 2.0 0.0 2.0 2.0 2.0 2.0 0.0 0.0 2.0 2.0 0.0 0.0 2.0 2.0 2.0 2.0 0.0], [4 4 4]);S=graycoprops(G,'all');",
+      "expr": "S.Homogeneity",
+      "dims": [
+        1,
+        4
+      ],
+      "data": [
+        0.5357142857142857,
+        0.7250000000000001,
+        0.4871794871794872,
+        0.38333333333333336
+      ],
+      "source": "Haralick (1973) / doc replica + skimage cross-check (Contrast/Correlation/Energy)"
+    },
+    {
+      "name": "graycoprops_const_corr",
+      "setup": "S=graycoprops(reshape([0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 10.0 0.0 0.0 0.0 0.0 0.0], [4 4]),'Correlation');",
+      "expr": "S.Correlation",
+      "dims": [
+        1,
+        1
+      ],
+      "data": [
+        null
+      ],
+      "source": "Doc: constant GLCM Correlation is NaN"
+    }
+  ]
+}

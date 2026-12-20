@@ -838,4 +838,347 @@ mod image_viewer_tests {
         host.app.colormap = "M".into();
         assert!(compute(&mut host, &ws).is_err());
     }
+
+    fn text_rects<'a>(output: &egui::FullOutput, labels: &[&'a str]) -> Vec<(&'a str, egui::Rect)> {
+        let mut found = Vec::new();
+        for s in &output.shapes {
+            if let egui::Shape::Text(t) = &s.shape {
+                let rect = t.visual_bounding_rect();
+                if s.clip_rect.contains_rect(rect)
+                    && let Some(&label) = labels.iter().find(|&&l| l == t.galley.text())
+                {
+                    found.push((label, rect));
+                }
+            }
+        }
+        found
+    }
+
+    fn assert_single_row(rects: &[(&str, egui::Rect)], context: &str) {
+        assert!(!rects.is_empty(), "{context}: expected visible buttons");
+        let min_y = rects
+            .iter()
+            .map(|(_, r)| r.center().y)
+            .fold(f32::INFINITY, f32::min);
+        let max_y = rects
+            .iter()
+            .map(|(_, r)| r.center().y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_y - min_y <= 4.0,
+            "{context}: buttons wrapped across rows: {rects:?}"
+        );
+    }
+
+    #[test]
+    fn toolbar_image_viewer_one_row_and_more_overflow() {
+        let header_all = ["Fit", "100 %", "Pan", "Crop", "Distance", "Contrast"];
+        let presets = ["Original", "Data range", "Saturate 1%"];
+        for w in [800., 1024., 1400.] {
+            let (_, ws) = workspace("I=uint8(reshape(1:42,6,7));");
+            let mut host = viewer();
+            compute(&mut host, &ws).unwrap();
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx);
+            let size = egui::vec2(w, 720.);
+            for _ in 0..3 {
+                crate::headless::run(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| apps::image_viewer::show(&mut host, ui, &ws, false, &mut None),
+                );
+            }
+            let out = crate::headless::run(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| apps::image_viewer::show(&mut host, ui, &ws, false, &mut None),
+            );
+            assert!(
+                text_rects(&out, &["More"]).is_empty(),
+                "no More menu expected at {w}"
+            );
+            let h = text_rects(&out, &header_all);
+            assert_eq!(h.len(), header_all.len(), "all header tools at {w}: {h:?}");
+            assert_single_row(&h, &format!("IMAGE header at {w}"));
+            let p = text_rects(&out, &presets);
+            assert_eq!(p.len(), presets.len(), "all contrast presets at {w}: {p:?}");
+            assert_single_row(&p, &format!("contrast presets at {w}"));
+            let max_preset_x = p
+                .iter()
+                .map(|(_, r)| r.max.x)
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                max_preset_x <= 280.,
+                "contrast presets overflowed INPUTS column at {w}: {p:?}"
+            );
+        }
+
+        // At 560 px the IMAGE header stays one row (with More allowed), and all
+        // three contrast presets remain visible in INPUTS on one row.
+        {
+            let (_, ws) = workspace("I=uint8(reshape(1:42,6,7));");
+            let mut host = viewer();
+            compute(&mut host, &ws).unwrap();
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx);
+            let size = egui::vec2(560., 720.);
+            for _ in 0..3 {
+                crate::headless::run(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| apps::image_viewer::show(&mut host, ui, &ws, false, &mut None),
+                );
+            }
+            let out = crate::headless::run(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| apps::image_viewer::show(&mut host, ui, &ws, false, &mut None),
+            );
+            let mut h = text_rects(&out, &header_all);
+            h.extend(text_rects(&out, &["More"]));
+            assert_single_row(&h, "IMAGE header at 560");
+            let p = text_rects(&out, &presets);
+            assert_eq!(p.len(), presets.len(), "all contrast presets at 560: {p:?}");
+            assert_single_row(&p, "contrast presets at 560");
+        }
+
+        // When the IMAGE panel is narrower than Fit + 100 % + all 4 tools, it
+        // stays one row + More and selecting Contrast via More switches the tool.
+        let (_, ws) = workspace("I=uint8(reshape(1:42,6,7));");
+        let mut host = viewer();
+        compute(&mut host, &ws).unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx);
+        let narrow = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240., 600.));
+        let run_narrow = |host: &mut Host<ImageViewer>, events: Vec<egui::Event>| {
+            crate::headless::run(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(narrow), |ui| {
+                        host.app.main_ui(ui);
+                    });
+                },
+            )
+        };
+        for _ in 0..2 {
+            run_narrow(&mut host, vec![]);
+        }
+        let out = run_narrow(&mut host, vec![]);
+        let more = text_rects(&out, &["More"]);
+        assert!(!more.is_empty(), "expected More when IMAGE panel is narrow");
+        let mut h = text_rects(&out, &header_all);
+        assert!(
+            !h.iter().any(|(l, _)| *l == "Contrast"),
+            "Contrast should overflow into More"
+        );
+        h.push(more[0]);
+        assert_single_row(&h, "narrow IMAGE header + More");
+
+        let more_pos = more[0].1.center();
+        for pressed in [true, false] {
+            run_narrow(
+                &mut host,
+                vec![
+                    egui::Event::PointerMoved(more_pos),
+                    pointer(more_pos, pressed),
+                ],
+            );
+        }
+        let menu_out = run_narrow(&mut host, vec![]);
+        let contrast = text_rects(&menu_out, &["Contrast"]);
+        assert_eq!(contrast.len(), 1, "Contrast must appear inside More menu");
+        let c_pos = contrast[0].1.center();
+        for pressed in [true, false] {
+            run_narrow(
+                &mut host,
+                vec![egui::Event::PointerMoved(c_pos), pointer(c_pos, pressed)],
+            );
+        }
+        assert_eq!(host.app.tool, Tool::Contrast);
+    }
+
+    /// Runs `code` in the desktop worker (in `dir`) and applies its launches.
+    fn launch(app: &mut Workspace, dir: &std::path::Path, code: &str) {
+        app.submit(worker::Job::ScriptInFolder(code.into(), dir.to_owned()));
+        let until = Instant::now() + Duration::from_secs(60);
+        while app.busy {
+            app.receive();
+            assert!(Instant::now() < until, "{code}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            app.toolkits.apps.is_open(AppKind::ImageViewer),
+            "{code}: {}",
+            app.status
+        );
+    }
+    fn display_bytes(host: &Host<ImageViewer>) -> Vec<f64> {
+        values(&host.app.current.as_ref().unwrap().display)
+    }
+
+    /// imtool doc Syntax forms through the real worker: the viewer opens with
+    /// the call's image, display range, map and zoom; nothing is added to the
+    /// workspace. magic(4) holds 1..16 (published magic-square definition).
+    #[test]
+    fn image_viewer_opens_imtool_call_forms() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        let ws = Snapshot::default();
+
+        // imtool(I,[low high]): NumPy reference
+        // np.floor(np.clip((I-20)/80,0,1)*255+0.5) for I = uint8(magic(4)*10).
+        launch(&mut app, dir.path(), "imtool(uint8(magic(4)*10),[20 100])");
+        let host = &mut app.toolkits.apps.image;
+        assert_eq!(host.app.display_range, Some([20., 100.]));
+        assert!(!host.app.file_source);
+        compute(host, &ws).unwrap();
+        let s = host.app.current.as_ref().unwrap();
+        assert_eq!((s.source_size, s.image.class()), ([4, 4], "uint8"));
+        assert_eq!(
+            display_bytes(host),
+            [
+                255., 96., 223., 64., 0., 255., 159., 255., 32., 255., 128., 255., 255., 191.,
+                255., 0.
+            ]
+        );
+        assert!(
+            host.app
+                .results()
+                .contains(&("Display range", "[20 100]".into()))
+        );
+        // The script reads the call's array privately; export needs a workspace source.
+        assert!(host.request(&ws).unwrap().code.contains("iv_call_image"));
+        assert!(host.app.script(&ws).is_err());
+
+        // imtool(I,[]) and imageViewer(I,'DisplayRange',[]): [min max] = [1 16];
+        // NumPy np.floor((I-1)/15*255+0.5).
+        for code in ["imtool(magic(4),[])", "imageViewer(magic(4),'DisplayRange',[])"] {
+            launch(&mut app, dir.path(), code);
+            let host = &mut app.toolkits.apps.image;
+            assert_eq!(host.app.display_range, Some([1., 16.]), "{code}");
+            compute(host, &ws).unwrap();
+            assert_eq!(host.app.current.as_ref().unwrap().image.class(), "double");
+            assert_eq!(
+                display_bytes(host),
+                [
+                    255., 68., 136., 51., 17., 170., 102., 221., 34., 153., 85., 238., 204.,
+                    119., 187., 0.
+                ],
+                "{code}"
+            );
+        }
+
+        // imtool(RGB) and imtool(BW).
+        for (code, size, class) in [
+            ("imtool(rand(5,6,3))", [5, 6], "double"),
+            ("imtool(true(3,4))", [3, 4], "logical"),
+        ] {
+            launch(&mut app, dir.path(), code);
+            let host = &mut app.toolkits.apps.image;
+            assert_eq!(host.app.display_range, None, "{code}");
+            compute(host, &ws).unwrap();
+            let s = host.app.current.as_ref().unwrap();
+            assert_eq!((s.source_size, s.image.class()), (size, class), "{code}");
+        }
+        let channels = |host: &Host<ImageViewer>| {
+            let display = &host.app.current.as_ref().unwrap().display;
+            display.dims().get(2).copied().unwrap_or(1)
+        };
+
+        // imtool(X,cmap): uint8 indices are zero-based rows of the map.
+        launch(
+            &mut app,
+            dir.path(),
+            "imtool(uint8([0 1; 2 1]), [0 0 0; 1 0 0; 0 0 1])",
+        );
+        let host = &mut app.toolkits.apps.image;
+        compute(host, &ws).unwrap();
+        let s = host.app.current.as_ref().unwrap();
+        assert_eq!((s.map.rows(), s.map.cols()), (3, 3));
+        assert_eq!(values(&s.map), [0., 1., 0., 0., 0., 0., 0., 0., 1.]);
+        assert_eq!(channels(host), 3);
+        // Rows (0,0)=black (1,0)=blue (0,1)=red (1,1)=red, column-major per plane.
+        assert_eq!(
+            display_bytes(host),
+            [0., 0., 255., 255., 0., 0., 0., 0., 0., 255., 0., 0.]
+        );
+        // The map is written into the script, so Export still reproduces it.
+        assert!(host.app.execution_script(&ws).unwrap().contains("[0 0 0; 1 0 0; 0 0 1]"));
+
+        // 'Colormap' on an intensity image: gray2ind rows round(x*(n-1)) (Octave gray2ind).
+        launch(
+            &mut app,
+            dir.path(),
+            "imtool(uint8([0 255]),'Colormap',[0 0 0; 1 1 1; 1 0 0])",
+        );
+        let host = &mut app.toolkits.apps.image;
+        compute(host, &ws).unwrap();
+        assert_eq!(channels(host), 3);
+        assert_eq!(display_bytes(host), [0., 255., 0., 0., 0., 0.]);
+        // The exported image stays the call's data.
+        assert_eq!(values(&host.app.current.as_ref().unwrap().image), [0., 255.]);
+
+        // imtool(filename): a temp PNG written with imwrite; an indexed PNG keeps its map.
+        launch(
+            &mut app,
+            dir.path(),
+            "imwrite(uint8(magic(4)*10), 'gray.png'); imwrite(uint8([0 1; 1 0]), [0 0 0; 1 0 0], 'indexed.png'); clear; imtool('gray.png', [20 100])",
+        );
+        let host = &mut app.toolkits.apps.image;
+        assert!(host.app.file_source);
+        assert_eq!(
+            std::path::Path::new(&host.app.path).canonicalize().unwrap(),
+            dir.path().join("gray.png").canonicalize().unwrap()
+        );
+        assert_eq!(host.app.display_range, Some([20., 100.]));
+        compute(host, &ws).unwrap();
+        let s = host.app.current.as_ref().unwrap();
+        assert_eq!((s.source_size, s.image.class()), ([4, 4], "uint8"));
+        assert_eq!(display_bytes(host)[..4], [255., 96., 223., 64.]);
+        assert!(host.app.script(&ws).is_ok(), "a file source exports");
+        launch(&mut app, dir.path(), "imageViewer('indexed.png')");
+        let host = &mut app.toolkits.apps.image;
+        compute(host, &ws).unwrap();
+        let s = host.app.current.as_ref().unwrap();
+        assert!(s.map.rows() >= 2 && s.map.cols() == 3);
+        assert_eq!(values(&s.map)[..2], [0., 1.]);
+
+        // 'InitialMagnification': percent of image pixels, 'fit', and 'adaptive'.
+        for (code, zoom) in [
+            ("imtool(magic(4),'InitialMagnification',200)", Some(2.)),
+            ("imtool(magic(4),'InitialMagnification','fit')", None),
+            ("imtool(magic(4))", Some(1.)),
+            ("imtool(zeros(4000,10))", None),
+        ] {
+            launch(&mut app, dir.path(), code);
+            let host = &mut app.toolkits.apps.image;
+            compute(host, &ws).unwrap();
+            main_frame(&mut host.app, &ctx, vec![]);
+            assert_eq!(host.app.zoom, zoom, "{code}");
+            assert!(host.app.magnification.is_none());
+        }
+        assert!(app.variables.is_empty(), "no hidden workspace variables");
+
+    }
 }

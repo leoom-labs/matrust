@@ -334,37 +334,62 @@ impl Workspace {
                     .to_string_lossy(),
             )
             .on_hover_text(crate::path_label::display(&viewer.path).to_string());
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Fit image").clicked() {
-                    viewer.fit = true;
-                }
-                if ui.button("1:1 preview").clicked() {
+            let is_eps = eps_preview::is_eps(&viewer.path);
+            let mut row1 = vec![
+                tokens::ToolbarItem::button("Fit image"),
+                tokens::ToolbarItem::button("1:1 preview"),
+                tokens::ToolbarItem::button("Zoom out"),
+                tokens::ToolbarItem::button("Zoom in"),
+                tokens::ToolbarItem::button("Reload image").with_enabled(!self.busy),
+            ];
+            if is_eps {
+                row1.push(
+                    tokens::ToolbarItem::button("EPS renderer...")
+                        .with_enabled(eps_settings_enabled),
+                );
+            }
+            let close_idx = row1.len();
+            row1.push(tokens::ToolbarItem::button("Close preview"));
+            let zoom_text = (!viewer.fit).then(|| format!("{:.0}%", viewer.zoom * 100.));
+            let clicked_row1 = ui
+                .horizontal(|ui| {
+                    let zoom_reserve = zoom_text.as_ref().map_or(0.0, |z| {
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        ui.painter()
+                            .layout_no_wrap(z.clone(), font, egui::Color32::WHITE)
+                            .size()
+                            .x
+                            + ui.spacing().item_spacing.x
+                    });
+                    let available = (ui.available_width() - zoom_reserve).max(0.0);
+                    let clicked = tokens::overflow_toolbar_inline(ui, available, &row1);
+                    if let Some(z) = &zoom_text {
+                        ui.label(z);
+                    }
+                    clicked
+                })
+                .inner;
+            match clicked_row1 {
+                Some(0) => viewer.fit = true,
+                Some(1) => {
                     viewer.fit = false;
                     viewer.zoom = 1.;
                 }
-                if ui.button("Zoom out").clicked() {
+                Some(2) => {
                     viewer.fit = false;
                     viewer.zoom = (viewer.zoom / 1.25).max(0.01);
                 }
-                if ui.button("Zoom in").clicked() {
+                Some(3) => {
                     viewer.fit = false;
                     viewer.zoom = (viewer.zoom * 1.25).clamp(0.01, 8.);
                 }
-                if !viewer.fit {
-                    ui.label(format!("{:.0}%", viewer.zoom * 100.));
-                }
-                reload = ui
-                    .add_enabled(!self.busy, egui::Button::new("Reload image"))
-                    .clicked();
-                if eps_preview::is_eps(&viewer.path) {
-                    configure_eps = ui
-                        .add_enabled(eps_settings_enabled, egui::Button::new("EPS renderer..."))
-                        .clicked();
-                }
-                close = ui.button("Close preview").clicked();
-            });
+                Some(4) => reload = true,
+                Some(5) if is_eps => configure_eps = true,
+                Some(i) if i == close_idx => close = true,
+                _ => {}
+            }
             ui.add_enabled_ui(!self.busy, |ui| {
-                ui.horizontal_wrapped(|ui| {
+                ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("preview_export_format")
                         .selected_text(viewer.export_format.label())
                         .show_ui(ui, |ui| {
@@ -376,16 +401,26 @@ impl Workspace {
                                 );
                             }
                         });
-                    save = ui.button("Save preview...").clicked();
-                    save_original = ui.add_enabled(viewer.original.is_some(), egui::Button::new("Save original copy...")).on_hover_text("Copy all original bytes, pages, vectors and bit depth; no preview conversion").clicked();
-                    copy = ui.button("Copy image").clicked();
-                    ui.weak(format!(
-                        "{} x {} | 8-bit preview",
-                        viewer.preview_size[0], viewer.preview_size[1]
-                    ));
+                    let row2 = [
+                        tokens::ToolbarItem::button("Save preview..."),
+                        tokens::ToolbarItem::button("Save original copy...")
+                            .with_enabled(viewer.original.is_some())
+                            .with_hover("Copy all original bytes, pages, vectors and bit depth; no preview conversion"),
+                        tokens::ToolbarItem::button("Copy image"),
+                    ];
+                    let available = ui.available_width();
+                    match tokens::overflow_toolbar_inline(ui, available, &row2) {
+                        Some(0) => save = true,
+                        Some(1) => save_original = true,
+                        Some(2) => copy = true,
+                        _ => {}
+                    }
                 });
             });
-            ui.weak("PNG/TIFF preserve transparency; JPEG/BMP and clipboard use white.");
+            ui.weak(format!(
+                "{} x {} | 8-bit preview · PNG/TIFF preserve transparency; JPEG/BMP and clipboard use white.",
+                viewer.preview_size[0], viewer.preview_size[1]
+            ));
             if let Some(error) = &viewer.error {
                 ui.colored_label(tokens::palette(ui.ctx()).error, error);
             }
@@ -394,7 +429,7 @@ impl Workspace {
             }
             if let Some(page) = &viewer.page {
                 ui.add_enabled_ui(!self.busy, |ui| {
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
                         if ui
                             .add_enabled(page.index > 0, egui::Button::new("Previous page"))
                             .clicked()

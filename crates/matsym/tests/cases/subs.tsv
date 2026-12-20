@@ -1,0 +1,99 @@
+# c8 substitution, structure queries, relations and assumption-dependent elementary values.
+# input<TAB>expected (MATLAB display text). Rows joined with "; ". `;` separates statements.
+# Lines marked "# nosympy": assumption-dependent values, logical/text outputs, structure queries.
+subs(x^2 + 1, x, 2)	5
+subs(x^2 + 1, x, y)	y^2 + 1
+subs(x + y, x, 3)	y + 3
+subs(x*y, y, x)	x^2
+subs(sin(x), x, pi)	0
+subs(sin(x), x, pi/6)	1/2
+subs(cos(x) + x, x, 0)	1
+subs(exp(x), x, log(2))	2
+subs(x^2, x, [1, 2, 3])	[1, 4, 9]
+subs(x + 1, x, [1, 2; 3, 4])	[2, 3]; [4, 5]
+subs(x + y, [x, y], [1, 2])	3
+subs(x*y + z, [x, y, z], [2, 3, 4])	10
+subs(x^2 + y, x, y)	y^2 + y
+subs(2*x, x, 1/2)	1
+subs(sqrt(x), x, 4)	2
+subs(sqrt(x), x, 8)	2*2^(1/2)
+subs(x^3, x, -2)	-8
+subs([x, x^2], x, 3)	[3, 9]
+subs([x, y], x, z)	[z, y]
+subs(x + 1, 5)	6
+subs(a*x + b, 2)	2*a + b
+subs(y^2 + w, 3)	w + 9
+subs(sin(x) + cos(x), x, pi/4)	2^(1/2)
+subs(x^2 + 2*x + 1, x, -1)	0
+subs(f(x), x, 2)	f(2)
+subs(abs(x), x, -3)	3
+subs(log(x), x, 1)	0
+subs(x + y, x + y, z)	z
+subs(sin(x + y), x + y, pi/2)	1
+subs(x == y, x, 1)	1 == y  # nosympy
+subs(x^y, y, 0)	1
+subs(1/x, x, 2)	1/2
+subs(x, x, x + 1)	x + 1
+subs(x*y, x, 0)	0
+compose(x^2, y + 1)	(y + 1)^2
+compose(sin(x), x^2)	sin(x^2)
+compose(x + 1, 2*y)	2*y + 1
+compose(exp(x), log(y))	y
+compose(x^2, sin(t), x, t)	sin(t)^2
+compose(x^2, y + 1, x, y, z)	(z + 1)^2
+compose(1/x, x + 1)	1/(x + 1)
+children(x + y)	[x, y]  # nosympy
+children(x^2 + 2*x + 1)	[x^2, 2*x, 1]  # nosympy
+children(x*y)	[x, y]  # nosympy
+children(x^3)	[x, 3]  # nosympy
+children(sin(x))	x  # nosympy
+children(x == y + 1)	[x, y + 1]  # nosympy
+children(x)	x  # nosympy
+children(x - y)	[x, -y]  # nosympy
+lhs(x == y + 1)	x
+rhs(x == y + 1)	y + 1
+lhs(x^2 < 3)	x^2
+rhs(x^2 < 3)	3
+lhs([x == 1, y == 2])	[x, y]
+rhs([x == 1, y == 2])	[1, 2]
+symvar(a*x + w*y + z, 1)	x  # nosympy
+symvar(a*x + w*y + z, 2)	[x, y]  # nosympy
+symvar(a*b + w*y + z, 3)	[y, w, z]  # nosympy
+symvar(s + t, 1)	t  # nosympy
+assume(x > 0); abs(x)	x  # nosympy
+assume(x < 0); abs(x)	-x  # nosympy
+assume(x >= 0); abs(x)	x  # nosympy
+abs(x)	abs(x)
+assume(x > 0); sign(x)	1  # nosympy
+assume(x < 0); sign(x)	-1  # nosympy
+assume(x > 0); sqrt(x^2)	x  # nosympy
+assume(x < 2); sqrt(x^2)	abs(x)  # nosympy
+assume(x < 0); sqrt(x^2)	-x  # nosympy
+sqrt(x^2)	(x^2)^(1/2)
+assume(x > 0); real(x)	x  # nosympy
+assume(x > 0); imag(x)	0  # nosympy
+assume(x > 0); conj(x)	x  # nosympy
+assume(x > 0); x'	x  # nosympy
+x'	conj(x)
+assume(x > 0); log(exp(x))	x  # nosympy
+log(exp(x))	log(exp(x))
+assume(x > 0); abs(x^2 + 1)	x^2 + 1  # nosympy
+abs(x^2 + 1)	abs(x^2 + 1)
+assume(x > 0); assume(y > 0); abs(x*y)	x*y  # nosympy
+assume(x > 0); abs(-2*x)	2*x  # nosympy
+assume(x > 0); sign(x + 1)	1  # nosympy
+assume(x > 0); abs(exp(x))	exp(x)  # nosympy
+assume(x > 0); assumeAlso(x < 0); x	error: Inconsistent assumptions.  # nosympy
+assume(x, 1)	error: Second argument must be an assumption type text.  # nosympy
+lhs(x + 1)	error: Input must be a symbolic equation or inequality.  # nosympy
+subs(x + y, [x, y], [1, 2, 3])	error: Inputs 2 and 3 must have the same number of elements.  # nosympy
+assume(x > 0); assume(x, 'clear'); abs(x)	error: Text literals are not supported in symbolic expressions.  # nosympy
+# fix round 1: doc compose examples, sub-sums/sub-products (SymPy subs agrees)
+compose(x^t, sin(y), x, z)	sin(z)^t
+compose(x^t, sin(y), t, z)	x^sin(z)
+compose(x^t, exp(-y/u), x, y, z)	exp(-z/u)^t
+compose(1/(1 + x^2), sin(y), t)	1/(sin(t)^2 + 1)
+subs(x + y + z, x + z, t)	t + y
+subs(x*y*z, x*z, t)	t*y
+# the checker maps sinc to sin(pi*x)/(pi*x), NaN at 0 under subs; doc sinc(0) = 1
+subs(sinc(x), x, 0)	1  # nosympy

@@ -798,12 +798,12 @@ const TWO_VIEW_CALIBRATION_POINTS: &str = "\
 #[test]
 fn feval_nd_forwards_only_camera_functions() {
     let mut e = Engine::with_limits(Default::default());
-    // Pre-7d behaviour: non-camera feval on 3-D array raises the N-D error.
-    error_has(
+    // IPT s3: image functions take N-D input through feval as well.
+    run(&mut e, "rgb = cat(3, ones(2), zeros(2), zeros(2));");
+    assert!(truth(
         &mut e,
-        "rgb = cat(3, ones(2), zeros(2), zeros(2)); feval(@rgb2gray, rgb);",
-        "does not support N-D arrays yet",
-    );
+        "isequal(feval(@rgb2gray, rgb), rgb2gray(rgb))"
+    ));
     // Camera N-D functions still work via feval.
     run(&mut e, TWO_VIEW_CALIBRATION_POINTS);
     run(

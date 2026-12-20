@@ -291,6 +291,66 @@ impl Workspace {
         focus_areas::register(ui, &focus_area, focus_areas::Area::Workspace);
         focus_area
     }
+    pub(super) fn debug_variables_ui_bounded(&mut self, ui: &mut egui::Ui, height: f32) {
+        let start = ui.cursor().top();
+        let needle = self.workspace_tools.filter.as_bytes();
+        let total = self.debug_ui.snapshot.variables.len();
+        if total == 0 {
+            let rest = height - (ui.cursor().top() - start);
+            chrome::empty_state(ui, "workspace", rest, |ui| {
+                ui.weak(chrome::NO_VARIABLES);
+            });
+            return;
+        }
+        let visible_indices: Vec<usize> = self
+            .debug_ui
+            .snapshot
+            .variables
+            .iter()
+            .enumerate()
+            .filter(|(_, var)| {
+                needle.is_empty()
+                    || var
+                        .name
+                        .as_bytes()
+                        .windows(needle.len())
+                        .any(|w| w.eq_ignore_ascii_case(needle))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if visible_indices.is_empty() {
+            ui.weak("No matching variables");
+        }
+        let item_spacing = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = 0.;
+        let row_layout = row::Layout::new(ui);
+        row_layout.debug_header(ui);
+        let counter = !self.workspace_tools.filter.is_empty();
+        let row_height = row_layout.height;
+        egui::ScrollArea::vertical()
+            .id_salt("debug_workspace_variables")
+            .min_scrolled_height(row_height)
+            .max_height(
+                (height
+                    - (ui.cursor().top() - start)
+                    - if counter {
+                        ui.text_style_height(&egui::TextStyle::Body) + item_spacing
+                    } else {
+                        0.
+                    })
+                .max(row_height),
+            )
+            .show_rows_themed(ui, row_height, visible_indices.len(), |ui, range| {
+                for pos in range {
+                    let var = &self.debug_ui.snapshot.variables[visible_indices[pos]];
+                    let _ = ui.push_id(&var.name, |ui| row_layout.debug_row(ui, var));
+                }
+            });
+        ui.spacing_mut().item_spacing.y = item_spacing;
+        if counter {
+            ui.weak(format!("{} of {} variables", visible_indices.len(), total));
+        }
+    }
     pub(super) fn workspace_variables_ui_bounded(
         &mut self,
         ui: &mut egui::Ui,

@@ -854,3 +854,61 @@ fn verbatim_local_paths_read_and_network_paths_stay_refused() {
         );
     }
 }
+
+#[test]
+fn copied_or_moved_function_file_is_found_after_a_cached_miss() {
+    let temp = folder();
+    let store = temp.path().join("store");
+    let work = temp.path().join("work");
+    fs::create_dir(&store).unwrap();
+    fs::create_dir(&work).unwrap();
+    fs::write(store.join("fx1211a.m"), "function y=fx1211a; y=11; end").unwrap();
+    fs::write(store.join("fx1211b.m"), "function y=fx1211b; y=12; end").unwrap();
+    let mut e = Engine::default();
+    e.set_current_folder(&work).unwrap();
+    // Each name misses first and appears in the folder within ONE execution
+    // (lookups are reset between executions, so separate steps would pass
+    // without the invalidation).
+    console(
+        &mut e,
+        "a=0; try, a=fx1211a; catch, end; copyfile('../store/fx1211a.m','.'); a=fx1211a;",
+    );
+    console(
+        &mut e,
+        "b=0; try, b=fx1211b; catch, end; movefile('../store/fx1211b.m','.'); b=fx1211b;",
+    );
+    assert_eq!(e.variables["a"].data(), &[11.]);
+    assert_eq!(e.variables["b"].data(), &[12.]);
+}
+
+#[test]
+fn copyfile_drops_cached_package_and_private_misses() {
+    let temp = folder();
+    let store = temp.path().join("store");
+    let work = temp.path().join("work");
+    fs::create_dir(&store).unwrap();
+    fs::create_dir_all(work.join("+pk1211")).unwrap();
+    fs::create_dir_all(work.join("private")).unwrap();
+    fs::write(store.join("pf1211a.m"), "function y=pf1211a; y=11; end").unwrap();
+    fs::write(store.join("pf1211b.m"), "function y=pf1211b; y=12; end").unwrap();
+    fs::write(store.join("pv1211.m"), "function y=pv1211; y=13; end").unwrap();
+    fs::write(work.join("cl1211.m"), "function y=cl1211; y=pv1211(); end").unwrap();
+    let mut e = Engine::default();
+    e.set_current_folder(&work).unwrap();
+    // One execution each: the miss is cached, the file arrives, the call finds it.
+    console(
+        &mut e,
+        "a=0; try, a=pk1211.pf1211a(); catch, end; copyfile('../store/pf1211a.m','+pk1211'); a=pk1211.pf1211a();",
+    );
+    console(
+        &mut e,
+        "b=0; try, b=pk1211.pf1211b(); catch, end; movefile('../store/pf1211b.m','+pk1211'); b=pk1211.pf1211b();",
+    );
+    console(
+        &mut e,
+        "c=0; try, c=cl1211(); catch, end; copyfile('../store/pv1211.m','private'); c=cl1211();",
+    );
+    assert_eq!(e.variables["a"].data(), &[11.]);
+    assert_eq!(e.variables["b"].data(), &[12.]);
+    assert_eq!(e.variables["c"].data(), &[13.]);
+}

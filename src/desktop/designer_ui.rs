@@ -8,6 +8,7 @@ use crate::filter_spec::{
 };
 use crate::panels::PaneBorder;
 use crate::response_plot::Series;
+use crate::theme::ThemedScrollArea;
 
 const SPECS_WIDTH: f32 = 320.;
 const OUTPUT_WIDTH: f32 = 248.;
@@ -392,7 +393,7 @@ impl Toolkits {
                 .add(egui::Button::new("Stop saving").min_size(wide))
                 .clicked()
         {
-            *action = Some(Action::StopModel);
+            *action = Some(Action::StopWork);
         }
         if !self.message.is_empty() {
             ui.add_space(crate::tokens::S);

@@ -317,6 +317,97 @@ impl Workspace {
             .auto_shrink([false, false])
             .show_themed(ui, |ui| self.folder_browser_ui(ui, files_bottom));
     }
+    fn debug_call_stack_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(stack) = self.debug_ui.snapshot.stack.clone() else {
+            return;
+        };
+        panels::header(ui, "Function Call Stack", None, |_| {});
+        let can_switch = self.answer.waiting() && !self.file_action_pending();
+        let p = tokens::palette(ui.ctx());
+        let row_height = if tokens::compact(ui.ctx()) {
+            tokens::COMPACT_ROW
+        } else {
+            tokens::ROW
+        }
+        .max(ui.text_style_height(&egui::TextStyle::Body) + 4.);
+        let mut clicked_frame: Option<usize> = None;
+        let max_rows = stack.frames.len().clamp(1, 5) as f32;
+        egui::ScrollArea::vertical()
+            .id_salt("debug_call_stack")
+            .auto_shrink([false, true])
+            .max_height((row_height * max_rows).max(row_height))
+            .show_themed(ui, |ui| {
+                let item_spacing = ui.spacing().item_spacing.y;
+                ui.spacing_mut().item_spacing.y = 0.;
+                for (idx, frame) in stack.frames.iter().enumerate() {
+                    let selected = stack.selected == Some(idx);
+                    let label = format!("{} (line {})", frame.name, frame.line);
+                    let width = ui.available_width().max(1.);
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(width, row_height),
+                        if can_switch {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::Button,
+                            can_switch,
+                            selected,
+                            &label,
+                        )
+                    });
+                    if ui.is_rect_visible(rect) {
+                        let fill = if selected {
+                            p.accent_soft
+                        } else if can_switch && response.hovered() {
+                            p.canvas
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        };
+                        ui.painter().rect_filled(rect, 0., fill);
+                        if selected {
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(rect.min, egui::vec2(2., rect.height())),
+                                0.,
+                                p.accent,
+                            );
+                        }
+                        let text_rect = rect.shrink2(egui::vec2(tokens::M, 0.));
+                        let font = if selected {
+                            panels::semibold_font(ui, tokens::BODY)
+                        } else {
+                            egui::FontId::proportional(tokens::BODY)
+                        };
+                        let color = if selected { p.accent_text } else { p.text };
+                        let mut job = egui::text::LayoutJob::single_section(
+                            label.clone(),
+                            egui::TextFormat::simple(font, color),
+                        );
+                        job.wrap =
+                            egui::text::TextWrapping::truncate_at_width(text_rect.width().max(0.));
+                        job.wrap.overflow_character = Some('…');
+                        let galley = ui.painter().layout_job(job);
+                        let origin = egui::pos2(
+                            text_rect.left(),
+                            text_rect.center().y - galley.size().y * 0.5,
+                        );
+                        ui.painter()
+                            .with_clip_rect(ui.clip_rect().intersect(text_rect))
+                            .galley(origin, galley, color);
+                    }
+                    if can_switch && response.clicked() {
+                        clicked_frame = Some(idx);
+                    }
+                }
+                ui.spacing_mut().item_spacing.y = item_spacing;
+            });
+        if let Some(target_idx) = clicked_frame {
+            self.select_debug_frame(target_idx);
+        }
+    }
     fn workspace_dock_contents(&mut self, ui: &mut egui::Ui) {
         // Resolve a finite pane before entering any ScrollArea. Its content UI
         // is deliberately unbounded and cannot be used as a height budget.
@@ -333,6 +424,18 @@ impl Workspace {
                 .auto_shrink([false, false])
                 .show_themed(ui, |ui| {
                     let start = ui.cursor().top();
+                    if self.debug_ui.paused {
+                        self.debug_call_stack_ui(ui);
+                        let frame_name = self.debug_ui.paused_frame_label();
+                        let title = format!("Workspace — {frame_name}");
+                        let count = chrome::variable_count(self.debug_ui.snapshot.variables.len());
+                        panels::header(ui, &title, Some(&count), |ui| {
+                            self.workspace_header_tools(ui);
+                        });
+                        let remaining = body.height() - (ui.cursor().top() - start);
+                        self.debug_variables_ui_bounded(ui, remaining.max(0.));
+                        return;
+                    }
                     let count = chrome::variable_count(self.variables.len());
                     panels::header(ui, "Workspace", Some(&count), |ui| {
                         self.workspace_header_tools(ui);

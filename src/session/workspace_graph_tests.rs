@@ -209,6 +209,7 @@ fn stop_at_json_commit_rolls_back_new_workspace_and_figure_files_then_retries() 
             history: vec![],
             model: Model::default(),
             model_path: None,
+            block_diagram_model: None,
             model_baseline: None,
         }
     }

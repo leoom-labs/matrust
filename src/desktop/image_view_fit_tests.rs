@@ -303,3 +303,100 @@ fn actual_preview_controls_and_window_restore_keep_centered_fit_and_manual_sizes
         }
     }
 }
+
+fn text_rects<'a>(output: &egui::FullOutput, labels: &[&'a str]) -> Vec<(&'a str, egui::Rect)> {
+    let mut found = Vec::new();
+    for s in &output.shapes {
+        if let egui::Shape::Text(t) = &s.shape {
+            let rect = t.visual_bounding_rect();
+            if s.clip_rect.contains_rect(rect)
+                && let Some(&label) = labels.iter().find(|&&l| l == t.galley.text())
+            {
+                found.push((label, rect));
+            }
+        }
+    }
+    found
+}
+
+fn assert_single_row(rects: &[(&str, egui::Rect)], context: &str) {
+    assert!(!rects.is_empty(), "{context}: expected visible buttons");
+    let min_y = rects
+        .iter()
+        .map(|(_, r)| r.center().y)
+        .fold(f32::INFINITY, f32::min);
+    let max_y = rects
+        .iter()
+        .map(|(_, r)| r.center().y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_y - min_y <= 4.0,
+        "{context}: buttons wrapped across rows: {rects:?}"
+    );
+}
+
+#[test]
+fn toolbar_image_view_one_row_at_desktop_widths_and_more_menu_at_560() {
+    let row1_labels = [
+        "Fit image",
+        "1:1 preview",
+        "Zoom out",
+        "Zoom in",
+        "Reload image",
+        "Close preview",
+    ];
+    let row2_labels = ["Save preview...", "Save original copy...", "Copy image"];
+    for w in [800., 1024., 1400.] {
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.pending_image = Some(preview([256, 256]));
+        let size = egui::vec2(w, 720.);
+        for _ in 0..4 {
+            window_frame(&mut app, &ctx, size, vec![]);
+        }
+        let out = window_frame(&mut app, &ctx, size, vec![]);
+        assert!(
+            text_rects(&out, &["More"]).is_empty(),
+            "no More menu expected at width {w}"
+        );
+        let r1 = text_rects(&out, &row1_labels);
+        assert_eq!(r1.len(), row1_labels.len(), "all row1 buttons at {w}");
+        assert_single_row(&r1, &format!("row1 at {w}"));
+        let r2 = text_rects(&out, &row2_labels);
+        assert_eq!(r2.len(), row2_labels.len(), "all row2 buttons at {w}");
+        assert_single_row(&r2, &format!("row2 at {w}"));
+    }
+
+    // At 560 px, row1 overflows into "More" on the same single row, and clicking
+    // an overflowed item in "More" executes its action.
+    let ctx = egui::Context::default();
+    let mut app = Workspace::with_context(ctx.clone(), true);
+    app.pending_image = Some(preview([256, 256]));
+    let size = egui::vec2(560., 720.);
+    for _ in 0..4 {
+        window_frame(&mut app, &ctx, size, vec![]);
+    }
+    let out = window_frame(&mut app, &ctx, size, vec![]);
+    let more = text_rects(&out, &["More"]);
+    assert_eq!(more.len(), 1, "expected More button at 560 px");
+    let mut r1_plus_more = text_rects(&out, &row1_labels);
+    assert!(
+        !r1_plus_more.iter().any(|(l, _)| *l == "Close preview"),
+        "Close preview should overflow into More at 560 px"
+    );
+    r1_plus_more.extend(more);
+    assert_single_row(&r1_plus_more, "row1 + More at 560");
+
+    click(&mut app, &ctx, size, "More");
+    let menu_out = window_frame(&mut app, &ctx, size, vec![]);
+    assert!(
+        !text_rects(&menu_out, &["Close preview"]).is_empty(),
+        "Close preview must appear inside More menu"
+    );
+    click(&mut app, &ctx, size, "Close preview");
+    window_frame(&mut app, &ctx, size, vec![]);
+    assert!(
+        app.image_view.is_none(),
+        "clicking Close preview via More must close preview"
+    );
+}

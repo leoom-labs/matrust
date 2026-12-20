@@ -42,9 +42,10 @@ fn file_preflight_rejects_bad_scripts_missing_and_unsupported_files_without_tabs
     std::fs::write(dir.path().join("huge.txt"), vec![b'x'; 1_000_001]).unwrap();
     std::fs::write(dir.path().join("model.slx"), b"unsupported").unwrap();
     std::fs::write(dir.path().join("model.mdl"), b"unsupported").unwrap();
+    std::fs::write(dir.path().join("unknown.xyz"), b"unsupported").unwrap();
     let mut app = folder_navigation_app(&ctx, dir.path());
     let count = app.documents.len();
-    for name in ["bad.m", "huge.txt", "missing.m", "model.mdl"] {
+    for name in ["bad.m", "huge.txt", "missing.m", "unknown.xyz"] {
         app.open_path(name.into());
         assert!(app.worker.opening);
         finish(&mut app);
@@ -52,14 +53,23 @@ fn file_preflight_rejects_bad_scripts_missing_and_unsupported_files_without_tabs
         assert_eq!(app.documents.len(), count);
         assert!(app.status.contains("Could not open file"), "{}", app.status);
     }
-    // SLX now reaches the bounded model importer after file preflight.
-    let model = app.toolkits.model.clone();
+    // SLX and MDL now reach the bounded model importers after file preflight.
     app.open_path("model.slx".into());
     finish(&mut app);
     assert!(!app.worker.opening);
     assert_eq!(app.documents.len(), count);
-    assert!(app.toolkits.model.same_storage(&model));
-    assert!(app.status.contains("SLX: invalid or oversized archive"), "{}", app.status);
+    assert!(app.toolkits.bd.diagram.is_none());
+    assert!(
+        app.status.contains("SLX: invalid or oversized archive"),
+        "{}",
+        app.status
+    );
+    app.open_path("model.mdl".into());
+    finish(&mut app);
+    assert!(!app.worker.opening);
+    assert_eq!(app.documents.len(), count);
+    assert!(app.toolkits.bd.diagram.is_none());
+    assert!(app.status.contains("MDL:"), "{}", app.status);
     let text = format!("%{}\n", "x".repeat(900_000));
     std::fs::write(dir.path().join("large.m"), &text).unwrap();
     app.open_path("large.m".into());

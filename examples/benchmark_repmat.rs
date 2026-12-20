@@ -92,7 +92,8 @@ fn main() {
                     | Array::Duration(_)
                     | Array::Table(_)
                     | Array::Categorical(_)
-                    | Array::Sparse(_) => {
+                    | Array::Sparse(_)
+                    | Array::Sym(_) => {
                         unreachable!("This benchmark constructs only numeric arrays")
                     }
                 }

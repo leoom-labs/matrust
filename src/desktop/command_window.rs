@@ -225,9 +225,13 @@ impl Workspace {
                                     );
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(">>")
-                                                .color(palette.accent)
-                                                .font(console_font.clone()),
+                                            RichText::new(if self.debug_ui.paused {
+                                                "K>>"
+                                            } else {
+                                                ">>"
+                                            })
+                                            .color(palette.accent)
+                                            .font(console_font.clone()),
                                         )
                                         .extend(),
                                     );
@@ -261,7 +265,22 @@ impl Workspace {
                             }
                             let mut enter = None;
                             let answering = self.answer.waiting();
-                            if focused && (!self.busy || answering) {
+                            if focused && self.debug_ui.paused {
+                                let has_selection = egui::text_edit::TextEditState::load(
+                                    ui.ctx(),
+                                    command_id,
+                                )
+                                .and_then(|state| state.cursor.char_range())
+                                .is_some_and(|r| r.primary.index != r.secondary.index);
+                                if !has_selection
+                                    && ui.input_mut(|i| {
+                                        i.consume_key(egui::Modifiers::CTRL, egui::Key::C)
+                                    })
+                                {
+                                    self.stop_work();
+                                }
+                            }
+                            if focused && (!self.main_busy() || answering) {
                                 let mut after = Vec::new();
                                 ui.input_mut(|i| {
                                     let Some(at) = i.events.iter().position(|e| {
@@ -395,7 +414,7 @@ impl Workspace {
                                 .min_scrolled_height(0.)
                                 .show_themed(ui, |ui| {
                                     ui.add_enabled(
-                                        !self.busy || answering,
+                                        !self.main_busy() || answering,
                                         egui::TextEdit::multiline(&mut self.command)
                                             .id(command_id)
                                             .lock_focus(true)
@@ -405,7 +424,13 @@ impl Workspace {
                                             .font(console_font.clone())
                                             .frame(egui::Frame::NONE)
                                             .desired_width(f32::INFINITY)
-                                            .hint_text(if answering {
+                                            .hint_text(if self.debug_ui.paused {
+                                                RichText::new(
+                                                    "Debug command (dbcont, dbstep, dbquit)",
+                                                )
+                                                .font(console_font.clone())
+                                                .color(palette.text_disabled)
+                                            } else if answering {
                                                 RichText::new("Answer for input")
                                                     .font(console_font.clone())
                                                     .color(palette.text_disabled)
@@ -494,6 +519,9 @@ impl Workspace {
                                 }
                                 self.suggestions.clear();
                                 input.scroll_to_me(None);
+                            } else if run_now && !self.command.trim().is_empty() && self.busy {
+                                self.status =
+                                    "Stop the Block Diagram run before running commands".into();
                             } else if run_now && !self.command.trim().is_empty() {
                                 let command = std::mem::take(&mut self.command);
                                 for (n, line) in command.lines().enumerate() {
@@ -632,11 +660,16 @@ fn console_line(
         ..Default::default()
     };
     if row == 0
+        && let Some(command) = line.strip_prefix("K>>")
+    {
+        job.append("K>>", 0., format(palette.accent));
+        job.append(command, 0., format(palette.text));
+    } else if row == 0
         && let Some(command) = line.strip_prefix(">>")
     {
         job.append(">>", 0., format(palette.accent));
         job.append(command, 0., format(palette.text));
-    } else if entry.starts_with(">>") {
+    } else if entry.starts_with("K>>") || entry.starts_with(">>") {
         job.append(line, 0., format(palette.text));
     } else if entry.starts_with("Error:") {
         job.append(line, 0., format(palette.error));

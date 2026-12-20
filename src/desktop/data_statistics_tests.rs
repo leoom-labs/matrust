@@ -184,6 +184,32 @@ mod data_statistics_tests {
         ));
     }
 
+    // Review finding 3: get(ax, 'Position') is in the axes' Units (Axes
+    // Properties page), so Apply must still find a pixel-Units source axes.
+    #[test]
+    fn data_statistics_apply_finds_source_axes_in_pixel_units() {
+        for units in ["pixels", "inches", "points"] {
+            let (mut e, mut host, _) = host();
+            e.execute(&format!("ax = gca; ax.Units = '{units}';"))
+                .unwrap();
+            host.app.sync_figures(&figures(&e));
+            let ws = snapshot(&e);
+            host.app.set_show(1, 2, true); // y mean
+            compute(&mut host, &ws).unwrap();
+            let script = host.app.apply_script(&ws).unwrap();
+            e.execute(&script)
+                .unwrap_or_else(|err| panic!("{units}: {err}\n{script}"));
+            let f = source_figure(&e);
+            assert_eq!(f.all_axes().count(), 1, "{units}");
+            assert_eq!(f.series.len(), 2, "{units}");
+            assert_eq!(f.series[1].label, "y mean");
+            close(&[f.series[1].points.get(0).unwrap()[1]], &[Y[2]]);
+            // Repeated Apply replaces the owned overlay on the same axes.
+            e.execute(&script).unwrap();
+            assert_eq!(source_figure(&e).series.len(), 2, "{units}");
+        }
+    }
+
     #[test]
     fn data_statistics_workspace_inputs_names_and_no_clobber() {
         let mut e = matrust::Engine::default();

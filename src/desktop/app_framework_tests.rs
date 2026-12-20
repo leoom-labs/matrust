@@ -518,12 +518,12 @@ mod app_framework_tests {
     fn app_framework_tool_tabs_order_close_and_restore_with_apps() {
         let pid = Tool::App(AppKind::PidTuner);
         let mut tools = toolkits::Toolkits::default();
-        tools.open_tool(Tool::Model);
+        tools.open_tool(Tool::BlockDiagram);
         tools.open_tool(pid);
         tools.open_tool(Tool::Designer);
         assert_eq!(
             tools.tabs().collect::<Vec<_>>(),
-            [Tool::Model, pid, Tool::Designer]
+            [Tool::BlockDiagram, pid, Tool::Designer]
         );
         assert_eq!(tools.selected_tool(), Some(Tool::Designer));
         assert_eq!(tools.tab_label(pid), "PID Tuner");
@@ -588,23 +588,23 @@ mod app_framework_tests {
         tools.select_tool(pid);
         tools.close_tool(pid);
         assert!(!tools.is_open(pid));
-        assert_eq!(tools.selected_tool(), Some(Tool::Model));
+        assert_eq!(tools.selected_tool(), Some(Tool::BlockDiagram));
         assert_eq!(
             tools.tabs().collect::<Vec<_>>(),
-            [Tool::Model, Tool::Designer]
+            [Tool::BlockDiagram, Tool::Designer]
         );
         // Reopened, it moves to the end like an editor tab.
         tools.open_tool(pid);
         assert_eq!(
             tools.tabs().collect::<Vec<_>>(),
-            [Tool::Model, Tool::Designer, pid]
+            [Tool::BlockDiagram, Tool::Designer, pid]
         );
         // Session tabs keep the order and the shown app.
         let layout = tools.tab_layout().unwrap();
         use matrust::session::ToolTab;
         assert_eq!(
             layout.open.iter().collect::<Vec<_>>(),
-            [ToolTab::Model, ToolTab::Designer, ToolTab::PidTuner]
+            [ToolTab::BlockDiagram, ToolTab::Designer, ToolTab::PidTuner]
         );
         assert_eq!(layout.selected, Some(ToolTab::PidTuner));
         let text = serde_json::to_string(&session::DesktopLayout {
@@ -617,10 +617,10 @@ mod app_framework_tests {
         assert_eq!(restored.restore_tab_layout(back.tools), Some(pid));
         assert_eq!(
             restored.tabs().collect::<Vec<_>>(),
-            [Tool::Model, Tool::Designer, pid]
+            [Tool::BlockDiagram, Tool::Designer, pid]
         );
         // Everything closed: no tabs saved.
-        for tool in [Tool::Model, Tool::Designer, pid] {
+        for tool in [Tool::BlockDiagram, Tool::Designer, pid] {
             tools.close_tool(tool);
         }
         assert!(tools.tab_layout().is_none() && tools.selected_tool().is_none());
@@ -634,7 +634,7 @@ mod app_framework_tests {
         let mut app = Workspace::with_context(egui::Context::default(), true);
         app.toolkits.open_tool(Tool::Designer);
         app.toolkits.open_tool(pid);
-        app.toolkits.open_tool(Tool::Model);
+        app.toolkits.open_tool(Tool::BlockDiagram);
         app.select_tool_tab(pid);
         matrust::session::SessionStore::new(&path)
             .save(app.snapshot())
@@ -644,10 +644,10 @@ mod app_framework_tests {
         restored.restore_session(saved);
         assert_eq!(
             restored.toolkits.tabs().collect::<Vec<_>>(),
-            [Tool::Designer, pid, Tool::Model]
+            [Tool::Designer, pid, Tool::BlockDiagram]
         );
         assert_eq!(restored.toolkits.selected_tool(), Some(pid));
-        // A session written before the apps: the two-slot form with a null.
+        // A legacy session written before stage 3: "model" maps to BlockDiagram.
         let mut json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         json["layout"]["tools"] = serde_json::json!({"open": ["model", null], "selected": "model"});
@@ -655,8 +655,11 @@ mod app_framework_tests {
         let saved = matrust::session::Session::load(&path).unwrap();
         let mut restored = Workspace::with_context(egui::Context::default(), true);
         restored.restore_session(saved);
-        assert_eq!(restored.toolkits.tabs().collect::<Vec<_>>(), [Tool::Model]);
-        assert_eq!(restored.toolkits.selected_tool(), Some(Tool::Model));
+        assert_eq!(
+            restored.toolkits.tabs().collect::<Vec<_>>(),
+            [Tool::BlockDiagram]
+        );
+        assert_eq!(restored.toolkits.selected_tool(), Some(Tool::BlockDiagram));
     }
 
     #[test]

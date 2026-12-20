@@ -1,0 +1,43 @@
+# a1 square det, inv, mldivide, mrdivide. Expected text is array_rows joined by "; ".
+# Function calls, so check_cases.py keeps the scalar backslash operator.
+# Rows marked # nosympy are still checked by cases.rs.
+inv([1, 2; 3, 4])	[ -2,    1]; [3/2, -1/2]
+mldivide([1, 2; 3, 4], [5; 6])	[ -4]; [9/2]
+mldivide([1, 2; 3, 4], [1, 0; 0, 1])	[ -2,    1]; [3/2, -1/2]
+mldivide([2, -7; -1, 4], [-21, 3; 12, -2])	[0, -2]; [3, -1]
+mldivide([1, 2, 3; 0, 1, 4; 5, 6, 0], [1; 2; 3])	[ 27]; [-22]; [  6]
+mldivide([0, 1, 0; 0, 0, 1; 1, 0, 0], [1; 2; 3])	[3]; [1]; [2]
+mldivide([x, 0; 0, y], [1; 1])	[1/x]; [1/y]
+mldivide([a, b; 0, c], [1; 1])	[(c - b)/(a*c)]; [          1/c]
+mldivide([a, 0, 0; 0, b, 0; 0, 0, c], [1; 0; 0])	[1/a]; [  0]; [  0]
+mldivide([a, b, 0; 0, c, d; 0, 0, e], [1; 1; 1])	[(b*d - b*e + c*e)/(a*c*e)]; [            (e - d)/(c*e)]; [                      1/e]
+mrdivide([1, 0; 0, 1], [1, 2; 3, 4])	[ -2,    1]; [3/2, -1/2]
+mrdivide([5, 6], [1, 2; 3, 4])	[-1, 2]
+det([a, b; c, d])	a*d - b*c
+det([a, b, c; d, e, f; g, h, k])	a*e*k - a*f*h - b*d*k + b*f*g + c*d*h - c*e*g
+det([1, 2, 3, 4; 0, 5, 6, 7; 0, 0, 8, 9; 0, 0, 0, 10])	400
+det([0, 1, 0, 0; 0, 0, 1, 0; 0, 0, 0, 1; 1, 0, 0, 0])	-1
+det([(x^2 - 1)/(x - 1), 0; 0, 2])	2*x + 2
+det([cos(q), sin(q); -sin(q), cos(q)])	cos(q)^2 + sin(q)^2
+det(x)	x
+det([1, 2; 2, 4])	0
+det([x, x; x, x])	0
+det([p, 1, 0; 0, q, 1; 0, 0, r])	p*q*r
+inv([1, 2; 2, 4])	[Inf, Inf]; [Inf, Inf]
+mldivide([1, 2; 2, 4], [1; 0])	[Inf]; [Inf]
+inv([a, 0; 0, b])	[1/a,   0]; [  0, 1/b]
+mldivide([cos(q)*m1*l, m1 + m2; m1*l^2, m1*l*cos(q)], [m1*l*dq^2*sin(q) + u; -g*m1*l*sin(q)])	[(dq^2*l*m1*cos(q)*sin(q) + g*m1*sin(q) + g*m2*sin(q) + u*cos(q))/(l*(m1*cos(q)^2 - m1 - m2))]; [                       (- dq^2*l*m1*sin(q) - g*m1*cos(q)*sin(q) - u)/(m1*cos(q)^2 - m1 - m2)]
+mldivide([cos(q), -sin(q); sin(q), cos(q)], [1; 0])	[ cos(q)/(cos(q)^2 + sin(q)^2)]; [-sin(q)/(cos(q)^2 + sin(q)^2)]
+det([1, 2, 3; 2, 4, 6; 7, 8, 9])	0
+inv([2, 0, 0; 0, 3, 0; 0, 0, 4])	[1/2,   0,   0]; [  0, 1/3,   0]; [  0,   0, 1/4]
+mldivide([1, 1/2, 0, 0; 0, 1/3, 1/4, 0; 0, 0, 1/5, 1/6; 0, 0, 0, 1/7], [1; 0; 0; 1])	[-19/16]; [  35/8]; [ -35/6]; [     7]
+[1, 2; 3, 4]\[5; 6]	[ -4]; [9/2] # nosympy
+x\2	2/x
+mrdivide(x, 2)	x/2
+[x, y]/2	[x/2, y/2]
+mldivide([1, 2, 3; 4, 5, 6], [1; 2])	error: Matrix left division with a non-square divisor is not supported yet. # nosympy
+mrdivide([1, 2], [1, 2, 3; 4, 5, 6])	error: Matrix right division with a non-square divisor is not supported yet. # nosympy
+inv([1, 2, 3; 4, 5, 6])	error: Matrix must be square. # nosympy
+det([1, 2, 3])	error: Matrix must be square. # nosympy
+mldivide([1, 2; 3, 4], [1; 2; 3])	error: Matrix dimensions must agree. # nosympy
+mldivide([1, 2; 2, 4], [1; 2])	[Inf]; [Inf]

@@ -228,59 +228,7 @@ fn recover_editor_columns<'de, D: Deserializer<'de>>(
         .filter(|columns| columns.bounded()))
 }
 
-/// Tools that open as main-area tabs: the two built-in tools and the apps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolTab {
-    Designer,
-    Model,
-    CurveFitter,
-    SignalAnalyzer,
-    ImportTool,
-    PidTuner,
-    ControlSystemDesigner,
-    LinearSystemAnalyzer,
-    DistributionFitter,
-    DistributionExplorer,
-    DataCleaner,
-    Optimize,
-    SolveOde,
-    BasicFitting,
-    DataStatistics,
-    WindowDesigner,
-    SplineTool,
-    ClassificationLearner,
-    RegressionLearner,
-    ImageSegmenter,
-    ImageRegionAnalyzer,
-    ColorThresholder,
-    ImageViewer,
-    VideoViewer,
-    ImageBatchProcessor,
-    ModelReducer,
-    SystemIdentification,
-    FilterVisualizer,
-    WaveletDenoiser,
-    MultiresAnalyzer,
-    ComparisonTool,
-    WaveletTfAnalyzer,
-    Profiler,
-    NeuralNetFitting,
-    NeuralNetPatternRecognition,
-    NeuralNetClustering,
-    NeuralNetTimeSeries,
-    FuzzyLogicDesigner,
-    BitErrorRateAnalysis,
-    WirelessWaveformGenerator,
-    EconometricModeler,
-    MpcDesigner,
-    DicomBrowser,
-    RegistrationEstimator,
-    CameraCalibrator,
-    VolumeViewer,
-    AppDesigner,
-    PdeModeler,
-}
+pub use crate::engine::host_io::ToolTab;
 
 /// Most tool tabs a session keeps; each tool opens at most once.
 pub const MAX_TOOL_TABS: usize = 64;
@@ -444,6 +392,9 @@ pub struct DesktopLayout {
     /// Width of the figure column beside the Command Window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub figure_width: Option<f32>,
+    /// Width of the Block Diagram library browser side panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bd_library_width: Option<f32>,
     /// User scale relative to the operating system's display scale.
     pub ui_scale_percent: Option<u16>,
     #[serde(
@@ -505,6 +456,7 @@ impl DesktopLayout {
         bounded(&mut self.console_height, 130., 1600.);
         bounded(&mut self.editor_fraction, 0.15, 0.85);
         bounded(&mut self.figure_width, 200., 1600.);
+        bounded(&mut self.bd_library_width, 160., 480.);
         if self
             .ui_scale_percent
             .is_some_and(|v| !(75..=150).contains(&v))

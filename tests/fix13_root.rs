@@ -67,7 +67,7 @@ fn root_children_and_current_figure() {
 
 #[test]
 fn fix15_root_findobj_matches_children_and_figure_parent() {
-    // findobj keeps figure-number order; root Children keeps stacking order.
+    // findobj walks root Children order (newest figure first), like groot.Children.
     let mut e = Engine::default();
     e.execute(
         "f1 = figure; f2 = figure;
@@ -78,10 +78,10 @@ fn fix15_root_findobj_matches_children_and_figure_parent() {
          assert(isequal(findobj(groot, '-depth', 1, 'Type', 'figure'), all_figures));
          assert(get(gcf, 'Parent') == groot);
          assert(f1.Parent == groot && f2.Parent == groot);
-         assert(isequal(all_figures == f1, [true; false]));
-         assert(isequal(get(groot, 'Children') == f2, [true; false]));
+         assert(isequal(all_figures == f2, [true; false]));
+         assert(isequal(get(groot, 'Children'), all_figures));
          assert(f1 ~= f2);
-         close(all_figures(1));
+         close(all_figures(2));
          assert(~isvalid(f1) && isvalid(f2));",
     )
     .unwrap();
@@ -547,15 +547,15 @@ fn fix13_findall_returns_lines_from_the_selected_figure() {
     )
     .unwrap();
     assert_eq!(values(&mut e, "numel(found)"), vec![2.]);
-    assert_eq!(values(&mut e, "isequal(found, [h1; h2])"), vec![1.]);
-    assert_eq!(values(&mut e, "isequal(found(1), h1)"), vec![1.]);
-    assert_eq!(values(&mut e, "isequal(found(2), h2)"), vec![1.]);
+    assert_eq!(values(&mut e, "isequal(found, [h2; h1])"), vec![1.]);
+    assert_eq!(values(&mut e, "isequal(found(1), h2)"), vec![1.]);
+    assert_eq!(values(&mut e, "isequal(found(2), h1)"), vec![1.]);
     assert_eq!(values(&mut e, "isequal(found(1), h3)"), vec![0.]);
     assert_eq!(values(&mut e, "isequal(found(2), h3)"), vec![0.]);
     assert_eq!(values(&mut e, "isequal(current, h3)"), vec![1.]);
     assert_eq!(values(&mut e, "isequal(typed, found)"), vec![1.]);
     assert_eq!(values(&mut e, "isequal(by_number, found)"), vec![1.]);
-    assert_eq!(values(&mut e, "isequal(from_root, [h1; h2; h3])"), vec![1.]);
+    assert_eq!(values(&mut e, "isequal(from_root, [h3; h2; h1])"), vec![1.]);
     assert_eq!(values(&mut e, "isequal(from_groot, from_root)"), vec![1.]);
     assert_eq!(values(&mut e, "isequal(from_line, h1)"), vec![1.]);
     assert_eq!(values(&mut e, "isequal(from_axes, found)"), vec![1.]);
@@ -645,7 +645,7 @@ fn fix13_findall_mixed_figure_handles_hidden_text_and_removal() {
     .unwrap();
     assert_eq!(values(&mut e, "isequal(title_again, th)"), vec![1.]);
     assert_eq!(values(&mut e, "isequal(get(ax, 'Title'), th)"), vec![1.]);
-    assert_eq!(values(&mut e, "isequal(lines, [h1; h2])"), vec![1.]);
+    assert_eq!(values(&mut e, "isequal(lines, [h2; h1])"), vec![1.]);
     assert_eq!(
         values(&mut e, "isequal(lines, findobj(f, 'type', 'line'))"),
         vec![1.]
@@ -657,7 +657,7 @@ fn fix13_findall_mixed_figure_handles_hidden_text_and_removal() {
     );
     assert_eq!(values(&mut e, "isequal(legends, lg)"), vec![1.]);
     assert_eq!(
-        values(&mut e, "isequal(texts, [th; xh; yh; zh; sh; tx])"),
+        values(&mut e, "isequal(texts, [tx; zh; yh; xh; sh; th])"),
         vec![1.]
     );
     assert_eq!(values(&mut e, "isequal(named, h1)"), vec![1.]);
@@ -670,10 +670,10 @@ fn fix13_findall_mixed_figure_handles_hidden_text_and_removal() {
         "for k = 1:numel(lines)
              assert(strcmp(get(lines(k), 'Type'), 'line'));
          end
-         assert(strcmp(get(lines(1), 'DisplayName'), 'alpha'));
-         assert(strcmp(get(lines(2), 'DisplayName'), 'beta'));
-         assert(isequal(get(lines(2), 'LineWidth'), 2));
-         expected = {'TitleText'; 'XText'; 'YText'; ''; ''; 'Note'};
+         assert(strcmp(get(lines(1), 'DisplayName'), 'beta'));
+         assert(strcmp(get(lines(2), 'DisplayName'), 'alpha'));
+         assert(isequal(get(lines(1), 'LineWidth'), 2));
+         expected = {'Note'; ''; 'YText'; 'XText'; ''; 'TitleText'};
          for k = 1:numel(texts)
              assert(strcmp(get(texts(k), 'Type'), 'text'));
              assert(strcmp(get(texts(k), 'String'), expected{k}));
@@ -700,13 +700,13 @@ fn fix13_findall_mixed_figure_handles_hidden_text_and_removal() {
          h3 = plot(8:9);
          set(h3, 'LineWidth', 1);
          assert(isequal(findall(gcf, 'type', 'line'), h3));
-         assert(isequal(findall(f, 'type', 'line'), [h1; h2]));
+         assert(isequal(findall(f, 'type', 'line'), [h2; h1]));
          assert(isempty(findall(f2, 'type', 'legend')));
          assert(isequal(findall(f, 'type', 'line', 'LineWidth', 2), h2));
-         assert(isequal(findall(ax, 'type', 'line'), [h1; h2]));
+         assert(isequal(findall(ax, 'type', 'line'), [h2; h1]));
          assert(isequal(findall(h1, 'type', 'line'), h1));
          set(h2, 'Visible', 'off');
-         assert(isequal(findobj(f, 'type', 'line'), [h1; h2]));
+         assert(isequal(findobj(f, 'type', 'line'), [h2; h1]));
          assert(isequal(findall(f, 'type', 'line', 'Visible', 'off'), h2));
          assert(isequal(findall(f, 'TYPE', 'line', 'visible', 'ON'), h1));
          delete(h2);
@@ -715,7 +715,7 @@ fn fix13_findall_mixed_figure_handles_hidden_text_and_removal() {
          assert(isequal(findall(f2, 'type', 'line'), h3));
          delete(tx);
          rest = findall(f, 'type', 'text');
-         assert(isequal(rest, [th; xh; yh; zh; sh]));
+         assert(isequal(rest, [zh; yh; xh; sh; th]));
          assert(isequal(get(ax, 'Title'), th));
          delete(h1);
          assert(isempty(findall(f, 'type', 'line')));",

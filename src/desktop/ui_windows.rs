@@ -1,5 +1,6 @@
 //! Desktop rendering for MATLAB-style `uifigure` and classic `figure + uicontrol`
-//! windows. Each visible UI figure opens as its own egui viewport window sized
+//! windows. Classic controls share the normal figure viewport; each `uifigure`
+//! opens its own egui viewport window sized
 //! from `Position`, laid out by `uigridlayout` or MATLAB bottom-left `Position`
 //! coordinates, and styled with the existing desktop design tokens.
 //!
@@ -13,7 +14,7 @@ use matrust::engine::{
     UiSnapshot, UiTableCell, UiWidgetSnapshot, UiWindowSnapshot,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{atomic::AtomicBool, mpsc::Sender};
+use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc::Sender};
 
 /// Modal dialog sheet (`uialert` or `uiconfirm`) waiting over a specific UI figure.
 enum PendingSheet {
@@ -50,21 +51,74 @@ struct CachedAxes {
     reset: bool,
 }
 
-/// Manages all open `uifigure` / classic-control windows and their modal sheets.
+/// The root publishes snapshots and drains events; deferred figure callbacks share
+/// the same widget buffers and modal queues without holding a Workspace reference.
 #[derive(Default)]
 pub(super) struct UiWindows {
-    snapshot: UiSnapshot,
+    snapshot: Arc<UiSnapshot>,
+    state: Arc<Mutex<WindowState>>,
+}
+impl UiWindows {
+    pub(super) fn shared(&self) -> Arc<Mutex<WindowState>> {
+        self.state.clone()
+    }
+    pub(super) fn snapshot(&self) -> &UiSnapshot {
+        &self.snapshot
+    }
+    pub(super) fn set_snapshot(&mut self, snapshot: UiSnapshot) {
+        let snapshot = Arc::new(snapshot);
+        self.snapshot = snapshot.clone();
+        self.state.lock().unwrap().set_snapshot(snapshot);
+    }
+    pub(super) fn receive_dialog(&mut self, ticket: DialogTicket) -> Option<DialogTicket> {
+        self.state.lock().unwrap().receive_dialog(ticket)
+    }
+    pub(super) fn end_run(&mut self) {
+        self.state.lock().unwrap().end_run();
+    }
+    pub(super) fn show(&mut self, ctx: &egui::Context) -> Vec<UiEvent> {
+        self.state.lock().unwrap().show(ctx)
+    }
+    #[cfg(test)]
+    pub(super) fn pending_sheet_count(&self, fig_key: usize) -> usize {
+        self.state
+            .lock()
+            .unwrap()
+            .pending_sheets
+            .get(&fig_key)
+            .map_or(0, VecDeque::len)
+    }
+    #[cfg(test)]
+    pub(super) fn window_count(&self) -> usize {
+        self.snapshot.windows.len()
+    }
+    #[cfg(test)]
+    pub(super) fn viewport_id(fig_key: usize) -> egui::ViewportId {
+        viewport_id_for(fig_key)
+    }
+}
+
+/// Manages all open `uifigure` / classic-control windows and their modal sheets.
+#[derive(Default)]
+pub(super) struct WindowState {
+    snapshot: Arc<UiSnapshot>,
     revision: u64,
     pending_sheets: BTreeMap<usize, VecDeque<PendingSheet>>,
     widget_states: BTreeMap<usize, WidgetState>,
     axes_cache: BTreeMap<usize, CachedAxes>,
     opened_windows: BTreeSet<usize>,
+    events: Vec<UiEvent>,
+    classic_frames: BTreeMap<usize, u64>,
+    classic_pointer_owner: BTreeMap<usize, bool>,
 }
 
-impl UiWindows {
-    pub(super) fn set_snapshot(&mut self, snapshot: UiSnapshot) {
+impl WindowState {
+    pub(super) fn set_snapshot(&mut self, snapshot: Arc<UiSnapshot>) {
         let live_nodes: BTreeSet<usize> = snapshot.nodes.keys().copied().collect();
         let live_figs: BTreeSet<usize> = snapshot.windows.iter().map(|w| w.fig_key).collect();
+        self.classic_frames.retain(|k, _| live_figs.contains(k));
+        self.classic_pointer_owner
+            .retain(|k, _| live_figs.contains(k));
         self.widget_states.retain(|k, _| live_nodes.contains(k));
         self.axes_cache.retain(|k, _| live_nodes.contains(k));
         self.opened_windows.retain(|k| live_figs.contains(k));
@@ -154,32 +208,12 @@ impl UiWindows {
         });
     }
 
-    #[cfg(test)]
-    pub(super) fn pending_sheet_count(&self, fig_key: usize) -> usize {
-        self.pending_sheets.get(&fig_key).map_or(0, VecDeque::len)
-    }
-
-    #[cfg(test)]
-    pub(super) fn snapshot(&self) -> &UiSnapshot {
-        &self.snapshot
-    }
-
-    #[cfg(test)]
-    pub(super) fn window_count(&self) -> usize {
-        self.snapshot.windows.len()
-    }
-
-    #[cfg(test)]
-    pub(super) fn viewport_id(fig_key: usize) -> egui::ViewportId {
-        viewport_id_for(fig_key)
-    }
-
     /// Render every visible UI figure in its own egui viewport window and return
     /// any user interaction events to dispatch on the engine thread.
     pub(super) fn show(&mut self, ctx: &egui::Context) -> Vec<UiEvent> {
-        let mut events = Vec::new();
+        let mut events = std::mem::take(&mut self.events);
         let windows = self.snapshot.windows.clone();
-        for win in &windows {
+        for win in windows.iter().filter(|w| !w.is_classic) {
             let vp_id = viewport_id_for(win.fig_key);
             let w = (win.position[2] as f32).clamp(200., 2400.);
             let h = (win.position[3] as f32).clamp(120., 1800.);
@@ -246,6 +280,123 @@ impl UiWindows {
             }
         }
         events
+    }
+
+    pub(super) fn classic_window(&self, fig_id: u32) -> Option<UiWindowSnapshot> {
+        self.snapshot
+            .windows
+            .iter()
+            .find(|w| w.is_classic && w.classic_fig_id == Some(fig_id))
+            .cloned()
+    }
+
+    /// One event batch per completed child frame, including OS close requests.
+    pub(super) fn classic_events(
+        &mut self,
+        ctx: &egui::Context,
+        fig_key: usize,
+        events: Vec<UiEvent>,
+    ) {
+        let frame = ctx.cumulative_frame_nr();
+        if !events.is_empty()
+            && !ctx.will_discard()
+            && self.classic_frames.get(&fig_key) != Some(&frame)
+        {
+            self.classic_frames.insert(fig_key, frame);
+            self.events.extend(events);
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+    }
+
+    pub(super) fn queue_classic_close(&mut self, ctx: &egui::Context, win: &UiWindowSnapshot) {
+        self.classic_events(
+            ctx,
+            win.fig_key,
+            vec![UiEvent::CloseFigure {
+                fig_key: win.fig_key,
+                is_classic: true,
+                classic_fig_id: win.classic_fig_id,
+            }],
+        );
+    }
+
+    /// Controls have individual layers, so their rectangles intercept pointer
+    /// input while the uncovered client area remains the ordinary plot surface.
+    /// Register these before painting axes; layer order still paints controls above them.
+    pub(super) fn classic_overlay(
+        &mut self,
+        ui: &mut egui::Ui,
+        client: egui::Rect,
+        win: &UiWindowSnapshot,
+    ) -> bool {
+        let modal = self
+            .pending_sheets
+            .get(&win.fig_key)
+            .is_some_and(|q| !q.is_empty())
+            || !win.progress_dialogs.is_empty();
+        let mut events = Vec::new();
+        let mut pointer_on_control = false;
+        for &key in &win.root_children {
+            let Some(node) = self.snapshot.nodes.get(&key).filter(|n| n.visible) else {
+                continue;
+            };
+            let rect = position_to_rect(client, node.position, &node.units).intersect(client);
+            if !rect.is_positive() {
+                continue;
+            }
+            pointer_on_control |=
+                ui.input(|i| i.pointer.interact_pos().is_some_and(|p| rect.contains(p)));
+            egui::Area::new(egui::Id::new(("classic_control", win.fig_key, key)))
+                .order(egui::Order::Foreground)
+                .fixed_pos(rect.min)
+                .movable(false)
+                .constrain(false)
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_size(rect.size());
+                    ui.set_max_size(rect.size());
+                    ui.set_clip_rect(rect);
+                    // A long label's intrinsic size must not enlarge the Area
+                    // hit region beyond Position. Render in an independent child.
+                    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    if modal {
+                        content.disable();
+                    }
+                    self.render_node(&mut content, rect, key, &mut events);
+                });
+        }
+        if modal {
+            self.render_modal_sheet(ui, client, win, &mut events);
+        }
+        // Keep the press owner until release: an axes/ROI drag may finish over
+        // a control, and a control drag must not leak its release into the axes.
+        let (pressed, gesture) = ui.input(|i| {
+            (
+                i.pointer.any_pressed(),
+                i.pointer.any_down() || i.pointer.any_released(),
+            )
+        });
+        if pressed {
+            self.classic_pointer_owner
+                .insert(win.fig_key, pointer_on_control);
+        }
+        let pointer_blocked = if gesture {
+            self.classic_pointer_owner
+                .get(&win.fig_key)
+                .copied()
+                .unwrap_or(pointer_on_control)
+        } else {
+            self.classic_pointer_owner.remove(&win.fig_key);
+            pointer_on_control
+        };
+        let ctx = ui.ctx();
+        let input_id = classic_input_id(ctx);
+        let input_state = (
+            ctx.cumulative_frame_nr(),
+            modal || pointer_blocked || ctx.egui_wants_keyboard_input(),
+        );
+        ctx.data_mut(|d| d.insert_temp(input_id, input_state));
+        self.classic_events(ctx, win.fig_key, events);
+        modal
     }
 
     fn render_modal_sheet(
@@ -690,9 +841,24 @@ impl UiWindows {
             | UiWidgetSnapshot::Figure
             | UiWidgetSnapshot::ProgressDialog { .. } => None,
             UiWidgetSnapshot::Button { text } => {
+                let button = egui::Button::new(text).corner_radius(tokens::CONTROL_RADIUS);
+                // Position is a fixed client rectangle. Wrapping a classic
+                // label must not increase the control height on narrow windows.
+                let button = if node.is_classic {
+                    button.truncate()
+                } else {
+                    button
+                };
                 let resp = ui.add_sized(
-                    egui::vec2(rect.width(), rect.height().min(tokens::CONTROL)),
-                    egui::Button::new(text).corner_radius(tokens::CONTROL_RADIUS),
+                    egui::vec2(
+                        rect.width(),
+                        if node.is_classic {
+                            rect.height()
+                        } else {
+                            rect.height().min(tokens::CONTROL)
+                        },
+                    ),
+                    button,
                 );
                 if resp.clicked() {
                     events.push(UiEvent::Press { key });
@@ -1568,6 +1734,16 @@ impl UiWindows {
     }
 }
 
+fn classic_input_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("classic_control_input", ctx.viewport_id()))
+}
+
+pub(super) fn classic_input_blocked(ctx: &egui::Context) -> bool {
+    let id = classic_input_id(ctx);
+    ctx.data(|d| d.get_temp::<(u64, bool)>(id))
+        .is_some_and(|(frame, blocked)| frame == ctx.cumulative_frame_nr() && blocked)
+}
+
 fn viewport_id_for(fig_key: usize) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("matrust_ui_figure", fig_key))
 }
@@ -1681,7 +1857,7 @@ fn intrinsic_size(node: &UiNodeSnapshot) -> (f32, f32) {
     }
 }
 
-fn position_to_rect(container: egui::Rect, pos: [f64; 4], units: &str) -> egui::Rect {
+pub(super) fn position_to_rect(container: egui::Rect, pos: [f64; 4], units: &str) -> egui::Rect {
     let (x, y_bottom, w, h) = if units.eq_ignore_ascii_case("normalized") {
         (
             pos[0] as f32 * container.width(),

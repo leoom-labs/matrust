@@ -35,6 +35,10 @@ impl State {
             ..Default::default()
         };
     }
+    #[cfg(test)]
+    pub(super) fn has_target(&self) -> bool {
+        self.target.is_some()
+    }
     fn admit(&mut self, frame: u64, intent: Intent) {
         if self.action_frame != Some(frame)
             && (self.intent.is_none() || matches!(intent, Intent::Cancel))

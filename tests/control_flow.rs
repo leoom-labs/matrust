@@ -448,6 +448,58 @@ mod slot_loops {
         identity_error("a=[1]; k=1; count=0;\nwhile a(k)\n count=count+1; k=k+1;\nend");
     }
     #[test]
+    fn for_over_zero_row_columns_runs_once_per_column() {
+        // Octave 10.3: `for c=cell(0,3)` runs 3 times and c is a 0x1 cell;
+        // 0x0, 3x0 and '' run 0 times. Slot path (plain) and AST runner
+        // (`slow`) must agree.
+        for (header, count, rows, class) in [
+            ("cell(0,3)", 3., 0., "cell"),
+            ("zeros(0,3)", 3., 0., "double"),
+            ("char(zeros(0,3))", 3., 0., "char"),
+            ("repmat(struct('a',1),0,3)", 3., 0., "struct"),
+            ("[]", 0., -1., ""),
+            ("zeros(3,0)", 0., -1., ""),
+            ("''", 0., -1., ""),
+        ] {
+            let source = format!(
+                "n=0; r=-1; c=-1; s=''; q=-1;\nfor v={header}\n n=n+1; r=size(v,1); c=size(v,2); s=class(v);\nend"
+            );
+            for text in [source.clone(), slow(&source)] {
+                let mut e = Engine::default();
+                e.execute(&text).unwrap();
+                let get = |name: &str| {
+                    e.array(name)
+                        .unwrap()
+                        .scalar(0, 0)
+                        .unwrap()
+                        .into_real()
+                        .unwrap()
+                };
+                assert_eq!(get("n"), count, "{header}");
+                assert_eq!(get("r"), rows, "{header}");
+                if count > 0. {
+                    assert_eq!(get("c"), 1., "{header}");
+                    e.execute(
+                        "ok = strcmp(s, '__CLASS__');"
+                            .replace("__CLASS__", class)
+                            .as_str(),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        e.array("ok")
+                            .unwrap()
+                            .scalar(0, 0)
+                            .unwrap()
+                            .into_real()
+                            .unwrap(),
+                        1.,
+                        "{header}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
     fn slots_range_empty_fractional_and_column_iteration() {
         for header in [
             "3:1",
@@ -859,14 +911,14 @@ mod slot_loops {
     }
     #[test]
     fn slots_general_statements_keep_the_cli_output_and_rng() {
-        let source = "rng(1); s=0; a=zeros(1,3);\nfor k=1:2000\n r=randn; s=s+r*r; a(1:3)=s;\n if k<3; disp([k s]); end\nend\nfprintf('%.17g %.17g %.17g\\n', s, a(2), randn);";
+        let source = "rng(1); s=0; a=zeros(1,3);\nfor k=1:2000\n r=rand; s=s+r*r; a(1:3)=s;\n if k<3; disp([k s]); end\nend\nfprintf('%.17g %.17g %.17g\\n', s, a(2), randn);";
         let (off, _) = cli_env(source, &[("MATRUST_SLOT_LOOPS", "0")]);
         let (on, trace) = cli_env(source, &[("MATRUST_SLOT_TRACE", "1")]);
         assert_eq!(on, off);
         assert!(!trace.contains("slot-trace: reject"), "{trace}");
         // Each General execution is traced and aggregated past 100 events.
         for line in [
-            "slot-trace: general script:3 call:randn count=2000",
+            "slot-trace: general script:3 call:rand count=2000",
             "slot-trace: general script:3 range-expr count=2000",
             "slot-trace: general script:4 call:disp",
         ] {
@@ -1758,4 +1810,37 @@ fn r5l1c_slot_loops_materializes_matrix_literal() {
         e.variables["s_ref"].data()[0].to_bits()
     );
     assert_eq!((e.variables["X"].rows(), e.variables["X"].cols()), (3, 3));
+}
+
+#[test]
+fn for_over_cell_char_and_struct_arrays_iterates_columns() {
+    let mut e = Engine::default();
+    // Cell row: each c is a 1x1 cell.
+    e.execute("n=0; k=''; for c = {1,2}; n=n+c{1}; k=[k class(c) sprintf('%dx%d,',size(c))]; end")
+        .unwrap();
+    assert_eq!(scalar(&e, "n"), 3.);
+    e.execute("ok1 = strcmp(k, 'cell1x1,cell1x1,');").unwrap();
+    assert_eq!(scalar(&e, "ok1"), 1.);
+    // Cell matrix: each c is a 2x1 cell column.
+    e.execute("s=[]; for c = {1,2;3,4}; s=[s; size(c) c{1} c{2}]; end")
+        .unwrap();
+    e.execute("ok2 = isequal(s, [2 1 1 3; 2 1 2 4]);").unwrap();
+    assert_eq!(scalar(&e, "ok2"), 1.);
+    // Empty cells: the body never runs.
+    e.execute("m=0; for c = {}; m=m+1; end; for c = cell(1,0); m=m+1; end")
+        .unwrap();
+    assert_eq!(scalar(&e, "m"), 0.);
+    // Char row and char matrix columns.
+    e.execute("t=''; for ch = 'abc'; t=[ch t]; end; ok3=strcmp(t,'cba');")
+        .unwrap();
+    assert_eq!(scalar(&e, "ok3"), 1.);
+    e.execute(
+        "u={}; for ch = ['ab';'cd']; u{end+1}=ch; end; ok4=isequal(u,{['a';'c'],['b';'d']});",
+    )
+    .unwrap();
+    assert_eq!(scalar(&e, "ok4"), 1.);
+    // Struct array: each element in turn.
+    e.execute("q=0; st=struct('a',{5,7}); for t = st; q=q*10+t.a; end")
+        .unwrap();
+    assert_eq!(scalar(&e, "q"), 57.);
 }

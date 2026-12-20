@@ -10,7 +10,7 @@ pub(super) enum Area {
     Figure(u32),
     Command,
     Designer,
-    Model,
+    BlockDiagram,
     App(crate::apps::AppKind),
 }
 impl Area {
@@ -23,14 +23,14 @@ impl Area {
             Self::Command => 4,
             // Tool tabs follow the document tabs; only the selected one is painted.
             Self::Designer => 5,
-            Self::Model => 6,
+            Self::BlockDiagram => 6,
             Self::App(_) => 7,
         }
     }
     fn tool(self) -> Option<toolkits::Tool> {
         match self {
             Self::Designer => Some(toolkits::Tool::Designer),
-            Self::Model => Some(toolkits::Tool::Model),
+            Self::BlockDiagram => Some(toolkits::Tool::BlockDiagram),
             Self::App(kind) => Some(toolkits::Tool::App(kind)),
             _ => None,
         }
@@ -38,7 +38,7 @@ impl Area {
     fn of_tool(tool: toolkits::Tool) -> Self {
         match tool {
             toolkits::Tool::Designer => Self::Designer,
-            toolkits::Tool::Model => Self::Model,
+            toolkits::Tool::BlockDiagram => Self::BlockDiagram,
             toolkits::Tool::App(kind) => Self::App(kind),
         }
     }

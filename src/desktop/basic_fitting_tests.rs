@@ -339,6 +339,55 @@ mod basic_fitting_app_tests {
         assert_eq!(left.series[0].points.get(0), Some([0., 1.]));
     }
 
+    // Review finding 2: the script addresses axes by findobj index, which is
+    // newest first (Figure Properties page, Children). Expected slopes are
+    // the exact least-squares lines through the plotted samples.
+    #[test]
+    fn basic_fitting_fits_the_selected_subplot_whatever_the_axes_order() {
+        for (code, slope) in [
+            (
+                "figure(7);subplot(1,2,1);plot(1:3,1:3,'DisplayName','pick');subplot(1,2,2);plot(1:3,10*(1:3));",
+                1.,
+            ),
+            (
+                "figure(7);subplot(1,2,2);plot(1:3,10*(1:3));subplot(1,2,1);plot(1:3,1:3,'DisplayName','pick');",
+                1.,
+            ),
+            (
+                "figure(7);subplot(1,2,1);plot(1:3,10*(1:3));subplot(1,2,2);plot(1:3,(1:3)/2,'DisplayName','pick');",
+                0.5,
+            ),
+            // A newest line-less axes still takes a findobj index in the preview.
+            (
+                "figure(7);subplot(2,1,1);plot(1:3,1:3,'DisplayName','pick');subplot(2,1,2);scatter([1 2],[0 1]);",
+                1.,
+            ),
+        ] {
+            let (mut e, ws, mut host) = setup(code);
+            host.app.selected_line = host
+                .app
+                .lines
+                .iter()
+                .position(|l| l.caption().contains("pick"))
+                .unwrap();
+            host.app.residuals = false;
+            host.app.enabled = [false; 11];
+            host.app.enabled[2] = true;
+            fit(&mut host, &ws).unwrap_or_else(|err| panic!("{code}: {err}"));
+            close(
+                &host.app.current.as_ref().unwrap().fits[0].coefficients,
+                &[slope, 0.],
+                1e-12,
+            );
+            let script = host.app.script(&ws).unwrap();
+            e.execute(&script)
+                .unwrap_or_else(|err| panic!("{code}: {err}\n{script}"));
+            let name = &host.app.output_names(&ws).unwrap()[0];
+            e.execute(&format!("c_ = {name}.coeff;")).unwrap();
+            close(&values(&e, "c_"), &[slope, 0.], 1e-12);
+        }
+    }
+
     #[test]
     fn basic_fitting_tab_renders_and_apply_runs_in_workspace() {
         let size = egui::vec2(1440., 900.);

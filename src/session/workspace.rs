@@ -464,6 +464,7 @@ impl WeakArray {
             | Array::Categorical(_)
             | Array::Datetime(_)
             | Array::Duration(_)
+            | Array::Sym(_)
             | Array::Table(_)
             | Array::Sparse(_) => {
                 unreachable!("stage preflights supported persistence types")
@@ -645,6 +646,7 @@ impl Store {
                     | Array::Categorical(_)
                     | Array::Datetime(_)
                     | Array::Duration(_)
+                    | Array::Sym(_)
                     | Array::Table(_)
                     | Array::Sparse(_) => {
                         unreachable!("stage preflight")
@@ -724,6 +726,7 @@ impl Store {
                     | Array::Categorical(_)
                     | Array::Datetime(_)
                     | Array::Duration(_)
+                    | Array::Sym(_)
                     | Array::Table(_)
                     | Array::Cell(_)
                     | Array::Graphics(_)

@@ -1,8 +1,37 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(not(target_arch = "wasm32"))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[path = "desktop/app_window.rs"]
 mod app_window;
 #[path = "desktop/apps/mod.rs"]
 mod apps;
+#[path = "desktop/bd_app.rs"]
+mod bd_app;
+#[path = "desktop/bd_canvas.rs"]
+mod bd_canvas;
+#[path = "desktop/bd_convert.rs"]
+mod bd_convert;
+#[path = "desktop/bd_edit.rs"]
+mod bd_edit;
+#[path = "desktop/bd_interactive.rs"]
+mod bd_interactive;
+#[path = "desktop/bd_library.rs"]
+mod bd_library;
+#[path = "desktop/bd_logs.rs"]
+mod bd_logs;
+#[path = "desktop/bd_params.rs"]
+mod bd_params;
+#[path = "desktop/bd_run.rs"]
+mod bd_run;
+#[path = "desktop/bd_scope.rs"]
+mod bd_scope;
+#[path = "desktop/bd_sf_edit.rs"]
+mod bd_sf_edit;
+#[path = "desktop/bd_sf_view.rs"]
+mod bd_sf_view;
+#[path = "desktop/bd_view.rs"]
+mod bd_view;
 #[path = "desktop/cell_replace_job.rs"]
 mod cell_replace_job;
 #[cfg(test)]
@@ -17,6 +46,8 @@ mod command_window;
 #[cfg(test)]
 #[path = "desktop/container_workspace_tests.rs"]
 mod container_workspace_tests;
+#[path = "desktop/debug_ui.rs"]
+mod debug_ui;
 #[path = "desktop/designer_output.rs"]
 mod designer_output;
 #[path = "desktop/designer_save.rs"]
@@ -53,6 +84,11 @@ mod figure_files;
 mod figure_geometry;
 #[path = "desktop/figure_images.rs"]
 mod figure_images;
+#[path = "desktop/figure_pointer.rs"]
+mod figure_pointer;
+#[cfg(test)]
+#[path = "desktop/figure_pointer_tests.rs"]
+mod figure_pointer_tests;
 #[path = "desktop/figure_recovery.rs"]
 mod figure_recovery;
 #[path = "desktop/figure_selector.rs"]
@@ -101,12 +137,6 @@ mod image_view;
 mod input;
 #[path = "desktop/layout.rs"]
 mod layout;
-#[path = "desktop/model_new.rs"]
-mod model_new;
-#[path = "desktop/model_read.rs"]
-mod model_read;
-#[path = "desktop/model_write.rs"]
-mod model_write;
 #[path = "desktop/modes.rs"]
 mod modes;
 #[path = "desktop/named_layout.rs"]
@@ -298,13 +328,13 @@ struct Workspace {
     display_format: matrust::display_format::DisplayFormat,
     /// `disp` text of the selected variable, kept while value and format hold.
     selected_display: Option<workspace_dock::SelectedDisplay>,
-    new_model_requested: bool,
     script_io: script_io::State,
     script_save_queue: Option<std::collections::VecDeque<u64>>,
     script_tab_reveal: Option<u64>,
     ui_dispatch_frame: Option<u64>,
     sample_inspector: sample_inspector::Inspector,
     pending_quit: bool,
+    bd_close: bd_app::BdCloseState,
     allow_close: bool,
     command: String,
     history: History,
@@ -391,14 +421,16 @@ struct Workspace {
     view_auto: [bool; 2],
     worker: Worker,
     toolkits: toolkits::Toolkits,
-    model_toolbar: toolkits::model_files::ToolbarState,
     busy: bool,
     /// The command line answers a running script's `input` or `pause`.
     answer: command_window::AnswerState,
+    /// Debugger UI state: pause snapshot, current line, and gutter breakpoints.
+    debug_ui: debug_ui::State,
     /// uigetfile, inputdlg, msgbox, waitbar ... of running scripts.
     dialog_windows: dialog_windows::DialogWindows,
     /// Separate viewport windows for `uifigure` and classic `figure + uicontrol`.
     ui_windows: ui_windows::UiWindows,
+    pointer_policies: Option<Vec<matrust::engine::FigurePointerPolicy>>,
     /// Queued UI events arrived while the worker was busy and need draining when idle.
     ui_events_pending: bool,
     status: String,
@@ -444,7 +476,7 @@ impl Workspace {
             folder_search: Default::default(),
             all_figures: Default::default(), recovery_manifest: None, workspace_manifest: None, recovering_session: false,
             recovery_blocked: false, quit_discarded_figures: Default::default(), quit_save_scripts: false,
-            layout_presets: Default::default(), named_layout: Default::default(), layout: session::DesktopLayout::fresh_desktop(), compact_figure: false, command_only: false, apps_home: false, navigation: Default::default(), focus_areas: Default::default(), document_save: Default::default(), script_conflict: None, script_reload: None, script_run: Default::default(), global_search: Default::default(), display_format: Default::default(), selected_display: None, new_model_requested: false, script_io: Default::default(), script_save_queue: None, script_tab_reveal: None, ui_dispatch_frame: None, sample_inspector: Default::default(), figure_conflict: None,
+            layout_presets: Default::default(), named_layout: Default::default(), layout: session::DesktopLayout::fresh_desktop(), compact_figure: false, command_only: false, apps_home: false, navigation: Default::default(), focus_areas: Default::default(), document_save: Default::default(), script_conflict: None, script_reload: None, script_run: Default::default(), global_search: Default::default(), display_format: Default::default(), selected_display: None, script_io: Default::default(), script_save_queue: None, script_tab_reveal: None, ui_dispatch_frame: None, sample_inspector: Default::default(), figure_conflict: None,
             large_import_demo:std::env::args().any(|a|a=="--large-mat-import-demo"),
             workspace_import:None,root_open:Default::default(),pending_edits:Default::default(),root_figure_save:Default::default(), designer_save:Default::default(), pending_image:None, pending_page:None, image_view:None, preview_restore:None, image_loading:false, eps_preview:eps_preview::Settings::configured(forced_isolated), eps_capture:None, image_action:false, original_copy:Default::default(), single_export:Default::default(), image_ignore_result:false,
             figure_export:None, plot_data:None, plot_data_demo_pending:std::env::args().any(|a|a=="--plot-data-demo"), export_settings:Default::default(),
@@ -454,12 +486,12 @@ impl Workspace {
             figure_conflict_demo: std::env::args().any(|a|a=="--figure-conflict-demo"),
             figure_files_demo_stage: if std::env::args().any(|a|a=="--figure-files-demo" || a=="--close-all-figures-demo") {1} else {0},
             figure_documents:Default::default(),figure_history:Default::default(),figure_history_demo_stage:if std::env::args().any(|a|matches!(a.as_str(),"--figure-history-demo"|"--figure-history-undone-demo")){1}else{0},figure_views:Default::default(),figure_windows:Default::default(),figure_close:None,restore_plot_view:false,
-            documents:vec![Document::new()],active:0,editor:Default::default(),editor_columns:Default::default(),editor_window:Default::default(),windows:Default::default(),running_origin:None,editor_issue:None,pending_close:None,pending_quit:false,allow_close:false, command: String::new(),
+            documents:vec![Document::new()],active:0,editor:Default::default(),editor_columns:Default::default(),editor_window:Default::default(),windows:Default::default(),running_origin:None,editor_issue:None,pending_close:None,pending_quit:false,bd_close:Default::default(),allow_close:false, command: String::new(),
             history:History::default(),recent:vec![],open_queue:Default::default(),folder:std::env::current_dir().unwrap_or_else(|_|PathBuf::from(".")),folder_text:String::new(),folder_navigation:Default::default(),entries:vec![],selection:None,suggestions:vec![],completion_range:None,recovery:None,recovery_dirty:false,recovery_due:Instant::now()+Duration::from_secs(2),
             console: chrome::banner(),
             console_rows: Default::default(),
-            variables: BTreeMap::new(), figure: None, figure_editor:None, properties_demo_pending:std::env::args().any(|a|matches!(a.as_str(),"--properties-demo"|"--series-properties-demo"|"--layout-properties-demo"|"--line-width-properties-demo")), selected: None, workspace_tools: workspace_tools::Tools::new(), workspace_mat_save:Default::default(), cell_error:None,cell_job:None,editing_variable:None,typed_inspector:Default::default(),numeric_editor:Default::default(),edit_row:1,edit_col:1,edit_value:String::new(),first_col:1, subplot_canvas:Default::default(),detached:Default::default(),detached_capture:None, layout_grid:[2,2], plot_points: Vec::new(), plot_point_indices: Vec::new(), frame_reveal: Default::default(), worker, toolkits:Default::default(), model_toolbar:Default::default(),
-            busy: false, answer: Default::default(), dialog_windows: Default::default(), ui_windows: Default::default(), ui_events_pending: false, status: "Ready".into(), chrome: Default::default(),
+            variables: BTreeMap::new(), figure: None, figure_editor:None, properties_demo_pending:std::env::args().any(|a|matches!(a.as_str(),"--properties-demo"|"--series-properties-demo"|"--layout-properties-demo"|"--line-width-properties-demo")), selected: None, workspace_tools: workspace_tools::Tools::new(), workspace_mat_save:Default::default(), cell_error:None,cell_job:None,editing_variable:None,typed_inspector:Default::default(),numeric_editor:Default::default(),edit_row:1,edit_col:1,edit_value:String::new(),first_col:1, subplot_canvas:Default::default(),detached:Default::default(),detached_capture:None, layout_grid:[2,2], plot_points: Vec::new(), plot_point_indices: Vec::new(), frame_reveal: Default::default(), worker, toolkits:Default::default(),
+            busy: false, answer: Default::default(), debug_ui: Default::default(), dialog_windows: Default::default(), ui_windows: Default::default(), pointer_policies: None, ui_events_pending: false, status: "Ready".into(), chrome: Default::default(),
             screenshot_theme_override: None,
             screenshot_path: std::env::args().skip_while(|a|a!="--screenshot").nth(1).map(Into::into),
             screenshot_requested: false,screenshot_ready_frames:0,screenshot_ready_target:3,screenshot_model_new_pending:false,screenshot_figure_selector_popup:false,reset_plot:true,figure_ids:Vec::new(),current_figure:1,view_bounds:None,view_auto:[true;2],plot_axes:Default::default(),
@@ -515,15 +547,12 @@ impl Workspace {
                             | "--export-demo"
                             | "--batch-export-demo"
                             | "--series-properties-demo"
-                            | "--coefficients-demo"
-                            | "--sos-coefficients-demo"
                             | "--designer-demo"
                             | "--iir-designer-demo"
                             | "--simulation-demo"
                             | "--inspector-demo"
                             | "--screenshot"
                             | "--script-conflict-demo"
-                            | "--model-conflict-demo"
                             | "--isolated"
                     )
                 }));
@@ -576,9 +605,6 @@ impl Workspace {
         }
         if std::env::args().any(|arg| arg == "--script-conflict-demo") {
             workspace.preview_script_conflict();
-        }
-        if std::env::args().any(|arg| arg == "--model-conflict-demo") {
-            workspace.toolkits.preview_model_conflict();
         }
         if std::env::args().any(|arg| {
             matches!(
@@ -635,20 +661,6 @@ impl Workspace {
                 script.push_str("\nfigure(2);\n");
             }
             workspace.run(script);
-        }
-        let sos_coefficients_demo = std::env::args().any(|a| a == "--sos-coefficients-demo");
-        if sos_coefficients_demo || std::env::args().any(|a| a == "--coefficients-demo") {
-            workspace.toolkits.model.nodes[3].block = if sos_coefficients_demo {
-                matrust::simulation::Block::SosFilter {
-                    sections: vec![[1., 0., 0., 1., -0.5, 0.]; 64],
-                }
-            } else {
-                matrust::simulation::Block::Filter {
-                    b: vec![0.000244140625; 4097],
-                    a: vec![1.],
-                }
-            };
-            workspace.toolkits.open_coefficients(3);
         }
         if iir_capture.is_some()
             || std::env::args().any(|a| a == "--designer-demo" || a == "--iir-designer-demo")
@@ -716,8 +728,7 @@ impl Workspace {
             workspace.run(source.into());
         }
         if std::env::args().any(|a| a == "--simulation-demo") {
-            workspace.toolkits.open_tool(toolkits::Tool::Model);
-            workspace.submit(Job::Simulate(workspace.toolkits.model.clone()));
+            workspace.bd_new_model();
         }
         if !std::env::args().any(|a| a == "--open-files")
             && std::env::args().any(|a| a == "--batch-export-demo")
@@ -1173,6 +1184,7 @@ impl Workspace {
             .filter(|m| m.error.is_some() || !m.entries.is_empty());
         self.layout_presets = saved.layout_presets;
         self.layout = saved.layout;
+        self.toolkits.bd.library.width = self.layout.bd_library_width;
         self.navigation = navigation::State::from_panels(self.layout.panels);
         self.documents = saved.documents;
         self.active = saved.active;
@@ -1190,22 +1202,74 @@ impl Workspace {
         }
         self.recent = saved.recent;
         self.history = History::from_entries(saved.history);
-        self.toolkits
-            .restore_model(saved.model, saved.model_path, saved.model_baseline);
         if let Some(tool) = self.toolkits.restore_tab_layout(self.layout.tools) {
             self.select_tool_tab(tool);
+        }
+        let legacy_file = matrust::simulation::document::ModelFile::restored(
+            saved.model_path.clone(),
+            saved.model_baseline.clone(),
+        );
+        let legacy_dirty = legacy_file.dirty(&saved.model);
+        let has_legacy =
+            saved.block_diagram_model.is_none() && (legacy_dirty || saved.model_path.is_some());
+        if has_legacy {
+            let activate = self.toolkits.selected_tool() == Some(toolkits::Tool::BlockDiagram);
+            self.bd_close.legacy_restore = Some(bd_app::PendingLegacyModel {
+                model: saved.model,
+                path: saved.model_path,
+                baseline: saved.model_baseline,
+                dirty: legacy_dirty,
+                activate,
+            });
+            self.bd_close.legacy_in_flight = false;
+            self.bd_close.path_restore = None;
+        } else if self.toolkits.bd.open {
+            if let Some(path) = saved.model_path.clone()
+                && saved.block_diagram_model.is_some()
+            {
+                let activate = self.toolkits.selected_tool() == Some(toolkits::Tool::BlockDiagram);
+                self.toolkits.bd.model = saved.block_diagram_model.clone();
+                self.bd_close.path_restore = Some(bd_app::PendingBdRestorePath { path, activate });
+            } else if let Some(name) = saved.block_diagram_model.clone() {
+                self.toolkits.bd.show_model(&name);
+            } else {
+                self.toolkits.bd.refresh();
+            }
         }
         self.folder = saved.folder;
         self.console.push("Restored scripts, command history, block model and layout from the last session. Unsaved scripts retain their * markers.".into());
     }
     fn snapshot(&self) -> Session {
-        let (model_path, model_baseline) = self.toolkits.model_metadata();
         let mut layout = self.layout;
         // Capture actual current intent even when Close snapshots before the
         // frame's preference bookkeeping. Transient focus tickets stay private.
         layout.panels = self.navigation.panels();
         layout.editor_columns = self.editor_columns_snapshot();
         layout.tools = self.toolkits.tab_layout();
+        layout.bd_library_width = self.toolkits.bd.library.width;
+        let (model, model_path, model_baseline) =
+            if let Some(legacy) = &self.bd_close.legacy_restore {
+                (
+                    legacy.model.clone(),
+                    legacy.path.clone(),
+                    legacy.baseline.clone(),
+                )
+            } else {
+                let bd_path = self
+                    .toolkits
+                    .bd
+                    .open
+                    .then(|| {
+                        self.toolkits
+                            .bd
+                            .diagram
+                            .as_ref()
+                            .and_then(|d| d.file.clone())
+                            .or_else(|| self.bd_close.path_restore.as_ref().map(|r| r.path.clone()))
+                    })
+                    .flatten();
+                (matrust::simulation::Model::default(), bd_path, None)
+            };
         Session {
             layout_presets: self.layout_presets.clone(),
             export: self.export_settings,
@@ -1222,8 +1286,17 @@ impl Workspace {
             folder: self.folder.clone(),
             recent: self.recent.clone(),
             history: self.history.entries.clone(),
-            model: self.toolkits.model.clone(),
+            model,
             model_path,
+            block_diagram_model: if self.bd_close.legacy_restore.is_some() {
+                None
+            } else {
+                self.toolkits
+                    .bd
+                    .open
+                    .then(|| self.toolkits.bd.model.clone())
+                    .flatten()
+            },
             model_baseline,
         }
     }
@@ -1274,6 +1347,7 @@ impl Workspace {
             _ => None,
         };
         let opening_job = matches!(&job, Job::PrepareOpen(_) | Job::OpenSearchResult(_));
+        let debug_bp_job = matches!(&job, Job::DebugBreakpoints(_));
         let image_job = matches!(
             &job,
             Job::OpenImage(_) | Job::OpenEps(..) | Job::OpenPagedImage(..) | Job::ImagePage(_)
@@ -1322,7 +1396,9 @@ impl Workspace {
                 self.cell_job = cell_job;
                 self.busy = true;
                 self.running_origin = None;
-                self.status = chrome::RUNNING.into();
+                if !debug_bp_job {
+                    self.status = chrome::RUNNING.into();
+                }
             }
             Err(e) => {
                 self.status = format!("Worker unavailable: {e}");
@@ -1341,7 +1417,6 @@ impl Workspace {
     }
     fn receive(&mut self) {
         self.advance_script_io();
-        self.advance_model_read();
         self.receive_folder();
         if let Some(store) = &self.recovery {
             while let Ok(error) = store.errors.try_recv() {
@@ -1361,6 +1436,7 @@ impl Workspace {
             // begin can clear the console or edit it in place: the row cache is keyed on length.
             self.console_rows.invalidate();
         }
+        self.receive_debug_events();
         while let Ok(mut ticket) = self.worker.dialogs.try_recv() {
             if ticket.clear {
                 self.console.clear();
@@ -1386,6 +1462,17 @@ impl Workspace {
             self.toolkits.apps.fuzzy.app.catalogue = reply.fuzzy_catalogue;
             self.toolkits.apps.registration.app.catalogue = reply.registration_catalogue;
             self.answer.cancel();
+            self.debug_ui.clear_pause();
+            while self.worker.debug_events.try_recv().is_ok() {}
+            if let Some(sync) = reply.debug_bp_sync {
+                self.receive_debug_bp_sync(sync, reply.breakpoints, reply.debug_bp_applied);
+                return;
+            }
+            self.debug_ui.ops_acked = self.debug_ui.ops_acked.max(reply.debug_bp_applied);
+            let dirty = self.dirty_breakpoint_files();
+            self.debug_ui
+                .apply_engine_breakpoints(reply.breakpoints, &dirty);
+            self.clear_temp_breakpoint();
             // Tickets sent before the run ended: windows still open, answers
             // nobody waits for any more are dropped.
             while let Ok(mut ticket) = self.worker.dialogs.try_recv() {
@@ -1403,10 +1490,28 @@ impl Workspace {
             self.dialog_windows.end_run();
             self.ui_windows.end_run();
             self.ui_windows.set_snapshot(reply.ui_snapshot);
+            self.pointer_policies = Some(reply.pointer_policies);
             self.display_format = reply.display;
             if let Some(folder) = reply.current_folder {
                 self.commit_folder(folder.clone(), None);
                 self.resolve_folder(folder, None);
+            }
+            // A Block Diagram snapshot carries no variable-edit payload.
+            // Handle it before the editors, or the missing payload clears
+            // an uncommitted edit and its selection.
+            self.toolkits.bd.note_dirty_models(reply.dirty_block_models);
+            if self.bd_receive(
+                reply.block_revision,
+                reply.block_diagram,
+                reply.block_diagram_edit,
+                reply.block_diagram_save,
+                reply.block_diagram_reload,
+                reply.block_diagram_close,
+                reply.block_diagram_run,
+                reply.block_diagram_open,
+                reply.result.as_ref().err().map(String::as_str),
+            ) {
+                return;
             }
             self.receive_variable_edit(reply.variable_revision, reply.variable_edit);
             self.receive_cell_replacement(reply.cell_replacement);
@@ -1430,16 +1535,8 @@ impl Workspace {
                 self.receive_script_io(script);
                 return;
             }
-            if let Some(model) = reply.model_write {
-                self.receive_model_write(model);
-                return;
-            }
             if let Some(result) = reply.design_save {
                 self.complete_design_save(result);
-                return;
-            }
-            if let Some(model) = reply.model_read {
-                self.receive_model_read(model);
                 return;
             }
             if let Some(prepared) = reply.prepared_open {
@@ -1795,17 +1892,23 @@ impl Workspace {
                 self.new_document_untitled(req.untitled_name);
             }
         }
+        self.flush_debug_breakpoints();
     }
 }
 
 impl Workspace {
     fn ui(&mut self, root: &mut egui::Ui) {
         let ctx = &root.ctx().clone();
+        figure_pointer::configure(
+            ctx,
+            !self.busy,
+            self.pointer_policies.take(),
+            &self.all_figures,
+        );
         self.observe_workspace_mat_save(ctx);
         self.observe_root_open(ctx);
         self.observe_root_figure_save(ctx);
         self.observe_designer_save(ctx);
-        self.observe_model_toolbar(ctx);
         self.observe_folder_browse(ctx);
         self.observe_ordinary_script_conflict(ctx);
         self.observe_editor_window_root(ctx);
@@ -1854,6 +1957,8 @@ impl Workspace {
         }
         self.sync_editor_columns();
         self.dialog_windows.show(ctx);
+        self.debug_condition_modal(ctx);
+        self.debug_ui.hover.seen_this_frame = false;
         self.document_save
             .set_script_document(self.script_action_document(ctx));
         let pending = self.file_action_pending();
@@ -1896,7 +2001,9 @@ impl Workspace {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             dialog.error = Some("Finish or cancel the export before closing.".into());
         }
+        let debug_shortcut = !pending && self.debug_shortcuts(ctx);
         let shortcut = !pending
+            && !debug_shortcut
             && ctx.input_mut(|i| {
                 // F5 runs the active script as in MATLAB; Ctrl+Enter does the same.
                 i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)
@@ -1906,6 +2013,9 @@ impl Workspace {
             self.request_script_run(ctx, false);
         }
         if !pending {
+            self.bd_handle_run_shortcut(ctx);
+        }
+        if !pending && !self.bd_handle_find_shortcut(ctx) {
             if ctx.input(|i| {
                 i.modifiers.ctrl && (i.key_pressed(egui::Key::F) || i.key_pressed(egui::Key::H))
             }) {
@@ -1937,9 +2047,16 @@ impl Workspace {
                 i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::S)
             })
         {
-            self.document_save
-                .queue(ctx.cumulative_frame_nr(), true, self.generic_save_target());
-        } else if !pending && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::S))
+            if !self.bd_handle_save_shortcut(true) {
+                self.document_save.queue(
+                    ctx.cumulative_frame_nr(),
+                    true,
+                    self.generic_save_target(),
+                );
+            }
+        } else if !pending
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::S))
+            && !self.bd_handle_save_shortcut(false)
         {
             self.document_save
                 .queue(ctx.cumulative_frame_nr(), false, self.generic_save_target());
@@ -1958,7 +2075,10 @@ impl Workspace {
         {
             self.cycle_script(ctx, false);
         }
-        if !pending && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::W)) {
+        if !pending
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::W))
+            && !self.bd_handle_close_shortcut()
+        {
             self.document_save
                 .queue_close(ctx.cumulative_frame_nr(), self.generic_save_target());
         }
@@ -2111,22 +2231,12 @@ impl Workspace {
                     }
                 }
                 toolkits::Action::FilterBlock(block, summary) => {
-                    self.recovery_dirty |= self.toolkits.add_filter_block(block, &summary);
-                    self.status = self.toolkits.message.clone();
+                    self.bd_add_filter_block(block, summary);
                 }
                 toolkits::Action::ChooseDesignSave(design) => {
                     self.queue_designer_save(ctx, design);
                 }
-                toolkits::Action::Simulate(m) => self.submit(Job::Simulate(m)),
-                toolkits::Action::ModelResolved => {
-                    self.recovery_dirty = true;
-                    if self.pending_quit {
-                        self.save_pending_scripts(ctx);
-                    }
-                }
-                toolkits::Action::StopModel => self.stop_work(),
-                toolkits::Action::NewModel => self.request_new_model(),
-                toolkits::Action::ModelFile(kind) => self.queue_model_toolbar(ctx, kind),
+                toolkits::Action::StopWork => self.stop_work(),
                 toolkits::Action::SaveVolumeScript(script, volume, labels) => {
                     self.queue_app_script_save_with_volume(
                         apps::AppKind::VolumeViewer,
@@ -2141,43 +2251,14 @@ impl Workspace {
                 toolkits::Action::CloseAppDesigner => {
                     self.close_tool_tab(toolkits::Tool::App(apps::AppKind::AppDesigner));
                 }
-                toolkits::Action::ModelCancelled => {
-                    self.pending_quit = false;
-                    self.pending_close = None;
-                    self.quit_discarded_figures.clear();
-                }
             }
         }
-        if self.toolkits.model_open
-            && let Some((rect, layer)) = self.toolkits.model_document_region()
-        {
-            self.document_save
-                .register(document_save::Pane::Model, rect, layer);
-        } else if !self.toolkits.model_open {
-            self.document_save.model_closed();
-        }
-        self.advance_model_read();
+        self.bd_advance();
         self.script_io_ui(ctx);
         self.advance_script_io();
         self.workspace_action_ui(ctx);
         self.variable_editor(ctx);
         self.settings_window(ctx);
-        self.recovery_dirty |= self.toolkits.take_diagram_change();
-        if self.toolkits.model_open
-            && ctx.input(|i| {
-                i.pointer.any_released()
-                    || i.events.iter().any(|e| {
-                        matches!(
-                            e,
-                            egui::Event::Text(_)
-                                | egui::Event::Paste(_)
-                                | egui::Event::Key { pressed: true, .. }
-                        )
-                    })
-            })
-        {
-            self.recovery_dirty = true;
-        }
         if !self.busy
             && self.figure_history_demo_stage == 1
             && let Some(original) = self.figure.clone()
@@ -2330,13 +2411,24 @@ impl Workspace {
         self.workspace_import_ui(ctx);
         self.figure_close_ui(ctx);
         self.figure_conflict_ui(ctx);
+        let bd_in_apps = self.bd_modal_in_apps_window();
+        if !bd_in_apps || self.pending_quit {
+            self.bd_conflict_ui(ctx);
+        }
+        self.bd_advance_close_save(ctx);
+        if bd_in_apps && (self.bd_close.pending.is_some() || self.bd_close.conflict.is_some()) {
+            ctx.request_repaint_of(app_window::apps_viewport());
+        }
         if !self.script_io.pending()
+            && self.bd_close.saving.is_none()
+            && self.bd_close.conflict.is_none()
             // The last save already closed the window: do not flash the prompt.
             && !self.allow_close
             && self.script_conflict.is_none()
             && self.figure_conflict.is_none()
-            && !self.toolkits.model_file_modal_open()
-            && (self.pending_quit || self.pending_close.is_some())
+            && (self.pending_quit
+                || self.pending_close.is_some()
+                || (!bd_in_apps && self.bd_close.pending.is_some()))
         {
             if std::mem::take(&mut self.quit_save_scripts) && self.pending_quit {
                 // Save was already chosen in the single quit dialog; a failure
@@ -2354,6 +2446,7 @@ impl Workspace {
                             // Name what would be lost: the closing tab, or every unsaved tab on quit.
                             // Long or many names scroll so the buttons stay on screen.
                             let names = self.unsaved_script_names(self.pending_quit);
+                            let models = self.unsaved_model_names(self.pending_quit);
                             use crate::theme::ThemedScrollArea as _;
                             egui::ScrollArea::vertical()
                                 .id_salt("unsaved_script_list")
@@ -2366,27 +2459,46 @@ impl Workspace {
                                         ui.add(egui::Label::new(line).truncate())
                                             .on_hover_text(name);
                                     }
+                                    for name in &models {
+                                        let line =
+                                            format!("Model: {}", name.replace(['\n', '\r'], " "));
+                                        ui.add(egui::Label::new(line).truncate())
+                                            .on_hover_text(name);
+                                    }
                                 });
-                            if self.pending_quit && self.toolkits.model_dirty() {
-                                ui.label("The block model has unsaved changes.");
-                            }
                             ui.horizontal(|ui| {
                                 let mut finish = false;
                                 if ui.button("Save").clicked() {
-                                    self.save_pending_scripts(ctx);
+                                    if self.pending_quit || self.pending_close.is_some() {
+                                        self.save_pending_scripts(ctx);
+                                    } else if let Some(pending) = self.bd_close.pending.clone() {
+                                        self.bd_begin_save_flow(
+                                            bd_app::BdSaveMode::CloseModel {
+                                                model: pending.model,
+                                            },
+                                            ctx,
+                                        );
+                                    }
                                 }
                                 if ui.button("Discard changes").clicked() {
                                     if self.pending_quit {
                                         for doc in &mut self.documents {
                                             doc.discard();
                                         }
-                                        self.toolkits.discard_model();
+                                        self.toolkits.bd.discard_dirty_models();
+                                        self.bd_close.pending = None;
+                                        self.bd_close.saving = None;
+                                        finish = true;
+                                    } else if self.pending_close.is_some() {
+                                        finish = true;
+                                    } else if self.bd_close.pending.is_some() {
+                                        self.bd_discard_pending_close();
                                     }
-                                    finish = true;
                                 }
                                 cancel = ui.button("Cancel").clicked();
                                 if finish {
                                     if self.pending_quit {
+                                        self.pending_quit = false;
                                         self.allow_close = true;
                                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                     } else if let Some(i) = self.pending_close {
@@ -2408,6 +2520,8 @@ impl Workspace {
                 if cancel {
                     self.pending_close = None;
                     self.pending_quit = false;
+                    self.bd_close.pending = None;
+                    self.bd_close.saving = None;
                     self.quit_discarded_figures.clear();
                 }
             }
@@ -2429,11 +2543,31 @@ impl Workspace {
         if capture_new {
             self.screenshot_model_new_pending = false;
             self.screenshot_ready_frames = 0;
-            self.request_new_model();
+            self.bd_new_model();
         }
-        self.finish_new_model(ctx);
         self.finish_script_run(ctx);
         self.detached_frame(ctx);
+        figure_pointer::configure(
+            ctx,
+            !self.busy,
+            self.pointer_policies.take(),
+            &self.all_figures,
+        );
+        if !self.busy {
+            let actions = figure_pointer::take_actions(ctx);
+            if !actions.is_empty() {
+                self.submit(Job::RoiActions(actions));
+            }
+        }
+        // The running engine drains this same queue at drawnow/pause. Blocking
+        // pointer requests still consume their clicks before button_hook runs.
+        for event in figure_pointer::take_buttons(ctx) {
+            let _ = self
+                .worker
+                .ui_events
+                .send(matrust::engine::UiEvent::FigureButton(Box::new(event)));
+            self.ui_events_pending = true;
+        }
         let ui_events = self.ui_windows.show(ctx);
         if !ui_events.is_empty() {
             for ev in ui_events {
@@ -2493,6 +2627,7 @@ impl Workspace {
             }
         }
         self.finish_editor_columns(ctx);
+        self.debug_hover_tooltip(ctx);
         self.finish_folder_action(ctx);
         self.finish_folder_search(ctx);
         self.finish_pane_focus(ctx);
@@ -2509,11 +2644,9 @@ impl Workspace {
         }
         if capture_new {
             eprintln!(
-                "New model capture: nodes={} dirty={} modal={} pending_io={}",
-                self.toolkits.model.nodes.len(),
-                self.toolkits.model_dirty(),
-                self.toolkits.model_file_modal_open(),
-                self.toolkits.model_io_pending()
+                "New model capture: open={} dirty={}",
+                self.toolkits.bd.open,
+                self.toolkits.bd.is_dirty(),
             );
         }
         if let Some(size) = layout::resized_panel(ctx, "workspace") {
@@ -2541,7 +2674,6 @@ impl Workspace {
         self.finish_designer_save(ctx);
         self.finish_app_script_save(ctx);
         self.finish_import_pick(ctx);
-        self.finish_model_toolbar(ctx);
         self.finish_folder_browse(ctx);
         // Existing accepted rail/history/focus actions own navigation. Mirror
         // only its bounded visibility preference into normal recovery tracking.
@@ -2843,7 +2975,6 @@ mod ui_tests {
             assert!(app.recovery.is_none());
             assert!(app.toolkits.designer_open);
             assert!(app.busy, "Selected preview uses the existing worker");
-            let original_model = app.toolkits.model.clone();
             let documents: Vec<_> = app
                 .documents
                 .iter()
@@ -2864,7 +2995,6 @@ mod ui_tests {
                     .unwrap()
                     .contains(&format!("butter({order}, "))
             );
-            assert!(app.toolkits.model.same_storage(&original_model));
             assert_eq!(
                 app.documents
                     .iter()
@@ -2901,10 +3031,7 @@ mod ui_tests {
     include!("desktop/script_io_tests.rs");
     include!("desktop/script_reload_tests.rs");
     include!("desktop/script_focus_tests.rs");
-    include!("desktop/model_files_tests.rs");
-    include!("desktop/model_read_tests.rs");
     include!("desktop/slx_import_tests.rs");
-    include!("desktop/model_write_tests.rs");
     include!("desktop/figure_conflict_tests.rs");
     include!("desktop/figure_copy_tests.rs");
     include!("desktop/preview_recovery_tests.rs");
@@ -2918,7 +3045,6 @@ mod ui_tests {
     include!("desktop/script_run_tests.rs");
     include!("desktop/document_save_tests.rs");
     include!("desktop/document_close_tests.rs");
-    include!("desktop/model_document_tests.rs");
     include!("desktop/tool_tabs_tests.rs");
     include!("desktop/app_framework_tests.rs");
     include!("desktop/profiler_app_tests.rs");
@@ -2930,7 +3056,7 @@ mod ui_tests {
     include!("desktop/app_designer_tests.rs");
     include!("desktop/image_viewer_tests.rs");
     include!("desktop/dicom_browser_tests.rs");
-    include!("desktop/model_reducer_tests.rs");
+    include!("desktop/app_model_reducer_tests.rs");
     include!("desktop/regression_learner_tests.rs");
     include!("desktop/ui_window_tests.rs");
     include!("desktop/window_designer_tests.rs");
@@ -2959,7 +3085,6 @@ mod ui_tests {
     include!("desktop/wavelet_denoiser_tests.rs");
     include!("desktop/multires_analyzer_tests.rs");
     include!("desktop/wavelet_tf_analyzer_tests.rs");
-    include!("desktop/model_new_tests.rs");
     include!("desktop/sample_inspector_tests.rs");
     include!("desktop/figure_save_all_tests.rs");
     include!("desktop/figure_selector_tests.rs");
@@ -2985,7 +3110,9 @@ mod ui_tests {
     include!("desktop/native_extension_tests.rs");
     include!("desktop/product_chrome_tests.rs");
     include!("desktop/redesign_tests.rs");
+    include!("desktop/topbar_narrow_tests.rs");
     include!("desktop/clear_panes_tests.rs");
+    include!("desktop/debug_ui_tests.rs");
     #[test]
     fn layout_drag_preferences_survive_worker_save_restart_and_compact_clamping() {
         fn panel(ctx: &egui::Context, name: &str) -> egui::Rect {
@@ -3442,6 +3569,13 @@ mod ui_tests {
         {
             position = Some(row.rect.center());
         }
+        // Narrow top bars show mode tabs as icons (label on hover).
+        if position.is_none()
+            && modes::Mode::ALL.iter().any(|mode| mode.label() == label)
+            && let Some(tab) = ctx.read_response(modes::mode_tab_id(label))
+        {
+            position = Some(tab.rect.center());
+        }
         // Overflowed actions are available through the same command palette.
         // Exercise that real route when this layout has no visible action tile.
         if position.is_none() && label == "Save workspace" {
@@ -3542,9 +3676,9 @@ mod ui_tests {
         click_label(&mut app, &ctx, "Filter Designer");
         assert!(app.toolkits.designer_open);
         app.toolkits.designer_open = false;
-        click_label(&mut app, &ctx, "Block Simulation");
-        assert!(app.toolkits.model_open);
-        app.toolkits.model_open = false;
+        click_label(&mut app, &ctx, "Block Diagram");
+        assert!(app.toolkits.bd.open);
+        app.toolkits.bd.open = false;
         let count = app.documents.len();
         click_label(&mut app, &ctx, "Filtering example");
         assert_eq!(app.documents.len(), count + 1);
@@ -4369,9 +4503,10 @@ mod ui_tests {
             app.toolkits.designer_open = false;
             click_label_at(&mut app, &ctx, size, "Menu");
             click_label_at(&mut app, &ctx, size, "Tools");
-            click_label_at(&mut app, &ctx, size, "Block Simulation");
-            assert!(app.toolkits.model_open);
-            app.toolkits.model_open = false;
+            click_label_at(&mut app, &ctx, size, "Block Diagram");
+            click_label_at(&mut app, &ctx, size, "Open Block Diagram");
+            assert!(app.toolkits.bd.open);
+            app.toolkits.bd.open = false;
             if right {
                 click_label_at(&mut app, &ctx, size, "Plot figure");
                 assert!(app.compact_figure);
@@ -4833,30 +4968,6 @@ mod ui_tests {
         app.remove_document(0);
         assert_eq!(app.active, 1);
         assert_eq!(app.documents[app.active].text, "other=2;");
-    }
-    #[test]
-    fn closing_with_an_unsaved_model_is_cancelled_until_a_decision() {
-        let ctx = egui::Context::default();
-        let mut app = legacy_sample_desktop(ctx.clone(), true);
-        frame(&mut app, &ctx, vec![]);
-        app.toolkits.model.steps = 123;
-        let mut input = egui::RawInput::default();
-        input
-            .viewports
-            .entry(egui::ViewportId::ROOT)
-            .or_default()
-            .events
-            .push(egui::ViewportEvent::Close);
-        let output = crate::headless::run(&ctx, input, |root| app.ui(root));
-        assert!(app.pending_quit);
-        assert!(
-            output.viewport_output[&egui::ViewportId::ROOT]
-                .commands
-                .iter()
-                .any(|cmd| matches!(cmd, egui::ViewportCommand::CancelClose))
-        );
-        app.toolkits.discard_model();
-        assert!(!app.toolkits.model_dirty());
     }
     #[test]
     fn f9_uses_document_local_functions_and_navigates_to_unselected_helper_errors() {
@@ -5713,10 +5824,6 @@ mod ui_tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "desktop/model_clipboard_recovery_tests.rs"]
-mod model_clipboard_recovery_tests;
 
 #[cfg(test)]
 #[path = "desktop/figure_appearance_tests.rs"]

@@ -8,7 +8,6 @@ pub(super) enum Pane {
     Script,
     Figure,
     Preview,
-    Model,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,7 +15,6 @@ pub(super) enum Request {
     Script { document: u64, save_as: bool },
     Figure { figure: u32, save_as: bool },
     PreviewCopy,
-    Model { save_as: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -65,9 +63,8 @@ pub(super) struct State {
     active: Pane,
     last_editable: Pane,
     preview_return: Pane,
-    model_generation: Option<(u64, bool)>,
     // Exactly one slot per document kind, cleared on every layout pass.
-    regions: [Option<Region>; 4],
+    regions: [Option<Region>; 3],
     last_focus: Option<egui::Id>,
     compact: bool,
     interaction_generation: u64,
@@ -206,16 +203,6 @@ impl State {
         }
     }
 
-    pub(super) fn model_closed(&mut self) {
-        self.regions[3] = None;
-        if self.preview_return == Pane::Model {
-            self.preview_return = self.last_editable;
-        }
-        if self.active == Pane::Model {
-            self.activate(self.last_editable);
-        }
-    }
-
     pub(super) fn command_selected(&mut self) {
         // Command has no document Save/Close target; retain the last real
         // document while invalidating a pending background activation.
@@ -232,40 +219,13 @@ impl State {
             .map(|(generation, activate)| activate && generation == self.interaction_generation)
     }
 
-    pub(super) fn model_read_started(&mut self) {
-        self.model_generation
-            .get_or_insert((self.interaction_generation, true));
-    }
-
-    pub(super) fn suppress_model_activation(&mut self) {
-        self.model_generation = Some((self.interaction_generation, false));
-    }
-
-    /// True when the opened model became the active document.
-    pub(super) fn model_read_completed(&mut self, success: bool) -> bool {
-        let activate = self
-            .model_generation
-            .take()
-            .is_some_and(|(generation, activate)| {
-                activate && generation == self.interaction_generation
-            });
-        if success && activate {
-            self.activate(Pane::Model);
-        }
-        success && activate
-    }
-
-    pub(super) fn cancel_model_activation(&mut self) {
-        self.model_generation = None;
-    }
-
     pub(super) fn begin_pass(&mut self, ctx: &egui::Context, editor_id: egui::Id) {
         self.overlay_this_pass = self.overlay_previous || Self::overlay_open(ctx);
         // Observe presses against the last rendered regions before receiving a
         // background result that could install an overlaid preview this frame.
         self.observe_interaction(ctx);
         self.observe_editor_input(ctx, editor_id);
-        self.regions = [None; 4];
+        self.regions = [None; 3];
         self.tile_regions = Default::default();
         if self
             .pending
@@ -290,13 +250,6 @@ impl State {
         let focused = ctx.memory(|memory| memory.focused());
         let pane = if focused == Some(editor_id) && self.regions[0].is_some() {
             Some(Pane::Script)
-        } else if let Some(response) = focused.and_then(|id| ctx.read_response(id))
-            && self.regions[3].is_some_and(|region| {
-                let visible = region.rect.intersect(response.interact_rect);
-                region.layer == response.layer_id && visible.is_finite() && visible.is_positive()
-            })
-        {
-            Some(Pane::Model)
         } else {
             None
         };
@@ -375,7 +328,6 @@ impl State {
             Pane::Script => 0,
             Pane::Figure => 1,
             Pane::Preview => 2,
-            Pane::Model => 3,
         };
         self.regions[index] = Some(Region { pane, rect, layer });
     }
@@ -486,18 +438,9 @@ impl State {
             .map(|press| press.after)
     }
 
-    pub(super) fn target(
-        &self,
-        mode: PaneMode,
-        compact_figure: bool,
-        preview_open: bool,
-        model_open: bool,
-    ) -> Pane {
+    pub(super) fn target(&self, mode: PaneMode, compact_figure: bool, preview_open: bool) -> Pane {
         if self.active == Pane::Preview && preview_open {
             return Pane::Preview;
-        }
-        if self.active == Pane::Model && model_open {
-            return Pane::Model;
         }
         match mode {
             PaneMode::Editor => Pane::Script,
@@ -510,7 +453,7 @@ impl State {
                 }
             }
             PaneMode::Split => {
-                if matches!(self.active, Pane::Preview | Pane::Model) {
+                if self.active == Pane::Preview {
                     self.last_editable
                 } else {
                     self.active
@@ -553,17 +496,11 @@ impl State {
 }
 
 impl Workspace {
-    pub(super) fn show_model_document(&mut self) {
-        self.toolkits.open_tool(super::toolkits::Tool::Model);
-        self.document_save.activate(Pane::Model);
-    }
-
     pub(super) fn generic_save_target(&self) -> Pane {
         self.document_save.target(
             self.layout.mode,
             self.compact_figure,
             self.image_view.is_some(),
-            self.toolkits.model_open,
         )
     }
 
@@ -576,6 +513,28 @@ impl Workspace {
     }
 
     pub(super) fn generic_save_menu(&mut self, ui: &mut egui::Ui) {
+        if self.toolkits.selected_tool() == Some(super::toolkits::Tool::BlockDiagram) {
+            let enabled =
+                !self.busy && !self.file_action_pending() && self.toolkits.bd.model.is_some();
+            for (label, shortcut, save_as) in [
+                ("Save model", "Ctrl+S", false),
+                ("Save model as…", "Ctrl+Shift+S", true),
+            ] {
+                if ui
+                    .add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut))
+                    .clicked()
+                {
+                    if save_as {
+                        self.toolkits.bd.request_save_as(None);
+                    } else {
+                        self.toolkits.bd.request_save();
+                    }
+                    self.bd_advance();
+                    ui.close();
+                }
+            }
+            return;
+        }
         let target = self.generic_save_target();
         let enabled = self.generic_document_available()
             && !self.busy
@@ -585,7 +544,6 @@ impl Workspace {
             Pane::Script => ("Save script", "Save script as…"),
             Pane::Figure => ("Save figure", "Save figure as…"),
             Pane::Preview => ("Save preview copy…", "Save preview copy as…"),
-            Pane::Model => ("Save model", "Save model as…"),
         };
         for (label, shortcut, save_as) in [(save, "Ctrl+S", false), (save_as, "Ctrl+Shift+S", true)]
         {
@@ -601,6 +559,36 @@ impl Workspace {
     }
 
     pub(super) fn generic_close_menu(&mut self, ui: &mut egui::Ui) {
+        if self.toolkits.selected_tool() == Some(super::toolkits::Tool::BlockDiagram) {
+            let enabled = !self.busy && !self.file_action_pending() && !self.allow_close;
+            let has_model = self.toolkits.bd.model.is_some();
+            let label = if has_model {
+                "Close model"
+            } else {
+                "Close Block Diagram"
+            };
+            if ui
+                .add_enabled(enabled, egui::Button::new(label).shortcut_text("Ctrl+W"))
+                .clicked()
+            {
+                if has_model {
+                    self.bd_request_close_model();
+                } else {
+                    self.toolkits
+                        .close_tool(super::toolkits::Tool::BlockDiagram);
+                }
+                ui.close();
+            }
+            if self.generic_document_available()
+                && ui
+                    .add_enabled(enabled, egui::Button::new("Close script"))
+                    .clicked()
+            {
+                self.request_script_close(self.active);
+                ui.close();
+            }
+            return;
+        }
         let target = self.generic_save_target();
         let enabled = self.generic_document_available()
             && !self.busy
@@ -610,7 +598,6 @@ impl Workspace {
             Pane::Script => "Close script",
             Pane::Figure => "Close figure",
             Pane::Preview => "Close preview",
-            Pane::Model => "Close model view",
         };
         if ui
             .add_enabled(
@@ -647,9 +634,6 @@ impl Workspace {
                 self.status = "No editable figure to close in the active plot pane".into();
             }
             Pane::Preview => self.close_image_preview(),
-            Pane::Model => {
-                self.close_tool_tab(super::toolkits::Tool::Model);
-            }
         }
     }
 
@@ -750,7 +734,6 @@ impl Workspace {
                 return;
             }
             Pane::Preview => Request::PreviewCopy,
-            Pane::Model => Request::Model { save_as },
         };
         #[cfg(test)]
         if let Some(requests) = &mut self.document_save.intercepted {
@@ -770,14 +753,6 @@ impl Workspace {
                 }
             }
             Request::PreviewCopy => self.save_preview_copy(),
-            Request::Model { save_as } => {
-                if save_as {
-                    self.toolkits.save_model_as();
-                } else {
-                    self.toolkits.save_model();
-                }
-                self.advance_model_read();
-            }
         }
     }
 }

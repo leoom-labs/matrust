@@ -1,0 +1,12 @@
+[package]
+name = "matsym"
+version = "0.1.0"
+edition = "2024"
+description = "Symbolic maths engine for MatRust (expression trees, exact numbers, MATLAB display)"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+dashu-int = "0.6"
+dashu-ratio = "0.6"
+dashu-float = "0.6"

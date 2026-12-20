@@ -1,0 +1,92 @@
+# Stage 4 t5: ztrans and iztrans (MathWorks doc examples + SymPy series verification)
+# ---- ztrans: defaults, constants, linearity, geometric & exponential
+ztrans(0, n, z)	0
+ztrans(1, n, z)	z/(z - 1)
+ztrans(5, n, z)	(5*z)/(z - 1)
+ztrans(c, n, z)	(c*z)/(z - 1)
+ztrans(a^n)	z/(z - a)
+ztrans(2^k)	z/(z - 2)
+ztrans(a^z)	w/(w - a)
+ztrans(a^n, w)	w/(w - a)
+ztrans(a^k, k, w)	w/(w - a)
+ztrans((-1)^n, n, z)	z/(z + 1)
+ztrans(a^(n + 2), n, z)	(a^2*z)/(z - a)
+ztrans(2^(3*n), n, z)	z/(z - 8)
+ztrans(exp(a*n), n, z)	z/(z - exp(a))
+ztrans(2*a^n + 3, n, z)	(3*z)/(z - 1) + (2*z)/(z - a)
+# ---- ztrans: polynomials and damped polynomials
+ztrans(n, n, z)	z/(z - 1)^2
+ztrans(n^2, n, z)	(z*(z + 1))/(z - 1)^3
+ztrans(n^3, n, z)	(z*(z^2 + 4*z + 1))/(z - 1)^4
+ztrans(n*a^n, n, z)	(a*z)/(z - a)^2
+ztrans(n^2*a^n, n, z)	(a*z*(a + z))/(z - a)^3
+ztrans(n*exp(a*n), n, z)	(z*exp(a))/(z - exp(a))^2
+# ---- ztrans: trig & hyperbolic
+ztrans(sin(w*n), n, z)	(z*sin(w))/(z^2 - 2*z*cos(w) + 1)
+ztrans(cos(w*n), n, z)	(z*(z - cos(w)))/(z^2 - 2*z*cos(w) + 1)
+ztrans(sin(pi*n/2), n, z)	z/(z^2 + 1)
+ztrans(cos(pi*n/2), n, z)	z^2/(z^2 + 1)
+ztrans(cos(pi*n), n, z)	z/(z + 1)
+ztrans(sinh(a*n), n, z)	(z*sinh(a))/(z^2 - 2*z*cosh(a) + 1)
+ztrans(cosh(a*n), n, z)	(z*(z - cosh(a)))/(z^2 - 2*z*cosh(a) + 1)
+ztrans(a^n*sin(w*n), n, z)	(a*z*sin(w))/(a^2 + z^2 - 2*a*z*cos(w))
+ztrans(a^n*cos(w*n), n, z)	(z*(z - a*cos(w)))/(a^2 + z^2 - 2*a*z*cos(w))
+# ---- ztrans: kroneckerDelta & heaviside
+ztrans(kroneckerDelta(n), n, z)	1
+ztrans(kroneckerDelta(n - 3), n, z)	1/z^3
+ztrans(kroneckerDelta(n + 2), n, z)	0
+ztrans(a^n*kroneckerDelta(n - 2), n, z)	a^2/z^2
+ztrans(heaviside(n), n, z)	1/(z - 1) + 1/2
+ztrans(heaviside(n - 2), n, z)	(1/(z - 1) + 1/2)/z^2
+ztrans(heaviside(n + 2), n, z)	z/(z - 1)
+# ---- ztrans: factorials, reciprocals, binomials, pochhammer
+ztrans(1/factorial(n), n, z)	exp(1/z)
+ztrans(a^n/factorial(n), n, z)	exp(a/z)
+ztrans(1/gamma(n + 1), n, z)	exp(1/z)
+ztrans(1/(n + 1), n, z)	-z*log(1 - 1/z)
+ztrans(a^n/(n + 1), n, z)	-(z*log(1 - a/z))/a
+ztrans(nchoosek(n, 2), n, z)	z/(z - 1)^3
+ztrans(nchoosek(n + 2, 2), n, z)	z^3/(z - 1)^3
+ztrans(pochhammer(a, n)/factorial(n), n, z)	(z/(z - 1))^a
+# ---- ztrans: shifts of unknown functions & matrices
+ztrans(f(n + 1), n, z)	z*ztrans(f(n), n, z) - z*f(0)
+ztrans(f(n + 2), n, z)	z^2*ztrans(f(n), n, z) - z^2*f(0) - z*f(1)
+ztrans(f(n - 1), n, z)	f(-1) + ztrans(f(n), n, z)/z
+ztrans([1, a^n], n, z)	[z/(z - 1), z/(z - a)]
+# ---- iztrans: defaults, constants, negative powers, rational poles
+iztrans(0, z, n)	0
+iztrans(1, z, n)	kroneckerDelta(n, 0)
+iztrans(c, z, n)	c*kroneckerDelta(n, 0)
+iztrans(1/z, z, n)	kroneckerDelta(n - 1, 0)
+iztrans(1/(a*z), z, n)	kroneckerDelta(n - 1, 0)/a
+iztrans(z^(-3), z, n)	kroneckerDelta(n - 3, 0)
+iztrans(z/(z - a))	a^n
+iztrans(w/(w - 2))	2^n
+iztrans(n/(n - 3))	3^k
+iztrans(z/(z - 1), z, n)	1
+iztrans(z/(z + 1), z, n)	(-1)^n
+iztrans(1/(z - 1), z, n)	1 - kroneckerDelta(n, 0)
+iztrans(1/(z - a), z, n)	a^(n - 1) - kroneckerDelta(n, 0)/a
+iztrans(z/(z - 1)^2, z, n)	n
+iztrans(2*z/(z - 2)^2, z, n)	n*2^n
+iztrans(a*z/(z - a)^2, z, n)	a^n*n
+iztrans(z*(z + 1)/(z - 1)^3, z, n)	n^2
+iztrans(z/(z^2 + 1), z, n)	sin((pi*n)/2)
+iztrans(z^2/(z^2 + 1), z, n)	cos((pi*n)/2)
+iztrans(z/(z^2 + a^2), z, n)	a^(n - 1)*sin((pi*n)/2)
+iztrans(z^2/(z^2 + a^2), z, n)	a^n*cos((pi*n)/2)
+iztrans(z*sin(w)/(z^2 - 2*z*cos(w) + 1), z, n)	sin(n*w)
+iztrans(z*(z - cos(w))/(z^2 - 2*z*cos(w) + 1), z, n)	cos(n*w)
+iztrans(a*z*sin(w)/(z^2 - 2*a*z*cos(w) + a^2), z, n)	a^n*sin(n*w)
+iztrans(z*(z - a*cos(w))/(z^2 - 2*a*z*cos(w) + a^2), z, n)	a^n*cos(n*w)
+iztrans(z*sinh(a)/(z^2 - 2*z*cosh(a) + 1), z, n)	sinh(a*n)
+iztrans(z*(z - cosh(a))/(z^2 - 2*z*cosh(a) + 1), z, n)	cosh(a*n)
+# ---- iztrans: non-rational & round-trips
+iztrans(exp(1/z), z, n)	1/factorial(n)
+iztrans(exp(a/z), z, n)	a^n/factorial(n)
+iztrans(-z*log(1 - 1/z), z, n)	1/(n + 1)
+iztrans(-z*log(1 - a/z)/a, z, n)	a^n/(n + 1)
+iztrans(z*log(z/(z - a)), z, n)	a^(n + 1)/(n + 1)
+iztrans([1, 1/z], z, n)	[kroneckerDelta(n, 0), kroneckerDelta(n - 1, 0)]
+iztrans(ztrans(f(n), n, z), z, n)	f(n)
+ztrans(iztrans(F(z), z, n), n, z)	F(z)

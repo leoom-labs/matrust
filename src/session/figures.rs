@@ -29,6 +29,7 @@ fn blocks_recovery(value: &crate::Array) -> bool {
         | A::Categorical(_)
         | A::Datetime(_)
         | A::Duration(_)
+        | A::Sym(_)
         | A::Sparse(_) => true,
     }
 }

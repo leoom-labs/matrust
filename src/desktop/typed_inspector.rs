@@ -579,6 +579,7 @@ fn graphics_kind(kind: GraphicsKind) -> &'static str {
         GraphicsKind::NumericRuler => "NumericRuler",
         GraphicsKind::ConstantLine => "ConstantLine",
         GraphicsKind::Rectangle => "Rectangle",
+        GraphicsKind::Roi(shape) => shape.class_name(),
         GraphicsKind::UiComponent => "UIComponent",
     }
 }

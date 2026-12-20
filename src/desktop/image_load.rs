@@ -1,7 +1,7 @@
 //! Bounded raster decoding on the desktop worker; no numerical-engine state.
 use eframe::egui::ColorImage;
 use image::{ImageDecoder, ImageFormat, ImageReader};
-use matrust::Result;
+use matrust_core_model::Result;
 use std::{
     fs::File,
     io::{Cursor, Read},

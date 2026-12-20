@@ -37,6 +37,8 @@ mod export_latex_subtitle;
 mod fig_layouts;
 #[path = "../figure_conflicts.rs"]
 mod figure_conflicts;
+#[path = "../figure_pointer.rs"]
+mod figure_pointer;
 #[path = "../figure_props.rs"]
 mod figure_props;
 #[path = "../fix13_headless.rs"]
@@ -65,10 +67,30 @@ mod graphics_patch_commands;
 mod graphics_patch_identity;
 #[path = "../gui_dialogs.rs"]
 mod gui_dialogs;
+#[path = "../image_cpselect.rs"]
+mod image_cpselect;
 #[path = "../image_display.rs"]
 mod image_display;
+#[path = "../image_display_query.rs"]
+mod image_display_query;
+#[path = "../image_overlays.rs"]
+mod image_overlays;
+#[path = "../image_roi.rs"]
+mod image_roi;
+#[path = "../image_roi_b.rs"]
+mod image_roi_b;
+#[path = "../image_roi_legacy.rs"]
+mod image_roi_legacy;
+#[path = "../image_tool_panels.rs"]
+mod image_tool_panels;
+#[path = "../image_view_tools.rs"]
+mod image_view_tools;
+#[path = "../image_viewers.rs"]
+mod image_viewers;
 #[path = "../independent_grids.rs"]
 mod independent_grids;
+#[path = "../ipt_demos.rs"]
+mod ipt_demos;
 #[path = "../layout_handles.rs"]
 mod layout_handles;
 #[path = "../legend_location.rs"]
@@ -119,10 +141,16 @@ mod shapes_lines;
 mod subplots;
 #[path = "../surf_mesh.rs"]
 mod surf_mesh;
+#[path = "../sym_plots.rs"]
+mod sym_plots;
+#[path = "../sym_plots_ez.rs"]
+mod sym_plots_ez;
 #[path = "../text_interpreters.rs"]
 mod text_interpreters;
 #[path = "../text_latex.rs"]
 mod text_latex;
+#[path = "../ticks_alpha.rs"]
+mod ticks_alpha;
 #[path = "../ticks_axes.rs"]
 mod ticks_axes;
 #[path = "../tiled_layout.rs"]

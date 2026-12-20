@@ -1,0 +1,106 @@
+# s2 stage 3: solve for systems of equations, vpasolve. Doc-page examples first (MathWorks doc pages
+# sym.solve, sym.vpasolve), then SymPy lines. A struct result (one output, several unknowns) prints
+# its unknown fields side by side, one row per solution (tests/cases.rs). check_cases.py substitutes
+# every row into every equation (residual 0 at 3 random parameter points, 30 digits), compares the
+# number of solutions with sp.solve for rational polynomial systems and with nroots for polynomial
+# vpasolve lines, and checks vpasolve rows lie in the search range. `# set`: row order not fixed by the doc.
+# Not reproduced: doc vpasolve 'Multiple Output Arguments' (x*sin(10*x) == y^3; the doc's start-point
+# heuristic is not documented), Random=true outputs (random by design; tests/solve_sys.rs).
+# ReturnConditions, Real, PrincipalValue, output-count errors: tests/solve_sys.rs.
+# ---- doc examples: solve
+# doc 'Solve Multivariate Equations and Assign Outputs to Structure': S.u = 1/3, S.v = -2/3 (struct fields side by side)
+solve([2*u + v == 0, u - v == 1], [u, v])	[1/3, -2/3]
+# doc 'Assign Outputs to Variables': [solv, solu] = solve(eqns, [v u]), columns v, u (our Add order)
+solve([2*u^2 + v^2 == 0, u - v == 1], [v, u])	[- (2^(1/2)*1i)/3 - 2/3, 1/3 - (2^(1/2)*1i)/3]; [  (2^(1/2)*1i)/3 - 2/3, (2^(1/2)*1i)/3 + 1/3] # set
+# doc: no solution -> Empty sym: 0-by-1
+solve([3*u + 2, 3*u + 1], u)	Empty sym: 0-by-1
+# ---- doc examples: vpasolve
+# doc vpasolve 'Solve Polynomial Equation': all roots, ascending
+vpasolve(2*x^4 + 3*x^3 - 4*x^2 - 3*x + 2 == 0, x)	[-2.0]; [-1.0]; [ 0.5]; [ 1.0]
+# doc 'Solve Nonpolynomial Equation': one solution
+vpasolve(sin(x) == 1/2, x)	0.52359877559829887307710723054658
+# doc 'Find Multiple Solutions by Specifying Initial Guesses': S1, S2 (start -3), S3 (start 4)
+vpasolve(200*sin(x) == x^3 - 1, x)	-0.0050000214585835715725440675982988
+vpasolve(200*sin(x) == x^3 - 1, x, -3)	-3.0009954677086430679926572924945
+vpasolve(200*sin(x) == x^3 - 1, x, 4)	3.0098746383859522384063444361906
+# doc 'Solve System of Polynomial Equations': Y.u, Y.v (doc order 0, 5.83, 0.17: compared as a set)
+vpasolve([v^3 + 2*u == v, v^2 == u], [u, v])	[5.8284271247461900976033774484194, -2.4142135623730950488016887242097]; [                                0,                                  0]; [0.1715728752538099023966225515806,  0.4142135623730950488016887242097] # set
+# doc: no solution -> Empty sym: 0-by-1
+vpasolve([3*x + 2, 3*x + 1], x)	Empty sym: 0-by-1
+# doc 'Specify Ranges for Solutions': real, nonnegative and complex-box ranges
+vpasolve(x^6 - x^2 == 3, x, [-Inf, Inf])	[-1.2929423350084724369196550436382]; [ 1.2929423350084724369196550436382]
+vpasolve(x^6 - x^2 == 3, x, [0, Inf])	1.2929423350084724369196550436382
+vpasolve(x^6 - x^2 == 3, x, [-1, 1 + 2i])	[-0.50188125716943915856832436499602 + 1.0429452224956770037495194222175i]; [ 0.50188125716943915856832436499602 + 1.0429452224956770037495194222175i]
+# doc 'Provide Initial Guess to Find Solutions': [solX, solY] from [2; 4]
+vpasolve([exp(-x^2 - y^2)*(x - 4) - exp((-x^2 - y^2)/2)*(x - 2) == 0, exp(-x^2 - y^2)*(y - 2) - exp((-x^2 - y^2)/2)*(y - 4) == 0], [x, y], [2; 4])	[1.9999092125057125429174334656647, 4.0000907874942874570825665343353]
+# doc 'Find Multiple Solutions for Nonpolynomial Equation': S = 0; range [10 12] gives 10.904... (Random=true results vary: tests/solve_sys.rs)
+vpasolve(x - tan(x), x)	0
+vpasolve(x - tan(x), x, [10, 12])	10.904121659428899827148702790189
+# ---- SymPy solve / nonlinsolve: linear systems (a1 elimination; inconsistent -> empty, underdetermined -> free unknowns)
+solve([x + y == 3, x - y == 1], [x, y])	[2, 1]
+solve([x + y == 3, x - y == 1])	[2, 1]
+solve([x + 2*y + 3*z == 6, 2*x - y + z == 2, x + y - z == 1], [x, y, z])	[1, 1, 1]
+solve([x + y == 1, 2*x + 2*y == 3], [x, y])	Empty sym: 0-by-2
+solve([x + y == 1, 2*x + 2*y == 2], [x, y])	[1 - y, y]
+solve([a*x + b*y == c, x - y == 0], [x, y])	[c/(a + b), c/(a + b)]
+solve([x/2 + y/3 == 1, x - y == 1/2], [x, y])	[7/5, 9/10]
+# ---- SymPy solve / nonlinsolve: polynomial systems (lex Groebner basis + back-substitution)
+solve([x^2 + y^2 == 1, x - y == 0], [x, y])	[-2^(1/2)/2, -2^(1/2)/2]; [ 2^(1/2)/2,  2^(1/2)/2] # set
+solve([x^2 + y^2 == 5, x*y == 2], [x, y])	[-1, -2]; [-2, -1]; [ 2,  1]; [ 1,  2] # set
+solve([x^2 - y == 0, x + y == 2], [x, y])	[ 1, 1]; [-2, 4] # set
+solve([x*y == 1, x + y == 2], [x, y])	[1, 1]
+solve([x^2 + y^2 == 4, x^2 - y^2 == 2], [x, y])	[-3^(1/2), -1]; [ 3^(1/2), -1]; [-3^(1/2),  1]; [ 3^(1/2),  1] # set
+solve([x^2 == y, y^2 == x], [x, y])	[                     0,                      0]; [                     1,                      1]; [  (3^(1/2)*1i)/2 - 1/2, - (3^(1/2)*1i)/2 - 1/2]; [- (3^(1/2)*1i)/2 - 1/2,   (3^(1/2)*1i)/2 - 1/2] # set
+solve([x^3 + y == 2, x - y == 0], [x, y])	[                     1,                      1]; [- (7^(1/2)*1i)/2 - 1/2, - (7^(1/2)*1i)/2 - 1/2]; [  (7^(1/2)*1i)/2 - 1/2,   (7^(1/2)*1i)/2 - 1/2] # set
+solve([x^2 + y == 3, x + y^2 == 3], [x, y])	[-(13^(1/2) + 1)/2, -(13^(1/2) + 1)/2]; [                2,                -1]; [ (13^(1/2) - 1)/2,  (13^(1/2) - 1)/2]; [               -1,                 2] # set
+solve([x + y + z == 6, x*y + y*z + x*z == 11, x*y*z == 6], [x, y, z])	[3, 2, 1]; [2, 3, 1]; [3, 1, 2]; [1, 3, 2]; [2, 1, 3]; [1, 2, 3] # set
+solve([x^2 + y^2 + z^2 == 3, x == y, y == z], [x, y, z])	[-1, -1, -1]; [ 1,  1,  1] # set
+solve([x*y == 0, x + y == 1], [x, y])	[1, 0]; [0, 1] # set
+solve([x^2 + y^2 == 1, x^2 + y^2 == 2], [x, y])	Empty sym: 0-by-2
+# ---- non-polynomial systems and symbolic coefficients (substitution)
+solve([exp(x) == y, y == 2], [x, y])	[log(2), 2]
+solve([sin(x) == y, y == 0], [x, y])	[0, 0]
+solve([log(x) + y == 1, y == 1], [x, y])	[1, 1]
+solve([exp(x) + y == 3, x + y == 2 + x], [x, y])	[0, 2]
+solve([sqrt(x) == y, y == 3], [x, y])	[9, 3]
+solve([x^2 - 2*y == 0, y - 2 == 0], [x, y])	[-2, 2]; [ 2, 2] # set
+solve([1/x + 1/y == 1, x - y == 0], [x, y])	[2, 2]
+solve([x*y == a, x + y == b], [x, y])	[(b + (b^2 - 4*a)^(1/2))/2, (b - (b^2 - 4*a)^(1/2))/2]; [(b - (b^2 - 4*a)^(1/2))/2, (b + (b^2 - 4*a)^(1/2))/2] # set
+solve([x - 2*y == a, x + y == 1], [x, y])	[(a + 2)/3, -(a - 1)/3]
+solve([x^2 + y^2 == 2, x + y == 2], [x, y])	[1, 1]
+solve([u^2 - v == 1, u + v == 1], [u, v])	[ 1, 0]; [-2, 3] # set
+solve([x^2 + 3*x*y + y^2 == 5, x - y == 0], [x, y])	[-1, -1]; [ 1,  1] # set
+solve([y == x^2 - 4, y == 0], [x, y])	[-2, 0]; [ 2, 0] # set
+# ---- overdetermined systems
+solve([x + y == 1, x - y == 0, 2*x == 1], [x, y])	[1/2, 1/2]
+solve([x + y == 1, x - y == 0, x == 2], [x, y])	Empty sym: 0-by-2
+# ---- SymPy nroots / nsolve at 32 digits: vpasolve
+vpasolve(x^2 - 2 == 0, x)	[-1.4142135623730950488016887242097]; [ 1.4142135623730950488016887242097] # set
+vpasolve(x^3 - 2*x - 5 == 0, x)	[                                      2.0945514815423265914823865405793]; [-1.0472757407711632957411932702897 - 1.1359398890889281862454926290294i]; [-1.0472757407711632957411932702897 + 1.1359398890889281862454926290294i] # set
+vpasolve(x^2 + 1 == 0, x)	[-1.0i]; [ 1.0i] # set
+vpasolve(x^5 + x + 3 == 0, x)	[                                      -1.1329975658850652667211416342885]; [-0.47538075666954965345551291872717 - 1.1297017250954090767173101730183i]; [-0.47538075666954965345551291872717 + 1.1297017250954090767173101730183i]; [ 1.0418795396120822868160837358714 - 0.82287033810995782130902106199974i]; [ 1.0418795396120822868160837358714 + 0.82287033810995782130902106199974i] # set
+vpasolve((x - 1)^2*(x + 2) == 0, x)	[-2.0]; [ 1.0]; [ 1.0] # set
+vpasolve(cos(x) == x, x)	0.73908513321516064165531208767387
+vpasolve(exp(x) == 3, x)	1.0986122886681096913952452369225
+vpasolve(exp(-x) == x, x)	0.56714329040978387299996866221036
+vpasolve(x*exp(x) == 1, x)	0.56714329040978387299996866221036
+vpasolve(log(x) == 1, x, 2)	2.7182818284590452353602874713527
+vpasolve(cos(x) == x, x, [0, 2])	0.73908513321516064165531208767387
+vpasolve([x^2 + y^2 == 4, x*y == 1], [x, y])	[-0.5176380902050415246977976752481, -1.9318516525781365734994863994578]; [-1.9318516525781365734994863994578, -0.5176380902050415246977976752481]; [ 1.9318516525781365734994863994578,  0.5176380902050415246977976752481]; [ 0.5176380902050415246977976752481,  1.9318516525781365734994863994578] # set
+vpasolve([x + y == 3, x - y == 1], [x, y])	[2.0, 1.0]
+vpasolve([sin(x) + y == 1, x - y == 0], [x, y], [0.5; 0.5])	[0.51097342938856910952001397114508, 0.51097342938856910952001397114508]
+vpasolve([cos(x) == y, x == y], [x, y], [1; 1])	[0.73908513321516064165531208767387, 0.73908513321516064165531208767387]
+vpasolve([exp(x) + y == 4, x + y == 2], [x, y], [1; 1])	[1.1461932206205825852370610285214, 0.85380677937941741476293897147863]
+vpasolve(x^3 == 2, x, [0, 2])	1.2599210498948731647672106072782
+vpasolve(x^4 - 10*x^2 + 1 == 0, x)	[ -3.1462643699419723423291350657156]; [-0.31783724519578224472575761729617]; [ 0.31783724519578224472575761729617]; [  3.1462643699419723423291350657156] # set
+# ---- s2b review fixes (sp.solve with denominator checks; mpmath.sqrt(mpmath.pi) at 32 digits)
+# F12: x = 1 cancels from (x - 1)^2/(x - 1) but is a pole; sp.solve -> []
+solve([(x^2 - 2*x + 1)/(x - 1) == 0, y == 1], [x, y])	Empty sym: 0-by-2
+# F12: (x - 1)^2*(x - 2)/(x - 1): only x = 2; sp.solve -> [{x: 2, y: 2}]
+solve([(x^3 - 4*x^2 + 5*x - 2)/(x - 1) == 0, y == x], [x, y])	[2, 2]
+# F32: tiny exact solutions are not poles; sp.solve -> [{x: 1/10000000000000, y: 0}]
+solve([y/x == 0, 10^13*x == 1], [x, y])	[1/10000000000000, 0]
+solve([y/x == 2*10^15, 10^15*x == 1], [x, y])	[1/1000000000000000, 2]
+# F16: irrational coefficients: all solutions (sqrt(pi) = 1.7724538509055160272981674833411)
+vpasolve([x^2 == pi, y == 1], [x, y])	[-1.7724538509055160272981674833411, 1.0]; [ 1.7724538509055160272981674833411, 1.0] # set
+vpasolve([x^2 + y^2 == sqrt(2), x == y], [x, y])	[-0.84089641525371454303112547623321, -0.84089641525371454303112547623321]; [ 0.84089641525371454303112547623321,  0.84089641525371454303112547623321] # set

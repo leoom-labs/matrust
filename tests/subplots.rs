@@ -199,6 +199,7 @@ fn recovery_tracks_inactive_axes_without_retaining_old_samples() {
         history: vec![],
         model: Default::default(),
         model_path: None,
+        block_diagram_model: None,
         model_baseline: None,
         layout: Default::default(),
         figure_manifest: None,

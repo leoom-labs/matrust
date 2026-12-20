@@ -6,6 +6,37 @@ pub(super) fn take_ui_edit_validations() -> usize {
     UI_EDIT_VALIDATIONS.with(|count| count.replace(0))
 }
 use super::figure_view;
+
+/// Screen fractions [left, top, right, bottom] of an axes in a canvas of
+/// `size` pixels. Axes Properties page (Units): absolute units keep the
+/// axes' size and its offset from the parent's bottom-left corner when the
+/// parent is resized, so such axes are mapped from the figure size the model
+/// laid them out for to the canvas size. Normalized axes scale unchanged.
+fn axes_fractions(
+    figure: &Figure,
+    position: Position,
+    source: &Axes,
+    outer_constraint: bool,
+    size: [f64; 2],
+) -> [f64; 4] {
+    let rect = match source.placement.filter(|_| outer_constraint) {
+        Some(s) => {
+            let [l, b, w, h] = s.requested_outer;
+            [l, 1. - b - h, l + w, 1. - b]
+        }
+        None => match position.custom.and(source.unit_rectangle(size)) {
+            Some(rect) => return rect,
+            None => position.rectangle(),
+        },
+    };
+    if source.units.is_none() {
+        return rect;
+    }
+    let [width, height] = figure.axes_parent_pixels();
+    let (sx, sy) = (width / size[0], height / size[1]);
+    let [l, t, r, b] = rect;
+    [l * sx, 1. - (1. - t) * sy, r * sx, 1. - (1. - b) * sy]
+}
 use super::graphics_overlay;
 use eframe::egui;
 use egui_plot::PlotPoint;
@@ -330,6 +361,9 @@ impl Canvas {
             let display = source.yy_display();
             let shown = display.as_ref().unwrap_or(source);
             // 3-D: projected samples plus box/grid series; 2-D: borrowed as is.
+            // 3-D: ROIs (e.g. Cuboid) are lowered to series before projection.
+            let lowered = shown.is_3d().then(|| shown.roi_display()).flatten();
+            let shown = lowered.as_ref().unwrap_or(shown);
             let projected = matrust::plot::view3d::display_view(shown);
             let shown = projected.as_ref();
             let (transforms, bounds) = shown.display_axes_cancellable(cancel)?;
@@ -524,6 +558,9 @@ impl Canvas {
                     if rebuild {
                         let display = source.yy_display();
                         let shown = display.as_ref().unwrap_or(source);
+                        // 3-D: ROIs (e.g. Cuboid) are lowered to series before projection.
+                        let lowered = shown.is_3d().then(|| shown.roi_display()).flatten();
+                        let shown = lowered.as_ref().unwrap_or(shown);
                         let projected = matrust::plot::view3d::display_view(shown);
                         let shown = projected.as_ref();
                         let transforms = shown.axis_transforms();
@@ -559,12 +596,12 @@ impl Canvas {
                         !s.imported_solved
                             && s.constraint == matrust::plot::PositionConstraint::OuterPosition
                     });
-                    let [l, t, r, b] = source.placement.filter(|_| outer_constraint).map_or_else(
-                        || position.rectangle(),
-                        |s| {
-                            let [l, b, w, h] = s.requested_outer;
-                            [l, 1. - b - h, l + w, 1. - b]
-                        },
+                    let [l, t, r, b] = axes_fractions(
+                        figure,
+                        position,
+                        source,
+                        outer_constraint,
+                        [f64::from(size.x), f64::from(size.y)],
                     );
                     let insets = figure
                         .layout
@@ -1273,6 +1310,79 @@ mod log_idle_tests {
                 }
                 assert!(figure.same_snapshot(&before));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod unit_axes_tests {
+    use super::*;
+    /// Fractions for every axes at a canvas size, as `Canvas` draws them.
+    fn fractions(figure: &Figure, size: [f64; 2]) -> Vec<(bool, [f64; 4])> {
+        figure
+            .all_axes()
+            .map(|(position, a)| {
+                let outer = a.placement.is_some_and(|s| {
+                    !s.imported_solved
+                        && s.constraint == matrust::plot::PositionConstraint::OuterPosition
+                });
+                (
+                    a.units.is_some(),
+                    axes_fractions(figure, position, a, outer, size),
+                )
+            })
+            .collect()
+    }
+    // Axes Properties page, Units: absolute units keep size and offset from the
+    // parent's bottom-left corner on resize; normalized axes scale with it.
+    #[test]
+    fn pixel_subplot_axes_keep_pixel_size_and_offset_on_resize() {
+        let sizes = [[800., 600.], [1200., 900.]];
+        for setup in [
+            "figure; subplot(1,2,1); plot(1:3); ax=gca; ax.Units='pixels';",
+            "figure; subplot(1,2,1); plot(1:3); ax=gca; ax.Units='pixels'; ax.OuterPosition=[20 30 200 150];",
+            "figure; subplot(1,2,1); plot(1:3); ax=gca; ax.Units='pixels'; ax.Position=[60 50 150 120];",
+        ] {
+            let mut e = matrust::Engine::default();
+            e.execute(&format!("{setup} subplot(1,2,2); plot(3:-1:1);"))
+                .unwrap();
+            let figure = e.figure.clone().unwrap();
+            let [small, large] = sizes.map(|s| fractions(&figure, s));
+            assert_eq!(small.len(), 2, "{setup}");
+            for ((pixel, a), (_, b)) in small.iter().zip(&large) {
+                let px = |r: &[f64; 4], s: [f64; 2]| {
+                    [
+                        r[0] * s[0],
+                        (1. - r[3]) * s[1],
+                        (r[2] - r[0]) * s[0],
+                        (r[3] - r[1]) * s[1],
+                    ]
+                };
+                let (pa, pb) = (px(a, sizes[0]), px(b, sizes[1]));
+                if *pixel {
+                    for k in 0..4 {
+                        assert!((pa[k] - pb[k]).abs() < 1e-9, "{setup}: {pa:?} vs {pb:?}");
+                    }
+                } else {
+                    assert_eq!(a, b, "{setup}: normalized axes scale");
+                }
+            }
+            assert!(small.iter().any(|(pixel, _)| *pixel), "{setup}");
+        }
+    }
+    #[test]
+    fn normalized_subplot_fractions_are_unchanged() {
+        let mut e = matrust::Engine::default();
+        e.execute(
+            "figure; subplot(1,2,1); plot(1:3); subplot('Position',[0.6 0.2 0.3 0.6]); plot(1:3);",
+        )
+        .unwrap();
+        let figure = e.figure.clone().unwrap();
+        for (position, a) in figure.all_axes() {
+            assert_eq!(
+                axes_fractions(&figure, position, a, false, [700., 500.]),
+                position.rectangle()
+            );
         }
     }
 }

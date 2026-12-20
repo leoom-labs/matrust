@@ -91,8 +91,9 @@ export class EngineClient {
       }
       if (generation !== this.generation || abort.signal.aborted) throw new Error('Execution stopped. Workspace cleared.');
       this.spawn();
-      // Confirms the module and Wasm loaded before any script runs.
-      await this.post('version');
+      // Confirms the module and Wasm loaded before any script runs. Compiling the
+      // Wasm can take well over 10 s on a slow or busy device, so loading gets 60 s.
+      await this.post('version', undefined, 60000);
     } catch (error) {
       if (abort.signal.aborted) throw new Error('Execution stopped. Workspace cleared.');
       throw error;
@@ -112,11 +113,12 @@ export class EngineClient {
     if (generation !== this.generation || !this.worker) throw new Error('Execution stopped. Workspace cleared.');
     return this.post(type, code);
   }
-  private post(type: Method, code?: string): Promise<unknown> {
+  private post(type: Method, code?: string, ms = 10000): Promise<unknown> {
     const worker = this.worker!;
     const id = ++this.sequence;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.stop('Stopped after 10 seconds. Workspace cleared; you can run again.'), 10000);
+      const message = ms === 10000 ? 'Stopped after 10 seconds. Workspace cleared; you can run again.' : `The engine did not start within ${ms / 1000} seconds. Try Run again.`;
+      const timer = setTimeout(() => this.stop(message), ms);
       this.pending.set(id, { resolve, reject, timer });
       worker.postMessage({ type, id, ...(code === undefined ? {} : { code }) });
     });

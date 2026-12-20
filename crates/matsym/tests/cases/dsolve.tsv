@@ -1,0 +1,89 @@
+# o1 stage 3: dsolve and odeToVectorField (MathWorks doc examples first, then SymPy dsolve cases).
+# Name-value options ('Implicit', 'ExpansionPoint', 'IgnoreAnalyticConstraints', 'MaxDegree') and
+# multi-output `[u, v] = dsolve(...)` / `[V, S] = odeToVectorField(...)` are tested in tests/dsolve.rs.
+
+# ---- MathWorks dsolve doc examples
+dsolve(diff(y(t), t) == t*y(t))	C1*exp(t^2/2)
+dsolve(diff(y(t), t) == t*y(t), y(0) == 2)	2*exp(t^2/2)
+dsolve(diff(y(t), t, 2) == a*y(t))	C1*exp(-a^(1/2)*t) + C2*exp(a^(1/2)*t)
+dsolve(diff(y(t), t, 2) == cos(2*t) - y(t), [y(0) == 1, subs(diff(y(t), t), t, 0) == 0])	-(cos(2*t) - 4*cos(t))/3
+dsolve(2*x^2*diff(y(x), x, 2) + 3*x*diff(y(x), x) - y(x) == 0)	C2*x^(1/2) + C1/x
+dsolve([diff(u(t), t) == 3*u(t) + 4*v(t); diff(v(t), t) == -4*u(t) + 3*v(t)])	[exp(3*t)*(C1*cos(4*t) + C2*sin(4*t)), -exp(3*t)*(C1*sin(4*t) - C2*cos(4*t))]
+dsolve([diff(u(t), t) == 3*u(t) + 4*v(t); diff(v(t), t) == -4*u(t) + 3*v(t)], [u(0) == 0, v(0) == 1])	[exp(3*t)*sin(4*t), cos(4*t)*exp(3*t)]
+
+# ---- Pure integration
+dsolve(diff(y(t), t) == sin(t))	C1 - cos(t)
+dsolve(diff(y(t), t) == cos(t), y(0) == 1)	sin(t) + 1
+dsolve(diff(y(t), t, 2) == 6*t, [y(0) == 1, subs(diff(y(t), t), t, 0) == 2])	t^3 + 2*t + 1
+dsolve(diff(y(t), t, 3) == 6, [y(0) == 1, subs(diff(y(t), t), t, 0) == 2, subs(diff(y(t), t, 2), t, 0) == 4])	(t + 1)*(t^2 + t + 1)
+
+# ---- First-order separable
+dsolve(diff(y(t), t) == k*y(t), y(0) == y0)	y0*exp(k*t)
+dsolve(diff(y(t), t) == y(t)^2, y(0) == 1)	-1/(t - 1)
+dsolve(diff(y(t), t) == y(t)^2, y(0) == 0)	0
+dsolve(diff(y(x), x) == -x/y(x), y(0) == 3)	(9 - x^2)^(1/2)
+dsolve(diff(y(x), x) == 1 + y(x)^2, y(0) == 0)	tan(x)
+dsolve(diff(y(t), t) == exp(t - y(t)), y(0) == 0)	log(exp(t))
+dsolve(diff(y(t), t) == y(t)*(1 - y(t)), y(0) == 1/2)	exp(t)/(exp(t) + 1)
+dsolve(diff(y(x), x) == x*y(x) + x + y(x) + 1, y(0) == 1)	2*exp((x*(x + 2))/2) - 1
+
+# ---- First-order linear (integrating factor)
+dsolve(diff(y(t), t) + 2*y(t) == exp(-t), y(0) == 1)	exp(-t)
+dsolve(t*diff(y(t), t) + y(t) == t^2, y(1) == 1)	(t^3 + 2)/(3*t)
+dsolve(diff(y(t), t) + 2*t*y(t) == t, y(0) == 1)	(exp(-t^2) + 1)/2
+dsolve(diff(y(x), x) + y(x)/x == sin(x)/x, y(pi) == 0)	-(cos(x) + 1)/x
+dsolve(diff(y(t), t) - 3*y(t), y(0) == 5)	5*exp(3*t)
+
+# ---- First-order Bernoulli
+dsolve(diff(y(t), t) + y(t) == y(t)^2, y(0) == 1/2)	1/(exp(t) + 1)
+dsolve(diff(y(x), x) - y(x)/x == x*y(x)^2, y(1) == 1)	-(3*x)/(x^3 - 4)
+dsolve(diff(y(x), x) + y(x) == exp(x)/y(x), y(0) == 1)	((2*exp(x) + exp(-2*x))/3)^(1/2)
+
+# ---- First-order exact and homogeneous
+dsolve(2*x*y(x) + 1 + (x^2 + 2*y(x))*diff(y(x), x) == 0, y(0) == 1)	((x^4 - 4*x + 4)^(1/2) - x^2)/2
+dsolve(cos(x)*y(x) + 2*x + sin(x)*diff(y(x), x) == 0)	(C1 - x^2)/sin(x)
+dsolve(diff(y(x), x) == (x + y(x))/x, y(1) == 2)	x*(log(x) + 2)
+dsolve(diff(y(x), x) == y(x)/x, y(2) == 6)	3*x
+dsolve(x*diff(y(x), x) == y(x) + x*exp(-y(x)/x), y(1) == 0)	x*log(log(x) + 1)
+dsolve(diff(y(x), x) == (x^2 + y(x)^2)/(x*y(x)), y(1) == 2)	(2*x^2*(log(x) + 2))^(1/2)
+
+# ---- Constant-coefficient linear ODEs (orders 2, 3, 4; distinct, repeated, complex)
+dsolve(diff(y(t), t, 2) - 3*diff(y(t), t) + 2*y(t) == 0, [y(0) == 1, subs(diff(y(t), t), t, 0) == 0])	2*exp(t) - exp(2*t)
+dsolve(diff(y(t), t, 2) - 2*diff(y(t), t) + y(t) == 0, [y(0) == 1, subs(diff(y(t), t), t, 0) == 3])	exp(t)*(2*t + 1)
+dsolve(diff(y(t), t, 2) + 4*y(t) == 0)	C1*cos(2*t) + C2*sin(2*t)
+dsolve(diff(y(t), t, 2) + 2*diff(y(t), t) + 5*y(t) == 0, [y(0) == 1, subs(diff(y(t), t), t, 0) == 1])	exp(-t)*(cos(2*t) + sin(2*t))
+dsolve(diff(y(t), t, 2) + w^2*y(t) == 0, [y(0) == 1, subs(diff(y(t), t), t, 0) == 0])	cos(t*w)
+dsolve(diff(y(t), t, 3) - 6*diff(y(t), t, 2) + 11*diff(y(t), t) - 6*y(t) == 0)	C1*exp(t) + C2*exp(2*t) + C3*exp(3*t)
+dsolve(diff(y(t), t, 3) - 3*diff(y(t), t, 2) + 3*diff(y(t), t) - y(t) == 0)	exp(t)*(C3*t^2 + C2*t + C1)
+dsolve(diff(y(t), t, 4) + 2*diff(y(t), t, 2) + y(t) == 0)	C3*t*cos(t) + C4*t*sin(t) + C1*cos(t) + C2*sin(t)
+
+# ---- Undetermined coefficients and variation of parameters
+dsolve(diff(y(t), t, 2) + y(t) == t^2 + 1, [y(0) == 0, subs(diff(y(t), t), t, 0) == 0])	t^2 + cos(t) - 1
+dsolve(diff(y(t), t, 2) - y(t) == exp(t), [y(0) == 0, subs(diff(y(t), t), t, 0) == 0])	(2*t*exp(t) - exp(t) + exp(-t))/4
+dsolve(diff(y(t), t, 2) + y(t) == cos(t), [y(0) == 0, subs(diff(y(t), t), t, 0) == 0])	(t*sin(t))/2
+dsolve(diff(y(t), t, 2) + y(t) == sec(t))	C1*cos(t) + C2*sin(t) + t*sin(t) + cos(t)*log(cos(t))
+dsolve(diff(y(t), t, 2) - 2*diff(y(t), t) + y(t) == exp(t)/t)	exp(t)*(C2*t + C1 - t + t*log(t))
+
+# ---- Boundary value problems and Cauchy-Euler
+dsolve(diff(y(x), x, 2) + y(x) == 0, [y(0) == 0, y(pi/2) == 1])	sin(x)
+dsolve(diff(y(t), t, 2) - y(t) == 0, [y(0) + subs(diff(y(t), t), t, 0) == 2, y(0) - subs(diff(y(t), t), t, 0) == 0])	exp(t)
+dsolve(x^2*diff(y(x), x, 2) - 2*x*diff(y(x), x) + 2*y(x) == 0, [y(1) == 3, subs(diff(y(x), x), x, 1) == 4])	x*(x + 2)
+dsolve(x^2*diff(y(x), x, 2) + 3*x*diff(y(x), x) + y(x) == 0, [y(1) == 1, subs(diff(y(x), x), x, 1) == 0])	(log(x) + 1)/x
+dsolve(x^2*diff(y(x), x, 2) + x*diff(y(x), x) + y(x) == 0, [y(1) == 1, subs(diff(y(x), x), x, 1) == 0])	cos(log(x))
+dsolve(x^2*diff(y(x), x, 2) - 2*x*diff(y(x), x) + 2*y(x) == x^3, [y(1) == 0, subs(diff(y(x), x), x, 1) == 0])	(x*(x - 1)^2)/2
+dsolve(t*diff(y(t), t, 2) + diff(y(t), t) == 0, [y(1) == 2, subs(diff(y(t), t), t, 1) == 3])	3*log(t) + 2
+
+# ---- Systems of ODEs
+dsolve([diff(u(t), t) == u(t) + 2*v(t); diff(v(t), t) == 3*u(t) + 2*v(t)], [u(0) == 1, v(0) == 0])	[(3*exp(-t))/5 + (2*exp(4*t))/5, -(3*(exp(-t) - exp(4*t)))/5]
+dsolve([diff(u(t), t) == 2*u(t) + v(t); diff(v(t), t) == 2*v(t)], [u(0) == 1, v(0) == 3])	[exp(2*t)*(3*t + 1), 3*exp(2*t)]
+dsolve([diff(u(t), t) == v(t); diff(v(t), t) == -u(t) + 1], [u(0) == 0, v(0) == 0])	[1 - cos(t), sin(t)]
+dsolve([diff(u(t), t, 2) == -u(t); diff(v(t), t) == u(t)], [u(0) == 0, subs(diff(u(t), t), t, 0) == 1, v(0) == 0])	[sin(t), 1 - cos(t)]
+dsolve([diff(u(t), t) == t*u(t); diff(v(t), t) == v(t) + 1], [u(0) == 2, v(0) == 0])	[2*exp(t^2/2), exp(t) - 1]
+
+# ---- odeToVectorField (doc examples + systems)
+odeToVectorField(diff(y(t), t, 2) == (1 - y(t)^2)*diff(y(t), t) - y(t))	[                     Y[2]]; [Y[2] - Y[1]^2*Y[2] - Y[1]]
+odeToVectorField(diff(y(t), t, 2) + y(t)^2*t == 3*t)	[           Y[2]]; [-t*(Y[1]^2 - 3)]
+odeToVectorField(diff(y(t), t, 3) - 2*diff(y(t), t, 2) + y(t) == sin(t))	[                  Y[2]]; [                  Y[3]]; [2*Y[3] - Y[1] + sin(t)]
+odeToVectorField(diff(g(t), t) == g(t) - f(t), diff(f(t), t, 2) == g(t) + f(t))	[       Y[2]]; [Y[1] + Y[3]]; [Y[3] - Y[1]]
+odeToVectorField([diff(x(t), t, 2) == -x(t) + y(t); diff(y(t), t, 2) == x(t) - 2*y(t)])	[         Y[2]]; [  Y[3] - Y[1]]; [         Y[4]]; [Y[1] - 2*Y[3]]
+odeToVectorField(diff(y(t), t) == -2*y(t) + t)	t - 2*Y[1]

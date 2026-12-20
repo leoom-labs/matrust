@@ -324,7 +324,7 @@ fn reshape(value: &Array, edge: &Edge, cancel: &AtomicBool) -> Result<Array> {
         Array::Categorical(_) => {
             return Err("categorical is not supported by session recovery yet".into());
         }
-        Array::Datetime(_) | Array::Duration(_) => {
+        Array::Datetime(_) | Array::Duration(_) | Array::Sym(_) => {
             return Err("Session recovery of datetime/duration values is not supported yet".into());
         }
         Array::Sparse(_) => {
@@ -393,7 +393,7 @@ pub(super) fn plan(
                 Array::Categorical(_) => {
                     return Err("categorical is not supported by session recovery yet".into());
                 }
-                Array::Datetime(_) | Array::Duration(_) => {
+                Array::Datetime(_) | Array::Duration(_) | Array::Sym(_) => {
                     return Err(
                         "Session recovery of datetime/duration values is not supported yet".into(),
                     );

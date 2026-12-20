@@ -595,6 +595,142 @@ fn native_slice_viewer_reopens_with_pixels_and_can_change_slice() {
 }
 
 #[test]
+fn native_rgb_slice_viewers_roundtrip_and_legacy_channels() {
+    use matrust::NumericClass;
+    use matrust::plot::{ImageDataClass, ImageMapping};
+
+    // Independent volumes and XY/YZ/XZ slices: NumPy, regenerated with
+    // bash tool/ref-python.sh tool/refs/image/volume_slice_rgb.py.
+    let oracle: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/image/volume_slice_rgb.json")).unwrap();
+    for name in ["sliceViewer", "orthosliceViewer"] {
+        for channels in [1, 3] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut e = Engine::default();
+            e.set_file_directory(dir.path()).unwrap();
+            let (input, key, data_class, mapping) = if channels == 3 {
+                (
+                    "reshape(uint16(1:72),2,3,4,3)",
+                    "native",
+                    ImageDataClass::Typed(NumericClass::Uint16),
+                    ImageMapping::TrueColor {
+                        full_scale: 65535.0,
+                    },
+                )
+            } else {
+                (
+                    "reshape(1:24,2,3,4)",
+                    "legacy",
+                    ImageDataClass::Double,
+                    ImageMapping::Scaled,
+                )
+            };
+            let selection = if name == "sliceViewer" {
+                "'SliceNumber',2"
+            } else {
+                "'SliceNumbers',[2 1 2]"
+            };
+            e.execute(&format!(
+                "s={name}({input},{selection}); savefig('viewer.mrfig'); close all; \
+                 f=openfig('viewer.mrfig'); assert(isgraphics(f));"
+            ))
+            .unwrap();
+            let expected = &oracle[key];
+            let values = |v: &serde_json::Value| -> Vec<f64> {
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.as_f64().unwrap())
+                    .collect()
+            };
+            let check = |e: &Engine| {
+                let figure = e.figure.as_ref().unwrap();
+                let (dims, restored_channels, restored_class, data, axes) = if name == "sliceViewer"
+                {
+                    assert_eq!(figure.slice_viewers.len(), 1);
+                    let viewer = &figure.slice_viewers[0];
+                    assert_eq!(viewer.slice_number, 2);
+                    (
+                        viewer.dims,
+                        viewer.channels,
+                        viewer.data_class,
+                        &viewer.data,
+                        vec![&viewer.axes_identity],
+                    )
+                } else {
+                    assert_eq!(figure.orthoslice_viewers.len(), 1);
+                    let viewer = &figure.orthoslice_viewers[0];
+                    assert_eq!(viewer.slice_numbers, [2, 1, 2]);
+                    (
+                        viewer.dims,
+                        viewer.channels,
+                        viewer.data_class,
+                        &viewer.data,
+                        viewer.axes_identities.iter().collect(),
+                    )
+                };
+                assert_eq!(restored_channels, channels);
+                let mut shape: Vec<f64> = dims.into_iter().map(|n| n as f64).collect();
+                if channels == 3 {
+                    shape.push(restored_channels as f64);
+                }
+                assert_eq!(shape, values(&expected["shape"]));
+                assert_eq!(restored_class, data_class);
+                assert_eq!(data.as_ref(), values(&expected["values"]));
+                for (id, pane) in axes.into_iter().zip(["xy", "yz", "xz"]) {
+                    let axes = figure
+                        .all_axes()
+                        .find(|(_, a)| a.identity.same_object(id))
+                        .unwrap()
+                        .1;
+                    let image = &axes.extras.images[0];
+                    assert_eq!(image.data.as_ref(), values(&expected[pane]));
+                    assert_eq!(image.data_class, data_class);
+                    assert_eq!(image.mapping, mapping);
+                }
+            };
+            check(&e);
+
+            let bytes = std::fs::read(dir.path().join("viewer.mrfig")).unwrap();
+            let magic: &[u8; 8] = bytes[..8].try_into().unwrap();
+            let end = 12 + u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+            let mut metadata: serde_json::Value = serde_json::from_slice(&bytes[12..end]).unwrap();
+            assert_eq!(metadata["slice_viewers"][0]["channels"], channels);
+            for invalid in [0, 2, 4] {
+                let mut bad = metadata.clone();
+                bad["slice_viewers"][0]["channels"] = invalid.into();
+                std::fs::write(
+                    dir.path().join("bad.mrfig"),
+                    native_record(magic, &serde_json::to_vec(&bad).unwrap(), &bytes[end..]),
+                )
+                .unwrap();
+                let err = e.execute("openfig('bad.mrfig');").unwrap_err();
+                assert!(err.contains("channel count"), "{name}: {err}");
+            }
+            if channels == 1 {
+                // Old native files have no channel field and must still reopen.
+                metadata["slice_viewers"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("channels");
+                std::fs::write(
+                    dir.path().join("legacy.mrfig"),
+                    native_record(
+                        magic,
+                        &serde_json::to_vec(&metadata).unwrap(),
+                        &bytes[end..],
+                    ),
+                )
+                .unwrap();
+                e.execute("close all; f=openfig('legacy.mrfig'); assert(isgraphics(f));")
+                    .unwrap();
+                check(&e);
+            }
+        }
+    }
+}
+
+#[test]
 #[cfg(feature = "plot-export")]
 fn native_orthoslice_viewer_reopens_three_distinct_panes_and_crosshairs() {
     use matrust::plot::{ImageDataClass, Position};

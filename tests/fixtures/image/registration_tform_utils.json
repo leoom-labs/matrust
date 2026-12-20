@@ -1,0 +1,2466 @@
+{
+  "source": "NumPy + SciPy + Octave image; Octave fliptform unavailable",
+  "cases": [
+    {
+      "name": "findbounds_affine",
+      "setup": "T=maketform('affine',[2 0.5 0;-1 3 0;4 -2 1]);",
+      "expr": "findbounds(T,[-2 -3;5 7])",
+      "dims": [
+        2,
+        2
+      ],
+      "data": [
+        -7.0,
+        17.0,
+        -12.0,
+        21.5
+      ],
+      "source": "Octave image findbounds + NumPy corner mapping"
+    },
+    {
+      "name": "fliptform_affine",
+      "setup": "T=maketform('affine',[2 0.5 0;-1 3 0;4 -2 1]);",
+      "expr": "tformfwd(fliptform(T),[-2 1;0 0;3 -4;10 9])",
+      "dims": [
+        4,
+        2
+      ],
+      "data": [
+        -2.3076923076923075,
+        -1.5384615384615383,
+        -0.7692307692307693,
+        4.461538461538462,
+        1.3846153846153846,
+        0.9230769230769231,
+        -0.5384615384615385,
+        2.9230769230769234
+      ],
+      "source": "NumPy homogeneous solve (Octave image has no fliptform)"
+    },
+    {
+      "name": "findbounds_projective",
+      "setup": "T=maketform('projective',[1.2 0.20000000000000001 0.02;-0.40000000000000002 0.90000000000000002 -0.01;3 -2 1]);",
+      "expr": "findbounds(T,[-2 -3;5 7])",
+      "dims": [
+        2,
+        2
+      ],
+      "data": [
+        -2.471910112359551,
+        9.026548672566372,
+        -5.151515151515151,
+        5.1456310679611645
+      ],
+      "source": "Octave image findbounds + NumPy corner mapping"
+    },
+    {
+      "name": "fliptform_projective",
+      "setup": "T=maketform('projective',[1.2 0.20000000000000001 0.02;-0.40000000000000002 0.90000000000000002 -0.01;3 -2 1]);",
+      "expr": "tformfwd(fliptform(T),[-2 1;0 0;3 -4;10 9])",
+      "dims": [
+        4,
+        2
+      ],
+      "data": [
+        -2.732558139534884,
+        -1.637931034482759,
+        -0.6826568265682659,
+        10.271084337349397,
+        3.837209302325582,
+        2.586206896551724,
+        -2.103321033210332,
+        10.903614457831324
+      ],
+      "source": "NumPy homogeneous solve (Octave image has no fliptform)"
+    },
+    {
+      "name": "findbounds_midpoints",
+      "setup": "T=maketform('custom',2,2,@(p,t)[p(:,1).^2 p(:,2).^2],[],[]);",
+      "expr": "findbounds(T,[-2 -3;2 3])",
+      "dims": [
+        2,
+        2
+      ],
+      "data": [
+        0.0,
+        4.0,
+        0.0,
+        9.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "findbounds_1d",
+      "setup": "T=maketform('custom',1,1,@(p,t)p.^2,[],[]);",
+      "expr": "findbounds(T,[-2;2])",
+      "dims": [
+        2,
+        1
+      ],
+      "data": [
+        0.0,
+        4.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "findbounds_dimension_change",
+      "setup": "T=maketform('custom',1,2,@(p,t)[p 2*p],[],[]);",
+      "expr": "findbounds(T,[-2;3])",
+      "dims": [
+        2,
+        2
+      ],
+      "data": [
+        -2.0,
+        3.0,
+        -4.0,
+        6.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "findbounds_3d",
+      "setup": "T=maketform('affine',[2 0 0 0;0 -1 0 0;0 0 .5 0;3 4 -2 1]);",
+      "expr": "findbounds(T,[-1 -2 0;2 3 4])",
+      "dims": [
+        2,
+        3
+      ],
+      "data": [
+        1.0,
+        7.0,
+        1.0,
+        6.0,
+        -2.0,
+        0.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "findbounds_inverse",
+      "setup": "T=maketform('custom',2,2,[],@(p,t)[2*p(:,1)+.1*p(:,2).^2-3 .5*p(:,2)+2],[]);",
+      "expr": "findbounds(T,[-2 -1;4 3])",
+      "dims": [
+        2,
+        2
+      ],
+      "data": [
+        -1.2999999999977445,
+        3.3000000000000904,
+        -5.999999999999602,
+        2.000000000001526
+      ],
+      "source": "SciPy optimize Nelder-Mead inverse-only grid"
+    },
+    {
+      "name": "findbounds_offset_inverse",
+      "setup": "T=maketform('custom',2,2,[],@(p,t)[p(:,1)-1e6 p(:,2)+1e6],[]);",
+      "expr": "findbounds(T,[0.10000000000000001 0.29999999999999999;0.20000000000000001 0.69999999999999996])",
+      "dims": [
+        2,
+        2
+      ],
+      "data": [
+        1000000.1,
+        1000000.2,
+        -999999.7,
+        -999999.3
+      ],
+      "source": "NumPy exact translation (1e6 offset)"
+    },
+    {
+      "name": "findbounds_degenerate",
+      "setup": "T=maketform('affine',[2 0 0;0 3 0;1 -2 1]);",
+      "expr": "findbounds(T,[2 4;2 4])",
+      "dims": [
+        2,
+        2
+      ],
+      "data": [
+        5.0,
+        5.0,
+        10.0,
+        10.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rotate_CenterOutput",
+      "setup": "T=affinetform2d([0 -1 2.25;1 0 3.25;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_rotate",
+      "setup": "T=affinetform2d([0 -1 2.25;1 0 3.25;0 0 1]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rotate_FollowOutput",
+      "setup": "T=affinetform2d([0 -1 2.25;1 0 3.25;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        9.0,
+        6.0,
+        -4.25,
+        1.75,
+        3.75,
+        12.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rotate_SameAsInput",
+      "setup": "T=affinetform2d([0 -1 2.25;1 0 3.25;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rotate_legacy_CenterOutput",
+      "setup": "T=affine2d([0 1 0;-1 0 0;2.25 3.25 1]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_rotate_legacy",
+      "setup": "T=affine2d([0 1 0;-1 0 0;2.25 3.25 1]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rotate_legacy_FollowOutput",
+      "setup": "T=affine2d([0 1 0;-1 0 0;2.25 3.25 1]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        9.0,
+        6.0,
+        -4.25,
+        1.75,
+        3.75,
+        12.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rotate_legacy_SameAsInput",
+      "setup": "T=affine2d([0 1 0;-1 0 0;2.25 3.25 1]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_scale_CenterOutput",
+      "setup": "T=affinetform2d([1.3999999999999999 0 0;0 0.59999999999999998 0;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        2.5,
+        11.5,
+        -0.8999999999999999,
+        5.1
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_scale",
+      "setup": "T=affinetform2d([1.3999999999999999 0 0;0 0.59999999999999998 0;0 0 1]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        2.5,
+        11.5,
+        -0.8999999999999999,
+        5.1
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_scale_FollowOutput",
+      "setup": "T=affinetform2d([1.3999999999999999 0 0;0 0.59999999999999998 0;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        4.0,
+        13.0,
+        0.4999999999999998,
+        13.5,
+        0.10000000000000003,
+        4.1
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_scale_SameAsInput",
+      "setup": "T=affinetform2d([1.3999999999999999 0 0;0 0.59999999999999998 0;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_scale_legacy_CenterOutput",
+      "setup": "T=affine2d([1.3999999999999999 0 0;0 0.59999999999999998 0;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        2.5,
+        11.5,
+        -0.8999999999999999,
+        5.1
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_scale_legacy",
+      "setup": "T=affine2d([1.3999999999999999 0 0;0 0.59999999999999998 0;0 0 1]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        2.5,
+        11.5,
+        -0.8999999999999999,
+        5.1
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_scale_legacy_FollowOutput",
+      "setup": "T=affine2d([1.3999999999999999 0 0;0 0.59999999999999998 0;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        4.0,
+        13.0,
+        0.4999999999999998,
+        13.5,
+        0.10000000000000003,
+        4.1
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_scale_legacy_SameAsInput",
+      "setup": "T=affine2d([1.3999999999999999 0 0;0 0.59999999999999998 0;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_shear_CenterOutput",
+      "setup": "T=affinetform2d([1 -0.40000000000000002 1.25;0 1 2.25;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -0.9000000000000004,
+        8.1,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_shear",
+      "setup": "T=affinetform2d([1 -0.40000000000000002 1.25;0 1 2.25;0 0 1]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -0.9000000000000004,
+        8.1,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_shear_FollowOutput",
+      "setup": "T=affinetform2d([1 -0.40000000000000002 1.25;0 1 2.25;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        12.0,
+        -1.15,
+        10.850000000000001,
+        2.75,
+        8.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_shear_SameAsInput",
+      "setup": "T=affinetform2d([1 -0.40000000000000002 1.25;0 1 2.25;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_shear_legacy_CenterOutput",
+      "setup": "T=affine2d([1 0 0;-0.40000000000000002 1 0;1.25 2.25 1]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -0.9000000000000004,
+        8.1,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_shear_legacy",
+      "setup": "T=affine2d([1 0 0;-0.40000000000000002 1 0;1.25 2.25 1]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -0.9000000000000004,
+        8.1,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_shear_legacy_FollowOutput",
+      "setup": "T=affine2d([1 0 0;-0.40000000000000002 1 0;1.25 2.25 1]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        12.0,
+        -1.15,
+        10.850000000000001,
+        2.75,
+        8.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_shear_legacy_SameAsInput",
+      "setup": "T=affine2d([1 0 0;-0.40000000000000002 1 0;1.25 2.25 1]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_translate_CenterOutput",
+      "setup": "T=affinetform2d([1 0 -4.25;0 1 -3.25;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_translate",
+      "setup": "T=affinetform2d([1 0 -4.25;0 1 -3.25;0 0 1]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_translate_FollowOutput",
+      "setup": "T=affinetform2d([1 0 -4.25;0 1 -3.25;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -3.75,
+        5.25,
+        -2.75,
+        3.25
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_translate_SameAsInput",
+      "setup": "T=affinetform2d([1 0 -4.25;0 1 -3.25;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_translate_legacy_CenterOutput",
+      "setup": "T=affine2d([1 0 0;0 1 0;-4.25 -3.25 1]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_translate_legacy",
+      "setup": "T=affine2d([1 0 0;0 1 0;-4.25 -3.25 1]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_translate_legacy_FollowOutput",
+      "setup": "T=affine2d([1 0 0;0 1 0;-4.25 -3.25 1]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -3.75,
+        5.25,
+        -2.75,
+        3.25
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_translate_legacy_SameAsInput",
+      "setup": "T=affine2d([1 0 0;0 1 0;-4.25 -3.25 1]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rotate30_CenterOutput",
+      "setup": "T=affinetform2d([0.86602540378443871 -0.49999999999999994 0.29999999999999999;0.49999999999999994 0.86602540378443871 1.3;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -1.9198729810778064,
+        7.080127018922194,
+        2.5310889132455356,
+        8.531088913245537
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_rotate30",
+      "setup": "T=affinetform2d([0.86602540378443871 -0.49999999999999994 0.29999999999999999;0.49999999999999994 0.86602540378443871 1.3;0 0 1]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -1.9198729810778064,
+        7.080127018922194,
+        2.5310889132455356,
+        8.531088913245537
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rotate30_FollowOutput",
+      "setup": "T=affinetform2d([0.86602540378443871 -0.49999999999999994 0.29999999999999999;0.49999999999999994 0.86602540378443871 1.3;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        10.0,
+        11.0,
+        -2.6198729810778056,
+        8.380127018922195,
+        1.8310889132455355,
+        11.831088913245535
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rotate30_SameAsInput",
+      "setup": "T=affinetform2d([0.86602540378443871 -0.49999999999999994 0.29999999999999999;0.49999999999999994 0.86602540378443871 1.3;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_reflection_CenterOutput",
+      "setup": "T=affinetform2d([-1 0 0;0 1 0;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -9.5,
+        -0.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_reflection",
+      "setup": "T=affinetform2d([-1 0 0;0 1 0;0 0 1]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -9.5,
+        -0.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_reflection_FollowOutput",
+      "setup": "T=affinetform2d([-1 0 0;0 1 0;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -9.5,
+        -0.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_reflection_SameAsInput",
+      "setup": "T=affinetform2d([-1 0 0;0 1 0;0 0 1]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rigid_CenterOutput",
+      "setup": "T=rigidtform2d(90,[2.25 3.25]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_rigid",
+      "setup": "T=rigidtform2d(90,[2.25 3.25]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rigid_FollowOutput",
+      "setup": "T=rigidtform2d(90,[2.25 3.25]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        9.0,
+        6.0,
+        -4.25,
+        1.75,
+        3.75,
+        12.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rigid_SameAsInput",
+      "setup": "T=rigidtform2d(90,[2.25 3.25]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_similarity_CenterOutput",
+      "setup": "T=simtform2d(1.5,90,[2.25 3.25]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -9.75,
+        -0.75,
+        4.5,
+        10.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_similarity",
+      "setup": "T=simtform2d(1.5,90,[2.25 3.25]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -9.75,
+        -0.75,
+        4.5,
+        10.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_similarity_FollowOutput",
+      "setup": "T=simtform2d(1.5,90,[2.25 3.25]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        14.0,
+        9.0,
+        -7.5,
+        1.5,
+        3.75,
+        17.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_similarity_SameAsInput",
+      "setup": "T=simtform2d(1.5,90,[2.25 3.25]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_translation_class_CenterOutput",
+      "setup": "T=transltform2d([2.25 3.25]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_translation_class",
+      "setup": "T=transltform2d([2.25 3.25]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_translation_class_FollowOutput",
+      "setup": "T=transltform2d([2.25 3.25]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        2.75,
+        11.75,
+        3.75,
+        9.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_translation_class_SameAsInput",
+      "setup": "T=transltform2d([2.25 3.25]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rigid_legacy_CenterOutput",
+      "setup": "T=rigid2d([0 1 0;-1 0 0;2.25 3.25 1]); R=affineOutputView([6 9],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default2d_rigid_legacy",
+      "setup": "T=rigid2d([0 1 0;-1 0 0;2.25 3.25 1]); R=affineOutputView([6 9],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rigid_legacy_FollowOutput",
+      "setup": "T=rigid2d([0 1 0;-1 0 0;2.25 3.25 1]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        9.0,
+        6.0,
+        -4.25,
+        1.75,
+        3.75,
+        12.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view2d_rigid_legacy_SameAsInput",
+      "setup": "T=rigid2d([0 1 0;-1 0 0;2.25 3.25 1]); R=affineOutputView([6 9],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rotate_CenterOutput",
+      "setup": "T=affinetform3d([0 -1 0 2.25;1 0 0 3.25;0 0 1 4.25;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_rotate",
+      "setup": "T=affinetform3d([0 -1 0 2.25;1 0 0 3.25;0 0 1 4.25;0 0 0 1]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rotate_FollowOutput",
+      "setup": "T=affinetform3d([0 -1 0 2.25;1 0 0 3.25;0 0 1 4.25;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        9.0,
+        6.0,
+        4.0,
+        -4.25,
+        1.75,
+        3.75,
+        12.75,
+        4.75,
+        8.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rotate_SameAsInput",
+      "setup": "T=affinetform3d([0 -1 0 2.25;1 0 0 3.25;0 0 1 4.25;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rotate_legacy_CenterOutput",
+      "setup": "T=affine3d([0 1 0 0;-1 0 0 0;0 0 1 0;2.25 3.25 4.25 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_rotate_legacy",
+      "setup": "T=affine3d([0 1 0 0;-1 0 0 0;0 0 1 0;2.25 3.25 4.25 1]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rotate_legacy_FollowOutput",
+      "setup": "T=affine3d([0 1 0 0;-1 0 0 0;0 0 1 0;2.25 3.25 4.25 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        9.0,
+        6.0,
+        4.0,
+        -4.25,
+        1.75,
+        3.75,
+        12.75,
+        4.75,
+        8.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rotate_legacy_SameAsInput",
+      "setup": "T=affine3d([0 1 0 0;-1 0 0 0;0 0 1 0;2.25 3.25 4.25 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_scale_CenterOutput",
+      "setup": "T=affinetform3d([1.3999999999999999 0 0 0;0 0.59999999999999998 0 0;0 0 2.2000000000000002 0;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        2.5,
+        11.5,
+        -0.8999999999999999,
+        5.1,
+        3.5,
+        7.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_scale",
+      "setup": "T=affinetform3d([1.3999999999999999 0 0 0;0 0.59999999999999998 0 0;0 0 2.2000000000000002 0;0 0 0 1]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        2.5,
+        11.5,
+        -0.8999999999999999,
+        5.1,
+        3.5,
+        7.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_scale_FollowOutput",
+      "setup": "T=affinetform3d([1.3999999999999999 0 0 0;0 0.59999999999999998 0 0;0 0 2.2000000000000002 0;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        4.0,
+        13.0,
+        9.0,
+        0.4999999999999998,
+        13.5,
+        0.10000000000000003,
+        4.1,
+        1.0000000000000004,
+        10.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_scale_SameAsInput",
+      "setup": "T=affinetform3d([1.3999999999999999 0 0 0;0 0.59999999999999998 0 0;0 0 2.2000000000000002 0;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_scale_legacy_CenterOutput",
+      "setup": "T=affine3d([1.3999999999999999 0 0 0;0 0.59999999999999998 0 0;0 0 2.2000000000000002 0;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        2.5,
+        11.5,
+        -0.8999999999999999,
+        5.1,
+        3.5,
+        7.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_scale_legacy",
+      "setup": "T=affine3d([1.3999999999999999 0 0 0;0 0.59999999999999998 0 0;0 0 2.2000000000000002 0;0 0 0 1]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        2.5,
+        11.5,
+        -0.8999999999999999,
+        5.1,
+        3.5,
+        7.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_scale_legacy_FollowOutput",
+      "setup": "T=affine3d([1.3999999999999999 0 0 0;0 0.59999999999999998 0 0;0 0 2.2000000000000002 0;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        4.0,
+        13.0,
+        9.0,
+        0.4999999999999998,
+        13.5,
+        0.10000000000000003,
+        4.1,
+        1.0000000000000004,
+        10.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_scale_legacy_SameAsInput",
+      "setup": "T=affine3d([1.3999999999999999 0 0 0;0 0.59999999999999998 0 0;0 0 2.2000000000000002 0;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_shear_CenterOutput",
+      "setup": "T=affinetform3d([1 -0.40000000000000002 0 1.25;0 1 0 2.25;0 0 1 3.25;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -0.9000000000000004,
+        8.1,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_shear",
+      "setup": "T=affinetform3d([1 -0.40000000000000002 0 1.25;0 1 0 2.25;0 0 1 3.25;0 0 0 1]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -0.9000000000000004,
+        8.1,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_shear_FollowOutput",
+      "setup": "T=affinetform3d([1 -0.40000000000000002 0 1.25;0 1 0 2.25;0 0 1 3.25;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        12.0,
+        4.0,
+        -1.15,
+        10.850000000000001,
+        2.75,
+        8.75,
+        3.75,
+        7.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_shear_SameAsInput",
+      "setup": "T=affinetform3d([1 -0.40000000000000002 0 1.25;0 1 0 2.25;0 0 1 3.25;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_shear_legacy_CenterOutput",
+      "setup": "T=affine3d([1 0 0 0;-0.40000000000000002 1 0 0;0 0 1 0;1.25 2.25 3.25 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -0.9000000000000004,
+        8.1,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_shear_legacy",
+      "setup": "T=affine3d([1 0 0 0;-0.40000000000000002 1 0 0;0 0 1 0;1.25 2.25 3.25 1]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -0.9000000000000004,
+        8.1,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_shear_legacy_FollowOutput",
+      "setup": "T=affine3d([1 0 0 0;-0.40000000000000002 1 0 0;0 0 1 0;1.25 2.25 3.25 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        12.0,
+        4.0,
+        -1.15,
+        10.850000000000001,
+        2.75,
+        8.75,
+        3.75,
+        7.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_shear_legacy_SameAsInput",
+      "setup": "T=affine3d([1 0 0 0;-0.40000000000000002 1 0 0;0 0 1 0;1.25 2.25 3.25 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_translate_CenterOutput",
+      "setup": "T=affinetform3d([1 0 0 -4.25;0 1 0 -3.25;0 0 1 -2.25;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_translate",
+      "setup": "T=affinetform3d([1 0 0 -4.25;0 1 0 -3.25;0 0 1 -2.25;0 0 0 1]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_translate_FollowOutput",
+      "setup": "T=affinetform3d([1 0 0 -4.25;0 1 0 -3.25;0 0 1 -2.25;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -3.75,
+        5.25,
+        -2.75,
+        3.25,
+        -1.75,
+        2.25
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_translate_SameAsInput",
+      "setup": "T=affinetform3d([1 0 0 -4.25;0 1 0 -3.25;0 0 1 -2.25;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_translate_legacy_CenterOutput",
+      "setup": "T=affine3d([1 0 0 0;0 1 0 0;0 0 1 0;-4.25 -3.25 -2.25 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_translate_legacy",
+      "setup": "T=affine3d([1 0 0 0;0 1 0 0;0 0 1 0;-4.25 -3.25 -2.25 1]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_translate_legacy_FollowOutput",
+      "setup": "T=affine3d([1 0 0 0;0 1 0 0;0 0 1 0;-4.25 -3.25 -2.25 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -3.75,
+        5.25,
+        -2.75,
+        3.25,
+        -1.75,
+        2.25
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_translate_legacy_SameAsInput",
+      "setup": "T=affine3d([1 0 0 0;0 1 0 0;0 0 1 0;-4.25 -3.25 -2.25 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rotate30_CenterOutput",
+      "setup": "T=affinetform3d([0.86602540378443871 -0.49999999999999994 0 0.29999999999999999;0.49999999999999994 0.86602540378443871 0 1.3;0 0 1 2.2999999999999998;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -1.9198729810778064,
+        7.080127018922194,
+        2.5310889132455356,
+        8.531088913245537,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_rotate30",
+      "setup": "T=affinetform3d([0.86602540378443871 -0.49999999999999994 0 0.29999999999999999;0.49999999999999994 0.86602540378443871 0 1.3;0 0 1 2.2999999999999998;0 0 0 1]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -1.9198729810778064,
+        7.080127018922194,
+        2.5310889132455356,
+        8.531088913245537,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rotate30_FollowOutput",
+      "setup": "T=affinetform3d([0.86602540378443871 -0.49999999999999994 0 0.29999999999999999;0.49999999999999994 0.86602540378443871 0 1.3;0 0 1 2.2999999999999998;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        10.0,
+        11.0,
+        4.0,
+        -2.6198729810778056,
+        8.380127018922195,
+        1.8310889132455355,
+        11.831088913245535,
+        2.8,
+        6.8
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rotate30_SameAsInput",
+      "setup": "T=affinetform3d([0.86602540378443871 -0.49999999999999994 0 0.29999999999999999;0.49999999999999994 0.86602540378443871 0 1.3;0 0 1 2.2999999999999998;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_reflection_CenterOutput",
+      "setup": "T=affinetform3d([-1 0 0 0;0 1 0 0;0 0 1 0;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -9.5,
+        -0.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_reflection",
+      "setup": "T=affinetform3d([-1 0 0 0;0 1 0 0;0 0 1 0;0 0 0 1]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -9.5,
+        -0.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_reflection_FollowOutput",
+      "setup": "T=affinetform3d([-1 0 0 0;0 1 0 0;0 0 1 0;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -9.5,
+        -0.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_reflection_SameAsInput",
+      "setup": "T=affinetform3d([-1 0 0 0;0 1 0 0;0 0 1 0;0 0 0 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rigid_CenterOutput",
+      "setup": "T=rigidtform3d([0 0 90],[2.25 3.25 4.25]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_rigid",
+      "setup": "T=rigidtform3d([0 0 90],[2.25 3.25 4.25]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rigid_FollowOutput",
+      "setup": "T=rigidtform3d([0 0 90],[2.25 3.25 4.25]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        9.0,
+        6.0,
+        4.0,
+        -4.25,
+        1.75,
+        3.75,
+        12.75,
+        4.75,
+        8.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rigid_SameAsInput",
+      "setup": "T=rigidtform3d([0 0 90],[2.25 3.25 4.25]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_similarity_CenterOutput",
+      "setup": "T=simtform3d(1.5,[0 0 90],[2.25 3.25 4.25]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -9.75,
+        -0.75,
+        4.5,
+        10.5,
+        1.75,
+        5.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_similarity",
+      "setup": "T=simtform3d(1.5,[0 0 90],[2.25 3.25 4.25]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -9.75,
+        -0.75,
+        4.5,
+        10.5,
+        1.75,
+        5.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_similarity_FollowOutput",
+      "setup": "T=simtform3d(1.5,[0 0 90],[2.25 3.25 4.25]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        14.0,
+        9.0,
+        6.0,
+        -7.5,
+        1.5,
+        3.75,
+        17.75,
+        5.0,
+        11.0
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_similarity_SameAsInput",
+      "setup": "T=simtform3d(1.5,[0 0 90],[2.25 3.25 4.25]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_translation_class_CenterOutput",
+      "setup": "T=transltform3d([2.25 3.25 4.25]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_translation_class",
+      "setup": "T=transltform3d([2.25 3.25 4.25]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_translation_class_FollowOutput",
+      "setup": "T=transltform3d([2.25 3.25 4.25]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        2.75,
+        11.75,
+        3.75,
+        9.75,
+        4.75,
+        8.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_translation_class_SameAsInput",
+      "setup": "T=transltform3d([2.25 3.25 4.25]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rigid_legacy_CenterOutput",
+      "setup": "T=rigid3d([0 1 0 0;-1 0 0 0;0 0 1 0;2.25 3.25 4.25 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "default3d_rigid_legacy",
+      "setup": "T=rigid3d([0 1 0 0;-1 0 0 0;0 0 1 0;2.25 3.25 4.25 1]); R=affineOutputView([6 9 4],T);",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        -8.0,
+        1.0,
+        2.0,
+        8.0,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rigid_legacy_FollowOutput",
+      "setup": "T=rigid3d([0 1 0 0;-1 0 0 0;0 0 1 0;2.25 3.25 4.25 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        9.0,
+        6.0,
+        4.0,
+        -4.25,
+        1.75,
+        3.75,
+        12.75,
+        4.75,
+        8.75
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "view3d_rigid_legacy_SameAsInput",
+      "setup": "T=rigid3d([0 1 0 0;-1 0 0 0;0 0 1 0;2.25 3.25 4.25 1]); R=affineOutputView([6 9 4],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "followround2d_transl_noise_FollowOutput",
+      "setup": "T=transltform2d([120.3 0]); R=affineOutputView([6 9],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        120.80000000000001,
+        129.8,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "followround3d_transl_noise_FollowOutput",
+      "setup": "T=transltform3d([120.3 0 0]); R=affineOutputView([6 9 4],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits R.ZWorldLimits]",
+      "dims": [
+        1,
+        9
+      ],
+      "data": [
+        6.0,
+        9.0,
+        4.0,
+        120.80000000000001,
+        129.8,
+        0.5,
+        6.5,
+        0.5,
+        4.5
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "rgbsize2d_rotate30_CenterOutput",
+      "setup": "T=affinetform2d([0.86602540378443871 -0.49999999999999994 1.5;0.49999999999999994 0.86602540378443871 -2;0 0 1]); R=affineOutputView([6 9 3],T,'BoundsStyle','CenterOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        -1.9198729810778064,
+        7.080127018922194,
+        2.5310889132455356,
+        8.531088913245537
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "rgbsize2d_rotate30_FollowOutput",
+      "setup": "T=affinetform2d([0.86602540378443871 -0.49999999999999994 1.5;0.49999999999999994 0.86602540378443871 -2;0 0 1]); R=affineOutputView([6 9 3],T,'BoundsStyle','FollowOutput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        10.0,
+        11.0,
+        -1.4198729810778064,
+        9.580127018922195,
+        -1.4689110867544648,
+        8.531088913245535
+      ],
+      "source": "NumPy"
+    },
+    {
+      "name": "rgbsize2d_rotate30_SameAsInput",
+      "setup": "T=affinetform2d([0.86602540378443871 -0.49999999999999994 1.5;0.49999999999999994 0.86602540378443871 -2;0 0 1]); R=affineOutputView([6 9 3],T,'BoundsStyle','SameAsInput');",
+      "expr": "[R.ImageSize R.XWorldLimits R.YWorldLimits]",
+      "dims": [
+        1,
+        6
+      ],
+      "data": [
+        6.0,
+        9.0,
+        0.5,
+        9.5,
+        0.5,
+        6.5
+      ],
+      "source": "NumPy"
+    }
+  ]
+}

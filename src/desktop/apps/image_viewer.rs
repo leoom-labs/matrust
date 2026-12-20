@@ -4,12 +4,15 @@
 use super::{App, AppKind, Host, Outputs, Snapshot, field, name_field, number, short, unused_name};
 use eframe::egui;
 use matrust::Array;
+use matrust::engine::app_launchers::{ImageLaunch, ImageSource, Magnification};
 use matrust::typed_array::TypedData;
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 
 pub const MAX_DISTANCES: usize = 128;
 pub const DISPLAY_SIDE: usize = 2048;
+/// Private run input holding an imtool/imageViewer call's array.
+pub const CALL_IMAGE: &str = "iv_call_image";
 
 /// Refuse an image whose element count is above `matrix::MAX_ELEMENTS`.
 /// The message names the image size and that limit. `Ok` means the run may start.
@@ -97,6 +100,19 @@ pub struct ImageViewer {
     pub current: Option<Shown>,
     pub zoom: Option<f32>,
     pub pan: egui::Vec2,
+    /// imtool(I)/imageViewer(I): the call's array, a private run input only.
+    pub call_image: Option<Array>,
+    /// Indexed-image colormap from the call (written into the script).
+    pub call_map: Option<Array>,
+    /// 'Colormap' of an intensity image from the call: display only.
+    pub display_map: Option<Array>,
+    /// Display range of an intensity image from the call: display only.
+    pub display_range: Option<[f64; 2]>,
+    /// Zoom from the call, applied on the first frame that shows the image.
+    pub magnification: Option<Magnification>,
+    /// 'Interpolation','bilinear' from the call.
+    pub bilinear: bool,
+    call_version: u64,
     texture: Option<(u64, egui::TextureHandle)>,
     drag_start: Option<[usize; 2]>,
     drag_end: Option<[usize; 2]>,
@@ -123,6 +139,13 @@ impl Default for ImageViewer {
             current: None,
             zoom: None,
             pan: egui::Vec2::ZERO,
+            call_image: None,
+            call_map: None,
+            display_map: None,
+            display_range: None,
+            magnification: None,
+            bilinear: false,
+            call_version: 0,
             texture: None,
             drag_start: None,
             drag_end: None,
@@ -207,10 +230,61 @@ pub fn pixel(a: &Array, map: &Array, row: usize, col: usize) -> Option<String> {
     }
     Some(text)
 }
+/// An m-by-3 colormap as a matrix literal that reads back the same doubles.
+fn map_literal(map: &Array) -> String {
+    let rows = map.rows();
+    let rows = (0..rows)
+        .map(|r| {
+            (0..3)
+                .map(|c| number(sample(map, r + c * rows)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>();
+    format!("[{}]", rows.join("; "))
+}
 impl ImageViewer {
+    /// imtool(...)/imageViewer(...): show the call's image with its display
+    /// settings. Output names and Replace stay; view edits start afresh.
+    pub fn open_call(&mut self, launch: ImageLaunch) {
+        let call_version = self.call_version + 1;
+        *self = Self {
+            image_name: std::mem::take(&mut self.image_name),
+            distance_name: std::mem::take(&mut self.distance_name),
+            map_name: std::mem::take(&mut self.map_name),
+            replace: self.replace,
+            call_version,
+            ..Self::default()
+        };
+        match launch.source {
+            ImageSource::Array(image) => self.call_image = Some(image),
+            ImageSource::File(path) => {
+                self.file_source = true;
+                self.path = path.to_string_lossy().into_owned();
+            }
+        }
+        self.call_map = launch.map;
+        self.display_map = launch.colormap;
+        self.display_range = launch.display_range;
+        self.magnification = Some(launch.magnification);
+        self.bilinear = launch.bilinear;
+    }
+    /// The user chose another source: the call's image and settings no longer apply.
+    fn clear_call(&mut self) {
+        self.call_image = None;
+        self.call_map = None;
+        self.display_map = None;
+        self.display_range = None;
+    }
+    fn uses_call_image(&self) -> bool {
+        !self.file_source && self.call_image.is_some()
+    }
     fn checked_settings(&self, ws: &Snapshot) -> Result<BTreeSet<String>, String> {
         if self.stopped {
             return Err("Image Viewer stopped; press Resume to compute".into());
+        }
+        if self.uses_call_image() && self.colormap.trim() == CALL_IMAGE {
+            return Err(format!("{CALL_IMAGE} is reserved by Image Viewer"));
         }
         let mut used = BTreeSet::new();
         for name in [&self.image_name, &self.distance_name, &self.map_name] {
@@ -319,6 +393,11 @@ impl ImageViewer {
                  end\n\
                  [{source}, {map}] = imread({literal});\n"
             ));
+        } else if let Some(image) = self.call_image.as_ref() {
+            image_shape(image)?;
+            script.push_str(&format!(
+                "{source} = {CALL_IMAGE};\n{map} = [];\n{info} = [];\n"
+            ));
         } else {
             identifier(&self.source)?;
             image_shape(ws.get(&self.source).ok_or("Choose a workspace image")?)?;
@@ -326,6 +405,9 @@ impl ImageViewer {
                 "{source} = {};\n{map} = [];\n{info} = [];\n",
                 self.source
             ));
+        }
+        if let Some(call_map) = &self.call_map {
+            script.push_str(&format!("{map} = {};\n", map_literal(call_map)));
         }
         if !self.colormap.trim().is_empty() {
             script.push_str(&format!("{map} = double({});\n", self.colormap));
@@ -387,6 +469,8 @@ impl App for ImageViewer {
                 .trim()
                 .is_empty()
                 .then_some("Choose an image file")
+        } else if self.call_image.is_some() {
+            None
         } else {
             self.source
                 .trim()
@@ -397,12 +481,25 @@ impl App for ImageViewer {
     fn kind(&self) -> AppKind {
         AppKind::ImageViewer
     }
+    /// Export and Generate script: only sources the workspace can reproduce.
     fn script(&self, ws: &Snapshot) -> Result<String, String> {
+        if self.uses_call_image() {
+            return Err(
+                "Image Viewer: the image came from the call; assign it to a workspace variable to export"
+                    .into(),
+            );
+        }
         Ok(self.plan(ws)?.script)
+    }
+    fn execution_script(&self, ws: &Snapshot) -> Result<String, String> {
+        Ok(self.plan(ws)?.script)
+    }
+    fn export_code(&self, ws: &Snapshot) -> Result<String, String> {
+        self.script(ws)
     }
     fn inputs(&self) -> Vec<String> {
         let mut names = BTreeSet::new();
-        if !self.file_source {
+        if !self.file_source && self.call_image.is_none() {
             names.insert(self.source.clone());
         }
         if !self.colormap.trim().is_empty() {
@@ -410,10 +507,19 @@ impl App for ImageViewer {
         }
         names.into_iter().collect()
     }
+    fn private_inputs(&self) -> Vec<(String, Array, u64)> {
+        match &self.call_image {
+            Some(image) if !self.file_source => {
+                vec![(CALL_IMAGE.into(), image.clone(), self.call_version)]
+            }
+            _ => Vec::new(),
+        }
+    }
     fn probe(&self, ws: &Snapshot) -> (String, Vec<String>) {
         let Ok(p) = self.plan(ws) else {
             return (String::new(), Vec::new());
         };
+        let call_display = self.call_display(&p.map);
         let (a, m, s, l, d, f) = (
             &p.image,
             &p.map,
@@ -423,7 +529,7 @@ impl App for ImageViewer {
             &p.info,
         );
         let code = format!(
-            "iv_probe_image = {a};\niv_probe_map = {m};\niv_probe_limits = {l};\niv_probe_distances = {d};\niv_probe_size = [size({s},1) size({s},2)];\niv_probe_meta = []; iv_probe_color = '';\nif ~isempty({f}), iv_probe_meta = [{f}.Width {f}.Height {f}.BitDepth {f}.FileSize]; iv_probe_color = {f}.ColorType; end\niv_probe_step = max(1,ceil(max(size({a},1),size({a},2))/{DISPLAY_SIDE}));\niv_probe_small = {a}(1:iv_probe_step:end,1:iv_probe_step:end,:);\niv_probe_hist_image = {a};\nif ~isempty({m}), iv_probe_small = ind2rgb(iv_probe_small,{m}); iv_probe_hist_image = ind2rgb({a},{m}); end\niv_probe_display = im2uint8(iv_probe_small);\niv_probe_hist = zeros(256,size(iv_probe_hist_image,3));\nfor iv_probe_channel=1:size(iv_probe_hist_image,3), iv_probe_hist(:,iv_probe_channel) = imhist(iv_probe_hist_image(:,:,iv_probe_channel),256); end\n"
+            "iv_probe_image = {a};\niv_probe_map = {m};\niv_probe_limits = {l};\niv_probe_distances = {d};\niv_probe_size = [size({s},1) size({s},2)];\niv_probe_meta = []; iv_probe_color = '';\nif ~isempty({f}), iv_probe_meta = [{f}.Width {f}.Height {f}.BitDepth {f}.FileSize]; iv_probe_color = {f}.ColorType; end\niv_probe_step = max(1,ceil(max(size({a},1),size({a},2))/{DISPLAY_SIDE}));\niv_probe_small = {a}(1:iv_probe_step:end,1:iv_probe_step:end,:);\n{call_display}iv_probe_hist_image = {a};\nif ~isempty({m}), iv_probe_small = ind2rgb(iv_probe_small,{m}); iv_probe_hist_image = ind2rgb({a},{m}); end\niv_probe_display = im2uint8(iv_probe_small);\niv_probe_hist = zeros(256,size(iv_probe_hist_image,3));\nfor iv_probe_channel=1:size(iv_probe_hist_image,3), iv_probe_hist(:,iv_probe_channel) = imhist(iv_probe_hist_image(:,:,iv_probe_channel),256); end\n"
         );
         (
             code,
@@ -528,163 +634,24 @@ impl App for ImageViewer {
         Ok(())
     }
     fn inputs_ui(&mut self, ui: &mut egui::Ui, ws: &Snapshot) {
-        ui.horizontal(|ui| {
-            let response = ui.selectable_value(&mut self.file_source, false, "Variable");
-            crate::focus_areas::register(
-                ui,
-                &response,
-                crate::focus_areas::Area::App(AppKind::ImageViewer),
-            );
-            ui.selectable_value(&mut self.file_source, true, "File");
-        });
-        if self.file_source {
-            text_field(ui, "Image file", &mut self.path, 4096);
-        } else {
-            field(ui, "Workspace image", |ui| {
-                egui::ComboBox::from_id_salt("iv_source_picker")
-                    .width(ui.available_width())
-                    .selected_text(if self.source.is_empty() {
-                        "Choose image"
-                    } else {
-                        &self.source
-                    })
-                    .show_ui(ui, |ui| {
-                        for (name, _) in ws.variables().filter(|(_, a)| image_shape(a).is_ok()) {
-                            ui.selectable_value(&mut self.source, name.to_owned(), name);
-                        }
-                    });
-                ui.add(
-                    crate::tokens::input(
-                        egui::TextEdit::singleline(&mut self.source).char_limit(63),
-                    )
-                    .desired_width(ui.available_width()),
-                );
-            });
+        let chosen = (self.file_source, self.source.clone(), self.path.clone());
+        self.source_ui(ui, ws);
+        if chosen != (self.file_source, self.source.clone(), self.path.clone()) {
+            self.clear_call();
         }
-        text_field(ui, "Colormap variable (optional)", &mut self.colormap, 63);
-        if let Some(s) = &self.current {
-            if !s.file_info.is_empty() {
-                crate::tokens::helper(ui, &s.file_info);
-            }
+        if let Some(image) = self.call_image.as_ref().filter(|_| !self.file_source) {
+            let dims = image.dims();
             crate::tokens::helper(
                 ui,
                 format!(
-                    "Source: {} rows × {} columns",
-                    s.source_size[0], s.source_size[1]
+                    "Image from the call: {} × {} · {}. Export needs a workspace variable.",
+                    dims[0],
+                    dims[1],
+                    image.class()
                 ),
             );
         }
-        ui.add_space(crate::tokens::S);
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(self.running, egui::Button::new("Stop"))
-                .clicked()
-            {
-                self.stop_requested = true;
-            }
-            if ui
-                .add_enabled(self.stopped, egui::Button::new("Resume"))
-                .clicked()
-            {
-                self.stopped = false;
-            }
-        });
-        ui.add_space(crate::tokens::S);
-        crate::tokens::helper(
-            ui,
-            "Drag to pan, crop or measure. The wheel zooms around the cursor.",
-        );
-        ui.horizontal_wrapped(|ui| {
-            for (tool, label) in [
-                (Tool::Pan, "Pan"),
-                (Tool::Crop, "Crop"),
-                (Tool::Distance, "Distance"),
-                (Tool::Contrast, "Contrast"),
-            ] {
-                if crate::tokens::toggle(ui, self.tool == tool, label).clicked() {
-                    self.tool = tool;
-                }
-            }
-        });
-        ui.add_space(crate::tokens::S);
-        let mut use_crop = self.crop.is_some();
-        if ui.checkbox(&mut use_crop, "Crop image").changed() {
-            self.crop = use_crop.then(|| {
-                self.current.as_ref().map_or(
-                    Crop {
-                        x: 1,
-                        y: 1,
-                        width: 0,
-                        height: 0,
-                    },
-                    |s| Crop {
-                        x: 1,
-                        y: 1,
-                        width: s.source_size[1] - 1,
-                        height: s.source_size[0] - 1,
-                    },
-                )
-            });
-        }
-        if let Some(c) = &mut self.crop {
-            egui::Grid::new("iv_crop_numbers")
-                .spacing(egui::vec2(crate::tokens::S, crate::tokens::XS))
-                .show(ui, |ui| {
-                    for (label, value, lo) in [
-                        ("Column x", &mut c.x, 1),
-                        ("Row y", &mut c.y, 1),
-                        ("Width", &mut c.width, 0),
-                        ("Height", &mut c.height, 0),
-                    ] {
-                        ui.label(label);
-                        ui.add(
-                            egui::DragValue::new(value).range(lo..=matrust::matrix::MAX_ELEMENTS),
-                        );
-                        ui.end_row();
-                    }
-                });
-            crate::tokens::helper(
-                ui,
-                "Includes both endpoints: width + 1 columns, height + 1 rows.",
-            );
-        }
-        ui.add_space(crate::tokens::S);
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Original contrast").clicked() {
-                self.contrast = Contrast::Original;
-            }
-            if ui.button("Match data range").clicked() {
-                self.contrast = Contrast::DataRange;
-                self.tool = Tool::Contrast;
-            }
-            if ui.button("Saturate 1 %").clicked() {
-                self.contrast = Contrast::Saturate;
-                self.tool = Tool::Contrast;
-            }
-        });
-        for (i, label) in ["Window minimum", "Window maximum"].iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(*label);
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut self.window[i])
-                            .range(0.0..=1.0)
-                            .speed(0.001)
-                            .max_decimals(6),
-                    )
-                    .changed()
-                {
-                    self.contrast = Contrast::Window;
-                }
-            });
-        }
-        crate::tokens::helper(
-            ui,
-            "Contrast window is normalized to the image class range.",
-        );
-        if ui.button("Clear distances").clicked() {
-            self.lines.clear();
-        }
+        self.settings_ui(ui);
     }
     fn main_caption(&self) -> &'static str {
         "IMAGE"
@@ -720,6 +687,12 @@ impl App for ImageViewer {
             ),
             ("Distances", s.distances.len().to_string()),
         ]
+        .into_iter()
+        .chain(
+            self.call_range_shown()
+                .map(|[lo, hi]| ("Display range", format!("[{} {}]", short(lo), short(hi)))),
+        )
+        .collect()
     }
     fn names_ui(&mut self, ui: &mut egui::Ui, ws: &Snapshot) {
         self.histogram_ui(ui);
@@ -776,6 +749,205 @@ impl App for ImageViewer {
         })
     }
 }
+impl ImageViewer {
+    fn source_ui(&mut self, ui: &mut egui::Ui, ws: &Snapshot) {
+        ui.horizontal(|ui| {
+            let response = ui.selectable_value(&mut self.file_source, false, "Variable");
+            crate::focus_areas::register(
+                ui,
+                &response,
+                crate::focus_areas::Area::App(AppKind::ImageViewer),
+            );
+            ui.selectable_value(&mut self.file_source, true, "File");
+        });
+        if self.file_source {
+            text_field(ui, "Image file", &mut self.path, 4096);
+        } else {
+            field(ui, "Workspace image", |ui| {
+                egui::ComboBox::from_id_salt("iv_source_picker")
+                    .width(ui.available_width())
+                    .selected_text(if self.source.is_empty() {
+                        "Choose image"
+                    } else {
+                        &self.source
+                    })
+                    .show_ui(ui, |ui| {
+                        for (name, _) in ws.variables().filter(|(_, a)| image_shape(a).is_ok()) {
+                            ui.selectable_value(&mut self.source, name.to_owned(), name);
+                        }
+                    });
+                ui.add(
+                    crate::tokens::input(
+                        egui::TextEdit::singleline(&mut self.source).char_limit(63),
+                    )
+                    .desired_width(ui.available_width()),
+                );
+            });
+        }
+    }
+    fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        text_field(ui, "Colormap variable (optional)", &mut self.colormap, 63);
+        if let Some(s) = &self.current {
+            if !s.file_info.is_empty() {
+                crate::tokens::helper(ui, &s.file_info);
+            }
+            crate::tokens::helper(
+                ui,
+                format!(
+                    "Source: {} rows × {} columns",
+                    s.source_size[0], s.source_size[1]
+                ),
+            );
+        }
+        ui.add_space(crate::tokens::S);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(self.running, egui::Button::new("Stop"))
+                .clicked()
+            {
+                self.stop_requested = true;
+            }
+            if ui
+                .add_enabled(self.stopped, egui::Button::new("Resume"))
+                .clicked()
+            {
+                self.stopped = false;
+            }
+        });
+        ui.add_space(crate::tokens::S);
+        crate::tokens::helper(
+            ui,
+            "Drag to pan, crop or measure. The wheel zooms around the cursor.",
+        );
+        ui.add_space(crate::tokens::S);
+        let mut use_crop = self.crop.is_some();
+        if ui.checkbox(&mut use_crop, "Crop image").changed() {
+            self.crop = use_crop.then(|| {
+                self.current.as_ref().map_or(
+                    Crop {
+                        x: 1,
+                        y: 1,
+                        width: 0,
+                        height: 0,
+                    },
+                    |s| Crop {
+                        x: 1,
+                        y: 1,
+                        width: s.source_size[1] - 1,
+                        height: s.source_size[0] - 1,
+                    },
+                )
+            });
+        }
+        if let Some(c) = &mut self.crop {
+            egui::Grid::new("iv_crop_numbers")
+                .spacing(egui::vec2(crate::tokens::S, crate::tokens::XS))
+                .show(ui, |ui| {
+                    for (label, value, lo) in [
+                        ("Column x", &mut c.x, 1),
+                        ("Row y", &mut c.y, 1),
+                        ("Width", &mut c.width, 0),
+                        ("Height", &mut c.height, 0),
+                    ] {
+                        ui.label(label);
+                        ui.add(
+                            egui::DragValue::new(value).range(lo..=matrust::matrix::MAX_ELEMENTS),
+                        );
+                        ui.end_row();
+                    }
+                });
+            crate::tokens::helper(
+                ui,
+                "Includes both endpoints: width + 1 columns, height + 1 rows.",
+            );
+        }
+        ui.add_space(crate::tokens::S);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = crate::tokens::XS;
+            ui.spacing_mut().button_padding.x = crate::tokens::XS;
+            if ui
+                .button("Original")
+                .on_hover_text("Reset to original contrast")
+                .clicked()
+            {
+                self.contrast = Contrast::Original;
+            }
+            if ui
+                .button("Data range")
+                .on_hover_text("Stretch contrast to image data range")
+                .clicked()
+            {
+                self.contrast = Contrast::DataRange;
+                self.tool = Tool::Contrast;
+            }
+            if ui
+                .button("Saturate 1%")
+                .on_hover_text("Saturate 1% of pixels")
+                .clicked()
+            {
+                self.contrast = Contrast::Saturate;
+                self.tool = Tool::Contrast;
+            }
+        });
+        for (i, label) in ["Window minimum", "Window maximum"].iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(*label);
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut self.window[i])
+                            .range(0.0..=1.0)
+                            .speed(0.001)
+                            .max_decimals(6),
+                    )
+                    .changed()
+                {
+                    self.contrast = Contrast::Window;
+                }
+            });
+        }
+        crate::tokens::helper(
+            ui,
+            "Contrast window is normalized to the image class range.",
+        );
+        if ui.button("Clear distances").clicked() {
+            self.lines.clear();
+        }
+    }
+    /// Display lines for the call's range and colormap (original contrast,
+    /// intensity images only); the exported image is unchanged.
+    fn call_display(&self, map: &str) -> String {
+        if self.contrast != Contrast::Original
+            || (self.display_range.is_none() && self.display_map.is_none())
+        {
+            return String::new();
+        }
+        let scaled = match self.display_range {
+            Some([lo, hi]) => format!(
+                "mat2gray(double(iv_probe_small), [{} {}])",
+                number(lo),
+                number(hi)
+            ),
+            None => "im2double(iv_probe_small)".into(),
+        };
+        let mut code =
+            format!("if isempty({map}) && size(iv_probe_small,3) == 1, iv_probe_small = {scaled};");
+        if let Some(cmap) = &self.display_map {
+            code.push_str(&format!(
+                " iv_probe_small = ind2rgb(gray2ind(iv_probe_small, {}), {});",
+                cmap.rows(),
+                map_literal(cmap)
+            ));
+        }
+        code.push_str(" end\n");
+        code
+    }
+    /// The call's display range while it applies (original contrast).
+    fn call_range_shown(&self) -> Option<[f64; 2]> {
+        self.display_range
+            .filter(|_| self.contrast == Contrast::Original)
+    }
+}
+
 fn text_field(ui: &mut egui::Ui, label: &str, text: &mut String, limit: usize) {
     field(ui, label, |ui| {
         ui.add(
@@ -798,6 +970,20 @@ impl ImageViewer {
             }
             if let Some(z) = self.zoom {
                 ui.label(format!("{:.0} %", z * ui.ctx().pixels_per_point() * 100.));
+            }
+            let tools = [
+                (Tool::Pan, "Pan"),
+                (Tool::Crop, "Crop"),
+                (Tool::Distance, "Distance"),
+                (Tool::Contrast, "Contrast"),
+            ];
+            let items: Vec<_> = tools
+                .iter()
+                .map(|&(tool, label)| crate::tokens::ToolbarItem::toggle(label, self.tool == tool))
+                .collect();
+            let available = ui.available_width();
+            if let Some(idx) = crate::tokens::overflow_toolbar_inline(ui, available, &items) {
+                self.tool = tools[idx].0;
             }
         });
         ui.add_space(crate::tokens::S);
@@ -832,7 +1018,11 @@ impl ImageViewer {
                 let t = ui.ctx().load_texture(
                     "image-viewer",
                     egui::ColorImage::from_rgb([w, h], &rgb),
-                    egui::TextureOptions::NEAREST,
+                    if self.bilinear {
+                        egui::TextureOptions::LINEAR
+                    } else {
+                        egui::TextureOptions::NEAREST
+                    },
                 );
                 self.texture = Some((shown.key, t.clone()));
                 t
@@ -851,6 +1041,16 @@ impl ImageViewer {
         let fit = (viewport.width() / native.x)
             .min(viewport.height() / native.y)
             .max(0.00001);
+        if let Some(magnification) = self.magnification.take() {
+            // Percent of the image's pixels: 100 % is one screen pixel per image pixel.
+            let native = 1. / ui.ctx().pixels_per_point();
+            self.zoom = match magnification {
+                Magnification::Percent(pct) => Some(pct as f32 / 100. * native),
+                Magnification::Fit => None,
+                Magnification::Adaptive => (fit >= native).then_some(native),
+            };
+            self.pan = egui::Vec2::ZERO;
+        }
         let mut scale = self.zoom.unwrap_or(fit);
         if response.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -1069,6 +1269,14 @@ pub(crate) fn show(
     if std::mem::take(&mut host.app.stop_requested) {
         stop(host);
     }
+}
+
+/// imtool(...)/imageViewer(...) from the command line.
+pub(crate) fn open_call(host: &mut Host<ImageViewer>, launch: ImageLaunch) {
+    host.runner.stop();
+    host.delivered = None;
+    host.run_error = None;
+    host.app.open_call(launch);
 }
 
 /// Cancel the private job and preserve its last successful view until Resume.

@@ -20,7 +20,7 @@ mod eps_protocol;
 #[path = "desktop/eps_worker.rs"]
 mod eps_worker;
 
-fn run() -> matrust::Result<()> {
+fn run() -> matrust_core_model::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--eps-protocol-v1") {
         return eps_worker::run();
     }
@@ -33,7 +33,7 @@ fn run() -> matrust::Result<()> {
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     while let Ok(request) = protocol::read_json::<protocol::Request>(&mut input) {
-        let result: matrust::Result<Option<image_load::Preview>> = match request {
+        let result: matrust_core_model::Result<Option<image_load::Preview>> = match request {
             protocol::Request::Open(path) => pdf_native::open(&path, &cancel).map(|doc| {
                 document = Some(doc);
                 None

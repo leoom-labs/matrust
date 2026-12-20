@@ -3,8 +3,8 @@
 //! triangle areas and angles from the node coordinates, distances to the
 //! analytic lines, circles and ellipses of each dl column, region areas by
 //! Green's theorem and point-in-region by ray casting.
-use matrust::engine::{MeshOpts, TriMesh, pde_mesh_from_dl};
 use matrust::{Engine, Matrix};
+use matrust::{MeshOpts, TriMesh, pde_mesh_from_dl};
 use std::f64::consts::PI;
 
 const SQUARE_MINUS_DISK: &str = "R1=[3;4;-1;1;1;-1;-1;-1;1;1]; C1=[1;0;0;0.5;0;0;0;0;0;0]; dl=decsg([R1 C1],'R1-C1',['R1';'C1']');";

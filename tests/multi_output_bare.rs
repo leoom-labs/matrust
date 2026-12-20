@@ -148,3 +148,73 @@ fn corpus_r3_field_outputs_create_an_undefined_struct() {
     assert!(error.contains("non-structure"), "{error}");
     assert_eq!(engine.variables["r"].data(), &[5.]);
 }
+
+fn foo_cpu_workspace() -> (tempfile::TempDir, Engine, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Foo_CPU.m");
+    std::fs::write(&file, "function y = Foo_CPU(x)\ny = x + 1;\nend\n").unwrap();
+    let mut engine = Engine::default();
+    engine.set_function_directory(dir.path()).unwrap();
+    engine.set_file_directory(dir.path()).unwrap();
+    let canonical_file = file.canonicalize().unwrap();
+    (dir, engine, canonical_file)
+}
+
+#[test]
+fn case_mismatch_reports_closest_match_for_2d_call() {
+    let (_dir, mut engine, file) = foo_cpu_workspace();
+    let error = engine.execute("foo_cpu(1);").unwrap_err();
+    assert_eq!(
+        error,
+        format!(
+            "Line 1, column 1: Cannot find an exact (case-sensitive) match for 'foo_cpu'. The closest match is: Foo_CPU in {}.",
+            file.display()
+        )
+    );
+}
+
+#[test]
+fn case_mismatch_beats_nd_guard_text() {
+    let (_dir, mut engine, file) = foo_cpu_workspace();
+    let error = engine.execute("foo_cpu(ones(1,2,3));").unwrap_err();
+    assert_eq!(
+        error,
+        format!(
+            "Line 1, column 1: Cannot find an exact (case-sensitive) match for 'foo_cpu'. The closest match is: Foo_CPU in {}.",
+            file.display()
+        )
+    );
+    assert!(
+        !error.contains("does not support N-D arrays yet"),
+        "{error}"
+    );
+}
+
+#[test]
+fn exact_case_function_still_runs() {
+    let (_dir, mut engine, _file) = foo_cpu_workspace();
+    engine.execute("y = Foo_CPU(1);").unwrap();
+    assert_eq!(engine.variables["y"].data(), &[2.]);
+}
+
+#[test]
+fn truly_missing_name_keeps_undefined_error() {
+    let (_dir, mut engine, _file) = foo_cpu_workspace();
+    let error = engine.execute("missingName(1);").unwrap_err();
+    assert_eq!(
+        error,
+        "Line 1, column 1: Undefined function or variable 'missingName'."
+    );
+}
+
+#[test]
+fn exact_case_builtin_ignores_case_mismatched_file() {
+    let (dir, mut engine, _file) = foo_cpu_workspace();
+    std::fs::write(
+        dir.path().join("Zeros.m"),
+        "function y = Zeros(n)\ny = ones(n) * 99;\nend\n",
+    )
+    .unwrap();
+    engine.execute("z = zeros(2);").unwrap();
+    assert_eq!(engine.variables["z"].data(), &[0., 0., 0., 0.]);
+}

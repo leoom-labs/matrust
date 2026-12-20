@@ -429,6 +429,9 @@ impl Workspace {
             self.editor_window.clear_focus();
         }
         self.editor.shortcuts(ctx);
+        if !self.file_action_pending() && self.debug_shortcuts(ctx) {
+            return;
+        }
         let action = ctx.input_mut(|input| {
             fn exact(
                 input: &mut egui::InputState,

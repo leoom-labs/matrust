@@ -1,0 +1,73 @@
+{
+  "reference": "pydicom 3.0.2 fileset/readback; PS3.3 F.3.2.2",
+  "patients": 2,
+  "rows": [
+    {
+      "StudyDate": "20261130",
+      "StudyTime": "101112.123456",
+      "SeriesDate": "20261130",
+      "SeriesTime": "111201.5",
+      "PatientName": "Patient1^Test",
+      "PatientSex": "F",
+      "Modality": "OT",
+      "StudyDescription": "Study 1",
+      "SeriesDescription": "Series 1",
+      "StudyInstanceUID": "1.2.826.0.1.3680043.10.999.202.1",
+      "SeriesInstanceUID": "1.2.826.0.1.3680043.10.999.203.1",
+      "Rows": 2,
+      "Columns": 3,
+      "SamplesPerPixel": 1,
+      "Frames": 2,
+      "files": [
+        "PT000000/ST000000/SE000000/IM000001",
+        "PT000000/ST000000/SE000000/IM000000"
+      ],
+      "StudyDateTime": "2026-11-30 10:11:12.123456",
+      "SeriesDateTime": "2026-11-30 11:12:01.5"
+    },
+    {
+      "StudyDate": "20261130",
+      "StudyTime": "101112.123456",
+      "SeriesDate": "20261130",
+      "SeriesTime": "111202.5",
+      "PatientName": "Patient1^Test",
+      "PatientSex": "F",
+      "Modality": "OT",
+      "StudyDescription": "Study 1",
+      "SeriesDescription": "Series 2",
+      "StudyInstanceUID": "1.2.826.0.1.3680043.10.999.202.1",
+      "SeriesInstanceUID": "1.2.826.0.1.3680043.10.999.203.2",
+      "Rows": 2,
+      "Columns": 4,
+      "SamplesPerPixel": 1,
+      "Frames": 1,
+      "files": [
+        "PT000000/ST000000/SE000001/IM000000"
+      ],
+      "StudyDateTime": "2026-11-30 10:11:12.123456",
+      "SeriesDateTime": "2026-11-30 11:12:02.5"
+    },
+    {
+      "StudyDate": "20261130",
+      "StudyTime": "101112.123456",
+      "SeriesDate": "20261130",
+      "SeriesTime": "111203.5",
+      "PatientName": "\u00c5str\u00f6m^Zo\u00eb",
+      "PatientSex": "M",
+      "Modality": "OT",
+      "StudyDescription": "Study 2",
+      "SeriesDescription": "Series 3",
+      "StudyInstanceUID": "1.2.826.0.1.3680043.10.999.202.2",
+      "SeriesInstanceUID": "1.2.826.0.1.3680043.10.999.203.3",
+      "Rows": 3,
+      "Columns": 5,
+      "SamplesPerPixel": 1,
+      "Frames": 1,
+      "files": [
+        "PT000001/ST000000/SE000000/IM000000"
+      ],
+      "StudyDateTime": "2026-11-30 10:11:12.123456",
+      "SeriesDateTime": "2026-11-30 11:12:03.5"
+    }
+  ]
+}

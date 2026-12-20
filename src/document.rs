@@ -26,42 +26,7 @@ fn disk_version(path: &Path) -> Result<DiskVersion> {
         Ok(_) => files::read_script(path).map(DiskVersion::Text),
     }
 }
-pub fn absolute_path(path: &Path) -> Result<PathBuf> {
-    std::fs::canonicalize(path)
-        .or_else(|_| std::path::absolute(path))
-        .map_err(|e| e.to_string())
-}
-pub fn same_path(a: &Path, b: &Path) -> bool {
-    if a == b {
-        return true;
-    }
-    let (Ok(a), Ok(b)) = (absolute_path(a), absolute_path(b)) else {
-        return false;
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        // Match ordinary and canonical Windows prefixes even after deletion.
-        let key = |p: &Path| {
-            let mut units: Vec<u16> = p.as_os_str().encode_wide().collect();
-            if units.starts_with(&[92, 92, 63, 92]) {
-                units.drain(..4);
-                if units.starts_with(&[85, 78, 67, 92]) {
-                    units.splice(..4, [92, 92]);
-                }
-            }
-            units
-                .into_iter()
-                .map(|v| if (65..=90).contains(&v) { v + 32 } else { v })
-                .collect::<Vec<_>>()
-        };
-        key(&a) == key(&b)
-    }
-    #[cfg(not(windows))]
-    {
-        a == b
-    }
-}
+pub use crate::files::{absolute_path, same_path};
 
 /// A script's saved snapshot is only replaced after an atomic save succeeds.
 #[derive(Clone, Debug, Serialize, Deserialize)]

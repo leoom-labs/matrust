@@ -1,4 +1,4 @@
-// Filter Designer and Block Simulation are closable tabs in the main work area.
+// Filter Designer and Block Diagram are closable tabs in the main work area.
 fn tool_tab_texts(shape: &egui::epaint::Shape, label: &str, found: &mut Vec<egui::Pos2>) {
     match shape {
         egui::epaint::Shape::Text(t) if t.galley.text() == label => {
@@ -11,17 +11,29 @@ fn tool_tab_texts(shape: &egui::epaint::Shape, label: &str, found: &mut Vec<egui
 // Tool tab labels sit in the strip below the toolstrip buttons of the same name.
 fn tool_tab_label(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
     let mut found = Vec::new();
-    output.shapes.iter().for_each(|s| tool_tab_texts(&s.shape, label, &mut found));
-    found.into_iter().filter(|p| p.x < 240. && p.y > 76.).min_by(|a, b| a.y.total_cmp(&b.y))
+    output
+        .shapes
+        .iter()
+        .for_each(|s| tool_tab_texts(&s.shape, label, &mut found));
+    found
+        .into_iter()
+        .filter(|p| p.x < 240. && p.y > 76.)
+        .min_by(|a, b| a.y.total_cmp(&b.y))
 }
 fn tool_tab_on_row(output: &egui::FullOutput, label: &str, row: egui::Pos2) -> Option<egui::Pos2> {
     let mut found = Vec::new();
-    output.shapes.iter().for_each(|s| tool_tab_texts(&s.shape, label, &mut found));
+    output
+        .shapes
+        .iter()
+        .for_each(|s| tool_tab_texts(&s.shape, label, &mut found));
     found.into_iter().find(|p| p.y < row.y)
 }
 fn tool_tab_close(output: &egui::FullOutput, tab: egui::Pos2) -> egui::Pos2 {
     let mut found = Vec::new();
-    output.shapes.iter().for_each(|s| tool_tab_texts(&s.shape, "\u{d7}", &mut found));
+    output
+        .shapes
+        .iter()
+        .for_each(|s| tool_tab_texts(&s.shape, "\u{d7}", &mut found));
     found
         .into_iter()
         .filter(|p| p.x > tab.x && (p.y - tab.y).abs() < 8.)
@@ -50,23 +62,31 @@ fn apps_toolstrip_opens_tools_as_selected_tabs_without_windows() {
     click_label_at(&mut app, &ctx, size, "Filter Designer");
     assert_eq!(app.toolkits.selected_tool(), Some(Tool::Designer));
     let output = frame_at(&mut app, &ctx, size, vec![]);
-    let designer = app.toolkits.designer_region().expect("designer fills the main area");
-    assert!(app.toolkits.model_document_region().is_none());
+    let designer = app
+        .toolkits
+        .designer_region()
+        .expect("designer fills the main area");
+    assert!(app.toolkits.bd_region().is_none());
     let tab = tool_tab_label(&output, "Filter Designer").unwrap();
     assert!(tab.x < designer.left(), "navigator beside the tool content");
-    click_label_at(&mut app, &ctx, size, "Block Simulation");
-    assert_eq!(app.toolkits.tabs().collect::<Vec<_>>(), [Tool::Designer, Tool::Model]);
-    assert_eq!(app.toolkits.selected_tool(), Some(Tool::Model));
-    assert_eq!(app.generic_save_target(), document_save::Pane::Model);
+    click_label_at(&mut app, &ctx, size, "Block Diagram");
+    assert_eq!(
+        app.toolkits.tabs().collect::<Vec<_>>(),
+        [Tool::Designer, Tool::BlockDiagram]
+    );
+    assert_eq!(app.toolkits.selected_tool(), Some(Tool::BlockDiagram));
     let output = frame_at(&mut app, &ctx, size, vec![]);
-    let (model, _) = app.toolkits.model_document_region().expect("model fills the main area");
+    let bd = app
+        .toolkits
+        .bd_region()
+        .expect("block diagram fills the main area");
     assert!(app.toolkits.designer_region().is_none());
     // Same main area for both tools: the rect the documents use, not a floating window.
-    assert_eq!(model, designer);
+    assert_eq!(bd, designer);
     assert!(no_tool_windows(&ctx));
     let designer_tab = tool_tab_label(&output, "Filter Designer").unwrap();
-    let model_tab = tool_tab_label(&output, "Block Simulation").unwrap();
-    assert!(designer_tab.y < model_tab.y);
+    let bd_tab = tool_tab_label(&output, "Block Diagram").unwrap();
+    assert!(designer_tab.y < bd_tab.y);
     let command = tool_tab_on_row(&output, "Command", designer_tab).expect("Command tab");
     assert!(command.y < designer_tab.y);
     tool_tab_click(&mut app, &ctx, size, designer_tab);
@@ -75,34 +95,34 @@ fn apps_toolstrip_opens_tools_as_selected_tabs_without_windows() {
     assert!(app.toolkits.designer_region().is_some());
     tool_tab_click(&mut app, &ctx, size, command);
     assert_eq!(app.toolkits.selected_tool(), None);
-    assert!(app.central_command() && app.toolkits.designer_open && app.toolkits.model_open);
+    assert!(app.central_command() && app.toolkits.designer_open && app.toolkits.bd.open);
     frame_at(&mut app, &ctx, size, vec![]);
-    assert!(app.toolkits.designer_region().is_none() && app.toolkits.model_document_region().is_none());
+    assert!(app.toolkits.designer_region().is_none() && app.toolkits.bd_region().is_none());
 }
 
 #[test]
-fn closing_a_dirty_model_tab_keeps_the_unsaved_model_like_the_former_window() {
+fn closing_a_dirty_block_diagram_tab_keeps_the_loaded_model_in_registry() {
     use toolkits::Tool;
     let ctx = egui::Context::default();
-    let dir = tempfile::tempdir().unwrap();
-    let (mut app, path, script) = model_document_app(&ctx, dir.path());
     let size = egui::vec2(1440., 900.);
+    let mut app = Workspace::with_context(ctx.clone(), true);
     app.toolkits.open_tool(Tool::Designer);
-    app.show_model_document();
-    let model = serde_json::to_string(&app.toolkits.model).unwrap();
-    let original = std::fs::read(&path).unwrap();
-    assert!(app.toolkits.model_dirty());
+    app.run(
+        "new_system('m'); add_block('simulink/Sources/Constant','m/C'); open_system('m');".into(),
+    );
+    finish(&mut app);
+    for _ in 0..3 {
+        frame_at(&mut app, &ctx, size, vec![]);
+        finish(&mut app);
+    }
+    assert!(app.toolkits.bd.is_dirty());
     let output = frame_at(&mut app, &ctx, size, vec![]);
-    let tab = tool_tab_label(&output, "Block Simulation *").expect("dirty marker on the tab");
+    let tab = tool_tab_label(&output, "Block Diagram *").expect("dirty marker on the tab");
     tool_tab_click(&mut app, &ctx, size, tool_tab_close(&output, tab));
-    // Existing close path: hide the view, keep unsaved work, no prompt, no write.
-    assert!(!app.toolkits.model_open && app.toolkits.model_dirty());
-    assert_eq!(serde_json::to_string(&app.toolkits.model).unwrap(), model);
-    assert_eq!(std::fs::read(&path).unwrap(), original);
-    assert_eq!(std::fs::read_to_string(&script).unwrap(), "old=1;\n");
+    // Closing the tab hides the view without discarding the model in the engine Registry.
+    assert!(!app.toolkits.bd.open && app.toolkits.bd.is_dirty());
     assert!(ctx.memory(|m| m.top_modal_layer()).is_none());
     assert!(app.figure_close.is_none() && app.pending_close.is_none() && !app.allow_close);
-    assert_eq!(app.generic_save_target(), document_save::Pane::Figure);
     // The neighbouring tool tab takes over the main area.
     assert_eq!(app.toolkits.selected_tool(), Some(Tool::Designer));
     let output = frame_at(&mut app, &ctx, size, vec![]);
@@ -113,19 +133,19 @@ fn closing_a_dirty_model_tab_keeps_the_unsaved_model_like_the_former_window() {
     assert!(app.toolkits.tabs().next().is_none());
     click_label_at(&mut app, &ctx, size, "Menu");
     click_label_at(&mut app, &ctx, size, "Tools");
-    click_label_at(&mut app, &ctx, size, "Block Simulation");
-    assert_eq!(app.toolkits.selected_tool(), Some(Tool::Model));
-    assert_eq!(serde_json::to_string(&app.toolkits.model).unwrap(), model);
+    click_label_at(&mut app, &ctx, size, "Block Diagram");
+    click_label_at(&mut app, &ctx, size, "Open Block Diagram");
+    assert_eq!(app.toolkits.selected_tool(), Some(Tool::BlockDiagram));
+    assert_eq!(app.toolkits.bd.model.as_deref(), Some("m"));
 }
 
 #[test]
-fn add_to_block_model_selects_the_block_simulation_tab() {
+fn add_to_block_model_selects_the_block_diagram_tab() {
     use toolkits::Tool;
     let size = egui::vec2(1440., 900.);
     let ctx = egui::Context::default();
     let mut app = Workspace::with_context(ctx.clone(), true);
     app.toolkits.open_tool(Tool::Designer);
-    let blocks = app.toolkits.model.nodes.len();
     // The button waits for the background preview; under load it takes a while.
     let start = std::time::Instant::now();
     while !app.toolkits.preview_done() && start.elapsed() < std::time::Duration::from_secs(30) {
@@ -134,11 +154,23 @@ fn add_to_block_model_selects_the_block_simulation_tab() {
     }
     click_label_at(&mut app, &ctx, size, "Add to block model");
     finish(&mut app);
-    frame_at(&mut app, &ctx, size, vec![]);
-    assert_eq!(app.toolkits.model.nodes.len(), blocks + 1, "{}", app.toolkits.message);
-    assert_eq!(app.toolkits.selected_tool(), Some(Tool::Model));
-    assert_eq!(app.toolkits.tabs().collect::<Vec<_>>(), [Tool::Designer, Tool::Model]);
-    assert!(app.toolkits.model_document_region().is_some());
+    for _ in 0..2 {
+        frame_at(&mut app, &ctx, size, vec![]);
+        finish(&mut app);
+    }
+    let d = app
+        .toolkits
+        .bd
+        .diagram
+        .as_ref()
+        .expect("Block Diagram received the filter block");
+    assert_eq!(d.blocks.len(), 1, "{}", app.status);
+    assert_eq!(app.toolkits.selected_tool(), Some(Tool::BlockDiagram));
+    assert_eq!(
+        app.toolkits.tabs().collect::<Vec<_>>(),
+        [Tool::Designer, Tool::BlockDiagram]
+    );
+    assert!(app.toolkits.bd_region().is_some());
 }
 
 #[test]
@@ -150,48 +182,54 @@ fn layout_modes_and_reset_keep_tools_open_and_return_to_documents() {
     app.run("plot([1 2 3]);".into());
     finish(&mut app);
     app.toolkits.open_tool(Tool::Designer);
-    app.toolkits.open_tool(Tool::Model);
+    app.toolkits.open_tool(Tool::BlockDiagram);
     for mode in [
         layout::PaneMode::Editor,
         layout::PaneMode::Figure,
         layout::PaneMode::Split,
     ] {
-        app.select_tool_tab(Tool::Model);
+        app.select_tool_tab(Tool::BlockDiagram);
         app.select_document_layout(mode);
-        assert_eq!((app.toolkits.selected_tool(), app.layout.mode), (None, mode));
+        assert_eq!(
+            (app.toolkits.selected_tool(), app.layout.mode),
+            (None, mode)
+        );
         frame_at(&mut app, &ctx, size, vec![]);
-        assert!(app.toolkits.model_document_region().is_none());
+        assert!(app.toolkits.bd_region().is_none());
     }
     app.select_tool_tab(Tool::Designer);
     app.reset_layout(&ctx);
-    assert!(app.toolkits.designer_open && app.toolkits.model_open);
+    assert!(app.toolkits.designer_open && app.toolkits.bd.open);
     assert!(app.toolkits.selected_tool().is_none() && app.central_command());
     // Legacy layouts without document tabs get one tab back to their documents.
     app.layout.center = None;
     app.select_tool_tab(Tool::Designer);
     let output = frame_at(&mut app, &ctx, size, vec![]);
     assert!(app.toolkits.designer_region().is_some() && no_tool_windows(&ctx));
-    let documents = output.shapes.iter().find_map(|s| text_position(&s.shape, "Editor")).expect("Editor mode");
+    let documents = output
+        .shapes
+        .iter()
+        .find_map(|s| text_position(&s.shape, "Editor"))
+        .expect("Editor mode");
     tool_tab_click(&mut app, &ctx, size, documents);
     assert!(app.toolkits.selected_tool().is_none());
-    assert!(app.toolkits.designer_open && app.toolkits.model_open);
+    assert!(app.toolkits.designer_open && app.toolkits.bd.open);
 }
 
 #[test]
-fn closing_the_shown_tool_hands_the_save_target_to_the_fallback_tool() {
+fn closing_the_shown_tool_hands_selection_to_the_fallback_tool() {
     use toolkits::Tool;
     let mut app = Workspace::with_context(egui::Context::default(), true);
-    app.toolkits.open_tool(Tool::Model);
-    app.select_tool_tab(Tool::Model);
+    app.toolkits.open_tool(Tool::BlockDiagram);
+    app.select_tool_tab(Tool::BlockDiagram);
     app.select_document_layout(layout::PaneMode::Editor);
     assert_eq!(app.generic_save_target(), document_save::Pane::Script);
     app.toolkits.open_tool(Tool::Designer);
     app.select_tool_tab(Tool::Designer);
     app.close_tool_tab(Tool::Designer);
-    assert_eq!(app.toolkits.selected_tool(), Some(Tool::Model));
-    assert_eq!(app.generic_save_target(), document_save::Pane::Model);
-    // Nothing left: the documents take Save/Close back from the hidden model.
-    app.close_tool_tab(Tool::Model);
+    assert_eq!(app.toolkits.selected_tool(), Some(Tool::BlockDiagram));
+    // Nothing left: the documents own the work area again.
+    app.close_tool_tab(Tool::BlockDiagram);
     assert_eq!(app.toolkits.selected_tool(), None);
     assert_eq!(app.generic_save_target(), document_save::Pane::Script);
 }
@@ -203,19 +241,25 @@ fn open_tool_tabs_survive_session_recovery_in_order() {
     let path = dir.path().join("session.json");
     let mut app = Workspace::with_context(egui::Context::default(), true);
     assert!(app.snapshot().layout.tools.is_none());
-    app.toolkits.open_tool(Tool::Model);
+    app.toolkits.open_tool(Tool::BlockDiagram);
     app.toolkits.open_tool(Tool::Designer);
-    app.select_tool_tab(Tool::Model);
-    matrust::session::SessionStore::new(&path).save(app.snapshot()).unwrap();
+    app.select_tool_tab(Tool::BlockDiagram);
+    matrust::session::SessionStore::new(&path)
+        .save(app.snapshot())
+        .unwrap();
     let saved = matrust::session::Session::load(&path).unwrap();
     let mut restored = Workspace::with_context(egui::Context::default(), true);
     restored.restore_session(saved);
-    assert_eq!(restored.toolkits.tabs().collect::<Vec<_>>(), [Tool::Model, Tool::Designer]);
-    assert_eq!(restored.toolkits.selected_tool(), Some(Tool::Model));
-    assert_eq!(restored.generic_save_target(), document_save::Pane::Model);
+    assert_eq!(
+        restored.toolkits.tabs().collect::<Vec<_>>(),
+        [Tool::BlockDiagram, Tool::Designer]
+    );
+    assert_eq!(restored.toolkits.selected_tool(), Some(Tool::BlockDiagram));
     // A session saved while the documents were shown restores them selected.
     app.select_document_layout(layout::PaneMode::Editor);
-    matrust::session::SessionStore::new(&path).save(app.snapshot()).unwrap();
+    matrust::session::SessionStore::new(&path)
+        .save(app.snapshot())
+        .unwrap();
     let saved = matrust::session::Session::load(&path).unwrap();
     let mut restored = Workspace::with_context(egui::Context::default(), true);
     restored.restore_session(saved);
@@ -228,7 +272,9 @@ fn session_without_tool_tabs_restores_no_tools() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.json");
     let app = Workspace::with_context(egui::Context::default(), true);
-    matrust::session::SessionStore::new(&path).save(app.snapshot()).unwrap();
+    matrust::session::SessionStore::new(&path)
+        .save(app.snapshot())
+        .unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(!text.contains("\"tools\""), "absent field is not written");
     let saved = matrust::session::Session::load(&path).unwrap();

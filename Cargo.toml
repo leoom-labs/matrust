@@ -1,6 +1,6 @@
 [package]
 name = "matrust"
-version = "0.1.4"
+version.workspace = true
 edition = "2024"
 description = "A numerical workspace in Rust that runs a subset of the MATLAB language"
 license = "GPL-3.0-or-later"
@@ -10,11 +10,23 @@ autotests = false
 
 [features]
 default = ["mat-v73"]
-desktop = ["dep:eframe", "dep:egui_plot", "dep:png", "dep:rfd", "plot-export", "dep:windows", "dep:windows-future", "mat-v73", "audio"]
-audio = ["dep:cpal", "dep:libloading"]
-plot-export = ["dep:png", "dep:resvg", "dep:svg2pdf", "dep:image", "dep:tiff"]
+desktop = ["dep:eframe", "dep:egui_plot", "dep:png", "dep:rfd", "plot-export", "dep:windows", "dep:windows-future", "mat-v73", "audio", "openexr"]
+audio = ["matrust-engine/audio", "dep:cpal", "dep:libloading"]
+plot-export = ["matrust-core-model/plot-export", "matrust-engine/plot-export", "matrust-fam-c/plot-export", "dep:png", "dep:resvg", "dep:svg2pdf", "dep:image", "dep:tiff"]
+# OpenEXR read/write (exrinfo, exrread, exrwrite). Off in the browser build (web/).
+openexr = ["matrust-fam-c/openexr", "dep:exr"]
 # MAT-file v7.3 (HDF5, C library). Off in the browser build (web/).
-mat-v73 = ["dep:hdf5", "dep:hdf5-sys"]
+mat-v73 = ["matrust-core-model/mat-v73", "matrust-fam-c/mat-v73", "dep:hdf5", "dep:hdf5-sys"]
+
+# Symbolic maths engine (docs/ref/symbolic-engine.md) lives in its own crate: small rustc units, fast tests.
+# Nested tool/vendor/web crates stay outside the workspace (own roots or plain path deps).
+[workspace]
+members = ["crates/matsym", "crates/matrust-core-model", "crates/matrust-engine", "crates/matrust-fam-b", "crates/matrust-fam-c"]
+exclude = ["tool", "vendor", "web", "research", "rea-review"]
+
+# One version for matrust and its engine crates (env!("CARGO_PKG_VERSION") in each must agree); bump it here.
+[workspace.package]
+version = "0.1.5"
 
 [dependencies]
 openjp2 = { version = "=0.7.2", default-features = false }
@@ -31,6 +43,11 @@ wide = "0.7.33"
 bytemuck = "1"
 blake3 = "1.8"
 libm = "0.2"
+matrust-core-model = { path = "crates/matrust-core-model", default-features = false }
+matrust-engine = { path = "crates/matrust-engine", default-features = false }
+matrust-fam-b = { path = "crates/matrust-fam-b", default-features = false }
+matrust-fam-c = { path = "crates/matrust-fam-c", default-features = false }
+matsym = { path = "crates/matsym" }
 memchr = "=2.8.3"
 regex = { version = "=1.13.1", default-features = false, features = ["std", "perf", "unicode-case"] }
 gemm = { version = "0.19", default-features = false, features = ["std", "rayon"] }
@@ -50,11 +67,15 @@ rfd = { version = "0.15", optional = true }
 resvg = { version = "0.45", optional = true, default-features = false, features = ["text", "system-fonts", "raster-images"] }
 svg2pdf = { version = "0.13", optional = true, default-features = false, features = ["text"] }
 tiff = { version = "0.11.3", optional = true, default-features = false, features = ["deflate"] }
+# OpenEXR codec (BSD-3-Clause); no rayon (single-threaded, bounded images).
+exr = { version = "1.74.3", optional = true, default-features = false }
 image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "bmp", "tiff"] }
 
 # Ctrl+C in the matrust CLI (src/main.rs); the browser build has no signals.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ctrlc = "3.5"
+# Global allocator for the CLI and desktop binaries: Windows heap is slow for small allocations (round 6 A1). MIT, bundled C.
+mimalloc = { version = "=0.1.52", default-features = false }
 # Native DICOM UUIDv4 identifiers from OS randomness (MIT OR Apache-2.0).
 uuid = { version = "=1.28.0", features = ["v4"] }
 # xlsx/xls readers (readmatrix, readcell, xlsread); pure Rust, MIT. Not in the browser build.
@@ -62,6 +83,9 @@ calamine = { version = "=0.37.0", default-features = false }
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "linux")))'.dependencies]
 cpal = { version = "=0.17.3", optional = true, default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.190"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = { version = "=0.8.9", optional = true }
@@ -76,6 +100,10 @@ windows-future = { version = "0.3.2", optional = true }
 web-time = "1.1"
 js-sys = "0.3"
 wasm-bindgen = "0.2"
+
+[dev-dependencies]
+matrust-core-model = { path = "crates/matrust-core-model", default-features = false, features = ["test-support"] }
+matrust-engine = { path = "crates/matrust-engine", default-features = false, features = ["test-support"] }
 
 [[bin]]
 name = "matrust"
@@ -190,10 +218,6 @@ codegen-units = 16
 inherits = "release"
 strip = "symbols"
 
-
-[[example]]
-name = "benchmark_model_clipboard"
-required-features = ["desktop"]
 
 [[example]]
 name = "benchmark_text_layout"

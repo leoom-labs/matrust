@@ -772,6 +772,7 @@ fn session_recovery_skips_handles_and_keeps_the_rest() {
         history: vec![],
         model: Model::default(),
         model_path: None,
+        block_diagram_model: None,
         model_baseline: None,
     };
     // A handle is skipped with a note instead of failing the whole checkpoint.

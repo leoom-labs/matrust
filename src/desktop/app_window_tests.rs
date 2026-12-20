@@ -180,7 +180,7 @@ fn docked_layout_keeps_the_editor_in_the_main_window() {
 
 #[test]
 fn separate_layout_opens_apps_in_one_native_window_and_docked_in_the_main_window() {
-    for tool in [toolkits::Tool::Designer, toolkits::Tool::Model] {
+    for tool in [toolkits::Tool::Designer, toolkits::Tool::BlockDiagram] {
         let (mut app, ctx, shown, _dir) = setup(WindowLayout::Separate);
         app.toolkits.open_tool(tool);
         settle(&mut app, &ctx, &shown);
@@ -296,7 +296,7 @@ fn review_1111_second_editor_click_keeps_command_and_focuses_editor() {
 /// cleared (selected tool is `None`).
 #[test]
 fn review_1111_mode_switch_deselects_only_a_docked_tool() {
-    for tool in [toolkits::Tool::Designer, toolkits::Tool::Model] {
+    for tool in [toolkits::Tool::Designer, toolkits::Tool::BlockDiagram] {
         let (mut app, ctx, shown, _dir) = setup(WindowLayout::Separate);
         app.toolkits.open_tool(tool);
         settle(&mut app, &ctx, &shown);
@@ -353,4 +353,88 @@ fn review_1111_mode_switch_deselects_only_a_docked_tool() {
     app.set_mode(modes::Mode::Command);
     settle(&mut app, &ctx, &shown);
     assert_eq!(app.toolkits.selected_tool(), None);
+}
+
+#[test]
+fn bd_u3_s9_tool_window_initial_size_clamped_to_monitor() {
+    // 1024x700 screen: 1200x800 default clamps inside monitor minus margin.
+    let (def_small, min_small) =
+        app_window::clamp_initial_size([1200., 800.], [640., 420.], Some(egui::vec2(1024., 700.)));
+    assert!(
+        def_small[0] < 1024. && def_small[1] < 700.,
+        "initial size must fit inside 1024x700 monitor: {def_small:?}"
+    );
+    assert_eq!(def_small, [992., 652.]);
+    assert!(min_small[0] <= def_small[0] && min_small[1] <= def_small[1]);
+
+    // 1920x1080 screen: 1200x800 default stays unchanged.
+    let (def_large, _) =
+        app_window::clamp_initial_size([1200., 800.], [640., 420.], Some(egui::vec2(1920., 1080.)));
+    assert_eq!(def_large, [1200., 800.]);
+
+    // Unknown monitor: 1200x800 default stays unchanged.
+    let (def_none, _) = app_window::clamp_initial_size([1200., 800.], [640., 420.], None);
+    assert_eq!(def_none, [1200., 800.]);
+
+    let builder = app_window::builder_for_monitor(
+        "Block Diagram — MatRust",
+        None,
+        [1200., 800.],
+        [640., 420.],
+        Some(egui::vec2(1024., 700.)),
+    );
+    assert_eq!(builder.inner_size, Some(egui::vec2(992., 652.)));
+}
+
+#[test]
+fn bd_u3_n15_apps_window_close_label_and_no_empty_command_band() {
+    let ctx = egui::Context::default();
+    let captured: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let cap_clone = captured.clone();
+    ctx.set_embed_viewports(false);
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+        let mut input = egui::RawInput {
+            viewport_id: viewport.ids.this,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000., 700.),
+            )),
+            ..Default::default()
+        };
+        input.viewports.entry(viewport.ids.this).or_default().parent = Some(egui::ViewportId::ROOT);
+        let out = crate::headless::run(ctx, input, |ui| (viewport.viewport_ui_cb)(ui));
+        if viewport.ids.this == app_window::apps_viewport() {
+            let mut texts = cap_clone.borrow_mut();
+            texts.clear();
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape {
+                    texts.push(t.galley.text().to_string());
+                }
+            }
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = Workspace::with_context(ctx.clone(), true);
+    app.folder = dir.path().into();
+    app.layout.window_layout = Some(WindowLayout::Separate);
+    app.run(
+        "new_system('m'); add_block('simulink/Sources/Constant','m/C'); open_system('m');".into(),
+    );
+    for _ in 0..8 {
+        finish(&mut app);
+        frame(&mut app, &ctx);
+    }
+    let texts = captured.borrow();
+    assert!(
+        texts.iter().any(|t| t == "Block Diagram *"),
+        "dirty model tab must keep '*' marker: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Close Block Diagram"),
+        "Close button must not carry dirty '*': {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Close Block Diagram *"),
+        "Close button must not say 'Close Block Diagram *': {texts:?}"
+    );
 }

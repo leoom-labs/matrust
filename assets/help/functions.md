@@ -65,6 +65,7 @@ Syntax: axes
 Syntax: h = axes()
 Syntax: h = axes('Position', [left bottom width height])
 Syntax: axes(h)
+Pointer properties: CurrentPoint is a 2x3 matrix (initially zeros); desktop 2-D picking writes the clicked data point into both rows with z=0. ButtonDownFcn accepts a function handle, a cell {handle, extra arguments...}, or character code. HitTest defaults to 'on' ('off' passes the hit to the parent); PickableParts defaults to 'visible' ('none' excludes the object, 'all' includes invisible objects). These properties also apply to image, line, patch, surface and text objects. Callbacks run on the worker with source and an event containing Button (1/2/3) and IntersectionPoint (1x3). ROI hits and blocking pointer requests take priority. Headless/browser hosts store the properties without generating events.
 With no arguments it creates axes at the default position [0.13 0.11 0.775 0.815] in the current figure, or in a new figure if there is none. Name-value pairs: Parent (a figure handle), Position (normalized), Units ('normalized'), NextPlot ('add' or 'replace'). axes(h) makes the axes h current.
 Example: figure; h = axes('Position', [0.1 0.1 0.8 0.8]); get(h, 'Position')   % [0.1 0.1 0.8 0.8]
 Differences from MATLAB: Not checked against MATLAB yet. h = axes without parentheses is not supported yet; write h = axes(). Axes may not overlap, and other properties are rejected.
@@ -383,8 +384,10 @@ Differences from MATLAB: Most cases are not checked against MATLAB yet.
 ## det
 Determinant.
 Syntax: det(A)
-Returns the determinant of a square matrix, computed by LU factorization.
+Syntax: det(symA)
+Returns the determinant of a square matrix, computed by LU factorization (or exact fraction-free elimination for symbolic matrices).
 Example: det([1 2; 3 4])   % -2 (up to rounding)
+Example: syms a b c d; det([a b; c d])   % a*d - b*c
 Differences from MATLAB: real input must be double with finite values. Complex double input works as in MATLAB (LU pivoting by |re|+|im|; a zero imaginary part gives a real result; det(complex([])) is 1).
 
 ## diag
@@ -461,9 +464,11 @@ Syntax: [V, D, W] = eig(A)
 Syntax: e = eig(A, B)
 Syntax: [V, D] = eig(A, B, algorithm)
 Syntax: [...] = eig(..., 'vector'), eig(..., 'matrix'), eig(A, 'nobalance')
-Real symmetric and complex Hermitian A use the symmetric solver (ascending eigenvalues); other matrices use balancing, Hessenberg reduction and the QR algorithm, like LAPACK dgeev/zgeev. W holds left eigenvectors (W'*A = D*W'). eig(A, B) solves A*V = B*V*D; algorithm is 'chol' (default for symmetric A with symmetric positive definite B) or 'qz'. Single input gives single-rounded results.
+Syntax: [V, D] = eig(symA)
+Real symmetric and complex Hermitian A use the symmetric solver (ascending eigenvalues); other matrices use balancing, Hessenberg reduction and the QR algorithm, like LAPACK dgeev/zgeev. W holds left eigenvectors (W'*A = D*W'). eig(A, B) solves A*V = B*V*D; algorithm is 'chol' (default for symmetric A with symmetric positive definite B) or 'qz'. Single input gives single-rounded results. Symbolic matrices return exact eigenvalues and eigenvectors, or variable-precision results for vpa input.
 Example: eig([2 1; 1 2])   % [1; 3]
 Example: [V, D] = eig([2 0; 0 3], [1 0; 0 2]); x = diag(D)'   % [1.5 2]
+Example: [V, D] = eig(sym([2 1; 1 2])); diag(D)   % [3; 1]
 Differences from MATLAB: Some results differ in the last printed digit. Single input is computed in double and rounded, so the last single digit can differ. Real results retain single storage; complex results use double storage with single rounding. Sparse input is not supported.
 ## else
 Run statements when no earlier condition of an if was true.
@@ -584,6 +589,7 @@ Create or select a figure.
 Syntax: figure
 Syntax: figure(n)
 Syntax: figure(Name, Value, ...)
+Pointer properties: CurrentPoint is a 1x2 pixel position relative to the figure content's bottom-left corner (initially [0 0]). SelectionType starts as 'normal'; desktop clicks use 'extend' for shift-left/middle, 'alt' for ctrl-left/right, and 'open' for double-click. WindowButtonDownFcn runs before the hit object's ButtonDownFcn; WindowButtonUpFcn runs on release; WindowButtonMotionFcn runs at most once per repaint when set. Each accepts the same function-handle, cell or character-code forms as uicontrol Callback. Headless/browser hosts retain these properties without generating events.
 figure opens a new figure and makes it current. figure(n) selects figure n, creating it if needed (1 to 1000000). At most 16 figures can be open. Name/Value pairs set figure properties such as Position, Units, Name, NumberTitle, Visible, Resize, WindowState, and Color. Position is [left bottom width height] in Units (default 'pixels', default [100 100 560 420]; 'normalized' uses a 1920x1080 reference screen, and 'inches'/'centimeters'/'points'/'characters' use 96 DPI). Desktop windows and exports without an explicit size use Position width and height (exportgraphics tight-crops to ink bounds and scales by Resolution/96, defaulting to 150 DPI).
 Example: figure(2)   % figure 2 is current
 Example: f = figure('Name', 'Signal', 'NumberTitle', 'off', 'Position', [100 100 600 400]);
@@ -1035,11 +1041,13 @@ Differences from MATLAB: the 'like' form is not supported yet.
 ## inv
 Matrix inverse.
 Syntax: inv(A)
+Syntax: inv(symA)
 For a SISO LTI model, inv(sys) constructs its reciprocal and preserves the
 representation. A zero model is rejected. An ss reciprocal requires nonzero
 direct feedthrough so that the result has an ordinary proper realization.
 Returns the inverse of a square matrix. A singular matrix is an error. For solving A*x = b use A\b.
 Example: inv([2 0; 0 4])   % [0.5 0; 0 0.25]
+Example: inv(sym([1 2; 3 4]))   % [-2, 1; 3/2, -1/2]
 Differences from MATLAB: real input must be double with finite values, and a singular real matrix raises an error, not a warning. Complex double input works as in MATLAB: a singular matrix warns "Matrix is singular to working precision." and gives Inf, an ill-conditioned one warns with its RCOND estimate.
 
 ## isa
@@ -1881,8 +1889,10 @@ Differences from MATLAB: Seeded normal values differ; do not expect identical MA
 Numerical rank from singular values.
 Syntax: rank(A)
 Syntax: rank(A, tolerance)
-Counts singular values strictly greater than tolerance. The default is max(size(A))*eps(s), where s is the largest singular value. Empty input has rank zero. A must be finite and may be complex; logical input converts to double. An explicit tolerance must be a real numeric or logical scalar.
+Syntax: rank(symA)
+Counts singular values strictly greater than tolerance. The default is max(size(A))*eps(s), where s is the largest singular value. Empty input has rank zero. A must be finite and may be complex; logical input converts to double. An explicit tolerance must be a real numeric or logical scalar. Symbolic matrices compute the exact rank by elimination.
 Example: rank([1 2 3;4 5 6;7 8 9])   % 2
+Example: rank(sym([1 2; 2 4]))   % 1
 Differences from MATLAB: Very small tolerances can give a different rank because the computed singular values differ.
 
 ## readmatrix
@@ -2158,10 +2168,11 @@ Differences from MATLAB: Real 2-D arrays only.
 ## single
 Convert to single precision.
 Syntax: single(X)
-Each element takes 4 bytes. Arithmetic with double, logical or char values gives single, computed in single precision.
+Each real element takes 4 bytes. Arithmetic with double, logical or char values gives single.
 Example: x = single(pi)
 Example: y = single(16777216) + 1   % stays 16777216
-Differences from MATLAB: complex single is not supported yet; functions compute in double and round the result to single.
+Complex inputs can be converted to single, rounding both components.
+Differences from MATLAB: some operations on complex single remain unsupported or return double; functions compute in double and round the result to single.
 
 ## size
 Size of an array.
@@ -2635,9 +2646,10 @@ Unique values.
 Syntax: C = unique(A)
 Syntax: [C, ia, ic] = unique(A, 'stable')
 Syntax: [C, ia, ic] = unique(A, 'rows')
+Syntax: [C, ia, ic] = unique(A, 'legacy')
 Sorted by default; 'stable' keeps first-occurrence order. ia gives first occurrences (or last with 'last'). Each NaN counts as distinct.
 Example: unique([3 1 3 2])   % [1 2 3]
-Differences from MATLAB: Real/logical 2-D arrays and character/cellstr inputs are supported. Real/logical inputs support 'rows', 'stable', 'sorted', 'first' and 'last' (not 'legacy'). Character/cellstr forms also support 'legacy'; for cellstr, 'rows' warns and is ignored. Complex input supports 'rows', 'stable', 'sorted', 'first' and 'last' (not 'legacy'), in the order of sort; NaNs stay distinct.
+Differences from MATLAB: Real/logical 2-D arrays and character/cellstr inputs are supported. Real/logical inputs support 'rows', 'stable', 'sorted', 'first', 'last' and 'legacy' (R2012b behaviour: last occurrence unless 'first'; not with 'stable'). Character/cellstr forms also support 'legacy'; for cellstr, 'rows' warns and is ignored. Complex input supports 'rows', 'stable', 'sorted', 'first', 'last' and 'legacy', in the order of sort; NaNs stay distinct.
 
 ## upfirdn
 Upsample, filter, then downsample.
@@ -2703,12 +2715,12 @@ Example: plot3([0 1], [0 1], [0 1]); view(45, 20); v = view   % [45 20]
 Differences from MATLAB: The camera properties (CameraPosition, CameraTarget, CameraViewAngle), view([x y z]), perspective projection and rotate3d are not supported yet.
 
 ## parfor
-Parallel for-loop; runs serially in MatRust.
+Parallel for-loop.
 Syntax: parfor k = start:stop, statements, end
 Syntax: parfor (k = start:stop, M), statements, end
-MatRust has one worker, the client, so parfor runs exactly like for, in loop order. M (the most workers to use) is evaluated and ignored. Results equal those of the same for loop.
+Runs iterations on worker threads when the body allows it, else serially. Results equal those of the same for loop except random numbers: random calls draw from a per-iteration stream derived from the client generator, so calling rng(seed) before the loop repeats the same numbers on any number of workers, and they differ from the same for loop. Output prints in iteration order. M limits the number of worker threads (M = 0 runs serially).
 Example: s = 0; parfor k = 1:4, s = s + k; end   % s = 10
-Differences from MATLAB: Runs serially in MatRust. Iterations run in order and the classification of loop variables (sliced, reduction, broadcast) is not checked.
+Differences from MATLAB: Only numeric or logical sliced, broadcast, temporary and reduction bodies run on threads; other bodies fall back to serial execution.
 
 ## spmd
 Single program, multiple data block; runs serially in MatRust.
@@ -3168,11 +3180,13 @@ Syntax: [L, U] = lu(A)
 Syntax: Y = lu(A)
 Syntax: [L, U, p] = lu(A, 'vector')
 Syntax: [L, U, P] = lu(A, 'matrix')
+Syntax: [L, U] = lu(symA)
 P*A = L*U with L unit lower triangular. With two outputs L is the
 permuted lower factor, so A = L*U. With one output Y holds U on and above
 the diagonal and the multipliers of L below it. 'vector' returns the row
 permutation as a row vector p, so A(p,:) = L*U. A may be rectangular.
 Example: [L, U, P] = lu([1 2 3; 4 5 6; 7 8 10])   % U(1,:) = 7 8 10
+Example: [L, U] = lu(sym([2 -3; 1/2 1])); U   % [2, -3; 0, 7/4]
 Differences from MATLAB: sparse input and other options are not
 supported. Complex double input pivots by |re|+|im| as LAPACK does.
 MatRust also accepts logical input.
@@ -3187,12 +3201,14 @@ Syntax: [Q, R, p] = qr(A, 'vector')
 Syntax: [Q, R, E] = qr(A, 'matrix')
 Syntax: H = qr(A)
 Syntax: H = qr(A, 0)
+Syntax: [Q, R] = qr(symA)
 A = Q*R with orthogonal Q. qr(A, 0) is the economy size when A has more
 rows than columns. With three outputs columns are pivoted by their
 remaining norm: A*E = Q*R, or A(:,p) = Q*R with the economy or 'vector' form.
 With one output, qr(A) and qr(A, 0) both return the packed m-by-n factorization:
 R on and above the diagonal and Householder vectors below it.
 Example: [Q, R] = qr([1 2; 3 4])   % R = [-3.1623 -4.4272; 0 -0.6325]
+Example: [Q, R] = qr(sym([3 0; 4 5])); R   % [5, 4; 0, 3]
 Differences from MATLAB: sparse input is not supported. Complex input uses
 the same unblocked Householder steps as LAPACK (column pivoting by remaining
 norm for three outputs); results whose imaginary parts are all zero are real.
@@ -3202,12 +3218,14 @@ Cholesky factorization of a symmetric positive definite matrix.
 Syntax: R = chol(A)
 Syntax: R = chol(A, 'lower')
 Syntax: [R, p] = chol(A)
+Syntax: R = chol(symA)
 R'*R = A with R upper triangular, reading only the upper triangle of A.
 'lower' returns L with L*L' = A from the lower triangle. With a second
 output a failure does not raise an error: p is 0 on success, otherwise
 the order of the failing leading minor and R is the factor of the
 (p-1)-by-(p-1) leading block.
 Example: R = chol([4 2; 2 3])   % R = [2 1; 0 1.4142]
+Example: chol(sym([4 2; 2 5]))   % [2, 1; 0, 2]
 Differences from MATLAB: the 'vector' form and sparse input are not
 supported. Complex input reads only the upper triangle (or the lower one for
 'lower') and needs a real diagonal; a factor whose imaginary parts are all
@@ -3217,9 +3235,12 @@ zero is real.
 Moore-Penrose pseudoinverse.
 Syntax: X = pinv(A)
 Syntax: X = pinv(A, tol)
+Syntax: X = pinv(symA)
 Computed from the singular value decomposition; singular values at or
 below tol are treated as zero. The default tol is max(size(A))*eps(norm(A)).
+Symbolic matrices compute the exact pseudoinverse.
 Example: pinv([1 2; 2 4])   % [0.04 0.08; 0.08 0.16]
+Example: pinv(sym([1 2; 2 4]))   % [1/25, 2/25; 2/25, 4/25]
 Differences from MATLAB: complex input is supported; results can differ from
 MATLAB in the last digit. NaN or Inf in A is an error, as in MATLAB.
 
@@ -3245,28 +3266,36 @@ Differences from MATLAB: GNU Octave function (MATLAB offers planerot); real scal
 ## null
 Orthonormal basis of the null space.
 Syntax: Z = null(A)
+Syntax: Z = null(symA)
 Columns of Z span {x : A*x = 0}. The basis comes from the singular value
 decomposition; the number of columns is n minus the numerical rank.
 The sign and rotation of the basis vectors can differ from MATLAB.
+Symbolic matrices return exact rational basis vectors.
 Example: null([1 2; 2 4])   % one column, proportional to [-2; 1]
+Example: null(sym([1 2; 2 4]))   % [-2; 1]
 Differences from MATLAB: complex input is supported; the phase of each complex
 basis vector can differ. null(A,'r') is not supported.
 
 ## orth
 Orthonormal basis of the range.
 Syntax: Q = orth(A)
+Syntax: Q = orth(symA)
 Columns of Q span the column space of A; the number of columns is the
 numerical rank. The sign of each column can differ from MATLAB.
 Example: orth([1 2; 2 4])   % one column, proportional to [1; 2]/sqrt(5)
+Example: orth(sym([3; 4]))   % [3/5; 4/5]
 Differences from MATLAB: complex input is supported; the phase of each complex
 column can differ.
 
 ## expm
 Matrix exponential.
 Syntax: Y = expm(A)
+Syntax: Y = expm(symA)
 Pade approximation with scaling and squaring. A must be square.
-This is not the elementwise exp.
+This is not the elementwise exp. Symbolic matrices compute the closed-form
+matrix exponential.
 Example: expm([1 2; 3 4])   % [51.969 74.737; 112.105 164.074]
+Example: syms x; expm([0 x; -x 0])   % [cos(x), sin(x); -sin(x), cos(x)]
 Differences from MATLAB: complex input is supported (results can
 differ in the last digit). A non-square complex A gives 'Expected input to be a square matrix.'
 MatRust also accepts logical input.
@@ -3330,9 +3359,11 @@ Differences from MATLAB: square B only, as for the operator. With complex input,
 Condition number for inversion.
 Syntax: c = cond(A)
 Syntax: c = cond(A, p)
+Syntax: c = cond(symA, p)
 p is 2 (default), 1, Inf or 'fro'. The 2-norm form uses singular values
 and accepts rectangular A; the others need a square A. A singular A gives Inf.
 Example: cond([1 2 3; 4 5 6; 7 8 10])   % 88.448
+Example: cond(sym([2 0; 0 4]), 1)   % 2
 Differences from MATLAB: complex input is supported; results can differ from MATLAB in
 the last digit, and a singular complex matrix can give Inf where MATLAB gives a
 large finite value.
@@ -3341,11 +3372,13 @@ large finite value.
 Vector and matrix norms.
 Syntax: n = norm(A)
 Syntax: n = norm(A, p)
+Syntax: n = norm(symA, p)
 Vectors: p is any real number, Inf, -Inf or 'fro'; the default is 2. Other p
 give sum(abs(v).^p)^(1/p), so norm([3 4], -1) is 12/7 and norm([3 4], 0) is Inf.
 Matrices: p is 1 (largest column sum), 2 (largest singular value, the
 default), Inf (largest row sum) or 'fro'. norm([]) is 0.
 Example: norm([3 4])   % 5
+Example: norm(sym([3 4]))   % 5
 Differences from MATLAB: complex input is supported (|z| for the vector and matrix 1, Inf
 and p norms, singular values for the matrix 2-norm). MatRust also accepts logical input;
 'inf' is also accepted as text.
@@ -4489,25 +4522,33 @@ Differences from MATLAB: n is limited to 2^53; scalar double input only.
 ## gamma
 Gamma function.
 Syntax: y = gamma(x)
+Syntax: y = gamma(symX)
 Elementwise Gamma(x) for real x. Poles at 0 and the negative integers give
-Inf; gamma(-Inf) also gives Inf.
+Inf; gamma(-Inf) also gives Inf. Symbolic inputs return exact simplifications
+at integers and half-integers and support vpa precision.
 Example: gamma(5)   % 24
-Differences from MATLAB: Real double and logical input only.
+Example: gamma(sym(1)/2)   % pi^(1/2)
+Differences from MATLAB: Numeric inputs must be real double or logical; symbolic sym inputs are also supported.
 
 ## gammaln
 Logarithm of the gamma function.
 Syntax: y = gammaln(x)
+Syntax: y = gammaln(symX)
 Elementwise log(Gamma(x)) for real x >= 0 without overflow for large x.
+Symbolic inputs evaluate exact values and support calculus and vpa precision.
 Example: gammaln(10)   % 12.8018
-Differences from MATLAB: Real double and logical input only.
+Example: gammaln(sym(5))   % log(24)
+Differences from MATLAB: Numeric inputs must be real double or logical; symbolic sym inputs are also supported.
 
 ## beta
 Beta function.
 Syntax: B = beta(z, w)
+Syntax: B = beta(symZ, symW)
 Elementwise B(z, w) = Gamma(z)*Gamma(w)/Gamma(z+w) for z, w >= 0 (one may be a
-scalar).
+scalar). Symbolic inputs return exact rational or symbolic simplifications.
 Example: beta(2, 3)   % 0.0833
-Differences from MATLAB: Real double and logical input only.
+Example: beta(sym(2), sym(3))   % 1/12
+Differences from MATLAB: Numeric inputs must be real double or logical; symbolic sym inputs are also supported.
 
 ## betaln
 Logarithm of the beta function.
@@ -4519,32 +4560,42 @@ Differences from MATLAB: Real double and logical input only.
 ## erf
 Error function.
 Syntax: y = erf(x)
+Syntax: y = erf(symX)
 Elementwise erf(x) = 2/sqrt(pi) * integral from 0 to x of exp(-t^2).
+Symbolic inputs support exact simplifications, calculus, and vpa precision.
 Example: erf(0.5)   % 0.5205
-Differences from MATLAB: Real double and logical input only.
+Example: syms x; diff(erf(x), x)   % (2*exp(-x^2))/pi^(1/2)
+Differences from MATLAB: Numeric inputs must be real double or logical; symbolic sym inputs are also supported.
 
 ## erfc
 Complementary error function.
 Syntax: y = erfc(x)
+Syntax: y = erfc(symX)
 Elementwise 1 - erf(x), computed without cancellation for large x.
+Symbolic inputs support exact simplifications, calculus, and vpa precision.
 Example: erfc(0.5)   % 0.4795
-Differences from MATLAB: Real double and logical input only.
+Example: erfc(sym(0))   % 1
+Differences from MATLAB: Numeric inputs must be real double or logical; symbolic sym inputs are also supported.
 
 ## erfinv
 Inverse error function.
 Syntax: x = erfinv(y)
+Syntax: x = erfinv(symY)
 Elementwise inverse of erf on [-1, 1]. erfinv(1) is Inf, erfinv(-1) is -Inf;
-|y| > 1 gives NaN.
+|y| > 1 gives NaN. Symbolic inputs support exact special values, calculus, and vpa precision.
 Example: erfinv(0.5)   % 0.4769
-Differences from MATLAB: Real double and logical input only.
+Example: erfinv(sym(0))   % 0
+Differences from MATLAB: Numeric inputs must be real double or logical; symbolic sym inputs are also supported.
 
 ## erfcinv
 Inverse complementary error function.
 Syntax: x = erfcinv(y)
+Syntax: x = erfcinv(symY)
 Elementwise inverse of erfc on [0, 2]. erfcinv(0) is Inf, erfcinv(2) is -Inf;
-y outside [0, 2] gives NaN.
+y outside [0, 2] gives NaN. Symbolic inputs support exact special values, calculus, and vpa precision.
 Example: erfcinv(0.5)   % 0.4769
-Differences from MATLAB: Real double and logical input only. At the smallest
+Example: erfcinv(sym(1))   % 0
+Differences from MATLAB: Numeric inputs must be real double or logical; symbolic sym inputs are also supported. At the smallest
 positive subnormal input (5e-324), MatRust returns 27.21329321081295, closer
 to the high-precision reference than MATLAB's 27.2164828342302.
 
@@ -5542,6 +5593,949 @@ D) or per row of date text. s holds the day names, three letters or in full
 with 'long', one row per date.
 Example: [n, s] = weekday(736390)   % n = 3, s = 'Tue'
 Differences from MATLAB: none known.
+
+## sym
+Create a symbolic number, variable or matrix.
+Syntax: x = sym('x')
+Syntax: x = sym('x', 'real')
+Syntax: A = sym('a', [m n])
+Syntax: s = sym(num)
+Numbers convert exactly: sym(1/3) is 1/3 and sym(pi) is pi. Text must name a
+variable or a number; use str2sym for expression text. sym('a', [2 3]) builds
+a1_1 ... a2_3; a vector size builds a1, a2, ...
+Example: x = sym('x'); f = x^2 + 2*x; class(f)
+Example: double(sym(1/3))
+Example: A = sym('a', [2 2]); size(A)
+See also: syms, str2sym, double
+
+## syms
+Create symbolic variables in the workspace.
+Syntax: syms x y z
+Syntax: syms x real
+Syntax: syms a [1 3]
+Syntax: syms('x')
+Syntax: syms
+Assumption words real, positive, integer and rational are stored for the
+variables. syms alone lists the symbolic variables.
+Example: syms x y; f = x^2 + 2*x*y; char(f)
+Example: syms a [1 3]; a(2)
+See also: sym, str2sym
+
+## str2sym
+Evaluate text as a symbolic expression.
+Syntax: s = str2sym(text)
+Example: f = str2sym('2*x + 1'); class(f)
+See also: sym, syms
+
+## symfun
+Symbolic function with named arguments.
+Syntax: syms f(x)
+Syntax: syms f(x,y)
+Syntax: f(x) = expr
+Syntax: f(a)
+Calling f substitutes the values (scalars, arrays or sym expressions) for the
+arguments and returns a sym. Arithmetic between symfuns with the same
+arguments, or with sym and double values, gives a symfun. argnames(f) gives
+the arguments, formula(f) the body.
+Example: syms x; f(x) = x^2 + 1; f(2)
+Example: syms('g(x,y)'); argnames(g)
+Example: syms x; f(x) = sin(x); h = 2*f; formula(h)
+See also: syms, argnames, formula, subs
+
+## assume
+Set assumptions on symbolic variables.
+Syntax: assume(x, 'real')
+Syntax: assume(cond)
+Syntax: assume(x, 'clear')
+Replaces the assumptions held for the variable. A condition such as x > 0 is
+stored as written; the words real, positive, integer and rational are also
+accepted. 'clear' removes them.
+Example: syms x; assume(x,'real'); assumptions(x)   % in(x, 'real')
+Example: syms x; assume(x>0); assume(x,'clear'); assumptions(x)   % Empty sym: 1-by-0
+See also: assumeAlso, assumptions, isAlways
+
+## assumeAlso
+Add an assumption without removing the existing ones.
+Syntax: assumeAlso(x, 'integer')
+Syntax: assumeAlso(cond)
+Example: syms x; assume(x>0); assumeAlso(x<5); assumptions(x)   % [x > 0, x < 5]
+See also: assume, assumptions
+
+## assumptions
+List the assumptions on symbolic variables.
+Syntax: assumptions
+Syntax: assumptions(x)
+With no argument, returns the assumptions on all variables in the workspace.
+Example: syms x; assume(x>2); assumptions(x)   % x > 2
+See also: assume, assumeAlso
+
+## children
+Subexpressions one level below the top of an expression.
+Syntax: c = children(expr)
+For a sum or product the operands are returned; for a function call, its
+arguments.
+Example: syms x y; children(x+y)   % [x, y]
+Example: syms x; children(sin(x))   % x
+See also: has, symType, symFunType
+
+## coeffs
+Coefficients of a polynomial.
+Syntax: c = coeffs(p, x)
+Syntax: [c, t] = coeffs(p, x)
+With one output the coefficients come in ascending powers of x. With two
+outputs they come from the highest power down, t holding the matching terms.
+Example: syms x; coeffs(3*x^2+2*x+1,x)   % [1, 2, 3]
+Example: syms x; [c,t] = coeffs(x^2+3*x,x); t   % [x^2, x]
+See also: sym2poly, poly2sym, polynomialDegree, collect
+
+## collect
+Collect terms by powers of a variable.
+Syntax: collect(expr, x)
+Example: syms x y; collect(x*y+x^2+x, x)   % x^2 + x*(y + 1)
+See also: expand, horner, coeffs
+
+## combine
+Combine terms of a sum or product into fewer terms.
+Syntax: combine(expr)
+Syntax: combine(expr, target)
+The target 'sincos' merges products of sine and cosine.
+Example: syms x; combine(exp(x)*exp(2*x))   % exp(3*x)
+Example: syms x; combine(sin(x)*cos(x),'sincos')   % sin(2*x)/2
+See also: expand, simplify, rewrite
+
+## curl
+Curl of a 3-D vector field.
+Syntax: curl(V, X)
+V is a vector of three components and X the three variables. The result is a
+column.
+Example: syms x y z; curl([-y x 0],[x y z])   % [0; 0; 2]
+See also: divergence, jacobian, laplacian
+
+## digits
+Get or set the number of digits used by vpa.
+Syntax: d = digits
+Syntax: digits(n)
+Syntax: old = digits(n)
+The default is 32.
+Example: digits(20); digits   % 20
+Example: old = digits(5); vpa(pi)   % 3.1416
+See also: vpa, vpaintegral
+
+## divergence
+Divergence of a vector field.
+Syntax: divergence(V, X)
+Example: syms x y; divergence([x^2, y^2],[x y])   % 2*x + 2*y
+See also: curl, jacobian, laplacian
+
+## equationsToMatrix
+Write linear equations as a matrix system.
+Syntax: [A, b] = equationsToMatrix(eqns, vars)
+Gives A and b such that A*vars = b.
+Example: syms x y; [A,b] = equationsToMatrix([x+y==3, x-y==1],[x y]); A   % [1, 1; 1, -1]
+See also: jacobian, subs
+
+## expand
+Expand products, powers and sums of function arguments.
+Syntax: expand(expr)
+Example: syms x; expand((x+1)^3)   % x^3 + 3*x^2 + 3*x + 1
+Example: syms x; expand(sin(2*x))   % 2*cos(x)*sin(x)
+See also: collect, combine, simplify, horner
+
+## has
+Test whether an expression contains a variable or subexpression.
+Syntax: has(expr, x)
+Returns a logical value. With an array of targets it is true if any of them is
+found.
+Example: syms x y; has(x^2+y, y)   % 1
+See also: children, subs
+
+## hessian
+Matrix of second derivatives.
+Syntax: hessian(f, X)
+Syntax: hessian(f)
+Without X, the variables of f are used.
+Example: syms x y; hessian(x^2*y,[x y])   % [2*y, 2*x; 2*x, 0]
+See also: jacobian, laplacian, diff
+
+## horner
+Rewrite a polynomial in nested (Horner) form.
+Syntax: horner(p)
+Example: syms x; horner(x^3+2*x^2+3*x+4)   % x*(x*(x + 2) + 3) + 4
+See also: collect, expand, poly2sym
+
+## in
+Symbolic membership statement.
+Syntax: in(x, 'real')
+Syntax: in(x, 'integer')
+Builds a statement that x belongs to a set. It is the form assumptions
+returns for variables declared real or integer.
+Example: syms n; in(n,'integer')   % in(n, 'integer')
+See also: assume, assumptions, isAlways
+
+## int
+Symbolic integral.
+Syntax: int(f, x)
+Syntax: int(f, x, a, b)
+Indefinite integral without constant, or definite integral between a and b
+(Inf allowed). An integral that cannot be found is left unevaluated.
+Example: syms x; int(sin(x),x)   % -cos(x)
+Example: syms x; int(exp(-x),x,0,Inf)   % 1
+See also: diff, vpaintegral, symsum, limit
+
+## isAlways
+Test whether a relation holds for all values allowed by the assumptions.
+Syntax: isAlways(cond)
+Returns logical 1 only when the relation is proven. Variables are complex
+unless assumptions say otherwise.
+Example: syms x; assume(x,'real'); isAlways(x^2>=0)   % 1
+Example: syms x; isAlways(x+1==x+1)   % 1
+See also: assume, simplify, symtrue, symfalse
+
+## jacobian
+Jacobian matrix of a vector of expressions.
+Syntax: jacobian(f, X)
+Example: syms x y; jacobian([x*y, x+y],[x y])   % [y, x; 1, 1]
+See also: hessian, diff, divergence, curl
+
+## laplacian
+Sum of second derivatives with respect to each variable.
+Syntax: laplacian(f, X)
+Example: syms x y z; laplacian(x^2*y+z^3,[x y z])   % 2*y + 6*z
+See also: hessian, divergence, diff
+
+## lhs
+Left side of an equation.
+Syntax: lhs(eq)
+For an array of equations the result is an array.
+Example: syms x; lhs(x+1==2)   % x + 1
+See also: rhs, equationsToMatrix
+
+## limit
+Limit of an expression.
+Syntax: limit(f, x, a)
+Syntax: limit(f, x, a, 'left')
+Syntax: limit(f, x, a, 'right')
+The point a may be Inf or -Inf.
+Example: syms x; limit(sin(x)/x,x,0)   % 1
+Example: syms x; limit(1/x,x,0,'right')   % Inf
+See also: diff, int, taylor, symsum
+
+## numden
+Numerator and denominator of an expression.
+Syntax: [n, d] = numden(expr)
+Example: syms x; [n,d] = numden(x/(x+1)); [n d]   % [x, x + 1]
+See also: simplifyFraction, coeffs
+
+## poly2sym
+Symbolic polynomial from a coefficient vector.
+Syntax: poly2sym(c)
+Syntax: poly2sym(c, x)
+Coefficients run from the highest power down. The default variable is x.
+Example: syms x; poly2sym([1 2 3],x)   % x^2 + 2*x + 3
+Example: poly2sym([2 1])   % 2*x + 1
+See also: sym2poly, coeffs
+
+## polynomialDegree
+Degree of a polynomial.
+Syntax: polynomialDegree(p, x)
+Syntax: polynomialDegree(p, [x y])
+With several variables, the total degree is returned.
+Example: syms x y; polynomialDegree(x^2*y^3,[x y])   % 5
+Example: syms x; polynomialDegree(x^3+x,x)   % 3
+See also: coeffs, sym2poly
+
+## rewrite
+Rewrite an expression in another form.
+Syntax: rewrite(expr, target)
+Targets: 'exp', 'log', 'sincos', 'sin', 'cos', 'tan', 'cot', 'sqrt',
+'sinhcosh', 'asin', 'acos', 'atan', 'acot' and 'tanh'.
+Example: syms x; rewrite(cosh(x),'exp')   % exp(x)/2 + exp(-x)/2
+Example: syms x; rewrite(tan(x),'sincos')   % sin(x)/cos(x)
+See also: simplify, expand, combine
+
+## rhs
+Right side of an equation.
+Syntax: rhs(eq)
+Example: syms x; rhs(x+1==2)   % 2
+See also: lhs
+
+## simplify
+Simplify an expression.
+Syntax: simplify(expr)
+Applies algebraic and trigonometric rules. Results depend on assumptions:
+sqrt(x^2) is not reduced to x for a complex x.
+Example: syms x; simplify(sin(x)^2+cos(x)^2)   % 1
+Example: syms x; simplify((x^2-1)/(x-1))   % x + 1
+See also: simplifyFraction, expand, combine, rewrite
+
+## simplifyFraction
+Cancel common factors of a rational expression.
+Syntax: simplifyFraction(expr)
+Example: syms x y; simplifyFraction((x^2-y^2)/(x-y))   % x + y
+See also: simplify, numden
+
+## subs
+Substitute values in an expression.
+Syntax: subs(expr, old, new)
+Syntax: subs(expr, [x y], [a b])
+Syntax: subs(expr)
+With one argument, workspace values of the variables are used. New values may
+be numbers or symbolic expressions.
+Example: syms x y; subs(x*y,x,y+1)   % y*(y + 1)
+Example: syms x y; subs(x+y,[x y],[1 2])   % 3
+See also: matlabFunction, vpa, has
+
+## sym2poly
+Coefficient vector of a symbolic polynomial.
+Syntax: c = sym2poly(p)
+The result is a numeric row vector from the highest power down.
+Example: syms x; sym2poly(x^2+2*x+3)   % [1 2 3]
+See also: poly2sym, coeffs
+
+## symfalse
+Symbolic logical false.
+Syntax: symfalse
+Example: isAlways(symfalse)   % 0
+See also: symtrue, isAlways
+
+## symFunType
+Name of the function at the top of an expression.
+Syntax: symFunType(expr)
+Example: syms x; symFunType(sin(x))   % sin
+Example: syms f(x); symFunType(f)   % f
+See also: symType, children
+
+## symprod
+Symbolic product.
+Syntax: symprod(f, k, a, b)
+Closed forms are found for common cases; b may be symbolic.
+Example: syms k; symprod(k,k,1,5)   % 120
+Example: syms k n; symprod(k,k,1,n)   % factorial(n)
+See also: symsum, int
+
+## symsum
+Symbolic sum.
+Syntax: symsum(f, k, a, b)
+The upper limit may be Inf or symbolic.
+Example: syms k; symsum(k,k,1,10)   % 55
+Example: syms k n; symsum(1/k^2,k,1,Inf)   % pi^2/6
+See also: symprod, int, limit
+
+## symtrue
+Symbolic logical true.
+Syntax: symtrue
+Example: x = symtrue; class(x)   % sym
+See also: symfalse, isAlways
+
+## symType
+Kind of a symbolic object.
+Syntax: symType(expr)
+Returns a text such as 'variable', 'integer' or 'expression'.
+Example: syms x; symType(x)   % variable
+Example: syms x; symType(x^2)   % expression
+See also: symFunType, children
+
+## taylor
+Taylor series of an expression.
+Syntax: taylor(f, x)
+Syntax: taylor(f, x, a)
+Syntax: taylor(f, x, 'Order', n)
+Syntax: taylor(f, x, a, 'Order', n)
+Order n keeps terms below power n; a is the expansion point.
+Example: syms x; taylor(exp(x),x,'Order',4)   % x^3/6 + x^2/2 + x + 1
+See also: limit, diff, symsum
+
+## vpa
+Variable-precision numeric value.
+Syntax: vpa(x)
+Syntax: vpa(x, d)
+Uses digits (default 32) or d digits.
+Example: vpa(pi,10)   % 3.141592654
+Example: vpa(1/3)   % 0.33333333333333333333333333333333
+See also: digits, vpaintegral
+
+## vpaintegral
+Numeric integral of a symbolic expression.
+Syntax: vpaintegral(f, x, a, b)
+Example: syms x; vpaintegral(x^2,x,0,1)   % 0.333333
+See also: int, vpa
+
+## matlabFunction
+Convert a symbolic expression to a function handle.
+Syntax: f = matlabFunction(expr)
+Syntax: f = matlabFunction(expr, 'Vars', vars)
+Syntax: matlabFunction(expr, 'File', name)
+Syntax: matlabFunction(expr, 'File', name, 'Optimize', tf)
+Without Vars the variables of expr are the arguments. 'File' writes the
+function to a file; 'Outputs' names its outputs. When 'File' is specified,
+'Optimize' (default true) performs common subexpression elimination and emits
+temporary variables (t2, t3, ...) before the output assignments.
+Example: syms x y; f = matlabFunction(x*y); f(2,3)   % 6
+Example: syms x; f = matlabFunction(sin(x)+1,'Vars',x); f(0)   % 1
+Example: syms x; d = tempname; mkdir(d); f = matlabFunction(sin(x)^2 + sin(x), 'File', fullfile(d, 'myopt'), 'Optimize', true); isa(f, 'function_handle')   % 1
+See also: subs, vpa, str2sym
+
+## pretty
+Print a symbolic expression in a 2-D layout.
+Syntax: pretty(s)
+Fractions print over bars, exponents on the line above and matrices in
+brackets with a blank line between rows.
+Example: syms x; pretty(x^2/(x + 1))
+Example: pretty(sym([1 2; 3 4]))
+See also: char, disp
+
+## sympref
+Get and set symbolic preferences.
+Syntax: v = sympref(name)
+Syntax: old = sympref(name, value)
+Syntax: s = sympref()
+Syntax: sympref('default')
+Preferences: FloatingPointOutput (false), HeavisideAtOrigin (1/2),
+AbbreviateOutput (true) and FourierParameters ([1, -1]). The value 'default'
+restores one preference or all preferences.
+Differences from MATLAB: FloatingPointOutput and AbbreviateOutput are stored
+but do not change printed output yet; preferences last for the session only.
+Example: old = sympref('HeavisideAtOrigin', 0); sympref('HeavisideAtOrigin', old)
+Example: old = sympref('FourierParameters', [1, 1]); sympref('FourierParameters', old)
+Example: s = sympref(); s.AbbreviateOutput
+See also: sym, digits, heaviside, fourier
+
+## cell2sym
+Convert a cell array to a sym array.
+Syntax: s = cell2sym(c)
+Each cell holds a number, a sym or a block; blocks are concatenated like [c{:}].
+Example: syms x; s = cell2sym({x, 2; 3, x^2})
+See also: sym2cell, cell2mat
+
+## sym2cell
+Convert a sym array to a cell array of its elements.
+Syntax: c = sym2cell(s)
+Example: syms x y; c = sym2cell([x, y; 1, 2]); c{2, 1}
+See also: cell2sym, num2cell
+
+## adjoint
+Adjugate (classical adjoint) of a square symbolic matrix.
+Syntax: B = adjoint(A)
+Returns the transpose of the cofactor matrix of A, so A*adjoint(A) = det(A)*I.
+Works for numeric and symbolic square matrices without dividing by det(A).
+Example: syms a b c d; adjoint([a b; c d])   % [d, -b; -c, a]
+Example: adjoint(sym([1 2; 3 4]))   % [4, -2; -3, 1]
+See also: det, inv, charpoly
+
+## charpoly
+Characteristic polynomial of a square matrix.
+Syntax: c = charpoly(A)
+Syntax: p = charpoly(A, x)
+With one argument returns the coefficients of det(x*I - A) from highest power
+down. With a symbolic variable x returns the characteristic polynomial in x.
+Example: charpoly(sym([1 2; 3 4]))   % [1, -5, -2]
+Example: syms x; charpoly(sym([1 2; 3 4]), x)   % x^2 - 5*x - 2
+See also: eig, det, poly
+
+## colspace
+Basis for the column space of a symbolic matrix.
+Syntax: B = colspace(A)
+Returns a symbolic matrix whose columns form a basis for the column space of A
+derived from the pivot columns of rref(A.').
+Example: colspace(sym([1 2; 2 4]))   % [1; 2]
+Example: colspace(sym([1 0 1; 0 1 1]))   % [1, 0; 0, 1]
+See also: null, orth, rank, rref
+
+## dsolve
+Solve ordinary differential equations symbolically.
+Syntax: S = dsolve(eqn)
+Syntax: S = dsolve(eqn, cond)
+Syntax: [y1, y2] = dsolve(eqns, conds)
+Solves single ODEs and first-order linear systems with symbolic functions
+defined via syms y(t) and derivatives diff(y, t). Optional initial or boundary
+conditions determine the integration constants C1, C2, ...
+Example: syms y(t); dsolve(diff(y, t) == y)   % C1*exp(t)
+Example: syms y(t); dsolve(diff(y, t) == -2*y, y(0) == 3)   % 3*exp(-2*t)
+See also: odeToVectorField, diff, int, solve
+
+## finverse
+Functional inverse of a symbolic expression.
+Syntax: g = finverse(f)
+Syntax: g = finverse(f, var)
+Finds g such that f(g(x)) = x on the principal branch. If f depends on more
+than one variable, pass var to select the variable to invert with respect to.
+Example: syms x; finverse(1/tan(x))   % atan(1/x)
+Example: syms x y; finverse(exp(x - 2*y), x)   % 2*y + log(x)
+See also: solve, isolate, compose
+
+## isolate
+Isolate a variable or subexpression in an equation.
+Syntax: eqOut = isolate(eqn, expr)
+Rearranges eqn so that expr stands alone on the left-hand side. Does not solve
+multi-branch equations when no unique isolation is available.
+Example: syms a b x; isolate(a*x + b == 0, x)   % x == -b/a
+Example: syms x y; isolate(x^2 + y == 1, y)   % y == 1 - x^2
+See also: solve, finverse, lhs, rhs
+
+## odeToVectorField
+Convert a higher-order ODE or ODE system to a first-order vector field.
+Syntax: V = odeToVectorField(eqns)
+Syntax: [V, S] = odeToVectorField(eqns)
+Rewrites higher-order differential equations as a first-order system Y' = V(t, Y).
+The optional second output S lists the substitution map between Y[k] and the
+original functions and their derivatives.
+Example: syms y(t); [V, S] = odeToVectorField(diff(y, 2) + y == 0); V   % [Y[2]; -Y[1]]
+See also: dsolve, matlabFunction, ode45
+
+## partfrac
+Partial fraction decomposition of a rational expression.
+Syntax: p = partfrac(f)
+Syntax: p = partfrac(f, var)
+Syntax: p = partfrac(f, var, 'FactorMode', mode)
+Decomposes a rational function into a polynomial part plus proper fractions.
+FactorMode is 'rational' (default), 'real', 'complex' or 'full'.
+Example: syms x; partfrac(1/(x^2 - 1), x)   % 1/(2*(x - 1)) - 1/(2*(x + 1))
+Example: syms x; partfrac((x^2 + 1)/(x - 1), x)   % x + 2/(x - 1) + 1
+See also: factor, quorem, poles, simplifyFraction
+
+## poles
+Poles, orders and residues of a symbolic expression.
+Syntax: P = poles(f, var)
+Syntax: P = poles(f, var, a, b)
+Syntax: [P, N, R] = poles(f, var)
+Finds the poles P of f with respect to var (optionally inside the open interval
+(a, b)). With two or three outputs also returns pole orders N and residues R.
+Example: syms x; poles(1/(x^2 - 1), x)   % [-1; 1]
+Example: syms x; [P, N, R] = poles(1/(x*(x - 1)), x); R   % [-1; 1]
+See also: partfrac, limit, root
+
+## quorem
+Polynomial quotient and remainder of symbolic expressions.
+Syntax: [Q, R] = quorem(A, B)
+Syntax: [Q, R] = quorem(A, B, var)
+Divides A by B as polynomials in var (default symvar(A, 1)), returning
+quotient Q and remainder R such that A = Q*B + R. With one output returns Q.
+Example: syms x; [Q, R] = quorem(x^3 + 2*x + 1, x - 1, x); Q   % x^2 + x + 3
+Example: syms x; [Q, R] = quorem(x^3 + 2*x + 1, x - 1, x); R   % 4
+See also: partfrac, coeffs, rem, mod
+
+## root
+Symbolic root object representing a polynomial root.
+Syntax: r = root(p, var)
+Syntax: r = root(p, var, k)
+Represents the roots of polynomial p(var) = 0 when no closed-form radical is
+used. With k returns the k-th root; evaluate numerically with vpa or double.
+Example: syms x; root(x^5 + x + 1, x, 1)   % root(x^5 + x + 1, x, 1)
+Example: syms x; vpa(root(x^2 - 2, x, 2), 6)   % 1.41421
+See also: solve, vpasolve, vpa, eig
+
+## solve
+Solve symbolic equations and systems of equations.
+Syntax: S = solve(eqns)
+Syntax: S = solve(eqns, vars)
+Syntax: [s1, ..., sn] = solve(eqns, vars)
+Syntax: S = solve(eqns, vars, 'ReturnConditions', true)
+Solves polynomial, rational, trigonometric, exponential and logarithmic
+equations and systems. Supports options 'ReturnConditions', 'Real',
+'PrincipalValue', 'MaxDegree', 'IgnoreProperties' and 'IgnoreAnalyticConstraints'.
+Example: syms x; solve(x^2 - 5*x + 6 == 0, x)   % [2; 3]
+Example: syms x y; S = solve([x + y == 3, x - y == 1], [x y]); S.x   % 2
+See also: vpasolve, isolate, dsolve, linsolve, root
+
+## vpasolve
+Numerical variable-precision equation and system solver.
+Syntax: S = vpasolve(eqns)
+Syntax: S = vpasolve(eqns, vars)
+Syntax: S = vpasolve(eqns, vars, init_param)
+Finds numeric solutions at the current digits precision using polynomial root
+finding or multi-start Newton iteration. init_param gives a starting guess or
+search interval [a b]; supports 'Random', true.
+Example: syms x; vpasolve(x^2 - 2 == 0, x)   % [-1.41421...; 1.41421...]
+Example: syms x; vpasolve(cos(x) == x, x, 0.7)   % 0.739085...
+See also: solve, vpa, digits, fzero
+
+## dawson
+Dawson's integral.
+Syntax: y = dawson(x)
+Evaluates Dawson's integral exp(-x^2) * int(exp(t^2), t, 0, x) for symbolic or
+numeric inputs. Simplifies exact special values such as dawson(0) = 0, supports
+symbolic differentiation and integration, and evaluates numerically with double or vpa.
+Example: dawson(0)   % 0
+Example: dawson(1)   % 0.5381
+Example: syms x; diff(dawson(x), x)   % 1 - 2*x*dawson(x)
+See also: erfi, erf, erfc
+
+## dirac
+Dirac delta generalized function.
+Syntax: y = dirac(x)
+Syntax: y = dirac(n, x)
+Represents the Dirac delta distribution (Inf at 0, 0 elsewhere) and its n-th
+derivative dirac(n, x) for nonnegative integer n. Integrals and Laplace or
+Fourier transforms evaluate sifting identities symbolically; numeric inputs return double.
+Example: dirac([0 1 -2])   % [Inf 0 0]
+Example: syms t s; laplace(dirac(t - 2), t, s)   % exp(-2*s)
+See also: heaviside, kroneckerDelta, laplace, fourier
+
+## erfi
+Imaginary error function.
+Syntax: y = erfi(x)
+Evaluates the imaginary error function erfi(x) = -i*erf(i*x) for symbolic or
+numeric inputs. Supports exact special values, calculus, and arbitrary-precision
+evaluation via vpa.
+Example: erfi(0)   % 0
+Example: erfi(1)   % 1.6504
+Example: syms x; diff(erfi(x), x)   % (2*exp(x^2))/pi^(1/2)
+See also: erf, erfc, dawson
+
+## fourier
+Fourier transform of a symbolic expression.
+Syntax: F = fourier(f)
+Syntax: F = fourier(f, transVar)
+Syntax: F = fourier(f, var, transVar)
+Computes the Fourier transform F(w) = c * int(f(x)*exp(i*s*w*x), x, -Inf, Inf)
+with default independent variable x and transform variable w. Parameters [c, s]
+come from sympref('FourierParameters') (default [1, -1]).
+Example: syms x w; fourier(exp(-x^2), x, w)   % pi^(1/2)*exp(-w^2/4)
+Example: syms t w; fourier(dirac(t - 2), t, w)   % exp(-w*2i)
+See also: ifourier, laplace, sympref
+
+## heaviside
+Heaviside step function.
+Syntax: y = heaviside(x)
+Evaluates the unit step function: 0 for x < 0, 1 for x > 0, and the preference
+sympref('HeavisideAtOrigin') (default 1/2) at x = 0. Accepts numeric double and
+symbolic inputs and supports calculus, transforms, and rewrite to piecewise.
+Example: heaviside([-1 0 2])   % [0 0.5 1]
+Example: syms x; diff(heaviside(x), x)   % dirac(x)
+See also: dirac, rectangularPulse, piecewise, sympref
+
+## ifourier
+Inverse Fourier transform of a symbolic expression.
+Syntax: f = ifourier(F)
+Syntax: f = ifourier(F, transVar)
+Syntax: f = ifourier(F, var, transVar)
+Computes the inverse Fourier transform of F with default independent variable w
+and transform variable x. Uses the current sympref('FourierParameters') convention
+so ifourier(fourier(f)) recovers f.
+Example: syms w x; ifourier(exp(-w^2/4), w, x)   % exp(-x^2)/pi^(1/2)
+Example: syms w t; ifourier(2*pi*dirac(w), w, t)   % 1
+See also: fourier, ilaplace, sympref
+
+## igamma
+Upper incomplete gamma function.
+Syntax: y = igamma(a, z)
+Evaluates the upper incomplete gamma function int(t^(a-1)*exp(-t), t, z, Inf)
+for symbolic or numeric inputs. Simplifies analytically for small positive
+integers a, a = 1/2, and z = 0, and evaluates numerically with double or vpa.
+Example: igamma(2, 1)   % 0.7358
+Example: syms z; igamma(2, z)   % exp(-z)*(z + 1)
+See also: gamma, gammaln, erfc
+
+## ilaplace
+Inverse Laplace transform of a symbolic expression.
+Syntax: f = ilaplace(F)
+Syntax: f = ilaplace(F, transVar)
+Syntax: f = ilaplace(F, var, transVar)
+Computes the inverse Laplace transform of F with default independent variable s
+and transform variable t. Handles rational functions via partial fractions,
+exponential time shifts, and standard transform pairs.
+Example: syms s t; ilaplace(1/(s - 3), s, t)   % exp(3*t)
+Example: syms s t; ilaplace(1/(s^2 + 4), s, t)   % sin(2*t)/2
+See also: laplace, ifourier, iztrans, partfrac
+
+## iztrans
+Inverse Z-transform of a symbolic expression.
+Syntax: f = iztrans(F)
+Syntax: f = iztrans(F, transVar)
+Syntax: f = iztrans(F, var, transVar)
+Computes the inverse unilateral Z-transform of F with default independent variable z
+and transform variable n. Handles rational functions of z via partial fractions,
+negative powers of z, and standard discrete-time sequences.
+Example: syms z n; iztrans(z/(z - 2), z, n)   % 2^n
+Example: syms z n; iztrans(1/z^3, z, n)   % kroneckerDelta(n - 3, 0)
+See also: ztrans, ilaplace, kroneckerDelta
+
+## kroneckerDelta
+Kronecker delta function.
+Syntax: y = kroneckerDelta(m)
+Syntax: y = kroneckerDelta(m, n)
+Returns 1 when m == n and 0 otherwise; with one argument compares m to 0.
+Works on numeric double and symbolic inputs, supports elementwise array expansion,
+and integrates with symsum and ztrans.
+Example: kroneckerDelta([1 2 3], 2)   % [0 1 0]
+Example: syms n; kroneckerDelta(n, n)   % 1
+See also: dirac, heaviside, ztrans, iztrans
+
+## laplace
+Laplace transform of a symbolic expression.
+Syntax: F = laplace(f)
+Syntax: F = laplace(f, transVar)
+Syntax: F = laplace(f, var, transVar)
+Computes the unilateral Laplace transform int(f(t)*exp(-s*t), t, 0, Inf) with
+default independent variable t and transform variable s. Supports polynomials,
+exponentials, trigonometric and hyperbolic functions, pulses, heaviside, dirac,
+piecewise, and derivatives of symbolic functions.
+Example: syms t s; laplace(exp(-2*t)*sin(3*t), t, s)   % 3/((s + 2)^2 + 9)
+Example: syms t s; laplace(t^2, t, s)   % 2/s^3
+See also: ilaplace, fourier, ztrans, heaviside, dirac
+
+## piecewise
+Piecewise symbolic expression.
+Syntax: pw = piecewise(cond1, val1, cond2, val2, ...)
+Syntax: pw = piecewise(cond1, val1, ..., otherwiseVal)
+Defines a symbolic expression whose value depends on ordered symbolic conditions,
+with an optional final fallback value (default NaN when no condition holds).
+Supports subs, diff, int, limit, laplace, fourier, matlabFunction, and fplot.
+Example: syms x; pw = piecewise(x < 0, -1, x >= 0, 1); subs(pw, x, 2)   % 1
+Example: syms x; pw = piecewise(x < 0, -x, x >= 0, x^2); diff(pw, x)
+See also: heaviside, rectangularPulse, triangularPulse, fplot
+
+## pochhammer
+Pochhammer symbol (rising factorial).
+Syntax: y = pochhammer(x, n)
+Evaluates the rising factorial (x)_n = gamma(x + n)/gamma(x) for symbolic or
+numeric inputs. Expands to an exact polynomial product for small integer n,
+simplifies exact rational and half-integer cases, and evaluates numerically with double or vpa.
+Example: pochhammer(2, 3)   % 24
+Example: syms x; pochhammer(x, 3)   % x*(x + 1)*(x + 2)
+See also: gamma, factorial, beta
+
+## rectangularPulse
+Rectangular pulse function.
+Syntax: y = rectangularPulse(x)
+Syntax: y = rectangularPulse(a, b, x)
+Evaluates the rectangular pulse on (a, b) (default (-1/2, 1/2)): 1 strictly
+inside (a, b), 1/2 at the endpoints a and b, and 0 outside (or whenever a >= b).
+Supports numeric double and symbolic inputs, calculus, transforms, and rewrite.
+Example: rectangularPulse([-1 -0.5 0 0.5 1])   % [0 0.5 1 0.5 0]
+Example: syms x; int(rectangularPulse(1, 3, x), x, -Inf, Inf)   % 2
+See also: triangularPulse, heaviside, piecewise
+
+## triangularPulse
+Triangular pulse function.
+Syntax: y = triangularPulse(x)
+Syntax: y = triangularPulse(a, c, x)
+Syntax: y = triangularPulse(a, b, c, x)
+Evaluates the triangular pulse rising linearly from 0 at a to 1 at b and falling
+linearly to 0 at c (defaults a = -1, b = 0, c = 1, or midpoint b = (a + c)/2 in
+the 3-argument form). Accepts numeric double and symbolic inputs and supports
+calculus, transforms, and rewrite.
+Example: triangularPulse([-1 -0.5 0 0.5 1])   % [0 0.5 1 0.5 0]
+Example: syms x; int(triangularPulse(0, 1, 3, x), x, -Inf, Inf)   % 3/2
+See also: rectangularPulse, heaviside, piecewise
+
+## ztrans
+Z-transform of a symbolic expression.
+Syntax: F = ztrans(f)
+Syntax: F = ztrans(f, transVar)
+Syntax: F = ztrans(f, var, transVar)
+Computes the unilateral Z-transform sum_{n=0}^{Inf} f(n)*z^(-n) with default
+independent variable n and transform variable z. Supports geometric, polynomial,
+trigonometric, hyperbolic, kroneckerDelta, heaviside, shifted sequences, and
+abstract symbolic functions for solving difference equations.
+Example: syms n z; ztrans(2^n, n, z)   % z/(z - 2)
+Example: syms n z; ztrans(n, n, z)   % z/(z - 1)^2
+See also: iztrans, laplace, kroneckerDelta, symsum
+
+## latex
+LaTeX representation of a symbolic expression.
+Syntax: L = latex(S)
+Converts a symbolic scalar, vector, matrix, or symbolic function S into a LaTeX
+character vector using standard math commands (\frac, \sqrt, Greek letters,
+\begin{array}, \begin{cases} for piecewise, and special-function notation).
+Example: syms x; latex(x^2 + 1/x)   % 'x^{2} + \frac{1}{x}'
+Example: syms a b; latex([a, b; 1, 2])
+See also: mathml, texlabel, pretty, char
+
+## mathml
+Presentation MathML representation of a symbolic expression.
+Syntax: M = mathml(S)
+Converts a symbolic scalar, vector, matrix, or symbolic function S into a
+well-formed Presentation MathML character vector wrapped in a
+<math xmlns='http://www.w3.org/1998/Math/MathML'> element.
+Example: syms x; strncmp(mathml(x^2 + 1), '<math ', 6)   % 1
+Example: syms a b; contains(mathml([a, b]), '<mtable>')   % 1
+See also: latex, texlabel, pretty
+
+## texlabel
+Format a symbolic expression or text string as a TeX label.
+Syntax: T = texlabel(f)
+Syntax: T = texlabel(f, 'literal')
+Converts a symbolic expression, symbolic function, or character vector / string
+into MATLAB TeX-interpreter markup (replacing Greek names with \alpha etc.,
+formatting subscripts and superscripts, and omitting multiplication stars).
+With 'literal', escapes _, ^, and \ literally without converting Greek names.
+Example: texlabel('sin(alpha)^2')   % 'sin(\alpha)^{2}'
+Example: texlabel('x_1', 'literal')   % 'x\_1'
+Example: syms x; texlabel(x^2 + 1)
+See also: latex, mathml, pretty, title
+
+## fplot3
+Plot a 3-D parametric curve.
+Syntax: fp = fplot3(funx, funy, funz)
+Syntax: fp = fplot3(funx, funy, funz, [tmin tmax])
+Syntax: fp = fplot3(..., LineSpec, Name, Value)
+Plots the 3-D parametric curve (funx(t), funy(t), funz(t)) over [tmin tmax]
+(default [-5 5]). Accepts function handles, symbolic expressions, or symbolic
+functions.
+Example: fp = fplot3(@sin, @cos, @(t) t, [0 2*pi]); fp.Type   % 'line'
+Example: syms t; fp = fplot3(sin(t), cos(t), t, [0 2*pi]); numel(fp.XData) > 10   % 1
+See also: fplot, fsurf, ezplot3, plot3
+
+## fimplicit3
+Plot a 3-D implicit surface f(x, y, z) = 0.
+Syntax: fp = fimplicit3(f)
+Syntax: fp = fimplicit3(f, [min max])
+Syntax: fp = fimplicit3(f, [xmin xmax ymin ymax zmin zmax])
+Syntax: fp = fimplicit3(..., 'MeshDensity', n, Name, Value)
+Evaluates f(x, y, z) on an n-by-n-by-n grid (default MeshDensity 35, capped at
+100) over the interval (default [-5 5]) and renders the zero isosurface as a
+patch object. Accepts function handles, symbolic expressions, symbolic
+equations (lhs == rhs), or symbolic functions.
+Example: fp = fimplicit3(@(x,y,z) x.^2 + y.^2 + z.^2 - 1, [-2 2], 'MeshDensity', 12); fp.Type   % 'patch'
+Example: syms x y z; fp = fimplicit3(x^2 + y^2 + z^2 == 1, [-2 2], 'MeshDensity', 12); fp.Type   % 'patch'
+See also: fimplicit, fsurf, isosurface
+
+## fcontour
+Plot contour lines of a function f(x, y).
+Syntax: fc = fcontour(f)
+Syntax: fc = fcontour(f, [min max])
+Syntax: fc = fcontour(f, [xmin xmax ymin ymax])
+Syntax: fc = fcontour(..., Name, Value)
+Evaluates f(x, y) on an n-by-n grid (MeshDensity, default 71) over the interval
+(default [-5 5]) and draws contour lines (or filled contours with 'Fill', 'on').
+Supports 'LevelList', 'LevelStep', function handles, symbolic expressions, and
+symbolic functions.
+Example: fc = fcontour(@(x, y) x.^2 - y.^2, [-2 2]); fc.Type   % 'contour'
+Example: syms x y; fc = fcontour(sin(x) + cos(y), [-pi pi], 'Fill', 'on'); fc.Type   % 'contour'
+See also: fsurf, fmesh, fimplicit, ezcontour, contour
+
+## fmesh
+Plot a 3-D wireframe mesh surface of a function.
+Syntax: fm = fmesh(f)
+Syntax: fm = fmesh(f, [min max])
+Syntax: fm = fmesh(f, [xmin xmax ymin ymax])
+Syntax: fm = fmesh(funx, funy, funz, [umin umax vmin vmax])
+Syntax: fm = fmesh(..., 'MeshDensity', n, Name, Value)
+Evaluates f(x, y) (or parametric funx, funy, funz) on an n-by-n grid
+(MeshDensity, default 35) over the interval (default [-5 5]) and draws a
+wireframe mesh surface. Accepts function handles, symbolic expressions, and
+symbolic functions; supports 'ShowContours', 'on'.
+Example: fm = fmesh(@(x, y) x.^2 + y.^2, [-2 2]); size(fm.ZData)   % [35 35]
+Example: syms x y; fm = fmesh(sin(x)*cos(y), [-pi pi]); size(fm.ZData)   % [35 35]
+See also: fsurf, fcontour, ezmesh, mesh
+
+## fpolarplot
+Plot a function in polar coordinates.
+Syntax: fp = fpolarplot(r)
+Syntax: fp = fpolarplot(r, [tmin tmax])
+Syntax: fp = fpolarplot(..., LineSpec, Name, Value)
+Evaluates the polar radius function r(theta) over [tmin tmax] (default [0 2*pi])
+and plots the curve on polar axes. Accepts function handles, symbolic
+expressions, and symbolic functions.
+Example: fp = fpolarplot(@(t) 1 + cos(t)); fp.Type   % 'line'
+Example: syms t; fp = fpolarplot(1 + cos(t), [0 2*pi]); numel(fp.RData) > 10   % 1
+See also: fplot, ezpolar, polarplot
+
+## ezplot
+Easy-to-use 2-D function plotter (legacy; prefer fplot or fimplicit).
+Syntax: h = ezplot(f)
+Syntax: h = ezplot(f, [xmin xmax])
+Syntax: h = ezplot(f, [xmin xmax ymin ymax])
+Syntax: h = ezplot(funx, funy, [tmin tmax])
+Plots an explicit function y = f(x), a 2-variable implicit curve f(x, y) = 0,
+or a parametric curve (funx(t), funy(t)) over the default domain [-2*pi 2*pi]
+(or [0 2*pi] for parametric). Accepts function handles, symbolic expressions or
+equations, and expression strings.
+Example: syms x; h = ezplot(sin(x), [-pi pi]); h.Type   % 'line'
+Example: h = ezplot('x^2 + y^2 - 1', [-2 2]); h.Type   % 'line'
+See also: fplot, fimplicit, ezplot3, ezpolar, ezsurf
+
+## ezplot3
+Easy-to-use 3-D parametric curve plotter (legacy; prefer fplot3).
+Syntax: h = ezplot3(funx, funy, funz)
+Syntax: h = ezplot3(funx, funy, funz, [tmin tmax])
+Plots the 3-D parametric curve (funx(t), funy(t), funz(t)) over [tmin tmax]
+(default [0 2*pi]). Accepts function handles, symbolic expressions, and
+expression strings.
+Example: syms t; h = ezplot3(sin(t), cos(t), t); h.Type   % 'line'
+Example: h = ezplot3('sin(t)', 'cos(t)', 't', [0 4*pi]); h.Type   % 'line'
+See also: fplot3, ezplot, plot3
+
+## ezpolar
+Easy-to-use polar curve plotter (legacy; prefer fpolarplot).
+Syntax: h = ezpolar(r)
+Syntax: h = ezpolar(r, [tmin tmax])
+Plots the polar curve r(theta) over [tmin tmax] (default [0 2*pi]). Accepts
+function handles, symbolic expressions, and expression strings.
+Example: syms t; h = ezpolar(1 + cos(t)); h.Type   % 'line'
+Example: h = ezpolar('1 + sin(t)', [0 2*pi]); h.Type   % 'line'
+See also: fpolarplot, ezplot, polarplot
+
+## ezsurf
+Easy-to-use 3-D shaded surface plotter (legacy; prefer fsurf).
+Syntax: h = ezsurf(f)
+Syntax: h = ezsurf(f, [min max])
+Syntax: h = ezsurf(funx, funy, funz, [umin umax vmin vmax])
+Plots the 3-D shaded surface z = f(x, y) (or parametric surface) over the
+default domain [-2*pi 2*pi] (or 'circ' disk). Accepts function handles,
+symbolic expressions, and expression strings.
+Example: syms x y; h = ezsurf(x^2 - y^2, [-2 2]); h.Type   % 'surface'
+Example: h = ezsurf('sin(x)*cos(y)', [-pi pi]); h.Type   % 'surface'
+See also: fsurf, ezmesh, ezsurfc, ezcontour
+
+## ezmesh
+Easy-to-use 3-D wireframe mesh plotter (legacy; prefer fmesh).
+Syntax: h = ezmesh(f)
+Syntax: h = ezmesh(f, [min max])
+Syntax: h = ezmesh(funx, funy, funz, [umin umax vmin vmax])
+Plots the 3-D wireframe mesh z = f(x, y) (or parametric surface) over the
+default domain [-2*pi 2*pi] (or 'circ' disk). Accepts function handles,
+symbolic expressions, and expression strings.
+Example: syms x y; h = ezmesh(x^2 + y^2, [-2 2]); h.Type   % 'surface'
+Example: h = ezmesh('cos(x) + sin(y)', [-pi pi]); h.Type   % 'surface'
+See also: fmesh, ezsurf, ezmeshc, ezcontour
+
+## ezcontour
+Easy-to-use 2-D contour plotter (legacy; prefer fcontour).
+Syntax: h = ezcontour(f)
+Syntax: h = ezcontour(f, [min max])
+Syntax: h = ezcontour(f, [xmin xmax ymin ymax], n)
+Plots contour lines of f(x, y) over the default domain [-2*pi 2*pi]. Accepts
+function handles, symbolic expressions, and expression strings.
+Example: syms x y; h = ezcontour(x^2 - y^2, [-2 2]); h.Type   % 'contour'
+Example: h = ezcontour('sin(x) + cos(y)', [-pi pi]); h.Type   % 'contour'
+See also: fcontour, ezcontourf, ezsurf, ezmesh
+
+## ezcontourf
+Easy-to-use 2-D filled contour plotter (legacy; prefer fcontour with Fill).
+Syntax: h = ezcontourf(f)
+Syntax: h = ezcontourf(f, [min max])
+Syntax: h = ezcontourf(f, [xmin xmax ymin ymax], n)
+Plots filled contours of f(x, y) over the default domain [-2*pi 2*pi]. Accepts
+function handles, symbolic expressions, and expression strings.
+Example: syms x y; h = ezcontourf(x^2 + y^2, [-2 2]); h.Type   % 'contour'
+Example: h = ezcontourf('sin(x)*cos(y)', [-pi pi]); h.Type   % 'contour'
+See also: fcontour, ezcontour, ezsurf
+
+## ezmeshc
+Easy-to-use 3-D mesh and contour plotter (legacy; prefer fmesh with ShowContours).
+Syntax: h = ezmeshc(f)
+Syntax: h = ezmeshc(f, [min max])
+Syntax: h = ezmeshc(funx, funy, funz, [umin umax vmin vmax])
+Plots a 3-D wireframe mesh surface of f(x, y) with contour lines projected onto
+the base plane over the default domain [-2*pi 2*pi]. Accepts function handles,
+symbolic expressions, and expression strings.
+Example: syms x y; h = ezmeshc(x^2 + y^2, [-2 2]); h.Type   % 'surface'
+Example: h = ezmeshc('sin(x)*cos(y)', [-pi pi]); h.Type   % 'surface'
+See also: fmesh, ezmesh, ezsurfc, ezcontour
+
+## ezsurfc
+Easy-to-use 3-D surface and contour plotter (legacy; prefer fsurf with ShowContours).
+Syntax: h = ezsurfc(f)
+Syntax: h = ezsurfc(f, [min max])
+Syntax: h = ezsurfc(funx, funy, funz, [umin umax vmin vmax])
+Plots a 3-D shaded surface of f(x, y) with contour lines projected onto the base
+plane over the default domain [-2*pi 2*pi]. Accepts function handles, symbolic
+expressions, and expression strings.
+Example: syms x y; h = ezsurfc(x^2 - y^2, [-2 2]); h.Type   % 'surface'
+Example: h = ezsurfc('sin(x) + cos(y)', [-pi pi]); h.Type   % 'surface'
+See also: fsurf, ezsurf, ezmeshc, ezcontour
 
 ## datetime
 Points in time as calendar dates and clock times.
@@ -8149,7 +9143,7 @@ Differences from MATLAB: A sparse array with more than 16777216 elements cannot 
 Evaluate code and capture its console text.
 Syntax: text = evalc(code); [text, value] = evalc(expression)
 Example: strcmp(evalc('disp(5)'), sprintf('     5\n\n'))   % true
-Differences from MATLAB: At most one expression result in addition to captured text.
+Differences from MATLAB: At most one expression result in addition to captured text. Debugger pauses inside the capture, including called functions, are suppressed.
 
 ## evalin
 Evaluate code in the base or caller workspace.
@@ -8400,8 +9394,10 @@ Differences from MATLAB: Numeric and colon subscripts on two-dimensional arrays 
 ## rref
 Reduced row echelon form and pivot columns.
 Syntax: R = rref(A); [R,jb] = rref(A,tol)
+Syntax: R = rref(symA); [R,jb] = rref(symA)
 Example: rref([1 2; 2 4])   % [1 2; 0 0]
-Differences from MATLAB: Real double matrices; finite nonnegative scalar tolerance.
+Example: rref(sym([1 2; 3 4]))   % [1, 0; 0, 1]
+Differences from MATLAB: Real double matrices; finite nonnegative scalar tolerance. Symbolic matrices use exact elimination.
 
 ## hess
 Hessenberg reduction by an orthogonal or unitary similarity.
@@ -8424,8 +9420,10 @@ Differences from MATLAB: Real double matrices; lower triangle by default. The ve
 ## linsolve
 Solve linear systems using matrix properties when supplied.
 Syntax: X = linsolve(A,B); [X,R] = linsolve(A,B,opts)
+Syntax: X = linsolve(symA, symB)
 Example: linsolve([2 0; 1 3], [4; 5])   % [2; 1]
-Differences from MATLAB: Real double inputs. LT, UT and TRANSA select triangular and transposed solves for a square A; a rectangular A always gets the pivoted-QR least-squares solution. SYM, POSDEF and RECT use the general solver.
+Example: linsolve(sym([2 1; 1 3]), sym([1; 2]))   % [1/5; 3/5]
+Differences from MATLAB: Real double inputs. LT, UT and TRANSA select triangular and transposed solves for a square A; a rectangular A always gets the pivoted-QR least-squares solution. SYM, POSDEF and RECT use the general solver. Symbolic inputs use exact elimination.
 
 ## lscov
 Least squares with optional weights or covariance.
@@ -8811,36 +9809,55 @@ Example: d=tempname(pwd); mkdir(d); f=fullfile(d,'n.csv'); fid=fopen(f,'w'); fpr
 Differences from MATLAB: Only the image and audio formats of imread and audioread; spreadsheets and the clipboard are not supported yet.
 
 ## imread
-Read a PNG, JPEG, BMP or TIFF image.
+Read a PNG, JPEG, JPEG 2000, BMP, TIFF, PBM/PGM/PPM, PCX, RAS, XWD or HDF4 image.
 Syntax: A = imread(filename)
 Syntax: [X, map, alpha] = imread(filename, fmt)
-Grayscale images return M-by-N uint8 or uint16 (1-bit PNG logical, 2- and 4-bit PNG scaled to uint8); truecolor images (8 or 16 bits per sample) return M-by-N-by-3 uint8 or uint16; indexed PNG and BMP images return zero-based uint8 indices and the colormap. The third output is the alpha channel of a PNG with alpha (gray or RGB) or of a TIFF with an extra sample, otherwise []. The format comes from the file contents; fmt only checks it. Images larger than the 16777216-element array limit are refused before decoding.
+Syntax: [X, map] = imread(filename, ref)
+Syntax: A = imread(filename, 'ReductionLevel', L, 'PixelRegion', {rows, cols})
+Grayscale images return M-by-N uint8 or uint16 (1-bit PNG logical, 2- and 4-bit PNG scaled to uint8); truecolor images (8 or 16 bits per sample) return M-by-N-by-3 uint8 or uint16; indexed PNG and BMP images return zero-based uint8 indices and the colormap. PBM gives logical; PGM/PPM give uint8 (maxval up to 255) or uint16 with the stored samples (not rescaled to the class range); 8-bit PCX, indexed RAS and PseudoColor XWD return indices and the colormap (PCX always 256 rows); 1-bit RAS gives logical; 32-bit RAS returns its alpha byte as the third output. fmt 'pnm' accepts any of PBM/PGM/PPM. The third output is the alpha channel of a PNG with alpha (gray or RGB) or of a TIFF with an extra sample, otherwise []. The format comes from the file contents; fmt only checks it. Images larger than the 16777216-element array limit are refused before decoding. TIFF pages with CCITT compression (Compression 2 Modified Huffman, 3 Group 3 with one- or two-dimensional rows, 4 Group 4; PhotometricInterpretation 0 or 1, FillOrder 1 or 2, any strip layout) give logical with true for white.
 Example: f=[tempname(pwd) '.png']; imwrite(uint8([1 2; 3 4]), f); A=imread(f); delete(f); A   % [1 2; 3 4] uint8
 Example: f=[tempname(pwd) '.png']; imwrite(uint8(cat(3, [255 0], [0 255], [0 0])), f); A=imread(f); delete(f); size(A)   % [1 2 3]
 Example: f=[tempname(pwd) '.tif']; imwrite(uint16(magic(3)), f); A=imread(f); delete(f); class(A)   % uint16
-Differences from MATLAB: GIF and the other formats are not supported yet, nor interlaced PNG, multi-page TIFF, CMYK or 12-bit JPEG, or the 'Index', 'Frames' and 'PixelRegion' options. JPEG, BMP and TIFF need the desktop build. A 1-bit BMP or TIFF is read as uint8 (MATLAB returns logical).
+JPEG files with 12 bits per sample (extended sequential DCT) and lossless JPEG files (2 to 16 bits per sample, predictors 1 to 7, grayscale or RGB) return the stored values: uint8 up to 8 bits per sample, uint16 above (12-bit data stays in 0..4095).
+Example: f=[tempname(pwd) '.jpg']; imwrite(uint16([0 1000 4095]), f, 'BitDepth', 12, 'Mode', 'lossless'); A=imread(f); delete(f); A   % [0 1000 4095] uint16
+JPEG 2000 files (JP2 files, JPX files that keep the JP2 structure, and raw codestreams, usually .j2c or .j2k) return all their channels in the order they are stored, with the stored values: logical for 1-bit samples, uint8 or int8 up to 8 bits, uint16 or int16 up to 16 bits; the colormap and alpha outputs are []. 'ReductionLevel' L reads the image at 1/2^L of its resolution (L from 0 to the WaveletDecompositionLevels field of imfinfo); 'PixelRegion' {[first last], [first last]} reads those rows and columns only (one-based, counted in the image after the reduction); 'V79Compatible' false is the default.
+Example: f=[tempname(pwd) '.jp2']; imwrite(uint8(magic(8)), f, 'Mode', 'lossless'); A=imread(f, 'PixelRegion', {[2 3], [1 4]}); delete(f); A   % [9 55 54 12; 17 47 46 20] uint8
+HDF4 files ('.hdf' or fmt 'hdf'): 8-bit raster images (RIS8, uncompressed or RLE, with optional 256-entry palette in map) and 24-bit raster images (RIS24, uncompressed or RLE, pixel/line/plane interlace). Pass a positive integer reference number ref (from imfinfo) as imread(filename, ref) or imread(filename, 'hdf', ref) to select an image; without ref, the first image is read.
+Differences from MATLAB: GIF and ICO/CUR are not supported yet, nor interlaced PNG, multi-page TIFF, CMYK JPEG, progressive or arithmetic-coded 12-bit JPEG, the 'Index' and 'Frames' options, or 'PixelRegion' for TIFF; HDF4 IMCOMP/JPEG compression and special storage elements are not supported yet. JPEG 2000: files with a palette (as in MATLAB), with subsampled components, with more than 16 bits per sample or with signed and unsigned components together are refused; 'V79Compatible' true is accepted only for a file whose stored channels are a grayscale or an RGB image already; a truncated or damaged file is an error (no partial image), and so is a file whose image or coding structure (precincts and code-blocks) needs more decoder memory than the memory limit, even for a small 'PixelRegion'. JPEG, BMP and TIFF need the desktop build. A 1-bit BMP or a 1-bit TIFF without CCITT compression is read as uint8 (MATLAB returns logical). CCITT data must decode exactly (a damaged row is an error, not a blank row); tiled CCITT pages and the CCITT uncompressed mode are refused. 12-bit and lossless JPEG files must hold all their components in one scan, and a truncated or damaged one is an error (no partial image).
 
 ## imwrite
-Write a PNG, JPEG, BMP, TIFF or GIF image.
+Write a PNG, JPEG, JPEG 2000, BMP, TIFF, GIF, PBM/PGM/PPM/PNM, RAS, PCX or XWD image.
 Syntax: imwrite(A, filename)
 Syntax: imwrite(X, map, filename, fmt, 'BitDepth', d, 'Alpha', alpha)
 Syntax: imwrite(A, filename, 'Quality', q)
 Syntax: imwrite(X, map, filename, 'gif', 'LoopCount', Inf, 'DelayTime', s, 'WriteMode', 'append')
-Writes grayscale M-by-N or truecolor M-by-N-by-3 images (double, single, logical, uint8, uint16) and indexed images with a colormap. Doubles map 0..1 to the full range (NaN and values above 1 give the maximum, as MATLAB does). PNG: BitDepth 1, 2, 4, 8 or 16 for gray, 8 or 16 for RGB; 'Alpha' adds an alpha channel; other text parameters become PNG text chunks. JPEG: 8-bit baseline, 'Quality' 0..100 (default 75); uint16 data is scaled to 8 bits. BMP: 8-bit gray (with a gray palette), 24-bit RGB, or 8-bit indexed with the colormap. TIFF: uncompressed 8-bit, or 16-bit for uint16 data. GIF: GIF89a with LZW compression; X is uint8 or logical (zero-based) or double (one-based) with a colormap of 1 to 256 colours (padded to a power of 2). 'LoopCount' (Inf or 0..65535; Inf loops forever) adds a NETSCAPE2.0 block to the first frame; 'DelayTime' is in seconds (0..655.35, stored in hundredths, rounded); 'DisposalMethod' is 'doNotSpecify' (default), 'leaveInPlace', 'restoreBG' or 'restorePrevious'; 'WriteMode' 'append' adds a frame with its own colour table to an existing GIF of matching logical screen size (a missing file is created; reading is bounded by 256 MiB). The parent folder must be writable; a Windows viewer holding the file can make append fail, and a killed process may leave a temp file. The format comes from the extension or fmt.
+Syntax: imwrite(A, filename, 'pgm', 'Encoding', 'ASCII', 'MaxValue', m)
+Syntax: imwrite(RGB, filename, 'ras', 'Type', 'rle', 'Alpha', alpha)
+Syntax: imwrite(A, filename, 'jp2', 'Mode', mode, 'CompressionRatio', r, 'TileSize', [h w])
+Writes grayscale M-by-N or truecolor M-by-N-by-3 images (double, single, logical, uint8, uint16) and indexed images with a colormap. Doubles map 0..1 to the full range (NaN and values above 1 give the maximum, as MATLAB does). PNG: BitDepth 1, 2, 4, 8 or 16 for gray, 8 or 16 for RGB; 'Alpha' adds an alpha channel; supports 'Background', 'Chromaticities', 'Gamma', 'ImageModTime', 'InterlaceType' ('none' or 'adam7'), 'ResolutionUnit' ('unknown' or 'meter'), 'SignificantBits', 'Transparency', 'XResolution', 'YResolution'; other text parameters become PNG text chunks. JPEG: 'Quality' 0..100 (default 75), 'Comment' (string or cell/string array), 'BitDepth' 8 (default), 12 or 16 and 'Mode' 'lossy' (default) or 'lossless'. Lossy files are 8-bit baseline or, with 'BitDepth' 12, 12-bit extended sequential DCT (uint16 values 0..4095; 'Quality' scales the same tables). 'Mode' 'lossless' writes a lossless JPEG (predictor 1) that reads back exactly: 'BitDepth' 8 for uint8 data, 12 or 16 for uint16 data; 16 bits need 'lossless' and a grayscale image, colour takes 8 or 12 bits per plane. Floating-point and logical data scale to the bit depth; uint16 data without 'BitDepth' or 'Mode' is scaled to 8 bits. BMP: 8-bit gray (with a gray palette), 24-bit RGB, or 8-bit indexed with the colormap. TIFF: 8-bit or 16-bit (for uint16 data), grayscale, RGB, or CMYK (MxNx4); supports 'ColorSpace' ('rgb', 'cmyk', 'cielab', 'icclab'), 'Compression' ('none', 'packbits', 'lzw', 'deflate'; for logical M-by-N images also 'ccitt', 'fax3' and 'fax4'), 'Description', 'Resolution' (scalar or [x y] DPI), 'RowsPerStrip', and 'WriteMode' ('overwrite' or 'append'). The CCITT schemes write a 1-bit page with true as white (PhotometricInterpretation WhiteIsZero): 'ccitt' is ITU-T T.4 one-dimensional Modified Huffman coding (Compression 2), 'fax3' is T.4 Group 3 with an EOL before every row (Compression 3, one-dimensional, no fill bits) and 'fax4' is T.6 Group 4 (Compression 4); their strips default to about 8 KB of pixels and the resolution to 72 dpi. GIF: GIF89a with LZW compression; X is uint8 or logical (zero-based) or double (one-based) with a colormap of 1 to 256 colours (padded to a power of 2). Supports 'LoopCount' (Inf or 0..65535), 'DelayTime' (0..655.35 s, stored in hundredths), 'DisposalMethod' ('doNotSpecify', 'leaveInPlace', 'restoreBG', 'restorePrevious'), 'BackgroundColor', 'TransparentColor', 'Comment', 'Location' ([left top]), 'ScreenSize' ([height width]), and 'WriteMode' ('overwrite' or 'append'). PBM/PGM/PPM/PNM: 'Encoding' 'rawbits' (default) or 'ASCII' (plain, lines of at most 70 characters); 'MaxValue' 1..65535 for PGM/PPM (default 65535 for uint16 data, else 255; samples are scaled to it, two big-endian bytes when above 255). PBM takes MxN data (logical as is, other classes white at half range or more); PGM takes MxN data; PPM also takes grayscale (copied to the 3 channels) and indexed images (written as RGB); PNM picks PBM for logical, PGM for other MxN data and PPM for RGB or indexed data. RAS (Sun raster): 1-bit for logical, 8-bit for other grayscale (uint16 scaled to 8 bits), 8-bit with the colormap for indexed data, 24-bit for RGB, 32-bit with 'Alpha' (MxN, alpha byte first); 'Type' 'standard' (BGR), 'rgb' (RGB order) or 'rle' (byte-encoded, 1- and 8-bit only). PCX: version 5, RLE; 8-bit with a 256-entry palette (grayscale gets a gray ramp, logical 0/255) or 24-bit RGB in 3 planes. XWD: X11 version 7 ZPixmap, 8-bit GrayScale (gray ramp) or PseudoColor (indexed) or 24-bit TrueColor (32 bits per pixel, MSB first). The parent folder must be writable; a Windows viewer holding the file can make append fail, and a killed process may leave a temp file. The format comes from the extension or fmt.
 Example: f=[tempname(pwd) '.png']; imwrite([0 0.5 1], f); A=imread(f); delete(f); A   % [0 128 255] uint8
 Example: f=[tempname(pwd) '.jpg']; imwrite(uint8(repmat(0:10:250, 8, 1)), f, 'Quality', 90); A=imread(f); delete(f); size(A)   % [8 26]
+Example: f=[tempname(pwd) '.jpg']; A=uint16([0 1000; 40000 65535]); imwrite(A, f, 'BitDepth', 16, 'Mode', 'lossless'); B=imread(f); i=imfinfo(f); delete(f); [isequal(A, B) i.BitDepth]   % [1 16]
+Example: f=[tempname(pwd) '.pgm']; imwrite(uint8([0 128 255]), f, 'Encoding', 'ASCII'); A=imread(f); delete(f); A   % [0 128 255] uint8
 Example: f=[tempname(pwd) '.gif']; imwrite(uint8([0 1; 2 3]), [0 0 0; 1 0 0; 0 1 0; 0 0 1], f, 'LoopCount', Inf, 'DelayTime', 0.1); i=imfinfo(f); delete(f); i.DelayTime   % 10
-Differences from MATLAB: truecolor GIF and GIF without a colormap (use rgb2ind first), GIF frames whose size differs from the logical screen, the GIF 'TransparentColor', 'BackgroundColor', 'Comment', 'Location' and 'ScreenSize' parameters and the other formats (PBM, PCX, ...) are not supported yet, nor the PNG Transparency, Background and Gamma parameters, lossless or 12-bit JPEG, TIFF compression, the other JPEG, BMP and TIFF parameters, or writing several TIFF pages. 'WriteMode' 'append' creates a missing file. Concurrent writers to the same GIF file are unsupported (no CAS). Logical data is written to BMP and TIFF as 8-bit 0/255 (MATLAB writes 1-bit images). JPEG, BMP and TIFF need the desktop build.
+Example: f=[tempname(pwd) '.tif']; BW=logical(eye(4)); imwrite(BW, f, 'Compression', 'fax4'); A=imread(f); i=imfinfo(f); delete(f); [isequal(A, BW) i.BitDepth]   % [1 1]
+JPEG 2000 ('.jp2' or fmt 'jp2': a JP2 file; '.j2c', '.j2k' or fmt 'j2c', 'j2k': a raw codestream): M-by-N or M-by-N-by-3 data, logical as 1-bit samples, uint8, int8, uint16 and int16 as stored, floating point scaled to 8 bits, an indexed image as its RGB colours. 'Mode' 'lossy' (default; the irreversible 9/7 wavelet) or 'lossless' (the reversible 5/3 wavelet; the file reads back exactly). 'CompressionRatio' r >= 1 (default 1, 'lossy' only): the codestream takes at most 1/r of the bytes of the samples, headers aside; 1 leaves the rate free. 'QualityLayers' 1..20 (default 1; every layer before the last holds half the bytes of the next one), 'ProgressionOrder' 'LRCP' (default), 'RLCP', 'RPCL', 'PCRL' or 'CPRL', 'ReductionLevels' 1..8 wavelet decomposition levels (default 4), 'TileSize' [height width] of at least [128 128] (default: one tile), 'Comment' (a character vector or string, or one comment per entry of a cell array).
+Example: f=[tempname(pwd) '.jp2']; A=uint16(magic(20)*100); imwrite(A, f, 'Mode', 'lossless', 'Comment', 'demo'); B=imread(f); i=imfinfo(f); delete(f); [isequal(A, B) i.BitDepth]   % [1 16]
+RGB data cannot be written to GIF (as in MATLAB): convert it with rgb2ind and write the indexed image and its colormap.
+Differences from MATLAB: GIF without a colormap and HDF files are not supported yet; JPEG 2000 '.jpx' files are refused (write '.jp2'), 'ReductionLevels' is lowered to what a tile holds (log2 of its shorter side, so small images get fewer levels) and, for a binary image whose noise does not fit the encoder's buffer, to the levels that fit, a 'TileSize' beyond the image is cut to it, and comments are stored as Latin-1 text; RAS 'rle' with 24/32-bit data and PBM/PGM with RGB or indexed data are refused; MaxValue above 65535 is refused for ASCII files too; TIFF 'jpeg' compression returns a clear error; a JPEG 'BitDepth' that does not fit the class of the data is an error (uint8 data with 12 or 16, uint16 data in a lossless 8-bit file, values above 4095 with 12); 12-bit lossy colour is written without chroma subsampling, like the 8-bit files; TIFF 'ccitt'/'fax3'/'fax4' take binary (logical) images only, as in MATLAB. 'WriteMode' 'append' creates a missing file. Concurrent writers to the same file are unsupported (no CAS). Logical data is written to BMP, and to TIFF unless a CCITT compression is named, as 8-bit 0/255 (MATLAB writes 1-bit images and compresses binary TIFF with 'ccitt' by default). JPEG, BMP and TIFF need the desktop build.
 
 ## imfinfo
 Information about an image file.
 Syntax: info = imfinfo(filename)
 Syntax: info = imfinfo(filename, fmt)
-Every format gives Filename, FileModDate, FileSize, Format ('png', 'jpg', 'bmp' or 'tif'), FormatVersion, Width, Height, BitDepth (bits per pixel over all samples), ColorType ('grayscale', 'truecolor' or 'indexed') and FormatSignature. PNG adds MATLAB's PNG field set (Colormap, InterlaceType, Transparency, text fields, ...; [] when absent); JPEG adds NumberOfSamples, CodingMethod, CodingProcess and Comment; BMP adds NumColormapEntries, Colormap and CompressionType; TIFF adds ByteOrder, BitsPerSample and SamplesPerPixel. Headers are read directly, so imfinfo works in every build.
-GIF gives a K-by-1 struct array, one element per frame (reading is bounded by 256 MiB), with Format 'GIF', FormatVersion ('89a' or '87a'), Width and Height of the logical screen, BitDepth (bits of the frame's colour table), ColorType 'indexed', FormatSignature, BackgroundColor and TransparentColor (one-based indices, [] when absent), AspectRatio, ColorTable, Interlaced ('yes' or 'no'), DelayTime (hundredths of a second), DisposalMethod, LoopCount (on every element: Inf for loop forever, [] when the file has no loop block) and Left and Top (one-based).
+Every format gives Filename, FileModDate, FileSize, Format ('png', 'jpg', 'bmp', 'tif', ...), FormatVersion, Width, Height, BitDepth (bits per pixel over all samples), ColorType ('grayscale', 'truecolor' or 'indexed') and FormatSignature. PBM/PGM/PPM (Format 'PBM', 'PGM' or 'PPM', FormatSignature 'P1'..'P6') add Encoding ('ASCII' or 'rawbits'), MaxValue and ImageDataOffset; RAS, PCX and XWD (Format 'ras', 'pcx', 'xwd') give the common fields only. PNG adds MATLAB's PNG field set (Colormap, InterlaceType, Transparency, SimpleTransparencyData, BackgroundColor, Chromaticities, Gamma, XResolution, YResolution, ResolutionUnit, SignificantBits, ImageModTime, text fields, ...; [] when absent); JPEG adds NumberOfSamples, CodingMethod, CodingProcess and Comment; BMP adds NumColormapEntries, Colormap and CompressionType; TIFF gives a K-by-1 struct array (one element per page) adding ByteOrder, BitsPerSample, SamplesPerPixel, Compression, PhotometricInterpretation, ImageDescription, XResolution, YResolution, ResolutionUnit and RowsPerStrip. Headers are read directly, so imfinfo works in every build.
+GIF gives a K-by-1 struct array, one element per frame (reading is bounded by 256 MiB), with Format 'GIF', FormatVersion ('89a' or '87a'), Width and Height of the logical screen, BitDepth (bits of the frame's colour table), ColorType 'indexed', FormatSignature, BackgroundColor and TransparentColor (one-based indices, [] when absent), AspectRatio, ColorTable, Interlaced ('yes' or 'no'), DelayTime (hundredths of a second), DisposalMethod, LoopCount (on every element: Inf for loop forever, [] when the file has no loop block), Left, Top (one-based) and Comment.
 Example: f=[tempname(pwd) '.png']; imwrite(uint8(magic(4)), f); i=imfinfo(f); delete(f); i.ColorType   % grayscale
 Example: f=[tempname(pwd) '.gif']; imwrite(uint8([0 1]), [0 0 0; 1 1 1], f, 'DelayTime', 0.25); imwrite(uint8([1 0]), [0 0 0; 1 1 1], f, 'WriteMode', 'append', 'DelayTime', 0.5); i=imfinfo(f); delete(f); [i.DelayTime]   % [25 50]
-Differences from MATLAB: BMP and TIFF return the subset of fields listed above (MATLAB has many more, for TIFF one struct per page); GIF returns the fields listed above (MATLAB also reports comment and other extension data); PBM, PCX and the other formats are not supported yet.
+JPEG 2000 (Format 'jp2', 'jpx', or 'j2c' for a raw codestream) adds NumberOfSamples, Comment (a cell array with the comments of the main header), WaveletDecompositionLevels (the most that imread's 'ReductionLevel' takes) and ChannelDefinition, an m-by-3 cell array with one row per channel: its position in the file, its type ('color', 'opacity', 'premultiplied opacity' or 'unspecified') and its mapping (the colour it carries: 'red', 'green', 'blue', 'gray', 'Y', 'Cb' or 'Cr', or its number when the file names no colour space; 'whole image' for an opacity channel over all colours).
+Example: f=[tempname(pwd) '.j2k']; imwrite(uint8(magic(32)), f, 'ReductionLevels', 3); i=imfinfo(f); delete(f); [i.WaveletDecompositionLevels i.BitDepth]   % [3 8]
+HDF4 (Format 'hdf') gives a 1-by-N struct array in file order (one element per raster image) with FormatVersion ('major.minor.release' or ''), BitDepth (8 or 24), ColorType ('indexed', 'grayscale' or 'truecolor'), FormatSignature ([14 3 19 1]), NumberOfImages, Compression ('none', 'rle', 'jpeg' or 'imcomp'), Interlace ('pixel', 'line', 'plane' or 'none') and Reference.
+Differences from MATLAB: BMP and TIFF return the subset of fields listed above (MATLAB has additional TIFF tags); ICO/CUR is not supported yet. JPEG 2000 returns the fields listed above; the words in ChannelDefinition and the lower-case Format names are MatRust's.
 
 ## im2double
 Convert an image to double precision.
@@ -8914,36 +9931,44 @@ Differences from MATLAB: non-integer or NaN indices are an error.
 ## rgb2ind
 Convert an RGB image to an indexed image.
 Syntax: [X, map] = rgb2ind(RGB, n)
+Syntax: [X, map] = rgb2ind(R, G, B, n)
 Syntax: X = rgb2ind(RGB, map)
 Syntax: [X, map] = rgb2ind(RGB, tol)
 Syntax: [X, map] = rgb2ind(RGB, n, 'nodither')
-RGB is an M-by-N-by-3 double, single, uint8 or uint16 image. With n (1 to 65536 colours) an image with at most n distinct colours is reproduced exactly: map holds its distinct colours in ascending (R, G, B) order. Otherwise map comes from deterministic median cut (Heckbert 1982: the colour box with the longest side is split at its pixel-weighted median until there are n boxes; each entry is the weighted mean of its box) and every pixel takes the nearest entry. With a c-by-3 colormap each pixel takes the nearest colour (Euclidean distance in RGB, the first one on ties). With 0 < tol < 1 the image is quantized uniformly to floor(1/tol)+1 levels per channel and map holds the colours used (at most 65536). X is zero-based: uint8 when map has at most 256 colours, otherwise uint16; map is double in [0, 1].
+RGB is an M-by-N-by-3 double, single, uint8 or uint16 image. With n (1 to 65536 colours) an image with at most n distinct colours is reproduced exactly: map holds its distinct colours in ascending (R, G, B) order. Otherwise map comes from minimum variance quantization (greedy variance cuts after Wu, Graphics Gems II 1991, on the exact distinct colours: the box with the largest pixel-weighted squared error is cut by the axis-aligned plane that leaves the least summed squared error, until there are n boxes; each entry is the weighted mean of its box) and every pixel takes the nearest entry. With a c-by-3 colormap each pixel takes the nearest colour (Euclidean distance in RGB, the first one on ties). With 0 < tol < 1 the image is quantized uniformly to floor(1/tol)+1 levels per channel and map holds the colours used (at most 65536). X is zero-based: uint8 when map has at most 256 colours, otherwise uint16; map is double in [0, 1].
 Example: [X, map] = rgb2ind(uint8(cat(3, [255 0; 0 255], [0 255; 0 255], [0 0; 255 255])), 4); X   % [2 1; 0 3] uint8
 Example: X = rgb2ind(cat(3, [0.1 0.9], [0.1 0.8], [0.2 0.9]), [0 0 0; 1 1 1])   % [0 1] uint8
 Example: [X, map] = rgb2ind(cat(3, [0 0.3 1], [0 0.3 1], [0 0.3 1]), 0.5); map   % [0 0 0; 0.5 0.5 0.5; 1 1 1]
-Differences from MATLAB: 'dither' is accepted but maps without dithering, like 'nodither'. MATLAB's quantizer for n colours is minimum variance quantization, so for images with more than n colours the map (and its order) differs; the rgb2ind(R, G, B, ...) form is not supported.
+Differences from MATLAB: the reference page names minimum variance quantization but not its exact cut rule, histogram resolution or map order, so for images with more than n colours the map (and its order) can differ. 'dither' (default) uses Floyd-Steinberg error diffusion (same inverse-cube cell lookup as dither); 'nodither' maps each pixel to its nearest entry.
 
 ## imresize
 Resize an image.
 Syntax: B = imresize(A, scale)
 Syntax: B = imresize(A, [numrows numcols])
 Syntax: B = imresize(..., method, 'Antialiasing', tf)
-Each plane of a 2-D or M-by-N-by-C image is resampled separably. A scale gives ceil(scale * size) rows and columns; a size [r c] uses r/rows and c/cols as the scales, and NaN in one entry keeps the aspect ratio (the other axis is scaled by the same factor, rounded up). Output pixel x (1-based) samples the input at u = x/scale + 0.5*(1 - 1/scale). Methods: 'bicubic' (default; Keys 1981 cubic convolution, a = -0.5), 'bilinear' (triangle) and 'nearest'. When shrinking with bilinear or bicubic, 'Antialiasing' (default true) widens the kernel by 1/scale; the weights are always normalised to sum 1. Pixels beyond the edges repeat the edge pixel. The class is kept (integers rounded and saturated; logical results are true above 0.5). Scale 1 returns the input. An antialiasing kernel may span at most max(2^20, 4*size+8) samples, which every scale of at least 1/size meets; a smaller scale is an error (use 'Antialiasing', false).
+Syntax: B = imresize(A, 'Scale', s, 'OutputSize', [r c], 'Method', method)
+Syntax: [Y, newmap] = imresize(X, map, ..., 'Colormap', 'optimized', 'Dither', tf)
+Each plane of a 2-D or M-by-N-by-C image is resampled separably. A scale (scalar, or [row col] with 'Scale') gives ceil(scale * size) rows and columns; a size [r c] (or 'OutputSize') uses r/rows and c/cols as the scales, and NaN in one entry keeps the aspect ratio (the other axis is scaled by the same factor, rounded up); with both, OutputSize sets the size and Scale the kernel scale. Output pixel x (1-based) samples the input at u = x/scale + 0.5*(1 - 1/scale). Methods: 'bicubic' (default; Keys 1981 cubic convolution, a = -0.5, width 4), 'bilinear' or 'triangle' (width 2), 'nearest', 'box' (width 1), 'lanczos2' (width 4) and 'lanczos3' (width 6; lanczos_a(x) = sinc(x) sinc(x/a)), or a custom kernel {f, width} where f is called once on a column of distances. When shrinking with any method but 'nearest', 'Antialiasing' (default true) widens the kernel by 1/scale; the weights are always normalised to sum 1. Pixels beyond the edges repeat the edge pixel. The class is kept (integers rounded and saturated; logical results are true above 0.5). Scale 1 returns the input. An antialiasing kernel may span at most max(2^20, 4*size+8) samples, which every scale of at least 1/size meets; a smaller scale is an error (use 'Antialiasing', false).
 Example: imresize([1 2; 3 4], 2, 'nearest')   % [1 1 2 2; 1 1 2 2; 3 3 4 4; 3 3 4 4]
 Example: size(imresize(zeros(4, 8), [NaN 6]))   % [3 6]
 Example: imresize(uint8(magic(4)), 0.5)
-Differences from MATLAB: the reference page does not describe the border handling or the kernel normalisation; MatRust repeats edge pixels, so values next to the border can differ. The 'box', 'triangle', 'lanczos2' and 'lanczos3' methods, custom kernels, indexed images (X, map) and the 'Colormap', 'Dither', 'Scale' and 'OutputSize' names are not supported yet.
+Example: imresize([1 2 3 4; 5 6 7 8], 0.5, 'box')   % [3.5 5.5]
+Example: size(imresize(ones(6, 4), 'Scale', [0.5 2], 'Method', 'lanczos3'))   % [3 8]
+Example: [Y, newmap] = imresize([1 2; 2 1], [0 0 0; 1 1 1], 2, 'nearest')   % Y = [1 1 2 2; ...], newmap unchanged
+Indexed images: 'nearest' resizes the indices and returns the map unchanged; other methods resize the RGB image and quantize it again with rgb2ind (Colormap 'optimized', the default: a new map of at most size(map, 1) colours; 'original': the input map), dithered unless 'Dither' is false. Double X gives 1-based double Y; uint8/uint16 X gives zero-based integer Y.
+Differences from MATLAB: the reference page does not describe the border handling or the kernel normalisation; MatRust repeats edge pixels, so values next to the border can differ. The optimized indexed map comes from rgb2ind's minimum variance quantization, so it can differ from MATLAB's.
 
 ## imrotate
 Rotate an image.
 Syntax: J = imrotate(I, angle)
 Syntax: J = imrotate(I, angle, method, bbox)
-Rotates counterclockwise by angle degrees about the image centre ((width+1)/2, (height+1)/2). Methods: 'nearest' (default) and 'bilinear'. bbox 'loose' (default) makes the output large enough for the whole rotated image: ceil(w|cos| + h|sin|) columns by ceil(w|sin| + h|cos|) rows; 'crop' keeps the input size. Points outside the input read 0 (bilinear blends with 0 at the border). Exact multiples of 90 degrees use rot90, without interpolation; with 'crop' the turned image is then cut or padded with 0 to the input size, centred (an odd difference cuts the extra row or column from the bottom or right, or pads it at the top or left). The class is kept (logical results are true above 0.5). Works on 2-D and M-by-N-by-C arrays.
+Rotates counterclockwise by angle degrees about the image centre ((width+1)/2, (height+1)/2). Methods: 'nearest' (default), 'bilinear' and 'bicubic' (Keys cubic convolution, a = -0.5, on the 4-by-4 neighbourhood; values can leave the input range, integer classes round and saturate). bbox 'loose' (default) makes the output large enough for the whole rotated image: ceil(w|cos| + h|sin|) columns by ceil(w|sin| + h|cos|) rows; 'crop' keeps the input size. Points outside the input read 0 (bilinear blends with 0 at the border). Exact multiples of 90 degrees use rot90, without interpolation; with 'crop' the turned image is then cut or padded with 0 to the input size, centred (an odd difference cuts the extra row or column from the bottom or right, or pads it at the top or left). The class is kept (logical results are true above 0.5). Works on 2-D and M-by-N-by-C arrays.
 Example: imrotate([1 2; 3 4], 90)   % [2 4; 1 3]
 Example: size(imrotate(ones(6, 8), 30))   % [10 10]
 Example: imrotate(magic(4), 30, 'bilinear', 'crop')
 Example: imrotate(reshape(1:12, 3, 4), 90, 'crop')   % [0 10 11 12; 0 7 8 9; 0 4 5 6]
-Differences from MATLAB: 'bicubic', the 'FillValues' option and categorical images are not supported yet. MATLAB does not publish its 'loose' output size; MatRust's formula above may give a different size for some angles. MATLAB does not publish the half-pixel placement of a quarter turn with 'crop' on a non-square image either; the rule above is MatRust's (GNU Octave's image package resamples instead, which mixes rows).
+Example: imrotate(magic(4), 30, 'bicubic', 'crop')
+Differences from MATLAB: the 'FillValues' option and categorical images are not supported yet. MATLAB does not publish its 'loose' output size; MatRust's formula above may give a different size for some angles. MATLAB does not publish the half-pixel placement of a quarter turn with 'crop' on a non-square image either; the rule above is MatRust's (GNU Octave's image package resamples instead, which mixes rows).
 
 ## imcrop
 Crop an image to a rectangle.
@@ -8955,11 +9980,13 @@ Differences from MATLAB: imcrop needs a rectangle: the interactive forms, the se
 ## imtranslate
 Translate an image.
 Syntax: B = imtranslate(A, [tx ty])
-Syntax: B = imtranslate(A, [tx ty], method, 'FillValues', v)
-Positive tx moves the image right and positive ty moves it down: B(r, c) = A(r - ty, c - tx). Fractional shifts use bilinear interpolation (default; 'nearest' rounds the position); pixels from outside the image take FillValues (default 0) and bilinear samples next to the border blend with it. The output keeps the input size and class. Works on 2-D and M-by-N-by-C arrays.
+Syntax: B = imtranslate(A, [tx ty], method, 'FillValues', v, 'OutputView', view)
+Positive tx moves the image right and positive ty moves it down: B(r, c) = A(r - ty, c - tx). Fractional shifts use bilinear interpolation (default; 'nearest' rounds the position; 'bicubic' is Keys cubic convolution, a = -0.5); pixels from outside the image take FillValues (default 0; a scalar or one value per channel) and samples next to the border blend with it. OutputView 'same' (default) keeps the input size; 'full' keeps the pixel grid and extends it to hold the input frame and the whole translated image (columns min(1, floor(1 + tx)) to max(w, ceil(w + tx)), rows likewise). The class is kept (integers rounded and saturated). Works on 2-D and M-by-N-by-C arrays.
 Example: imtranslate([1 2 3; 4 5 6; 7 8 9], [1 0])   % [0 1 2; 0 4 5; 0 7 8]
 Example: imtranslate([2 4 8], [0.5 0])   % [1 3 6]
-Differences from MATLAB: 'bicubic', OutputView 'full', three-element translations and per-channel fill values are not supported yet.
+Example: imtranslate([1 2; 3 4], [1 1], 'OutputView', 'full')   % [0 0 0; 0 1 2; 0 3 4]
+Example: imtranslate(magic(4), [0.5 -0.25], 'bicubic')
+Differences from MATLAB: three-element translations of volumes are not supported yet. The reference page does not publish the 'full' grid for fractional shifts; MatRust's rule is above.
 
 ## imref2d
 Spatial referencing object for a 2-D image (value class).
@@ -9026,7 +10053,7 @@ Syntax: tform = affine2d(T)
 T is 3-by-3 with last column [0; 0; 1], finite and invertible; points map as rows: [x y 1] = [u v 1]*T, the same as affinetform2d(T.'). Properties: T (settable) and Dimensionality (read-only). Methods: transformPointsForward, transformPointsInverse, invert, outputLimits, isRigid, isSimilarity, isTranslation. MATLAB recommends affinetform2d for new code.
 Example: t = affine2d([1 0 0; 0 1 0; 5 7 1]); [x, y] = transformPointsForward(t, 1, 1)   % 6, 8
 Example: a = affinetform2d(affine2d([2 0 0; 1 1 0; 0 0 1])); a.A   % [2 1 0; 0 1 0; 0 0 1]
-Differences from MATLAB: 3-D (affine3d) and single-precision objects are not supported yet.
+Differences from MATLAB: single-precision objects are not supported yet.
 
 ## transformPointsForward
 Apply a 2-D geometric transformation to points.
@@ -9190,10 +10217,10 @@ Example: B = imwarp(magic(4), rigidtform2d(90, [0 0]))   % rot90(magic(4), -1)
 Example: [B, RB] = imwarp(ones(4), simtform2d(1.5, 0, [0 0])); RB.XWorldLimits   % [0.75 6.75]
 Example: B = imwarp([2 4 6 8], transltform2d(0.5, 0), 'OutputView', imref2d([1 4]), 'FillValues', 10, 'SmoothEdges', true)   % [6 3 5 7]
 Example: B = imwarp(magic(3), cat(3, ones(3), zeros(3)))   % columns shift left; last column 0
-Differences from MATLAB: the reference page does not give the edge rules or the rounding of the default output size; MatRust chooses these: a sample point is interpolated only inside the pixel-centre hull [1, N] x [1, M] (within 1e-9 pixel), cubic taps past the border repeat the edge pixel, SmoothEdges pads by 2 pixels, and the default size is ceil(extent / pixel extent) with the limits widened evenly. Categorical images, 3-D transformations (imref3d, affinetform3d), projective transformations and the Warper object are not supported yet.
+Differences from MATLAB: the reference page does not give the edge rules or the rounding of the default output size; MatRust chooses these: a sample point is interpolated only inside the pixel-centre hull [1, N] x [1, M] (within 1e-9 pixel), cubic taps past the border repeat the edge pixel, SmoothEdges pads by 2 pixels, and the default size is ceil(extent / pixel extent) with the limits widened evenly. Categorical images and the Warper object are not supported yet. Projective transformations (projtform2d, projective2d) map each output pixel through the inverse homography. A volume V (M-by-N-by-P) with a 3-D transformation (affinetform3d, rigidtform3d, simtform3d, transltform3d, affine3d, rigid3d) and an optional imref3d RA / OutputView is warped with the same rules in three dimensions (FillValues a scalar; RB an imref3d).
 
 ## imregtform
-Estimate the geometric transformation that aligns two 2-D images (intensity-based registration).
+Estimate the geometric transformation that aligns two 2-D images or two 3-D volumes (intensity-based registration).
 Syntax: tform = imregtform(moving, fixed, transformType, optimizer, metric)
 Syntax: tform = imregtform(moving, Rmoving, fixed, Rfixed, transformType, optimizer, metric)
 Syntax: tform = imregtform(..., 'DisplayOptimization', tf, 'InitialTransformation', tform0, 'PyramidLevels', n)
@@ -9201,27 +10228,36 @@ moving and fixed are 2-D grayscale images of class single, double, int8, int16, 
 Example: [x, y] = meshgrid(1:64); fixed = exp(-((x - 26).^2 + (y - 34).^2)/60) + 0.8*exp(-((x - 40).^2 + (y - 24).^2)/30) + 0.6*exp(-((x - 38).^2 + (y - 44).^2)/40); [optimizer, metric] = imregconfig('monomodal'); moving = imwarp(fixed, transltform2d(2.5, -1.5), 'OutputView', imref2d(size(fixed))); tform = imregtform(moving, fixed, 'translation', optimizer, metric); tform.Translation   % about [-2.5 1.5]
 Example: [x, y] = meshgrid(1:64); fixed = exp(-((x - 26).^2 + (y - 34).^2)/60) + 0.8*exp(-((x - 40).^2 + (y - 24).^2)/30) + 0.6*exp(-((x - 38).^2 + (y - 44).^2)/40); [optimizer, metric] = imregconfig('monomodal'); moving = imwarp(fixed, rigidtform2d(3, [1 -2]), 'OutputView', imref2d(size(fixed))); optimizer.GradientMagnitudeTolerance = 1e-6; tform = imregtform(moving, fixed, 'rigid', optimizer, metric, 'PyramidLevels', 2); tform.RotationAngle   % about -3 (-2.96; -2.45 with the default tolerance)
 Example: [x, y] = meshgrid(1:64); fixed = exp(-((x - 26).^2 + (y - 34).^2)/60) + 0.8*exp(-((x - 40).^2 + (y - 24).^2)/30) + 0.6*exp(-((x - 38).^2 + (y - 44).^2)/40); [optimizer, metric] = imregconfig('multimodal'); optimizer.MaximumIterations = 300; moving = 1 - imwarp(fixed, transltform2d(2.5, -1.5), 'OutputView', imref2d(size(fixed))); tform = imregtform(moving, fixed, 'translation', optimizer, metric); tform.Translation   % about [-2.5 1.5] (inverted brightness)
-Differences from MATLAB: the reference pages do not give the algorithm; MatRust chooses these: the pyramid filter ([1 3 3 1]/8 over pixel pairs) and the minimum image size, the parameter scaling and step units above (so OnePlusOneEvolutionary settings tuned for MATLAB can behave differently), metric gradients from central differences, the random generators and seeds, and the DisplayOptimization text. NumberOfHistogramBins is at most 4096. Results can differ from MATLAB's in the digits and, for hard cases, in the optimum found. 3-D volumes (imref3d), imregcorr, imregdemons and feature-based registration are not supported yet.
+Volumes: moving and fixed may both be 3-D grayscale volumes (the reference pages: both must have the same dimensionality; an M-by-N-by-3 array is a 3-plane volume, not an RGB image, and RGB images with imref2d referencing are rejected: convert them with rgb2gray). Rmoving and Rfixed are then imref3d objects and transformType gives a transltform3d, rigidtform3d, simtform3d or affinetform3d; the same metrics, optimizers, options and units apply per voxel, and every dimension needs at least 4*2^(PyramidLevels-1) voxels. Rotations are searched as a rotation vector (axis times angle) about the centre of the fixed world box; InitialTransformation must be a 3-D transformation object (rigid3d and affine3d also work).
+Example: [x, y, z] = meshgrid(1:20, 1:22, 1:18); fixed = exp(-((x - 9).^2/18 + (y - 11).^2/10 + (z - 9).^2/14)) + 0.7*exp(-((x - 13).^2/8 + (y - 13).^2/14 + (z - 10).^2/9)); [optimizer, metric] = imregconfig('monomodal'); moving = imwarp(fixed, transltform3d([1.5 -1 0.5]), 'OutputView', imref3d(size(fixed))); tform = imregtform(moving, fixed, 'translation', optimizer, metric, 'PyramidLevels', 2); class(tform)   % 'transltform3d'; tform.Translation about [-1.5 1 -0.5]
+Differences from MATLAB: the reference pages do not give the algorithm; MatRust chooses these: the pyramid filter ([1 3 3 1]/8 over pixel pairs) and the minimum image size, the parameter scaling and step units above (so OnePlusOneEvolutionary settings tuned for MATLAB can behave differently), metric gradients from central differences, the random generators and seeds, and the DisplayOptimization text. NumberOfHistogramBins is at most 4096. Results can differ from MATLAB's in the digits and, for hard cases, in the optimum found. imregcorr, imregdemons and feature-based registration are not supported yet.
 
 ## imregister
-Register two 2-D images by intensity: align moving with fixed.
+Register two 2-D images or two 3-D volumes by intensity: align moving with fixed.
 Syntax: movingReg = imregister(moving, fixed, transformType, optimizer, metric)
 Syntax: [movingReg, Rreg] = imregister(moving, Rmoving, fixed, Rfixed, transformType, optimizer, metric)
 Syntax: [movingReg, Rreg] = imregister(..., 'DisplayOptimization', tf, 'InitialTransformation', tform0, 'PyramidLevels', n)
 Estimates tform as imregtform does (same inputs and options) and returns movingReg = imwarp(moving, Rmoving, tform, 'OutputView', Rfixed) with linear interpolation: movingReg has the size of fixed and the class of moving, and pixels that map outside moving are 0. Rreg is Rfixed (imref2d(size(fixed)) when no referencing objects are given). Use imregtform to get the transformation itself, and imshowpair or imfuse to compare movingReg with fixed.
 Example: [x, y] = meshgrid(1:64); fixed = exp(-((x - 26).^2 + (y - 34).^2)/60) + 0.8*exp(-((x - 40).^2 + (y - 24).^2)/30) + 0.6*exp(-((x - 38).^2 + (y - 44).^2)/40); [optimizer, metric] = imregconfig('monomodal'); moving = imwarp(fixed, rigidtform2d(3, [1 -2]), 'OutputView', imref2d(size(fixed))); movingReg = imregister(moving, fixed, 'rigid', optimizer, metric); max(max(abs(movingReg(8:56, 8:56) - fixed(8:56, 8:56))))   % about 0.02
 Example: [x, y] = meshgrid(1:64); fixed = exp(-((x - 26).^2 + (y - 34).^2)/60) + 0.8*exp(-((x - 40).^2 + (y - 24).^2)/30) + 0.6*exp(-((x - 38).^2 + (y - 44).^2)/40); [optimizer, metric] = imregconfig('monomodal'); moving = imwarp(fixed, transltform2d(2, 1), 'OutputView', imref2d(size(fixed))); [movingReg, Rreg] = imregister(uint8(255*moving), uint8(255*fixed), 'translation', optimizer, metric); class(movingReg)   % 'uint8'
-Differences from MATLAB: the estimate follows the choices listed under imregtform. 3-D volumes are not supported yet.
+Volumes: with 3-D grayscale volumes (and imref3d Rmoving/Rfixed) movingReg is imwarp(moving, Rmoving, tform, 'OutputView', Rfixed) of the 3-D tform (trilinear, fill 0) and Rreg is an imref3d.
+Example: [x, y, z] = meshgrid(1:20, 1:22, 1:18); fixed = exp(-((x - 9).^2/18 + (y - 11).^2/10 + (z - 9).^2/14)) + 0.7*exp(-((x - 13).^2/8 + (y - 13).^2/14 + (z - 10).^2/9)); [optimizer, metric] = imregconfig('monomodal'); moving = imwarp(fixed, transltform3d([1.5 -1 0.5]), 'OutputView', imref3d(size(fixed))); [movingReg, Rreg] = imregister(moving, fixed, 'translation', optimizer, metric, 'PyramidLevels', 2); Rreg.ImageSize   % [22 20 18]
+Differences from MATLAB: the estimate follows the choices listed under imregtform.
 
 ## fspecial
 Create a predefined 2-D filter.
 Syntax: h = fspecial(type)
 Syntax: h = fspecial(type, parameters)
+Syntax: h = fspecial('disk', radius)
+Syntax: h = fspecial('motion', len, theta)
 'average' (hsize, default 3): ones(hsize)/numel. 'gaussian' (hsize 3, sigma 0.5): exp(-(x^2+y^2)/(2 sigma^2)) normalised to sum 1. 'log' (hsize 5, sigma 0.5): (x^2+y^2-2 sigma^2) hg/(sigma^4 sum(hg)), shifted so the kernel sums to 0. 'laplacian' (alpha 0.2): 4/(alpha+1) [alpha/4 (1-alpha)/4 alpha/4; (1-alpha)/4 -1 (1-alpha)/4; alpha/4 (1-alpha)/4 alpha/4]. 'unsharp' (alpha 0.2): 1/(alpha+1) [-alpha alpha-1 -alpha; alpha-1 alpha+5 alpha-1; -alpha alpha-1 -alpha]. 'prewitt' [1 1 1; 0 0 0; -1 -1 -1] and 'sobel' [1 2 1; 0 0 0; -1 -2 -1] (horizontal edges; transpose for vertical). hsize is n or [rows cols].
+'disk' (radius 5): unit-sum circle/pixel intersection areas. 'motion' (len 9, theta 0): normalised max(1-distance,0) weights about a centred segment; theta is counterclockwise in degrees, with horizontal/vertical vector outputs.
+Example: fspecial('disk', 1)
+Example: fspecial('motion', 9, 45)
 Example: fspecial('average', 2)   % 0.25 * ones(2)
 Example: fspecial('sobel')   % [1 2 1; 0 0 0; -1 -2 -1]
 Example: fspecial('gaussian', 5, 1)
-Differences from MATLAB: 'disk' and 'motion' are not supported yet.
+Differences from MATLAB: kernel dimensions are limited to 4096. Fractional disk radii use the smallest centred odd grid covering the disk. Motion lengths must be in [1, 4096].
 
 ## imfilter
 Filter an image with a 2-D kernel.
@@ -9241,6 +10277,47 @@ Correlates with a Gaussian kernel normalised to sum 1. sigma is a positive scala
 Example: imgaussfilt(magic(4))
 Example: imgaussfilt(uint8(magic(5)), 1, 'Padding', 'symmetric')
 Differences from MATLAB: FilterSize is limited to 4096 (MATLAB has no published limit).
+
+## imgradientxy
+Directional gradients of a 2-D grayscale or binary image.
+Syntax: [Gx, Gy] = imgradientxy(I)
+Syntax: [Gx, Gy] = imgradientxy(I, method)
+Methods are 'sobel' (default), 'prewitt', 'central' and 'intermediate'. Values beyond an image border repeat the nearest pixel. Sobel and Prewitt use unnormalised 3-by-3 derivatives. Central differences divide the two-neighbour difference by two; intermediate differences subtract the current pixel from the next. Gx points toward increasing columns and Gy toward increasing rows. Outputs are double, or single for single input. One output returns Gx.
+Example: [Gx,Gy] = imgradientxy([1 2 4; 2 3 5; 4 5 7])
+Example: [Gx,Gy] = imgradientxy(single([1 2 3; 3 4 5]), 'central')
+Differences from MATLAB: workspace is bounded by the current memory limit.
+
+## imgradient
+Gradient magnitude and direction of a 2-D grayscale or binary image.
+Syntax: [Gmag, Gdir] = imgradient(I)
+Syntax: [Gmag, Gdir] = imgradient(I, method)
+Syntax: [Gmag, Gdir] = imgradient(Gx, Gy)
+Uses the imgradientxy methods, plus 'roberts' diagonal differences. The default is 'sobel'. Image borders repeat the nearest pixel. Magnitude is the unnormalised Euclidean norm. Direction is in degrees from -180 to 180, counterclockwise from the positive column axis; a derivative toward increasing rows has negative direction. Zero gradients have direction zero. The component form requires equally sized numeric matrices. Outputs are double, or single for single input; one output returns magnitude.
+Example: [Gmag,Gdir] = imgradient([1 2 3; 3 4 5], 'prewitt')
+Example: [Gmag,Gdir] = imgradient([1 0 -1], [0 1 0])
+Example: imgradient([1 2 3; 3 4 5], 'roberts')
+Differences from MATLAB: workspace is bounded by the current memory limit.
+
+## fibermetric
+Enhance bright or dark elongated structures with multiscale Frangi vesselness.
+Syntax: B = fibermetric(I)
+Syntax: B = fibermetric(I, thickness)
+Syntax: B = fibermetric(I, thickness, 'StructureSensitivity', s, 'ObjectPolarity', p)
+For a 2-D numeric grayscale image, takes the maximum Hessian vesselness across the requested thicknesses. Thickness is a positive integer or vector (default 4:2:14). ObjectPolarity is 'bright' (default) or 'dark'. StructureSensitivity is a positive finite scalar; its default is one percent of the input class range (0.01 for double/single, 2.55 for uint8). Output is double for double input and single otherwise. Uses scale-normalised Gaussian second derivatives with sigma equal to half the thickness, four-sigma truncation, zero-sum derivative samples, and Frangi's shape parameter 0.5. Border values repeat the nearest pixel.
+Example: A=zeros(16); A(:,7:10)=1; B=fibermetric(A,4)
+Example: A=ones(16); A(:,7:10)=0; B=fibermetric(A,[2 4 6],'ObjectPolarity','dark','StructureSensitivity',0.05)
+Differences from MATLAB: 3-D volumes are not supported yet. Images must be finite. Thickness is limited to 128 scales with values at most 512. Workspace and total filtering work are bounded. The public reference does not specify Gaussian sampling, truncation, border treatment or the thickness-to-sigma mapping; the choices above define those details here.
+
+## imboxfilt
+Box filtering of each 2-D plane of a numeric array.
+Syntax: B = imboxfilt(A)
+Syntax: B = imboxfilt(A, filterSize)
+Syntax: B = imboxfilt(A, filterSize, 'Padding', p, 'NormalizationFactor', f)
+FilterSize is an odd positive scalar or [rows cols] (default 3). Padding is 'replicate' (default), 'circular', 'symmetric' (mirror including the border pixel), or a numeric constant. The default normalization is 1/prod(filterSize), giving local means; use 1 for local sums. Output keeps the input shape and class, with integer results rounded half away from zero and saturated. Uses two sliding sum passes.
+Example: imboxfilt([1 2 3; 4 5 6; 7 8 9])
+Example: imboxfilt(uint8([1 2 3; 4 5 6]),[3 5],'Padding','symmetric')
+Example: imboxfilt([1 2; 3 4],3,'Padding',0,'NormalizationFactor',1)
+Differences from MATLAB: each filter side is limited to 4095; workspace is bounded. Results for NaN or Inf input are undefined.
 
 ## medfilt2
 2-D median filtering.
@@ -9269,12 +10346,13 @@ Composite of two images.
 Syntax: C = imfuse(A, B)
 Syntax: C = imfuse(A, B, method)
 Syntax: C = imfuse(..., 'Scaling', scaling, 'ColorChannels', channels)
+Syntax: [C, RC] = imfuse(A, B, ...)
 Syntax: [C, RC] = imfuse(A, RA, B, RB, ...)
 A and B are grayscale or truecolor images of class double, single, logical, uint8, uint16 or int16; C is uint8. method: 'falsecolor' (default) puts A and B in different colour channels of an RGB image, so equal intensities look gray and differences look green or magenta; 'blend' is the mean (A + B) / 2; 'diff' is the absolute difference |A - B|; 'montage' places A and B side by side, [A B]; 'checkerboard' takes alternating tiles from A and B. 'falsecolor' and 'diff' convert RGB images to grayscale with the rgb2gray weights; the other methods keep colour (a grayscale image beside an RGB one is repeated in the three channels). Images of different sizes are padded with zeros at the bottom and right to the larger height and width. Each image is first put on its class's 0..1 scale (as im2double); Scaling 'independent' (default) then stretches each image's smallest..largest value to 0..1, 'joint' stretches the smallest..largest value of both images together, and 'none' leaves the values; the composite is converted as im2uint8. ColorChannels (falsecolor only) is [R G B] with 1 for A, 2 for B and 0 for neither; 'green-magenta' (default) is [2 1 2] and 'red-cyan' is [1 2 2].
 Example: imfuse(uint8([0 100; 200 255]), uint8([50 50; 150 250]))   % 2x2x3 uint8; green channel [0 100; 200 255]
 Example: imfuse(uint8([20 40]), uint8([60 120]), 'blend', 'Scaling', 'joint')   % uint8 [51 153]
 Example: imfuse(uint8([10 20 30]), uint8([40; 50]), 'montage', 'Scaling', 'none')   % uint8 [10 20 30 40 0 0; 0 0 0 50 0 0]
-Differences from MATLAB: the reference page does not give the formulas; MatRust chooses these: padding comes before scaling, so padded zeros take part in the scaling range; an image (or, with 'joint', both images) whose values are all equal is not stretched; 'blend' uses equal weights; 'diff' is not stretched after the difference; 'checkerboard' uses tiles of ceil(rows/8) by ceil(cols/8) pixels with the top-left tile from A. imfuse(A, RA, B, RB) with imref2d RA and RB: the output covers the union of both world extents at RA's pixel extents (starting at the lower world limits, whole pixels); A and B are resampled onto that grid with linear interpolation (identity transformation; pixels outside an image get its class's zero on the unit scale: 0 for uint8, uint16, logical and floating images, 32768/65535 (about 0.5) for int16, which shows as 128 with 'Scaling', 'none'; otherwise the fill takes part in the scaling range like the padded zeros), then fused as above; RC is the imref2d of the output ('montage': twice as wide). The second output RC is given only for this form; referencing structs and other objects are not supported yet.
+Differences from MATLAB: the reference page does not give the formulas; MatRust chooses these: padding comes before scaling, so padded zeros take part in the scaling range; an image (or, with 'joint', both images) whose values are all equal is not stretched; 'blend' uses equal weights; 'diff' is not stretched after the difference; 'checkerboard' uses tiles of ceil(rows/8) by ceil(cols/8) pixels with the top-left tile from A. imfuse(A, RA, B, RB) with imref2d RA and RB: the output covers the union of both world extents at RA's pixel extents (starting at the lower world limits, whole pixels); A and B are resampled onto that grid with linear interpolation (identity transformation; pixels outside an image get its class's zero on the unit scale: 0 for uint8, uint16, logical and floating images, 32768/65535 (about 0.5) for int16, which shows as 128 with 'Scaling', 'none'; otherwise the fill takes part in the scaling range like the padded zeros), then fused as above; RC is the imref2d of the output ('montage': twice as wide). For imfuse(A, B, ...), RC is imref2d(size(C)) (one world unit per pixel). Referencing structs and other objects are not supported yet.
 
 ## imshowpair
 Show two images as a composite.
@@ -9285,7 +10363,7 @@ Syntax: imshowpair(A, RA, B, RB, ...)
 Shows imfuse(A, B, ...) with imshow in the current axes, or in the axes given by 'Parent'; methods 'falsecolor' (default), 'blend', 'diff', 'montage' and 'checkerboard' and the Scaling and ColorChannels options are those of imfuse. h is the image object; its CData is the uint8 composite. Works without a window: save the figure with saveas or exportgraphics.
 Example: h = imshowpair(uint8(magic(4)), uint8(magic(4)'), 'diff'); size(h.CData)   % [4 4]
 Example: imshowpair(rand(8), rand(8), 'montage', 'Scaling', 'joint')
-Differences from MATLAB: 'Interpolation' ('nearest' or 'bilinear') is accepted and ignored; imshowpair(A, RA, B, RB) shows imfuse(A, RA, B, RB, ...) (the union of both world extents, see imfuse) as a plain image in pixel coordinates, not placed at RC's world limits.
+Differences from MATLAB: 'Interpolation' ('nearest' or 'bilinear') is accepted and ignored; imshowpair(A, RA, B, RB) shows imfuse(A, RA, B, RB, ...) (the union of both world extents, see imfuse) at its world position: XData and YData are the centres of the first and last column and row of RC, so the axes show world coordinates. RA and RB must both be imref2d objects.
 
 ## detectCheckerboardPoints
 Detect checkerboard pattern corners in images.
@@ -9705,9 +10783,58 @@ Differences from MATLAB: A handle made by localfunctions is resolved by name whe
 ## dbstack
 Show the stack of named function and script calls.
 Syntax: st = dbstack; st = dbstack(n); st = dbstack('-completenames'); [st, k] = dbstack; dbstack
-Returns a column struct array with fields file, name and line, innermost call first. The argument n skips that many frames. At the command line the stack is empty.
+Returns a column struct array with fields file, name and line, innermost call first. The argument n skips that many frames. At the command line the stack is empty. When paused in the debugger, command-form dbstack marks the selected frame with > and the second output k gives its 1-based index.
 Example: numel(dbstack)   % 0
 Differences from MATLAB: dbstack omits anonymous function frames.
+
+## dbcont
+Continue execution from a debugger pause.
+Syntax: dbcont
+Enter at the K>> prompt to resume until the next breakpoint. Outside a pause this command reports an error.
+Differences from MATLAB: Requires a host with debugger input.
+
+## dbstep
+Step over, into, or out of executable lines during a debugger pause.
+Syntax: dbstep; dbstep N; dbstep in; dbstep out; dbstep(N); dbstep('in'); dbstep('out')
+Enter at K>>. Plain dbstep executes the current line and pauses before the next executable line in the current frame, or in its caller after a return. N must be a positive integer and counts line visits in the same way as repeated dbstep, including loop iterations; called frames do not count. The in form stops at the first executable line of the next called user function or script, or acts like dbstep if the line calls none. The out form finishes the current frame and stops at the next executed line in its caller; at the top frame it acts like dbcont. Plain dbstep skips breakpoints in called functions; dbstep N (including explicit dbstep 1) and dbstep out pause at encountered breakpoints. Enabled event stops can interrupt any step. Stops after a return are at the next executed caller line; there is no extra end-of-function pause. Pauses inside evalc captures and parfor bodies are suppressed. Requires a host with debugger input. Outside debug mode this command reports an error.
+
+## dbquit
+End debugging and return to the top-level workspace.
+Syntax: dbquit
+Enter at K>> to stop the current run, unwinding all its function frames. Breakpoints remain set. Outside a pause this command reports an error.
+Differences from MATLAB: Nested debugger sessions and the all argument are not supported.
+
+## dbup
+Shift the current debug workspace to a caller frame.
+Syntax: dbup; dbup N; dbup(N)
+Enter at K>> during a debugger pause to inspect or modify variables in a calling function or script workspace, or in the base workspace. N must be a positive integer and moves N frames up toward the top of the stack, clamping at the top. Outside debug mode this command reports an error.
+Differences from MATLAB: Requires a host with debugger input.
+
+## dbdown
+Shift the current debug workspace back toward the stopped frame.
+Syntax: dbdown; dbdown N; dbdown(N)
+Enter at K>> during a debugger pause after dbup to move back toward the workspace where execution paused. N must be a positive integer and moves N frames down toward the stopped frame, clamping at the stopped frame. Outside debug mode this command reports an error.
+Differences from MATLAB: Requires a host with debugger input.
+
+## keyboard
+Pause at this statement and open the K>> debugger prompt.
+Syntax: keyboard
+The pause is in the workspace of the script or function that calls keyboard, and the K>> prompt evaluates commands there. Use dbcont to continue with the statement after keyboard, dbstep to step, or dbquit to stop the run.
+Example: keyboard; x = 1;
+Differences from MATLAB: Hosts without debugger input continue with one warning per run.
+
+## dbtype
+Display the contents of a file with line numbers.
+Syntax: dbtype FILE; dbtype FILE START; dbtype FILE START:END; dbtype FILE>LOCALFN; dbtype('FILE', 'START:END')
+FILE is a name on the search path, a relative path or an absolute path, with or without .m or .mr. An explicit extension binds only that file. Line numbers are left-aligned in a 6-character column before each line. FILE>LOCALFN displays only that local function or class method using its file-relative line numbers. Works both outside debug mode and while paused at K>>.
+Differences from MATLAB: Line numbers use a 6-character left-aligned field (`%-5d `).
+
+## echo
+Control whether executed lines of scripts and functions are displayed.
+Syntax: echo on; echo off; echo; echo FILE on; echo FILE off; echo FILE; echo on all; echo off all; echo('on'); echo('FILE', 'on')
+echo on, echo off and echo toggle echoing for all scripts. echo FILE on, echo FILE off and echo FILE toggle echoing for the named file. echo on all and echo off all enable or disable echoing for all functions. Each executed statement echoes its source line before any output from that line, repeating on each loop iteration. Comments and blank lines are not echoed. Echoing remains active in non-interactive runs.
+Example: echo on; echo off
+Differences from MATLAB: Multi-line statements echo their starting line only.
 
 ## isequalwithequalnans
 Equality that treats NaN values as equal.
@@ -12265,13 +13392,16 @@ Example: p = polarplot(linspace(0, 2*pi, 50), 1 + cos(linspace(0, 2*pi, 50))); g
 Differences from MATLAB: the polar grid is drawn on Cartesian axes with the tick labels hidden. Equal scaling and label placement assume the default figure size. Points with rho below the lower RLim are not drawn.
 
 ## fplot
-Plot a function of x.
+Plot a function of x, or a 2-D parametric curve.
 Syntax: fp = fplot(f)
 Syntax: fp = fplot(f, [xmin xmax])
+Syntax: fp = fplot(funx, funy)
+Syntax: fp = fplot(funx, funy, [tmin tmax])
 Syntax: fp = fplot(..., linespec, Name, Value)
-Evaluates the function handle f on [xmin xmax] (default [-5 5]) and draws the curve. Sampling starts with MeshDensity (default 23) equally spaced points including both limits; each round tests the midpoint of every interval and keeps bisecting where the midpoint deviates from the chord by more than 0.1 % of the y range, at most 10 rounds and 5000 points. Handles that are not vectorized (the call on the vector of x values errors, as @(x) x^2 does, or returns the wrong number of values) are evaluated point by point. get answers Function, XRange, MeshDensity, XData and YData; set of XRange or MeshDensity resamples.
+Evaluates the function handle or symbolic expression f on [xmin xmax] (default [-5 5]) and draws the curve; two function arguments plot the parametric curve (funx(t), funy(t)). Sampling starts with MeshDensity (default 23) equally spaced points including both limits; each round tests the midpoint of every interval and keeps bisecting where the midpoint deviates from the chord by more than 0.1 % of the y range, at most 10 rounds and 5000 points. Handles that are not vectorized (the call on the vector of x values errors, as @(x) x^2 does, or returns the wrong number of values) are evaluated point by point. get answers Function, XRange, MeshDensity, XData and YData; set of XRange or MeshDensity resamples.
 Example: fp = fplot(@(x) x.^2, [-1 2]); x = get(fp, 'XData'); [x(1) x(end)]   % [-1 2]
-Differences from MATLAB: parametric fplot(funx, funy) and automatic pole detection are not supported; the curve is not resampled when the axes are zoomed.
+Example: syms t; fp = fplot(cos(t), sin(t), [0 2*pi]); numel(fp.XData) > 10   % 1
+Differences from MATLAB: automatic pole detection is not supported; the curve is not resampled when the axes are zoomed.
 
 ## contour3
 3-D contour plot.
@@ -12339,8 +13469,9 @@ Syntax: s = fsurf(f, [min max])
 Syntax: s = fsurf(f, [xmin xmax ymin ymax])
 Syntax: s = fsurf(funx, funy, funz, [umin umax vmin vmax])
 Syntax: s = fsurf(..., 'MeshDensity', n, Name, Value)
-Evaluates f(x,y) on an n-by-n grid (MeshDensity, default 35) over the interval (default [-5 5] for x and y) and draws it with surf; three functions give the parametric surface (x(u,v), y(u,v), z(u,v)). The function is called once on the whole grid; when that errors, returns the wrong size or disagrees with scalar calls (x*y instead of x.*y), it is evaluated point by point. Other Name,Value pairs are surf's.
+Evaluates f(x,y) on an n-by-n grid (MeshDensity, default 35) over the interval (default [-5 5] for x and y) and draws it with surf; three functions give the parametric surface (x(u,v), y(u,v), z(u,v)). Accepts function handles, symbolic expressions, and symbolic functions. The function is called once on the whole grid; when that errors, returns the wrong size or disagrees with scalar calls (x*y instead of x.*y), it is evaluated point by point. Other Name,Value pairs are surf's.
 Example: s = fsurf(@(x, y) x.^2 - y.^2, [-1 1]); size(s.ZData)   % [35 35]
+Example: syms x y; s = fsurf(x^2 + y^2, [-1 1]); size(s.ZData)   % [35 35]
 Differences from MATLAB: returns a surface; the grid is not refined adaptively or resampled when the axes are zoomed.
 
 ## fimplicit
@@ -12349,8 +13480,9 @@ Syntax: h = fimplicit(f)
 Syntax: h = fimplicit(f, [min max])
 Syntax: h = fimplicit(f, [xmin xmax ymin ymax])
 Syntax: h = fimplicit(..., LineSpec, 'MeshDensity', n, Name, Value)
-Evaluates f on an n-by-n grid (MeshDensity, default 151) over the interval (default [-5 5]) and draws the zero contour as one line (pieces NaN-separated, colour from the color order); the axes limits are set to the interval. Evaluation as in fsurf.
+Evaluates f on an n-by-n grid (MeshDensity, default 151) over the interval (default [-5 5]) and draws the zero contour as one line (pieces NaN-separated, colour from the color order); the axes limits are set to the interval. Accepts function handles, symbolic expressions, symbolic equations (lhs == rhs), and symbolic functions. Evaluation as in fsurf.
 Example: h = fimplicit(@(x, y) x.^2 + y.^2 - 1); h.Type   % 'line'
+Example: syms x y; h = fimplicit(x^2 + y^2 == 1, [-2 2]); h.Type   % 'line'
 Differences from MATLAB: returns a line; the curve is not resampled when the axes are zoomed.
 
 ## animatedline
@@ -12485,18 +13617,18 @@ Display 2-D slices of a 3-D volume.
 Syntax: s = sliceViewer(V)
 Syntax: s = sliceViewer(V, Name=Value)
 Syntax: s = sliceViewer(V, 'Name', Value)
-Accepts 2-D or 3-D numeric or logical arrays. Supported properties: SliceNumber (default centre slice), SliceDirection ([0 0 1] default, [1 0 0], [0 1 0], 'X', 'Y', or 'Z'), Colormap (gray(256) default), DisplayRange (data limits default; [] for auto), ScaleFactors ([1 1 1] default), Parent, Visible and Tag.
+Accepts 2-D or 3-D numeric or logical arrays, or m-by-n-by-p-by-3 RGB volumes of class uint8, uint16, single, double or logical. RGB integer intensities use the class maximum as full scale; single and double use [0,1]. Colormap and DisplayRange are ignored for RGB rendering. Supported properties: SliceNumber (default centre slice), SliceDirection ([0 0 1] default, [1 0 0], [0 1 0], 'X', 'Y', or 'Z'), Colormap (gray(256) default), DisplayRange (data limits default; [] for auto), ScaleFactors ([1 1 1] default), Parent, Visible and Tag.
 Example: V = reshape(1:27, 3, 3, 3); s = sliceViewer(V, 'SliceNumber', 2, 'Colormap', 'hot');
-Differences from MATLAB: 4-D RGB volumes and SliderValueChanging/SliderValueChanged listeners are not supported yet.
+Differences from MATLAB: SliderValueChanging/SliderValueChanged listeners are not supported yet.
 
 ## orthosliceViewer
 Display orthogonal XY, YZ and XZ slices of a 3-D volume.
 Syntax: o = orthosliceViewer(V)
 Syntax: o = orthosliceViewer(V, Name=Value)
 Syntax: o = orthosliceViewer(V, 'Name', Value)
-Accepts 2-D or 3-D numeric or logical arrays. Supported properties: SliceNumbers ([x y z] default centres), CrosshairEnabled ('on' default or 'off'), Colormap (gray(256) default), DisplayRange (data limits default; [] for auto), ScaleFactors ([1 1 1] default), Parent, Visible and Tag.
+Accepts 2-D or 3-D numeric or logical arrays, or m-by-n-by-p-by-3 RGB volumes of class uint8, uint16, single, double or logical. RGB integer intensities use the class maximum as full scale; single and double use [0,1]. Colormap and DisplayRange are ignored for RGB rendering. Supported properties: SliceNumbers ([x y z] default centres), CrosshairEnabled ('on' default or 'off'), Colormap (gray(256) default), DisplayRange (data limits default; [] for auto), ScaleFactors ([1 1 1] default), Parent, Visible and Tag.
 Example: V = reshape(1:27, 3, 3, 3); o = orthosliceViewer(V, 'SliceNumbers', [1 2 3], 'CrosshairEnabled', 'on');
-Differences from MATLAB: 4-D RGB volumes and SliderValueChanging/SliderValueChanged listeners are not supported yet.
+Differences from MATLAB: SliderValueChanging/SliderValueChanged listeners are not supported yet.
 
 ## getAxesHandles
 Return the axes handle or handles of a slice viewer.
@@ -12587,6 +13719,17 @@ Example: mesh(peaks(25))
 Example: h = mesh(magic(4)); h.EdgeColor   % 'flat'
 Example: [X, Y] = meshgrid(1:10); mesh(X, Y, sin(X / 2) .* cos(Y / 3), 'LineWidth', 1)
 Differences from MATLAB: the face colour is the background colour when the mesh is drawn (a later change of the axes Color recolours it). hidden off, meshc, meshz and waterfall are not supported yet; EdgeColor 'interp' uses the mean of the four vertex colours of a face.
+
+## alpha
+Set face transparency for surfaces, meshes and patches.
+Syntax: alpha(v)
+Syntax: alpha(h, v)
+Syntax: alpha opaque
+Syntax: alpha clear
+Sets FaceAlpha on surface, mesh, patch and bar children of the current axes, or on the target handle(s) h (an axes applies to its children). Scalar v is in [0, 1]; 'opaque' sets 1 and 'clear' sets 0.
+Example: h = mesh(peaks(5)); alpha(0.4); get(h, 'FaceAlpha')   % 0.4
+Example: h = patch([0 1 0], [0 0 1], 'r'); alpha(h, 'opaque'); get(h, 'FaceAlpha')   % 1
+Differences from MATLAB: 'flat', 'interp', 'scaled', 'direct', 'none' and non-scalar alpha values are not supported yet.
 
 ## shading
 Surface colour shading.
@@ -13254,15 +14397,18 @@ Example: writetable(table([1.5; 2], {'a,b'; 'c'}), 'out.csv')   % Var1,Var2 / 1.
 Differences from MATLAB: .csv, .txt, .dat and .xlsx files only and at most 65536 cells; datetime and duration values are written to spreadsheets as text.
 
 ## imhist
-Histogram of a grayscale image.
+Histogram of a grayscale or indexed image.
 Syntax: [counts, x] = imhist(I)
 Syntax: [counts, x] = imhist(I, n)
+Syntax: [counts, x] = imhist(X, map)
 Syntax: imhist(...)
 Counts the elements of the 2-D image I in n bins (default 256, or 2 for a logical image) spread evenly over the range of the class: [0, 1] for double, single and logical images, [intmin, intmax] for integer images. x holds the bin locations (column vector, double) and counts the numbers of elements (column vector, double). With A the width of the class range, bin p (1-based) holds the values v with A(p-1.5)/(n-1) <= v - intmin < A(p-0.5)/(n-1), so every bin is centred on its location. Values outside the class range (double images beyond [0, 1]) count in the first or last bin; NaN is not counted. Without outputs, imhist draws the counts as a stem plot over the class range.
 Example: [counts, x] = imhist(uint8([0 1 2 255 128]), 3)   % counts = [3; 1; 1], x = [0; 127.5; 255]
 Example: counts = imhist([0 0.25 0.5 0.75 1], 5)'   % [1 1 1 1 1]
 Example: [c, x] = imhist(logical([1 0 1 1]))   % c = [1; 3], x = [0; 1]
-Differences from MATLAB: no indexed images with a colormap (imhist(X, map)) and no colorbar strip under the plot. N-D input is an error.
+For indexed images, map is a nonempty double N-by-3 colormap in [0, 1]. Counts has one bin per row. Double/single X uses integer indices 1..N; uint8/uint16/logical X uses 0..N-1. Out-of-range and fractional indices are errors.
+Example: c = imhist(uint8([0 2 2 1]), [1 0 0;0 1 0;0 0 1])   % [1;1;2]
+Differences from MATLAB: the reused stem draw path shows bars only, without the colormap strip. Grayscale N-D input is an error; indexed N-D input is supported.
 
 ## stretchlim
 Contrast-stretching limits of an image.
@@ -13307,19 +14453,22 @@ Differences from MATLAB: none known.
 Binarize an image by thresholding.
 Syntax: BW = imbinarize(I)
 Syntax: BW = imbinarize(I, 'global')
-Syntax: BW = imbinarize(I, 'adaptive', 'Sensitivity', sensitivity)
+Syntax: BW = imbinarize(I, 'adaptive')
+Syntax: BW = imbinarize(I, 'adaptive', 'Sensitivity', sensitivity, 'ForegroundPolarity', polarity)
 Syntax: BW = imbinarize(I, T)
-Returns a logical array of the size of I that is true where I is greater than the threshold. Without T (or with 'global') the threshold is graythresh(I). T is a scalar or an array of the size of I with values in [0, 1] as fractions of the class range, so for uint8 images BW = I > T*255 and for int16 images BW = I > T*65535 - 32768.
+Returns a logical array of the size of I (2-D or 3-D grayscale; double, single, uint8, uint16, int16, or logical) that is true where I is greater than the threshold. Without T (or with 'global') the threshold is graythresh(I). With 'adaptive', local thresholds are computed over a neighbourhood of size 2*floor(size(I)/16)+1 (Bradley mean by default), with 'Sensitivity' in [0, 1] (default 0.5) and 'ForegroundPolarity' 'bright' (default) or 'dark'. T is a scalar or an array of the size of I with values in [0, 1] as fractions of the class range, so for uint8 images BW = I > T*255 and for int16 images BW = I > T*65535 - 32768.
 Example: imbinarize(uint8([10 20 200 210]))   % [0 0 1 1]
 Example: imbinarize([0.1 0.6 0.9], 0.5)   % [0 1 1]
 Example: imbinarize([0.1 0.6 0.9], [0 0.7 0.95])   % [1 0 0]
 Example: imbinarize(reshape(0:24,5,5)/24, 'adaptive', 'Sensitivity', .5)
+Example: imbinarize(reshape(0:24,5,5)/24, 'adaptive', 'ForegroundPolarity', 'dark')
 Differences from MATLAB: adaptive mode uses the documented MatRust conventions and work limits listed under adaptthresh; its exact numeric sensitivity mapping is not verified against MATLAB.
 
 ## strel
-Flat morphological structuring element.
+Morphological structuring element.
 Syntax: SE = strel(nhood)
 Syntax: SE = strel('arbitrary', nhood)
+Syntax: SE = strel('arbitrary', nhood, h)
 Syntax: SE = strel('square', w)
 Syntax: SE = strel('rectangle', [m n])
 Syntax: SE = strel('diamond', r)
@@ -13327,28 +14476,62 @@ Syntax: SE = strel('disk', r)
 Syntax: SE = strel('disk', r, n)
 Syntax: SE = strel('line', len, deg)
 Syntax: SE = strel('octagon', r)
-Returns a strel object with the properties Neighborhood (logical matrix of the members) and Dimensionality (2). The origin of the element is element (floor((rows+1)/2), floor((cols+1)/2)) of the neighborhood. nhood is any logical or numeric 2-D matrix (nonzero = member). 'square' is a w-by-w block; 'rectangle' an m-by-n block; 'diamond' the points with |x| + |y| <= r; 'disk' with n = 0 the exact disk x^2 + y^2 <= r^2; 'octagon' (r a multiple of 3) the points with |x|, |y| <= r and |x| + |y| <= 4r/3; 'line' a digital line of length about len through the origin at deg degrees counterclockwise from the x axis (along its major axis every integer offset t with |t| <= round((len-1)/2 times |cos deg| or |sin deg|), the other coordinate rounded half away from zero, so the line is symmetric about its centre). 'disk' with n = 4, 6 or 8 (default 4) is approximated by periodic lines (Adams, 1993; Jones and Soille, 1996): lines in n lattice directions whose sum is a polygon of inradius a <= r, dilated by the exact disk of radius floor(r - a). Plain logical or double neighborhoods are accepted wherever a strel is.
+Syntax: SE = strel('periodicline', p, v)
+Syntax: SE = strel('pair', offset)
+Syntax: SE = strel('sphere', r)
+Syntax: SE = strel('cube', w)
+Syntax: SE = strel('cuboid', [m n p])
+Syntax: SE = strel('ball', r, h)
+Syntax: SE = strel('ball', r, h, n)
+Returns a strel object with the properties Neighborhood (logical array of the members) and Dimensionality (2, or 3 for 3-D elements). The origin of the element is element floor((size(Neighborhood) + 1)/2) of the neighborhood. nhood is any logical or numeric array of up to 3 dimensions (nonzero = member). 'square' is a w-by-w block; 'rectangle' an m-by-n block; 'diamond' the points with |x| + |y| <= r; 'disk' with n = 0 the exact disk x^2 + y^2 <= r^2; 'octagon' (r a multiple of 3) the points with |x|, |y| <= r and |x| + |y| <= 4r/3; 'line' a digital line of length about len through the origin at deg degrees counterclockwise from the x axis (along its major axis every integer offset t with |t| <= round((len-1)/2 times |cos deg| or |sin deg|), the other coordinate rounded half away from zero, so the line is symmetric about its centre). 'disk' with n = 4, 6 or 8 (default 4) is approximated by periodic lines (Adams, 1993; Jones and Soille, 1996): lines in n lattice directions whose sum is a polygon of inradius a <= r, dilated by the exact disk of radius floor(r - a). 'periodicline' has the 2p+1 members k*v, k = -p..p, for the integer offset v = [row col]; 'pair' the origin and offset = [row col]. 'sphere' is x^2 + y^2 + z^2 <= r^2 in a (2r+1)-cube, 'cube' a w-by-w-by-w block and 'cuboid' an m-by-n-by-p block. Non-flat elements: 'arbitrary' with heights h (the size of nhood, finite) and 'ball', the disk x^2 + y^2 <= r^2 with heights h*sqrt(1 - (x^2 + y^2)/r^2); offsetstrel creates the same elements. Elements are limited to 2001 elements per side and 2001^2 elements. Plain logical or double neighborhoods are accepted wherever a strel is.
 Example: SE = strel('square', 3); SE.Neighborhood   % true(3)
 Example: SE = strel('disk', 2, 0); SE.Neighborhood   % [0 0 1 0 0; 0 1 1 1 0; 1 1 1 1 1; 0 1 1 1 0; 0 0 1 0 0]
 Example: SE = strel('line', 5, 45); SE.Neighborhood   % fliplr(eye(3))
 Example: class(strel('diamond', 1))   % 'strel'
-Differences from MATLAB: flat 2-D elements only: 'ball', 'sphere', 'cube', 'cuboid', 'periodicline', 'pair' and non-flat elements are not supported yet, and no decomposition is stored or reported. The n > 0 disk shapes are built from the published method and may differ from MATLAB's at the edges; line elements at angles other than multiples of 45 degrees may differ by a pixel.
+Example: size(strel('sphere', 2).Neighborhood)   % [5 5 5]
+Example: strel('pair', [1 1]).Neighborhood   % [0 0 0; 0 1 0; 0 0 1]
+Example: imdilate([0 0 4 0 0], strel('arbitrary', [1 1 1], [0 1 0]))   % [1 4 5 4 1]
+Differences from MATLAB: no decomposition is stored or reported (no decompose, reflect or translate). 'ball' is always the exact ellipsoid: n (default 8, even) is accepted but the line approximation MATLAB uses for n > 0 is not reproduced, so heights can differ slightly from MATLAB's (its documented example has a centre height of 5.9985 for r = 5, h = 6; here it is 6). The n > 0 disk shapes are built from the published method and may differ from MATLAB's at the edges; line elements at angles other than multiples of 45 degrees may differ by a pixel.
+
+## offsetstrel
+Non-flat morphological structuring element.
+Syntax: SE = offsetstrel('ball', r, h)
+Syntax: SE = offsetstrel('ball', r, h, n)
+Syntax: SE = offsetstrel(offset)
+Syntax: SE = offsetstrel('arbitrary', offset)
+Returns an offsetstrel object with the properties Offset (double array of the heights added in dilation and subtracted in erosion; -Inf marks positions outside the element) and Dimensionality (2, or 3 for a 3-D offset). 'ball' has the members x^2 + y^2 <= r^2 of a (2r+1)-square with heights h*sqrt(1 - (x^2 + y^2)/r^2) (an ellipsoid of radius r and height h); n must be a nonnegative even integer. offset is a real array of up to 3 dimensions without NaN or +Inf. The origin is element floor((size(Offset) + 1)/2). imdilate, imerode, imopen, imclose, imtophat and imbothat accept it for non-logical images.
+Example: SE = offsetstrel('ball', 1, 2); SE.Offset   % [-Inf 0 -Inf; 0 2 0; -Inf 0 -Inf]
+Example: imdilate([0 0 4 0 0], offsetstrel([0 1 0]))   % [1 4 5 4 1]
+Example: class(offsetstrel('arbitrary', [1 2]))   % 'offsetstrel'
+Differences from MATLAB: 'ball' is always the exact ellipsoid: n is accepted but MATLAB's approximation by n line elements for n > 0 is not reproduced (MATLAB's documented example gives a centre height of 5.9985 for r = 5, h = 6; here it is 6). No decompose, reflect or translate.
 
 ## imdilate
 Dilate an image.
 Syntax: J = imdilate(I, SE)
-Grey dilation by a flat element: J(x) is the maximum of I over the positions x - b for the members b of SE (the element reflected about its origin). A logical image gives a logical result (binary dilation); other classes keep their class. Pixels outside the image count as -Inf, so the border never creates values. As in max, NaN is ignored unless every value read is NaN. Each 2-D plane of an N-D image is dilated separately. SE is a strel object or a logical/numeric neighborhood.
+Syntax: J = imdilate(I, nhood)
+Syntax: J = imdilate(BWP, SE, 'ispacked')
+Syntax: J = imdilate(BWP, SE, 'ispacked', M)
+Syntax: J = imdilate(___, shape)
+Grey dilation: J(x) is the maximum of I(x - b) + h(b) over the members b of SE (the element reflected about its origin), h the heights of a non-flat element (strel 'ball'/'arbitrary' with heights, or offsetstrel; 0 for a flat one). A logical image gives a logical result (binary dilation) and needs a flat element; other classes keep their class (integer results are rounded and saturated). Pixels outside the image count as -Inf, so the border never creates values. As in max, NaN is ignored unless every value read is NaN. A 2-D element dilates each 2-D plane of an N-D image separately; a 3-D element works on volumes (dimensions 1-3) and repeats over the higher dimensions. shape 'same' (default) keeps the size of I; 'full' returns size(I) + size(SE) - 1, output position j holding image position j - o (o the 0-based origin). 'ispacked' treats a 2-D uint32 BWP from bwpack as a packed binary image of M rows (default 32*size(BWP, 1)); it needs a flat 2-D element and shape 'same', and returns a packed image. 'notpacked' is the default.
 Example: imdilate(logical([0 0 0; 0 1 0; 0 0 0]), strel('square', 3))   % true(3)
 Example: imdilate(uint8([1 5 2]), [1 1])   % uint8([1 5 5]): J(x) = max(I(x), I(x-1))
-Differences from MATLAB: no 'same'/'full' shape argument and no packed binary images. Large flat elements are not decomposed: a call whose work, pixels times neighbourhood reads per pixel (the members of SE; rows plus columns for a full rectangle; twice that for imopen, imclose, imtophat and imbothat), exceeds 2^35 (about 3.4e10) reads is refused before it starts with an error that names the limit; use a smaller element or image.
+Example: imdilate([1 5 2], [1 1 1], 'full')   % [1 5 5 5 2]
+Example: imdilate([0 0 4 0 0], offsetstrel([0 1 0]))   % [1 4 5 4 1]
+Example: BW = rand(40, 5) > 0.7; isequal(bwunpack(imdilate(bwpack(BW), ones(3), 'ispacked'), 40), imdilate(BW, ones(3)))   % true
+Differences from MATLAB: large flat elements are not decomposed: a call whose work, output pixels times neighbourhood reads per pixel (the members of SE; rows plus columns for a full flat 2-D rectangle with shape 'same'; twice that for imopen, imclose, imtophat and imbothat), exceeds 2^35 (about 3.4e10) reads is refused before it starts with an error that names the limit; use a smaller element or image.
 
 ## imerode
 Erode an image.
 Syntax: J = imerode(I, SE)
-Grey erosion by a flat element: J(x) is the minimum of I over the positions x + b for the members b of SE. A logical image gives a logical result; other classes keep their class. Pixels outside the image count as +Inf (true for binary images), so the border never removes pixels by itself. As in min, NaN is ignored unless every value read is NaN. Each 2-D plane of an N-D image is eroded separately.
+Syntax: J = imerode(I, nhood)
+Syntax: J = imerode(BWP, SE, 'ispacked', M)
+Syntax: J = imerode(___, shape)
+Grey erosion: J(x) is the minimum of I(x + b) - h(b) over the members b of SE, h the heights of a non-flat element (0 for a flat one). A logical image gives a logical result and needs a flat element; other classes keep their class (integer results are rounded and saturated). Pixels outside the image count as +Inf (true for binary images), so the border never removes pixels by itself. As in min, NaN is ignored unless every value read is NaN. A 2-D element erodes each 2-D plane of an N-D image separately; a 3-D element works on volumes. shape 'same' (default) keeps the size of I; 'full' returns size(I) + size(SE) - 1, output position j holding image position j - (s - 1 - o) (s the element size, o its 0-based origin), the positions where some member reaches the image. 'ispacked' treats a 2-D uint32 BWP from bwpack as a packed binary image of M rows (default 32*size(BWP, 1); give M, or the zero rows below it erode the image); it needs a flat 2-D element and shape 'same'.
 Example: imerode(true(3), strel('square', 3))   % true(3)
 Example: imerode(uint8([1 5 2]), [1 1])   % uint8([1 2 2]): J(x) = min(I(x), I(x+1))
-Differences from MATLAB: no 'same'/'full' shape argument and no packed binary images. Large flat elements are not decomposed: a call whose work, pixels times neighbourhood reads per pixel (the members of SE; rows plus columns for a full rectangle; twice that for imopen, imclose, imtophat and imbothat), exceeds 2^35 (about 3.4e10) reads is refused before it starts with an error that names the limit; use a smaller element or image.
+Example: imerode([5 5 5], offsetstrel([1 2 1]))   % [3 3 3]
+Example: size(imerode(ones(4, 5), ones(3), 'full'))   % [6 7]
+Differences from MATLAB: the placement of a 'full' erosion is derived from the definition, not confirmed against MATLAB. Large flat elements are not decomposed: a call whose work, output pixels times neighbourhood reads per pixel (the members of SE; rows plus columns for a full flat 2-D rectangle with shape 'same'; twice that for imopen, imclose, imtophat and imbothat), exceeds 2^35 (about 3.4e10) reads is refused before it starts with an error that names the limit; use a smaller element or image.
 
 ## imopen
 Morphological opening.
@@ -13382,11 +14565,43 @@ Differences from MATLAB: none known.
 Morphological operations on binary images.
 Syntax: BW2 = bwmorph(BW, operation)
 Syntax: BW2 = bwmorph(BW, operation, n)
-Applies the operation n times (default 1; Inf repeats until the image stops changing) to the 2-D image BW (nonzero = foreground) and returns a logical image. Pixels outside the image are 0 except for erosion. Operations: 'remove' (sets a pixel to 0 when its four edge neighbours are all 1, leaving the boundary), 'clean' (removes isolated pixels without any of their 8 neighbours set), 'fill' (sets isolated 0s whose 8 neighbours are all 1), 'majority' (sets a pixel to 1 when 5 or more pixels of its 3-by-3 neighbourhood are 1, otherwise 0), 'dilate', 'erode', 'open', 'close' (with a 3-by-3 square), and 'thin' (the two-subiteration parallel thinning of Lam, Lee and Suen, 1992, p. 879; with n = Inf objects without holes become minimally connected strokes and objects with holes rings).
+Applies the operation n times (default 1; Inf repeats until the image stops changing) to the 2-D image BW (nonzero = foreground) and returns a logical image. Pixels outside the image are 0 except for erosion and background thinning in 'thicken'. Operations: 'bothat' (closing minus BW), 'branchpoints' (skeleton branch points with 8-ring crossing number >= 3), 'bridge' (sets 0s with two unconnected nonzero neighbours), 'clean' (removes isolated 1s), 'close' (3-by-3 closing), 'diag' (diagonal fill eliminating 8-connectivity of background), 'dilate' (3-by-3 dilation), 'endpoints' (skeleton endpoints), 'erode' (3-by-3 erosion), 'fill' (sets isolated 0s whose 8 neighbours are all 1), 'hbreak' (removes H-connected pixels), 'majority' (sets pixel to 1 when 5 or more pixels in its 3-by-3 neighbourhood are 1), 'open' (3-by-3 opening), 'remove' (removes interior pixels whose four edge neighbours are 1), 'shrink' (Pratt two-stage shrinking preserving Euler number), 'skel' (Pratt two-stage medial-axis skeletonization preserving Euler number), 'spur' (removes diagonal spur pixels), 'thicken' (thickens objects by thinning the background with diagonal fill so separate objects do not become 8-connected), 'thin' (Lam, Lee and Suen 1992 parallel thinning), and 'tophat' (BW minus opening).
 Example: bwmorph(logical([0 0 0; 0 1 0; 0 0 0]), 'clean')   % false(3)
 Example: bwmorph(true(3), 'remove')   % [1 1 1; 1 0 1; 1 1 1]
 Example: bwmorph(true(3, 5), 'thin', Inf)
-Differences from MATLAB: 'skel', 'shrink', 'spur', 'endpoints', 'branchpoints', 'bridge', 'diag', 'hbreak', 'thicken', 'tophat' and 'bothat' are not supported yet. GNU Octave's 'fill' uses the four edge neighbours; MatRust follows the documented 8-neighbour wording.
+Example: bwmorph(logical([1 0 1; 0 1 0; 0 0 1]), 'branchpoints')   % [0 0 0; 0 1 0; 0 0 0]
+Differences from MATLAB: 'skel' and 'shrink' use Pratt's two-stage conditional/unconditional tables (matching GNU Octave); 'spur' removes single-diagonal-neighbour spurs (Pratt Table 14.3-1, matching GNU Octave); 'thicken' pads the exterior as background so image borders are not spuriously thickened; GNU Octave's 'fill' uses four edge neighbours while MatRust follows the documented 8-neighbour wording.
+
+## bwulterode
+Ultimate erosion of a binary image.
+Syntax: BW2 = bwulterode(BW)
+Syntax: BW2 = bwulterode(BW, method, conn)
+Returns the regional maxima of the distance transform of the complement of BW (`imregionalmax(bwdist(~BW, method), conn) & BW`). method is 'euclidean' (default), 'cityblock', 'chessboard', or 'quasi-euclidean'. conn defaults to maximal connectivity (8 for 2-D, 26 for 3-D, or a symmetric 3-by-...-by-3 connectivity array). Numeric inputs treat nonzero elements as foreground; output is logical.
+Example: bwulterode(logical([0 0 0 0 0; 0 1 1 1 0; 0 1 1 1 0; 0 1 1 1 0; 0 0 0 0 0]))
+Example: bwulterode(logical([0 0 0 0 0; 0 1 1 1 0; 0 1 1 1 0; 0 1 1 1 0; 0 0 0 0 0]), 'cityblock', 4)
+Differences from MATLAB: none known.
+
+## bwskel
+Reduce binary objects to a one-pixel-wide skeleton.
+Syntax: B = bwskel(BW)
+Syntax: B = bwskel(BW, 'MinBranchLength', N)
+BW must be a 2-D or 3-D logical array. B is logical and has the same size. Directional thinning preserves object connectivity, holes, and endpoints. N is a finite nonnegative integer (default 0). Terminal branches with fewer than N pixels are pruned using 8-neighbour (2-D) or 26-neighbour (3-D) paths. Branch pixels exclude the junction. Pruning repeats after removing short branches; whole isolated objects and cycles remain. Diagonal shortcuts around an existing junction are suppressed when counting its branches.
+Example: bwskel(true(5, 9))
+Example: bwskel(logical([0 1 0; 1 1 1; 0 0 0]), 'MinBranchLength', 2)
+Example: bwskel(true(3, 3, 7))
+Differences from MATLAB: uses a clean-room Lee et al. (1994) thinning method in both dimensions; tie choices can differ, including from the newer 2-D algorithm introduced in R2026a. Endpoints are rechecked before deletion to retain even-width objects. Exact branch-junction tie rules are implementation dependent.
+
+## bwdistgeodesic
+Geodesic distances through a logical foreground mask.
+Syntax: D = bwdistgeodesic(BW, seedMask)
+Syntax: D = bwdistgeodesic(BW, ind)
+Syntax: D = bwdistgeodesic(BW, C, R)
+Syntax: D = bwdistgeodesic(..., method)
+BW is logical. Seeds are a same-size logical mask, a vector of positive integer linear indices, or equal-length column and row coordinate vectors C,R (2-D only). Methods are 'chessboard' (default), 'cityblock', and 'quasi-euclidean'. Paths stay within true pixels; seeds on false pixels are ignored. D is single, has the same size as BW, is NaN outside BW and Inf in unreachable foreground regions. Cityblock visits axis neighbours; chessboard gives all neighbours unit weight; quasi-Euclidean weights steps by their Euclidean length, including sqrt(3) body diagonals in 3-D.
+Example: bwdistgeodesic(true(3), 1)
+Example: bwdistgeodesic(true(3), 1, 1, 'cityblock')
+Example: bwdistgeodesic(logical([1 0 1]), logical([1 0 0]), 'quasi-euclidean')
+Differences from MATLAB: none known for supported dimensions; neighbourhoods are bounded to at most 10 dimensions and work/scratch limits apply.
 
 ## imfill
 Fill image regions and holes.
@@ -13396,11 +14611,13 @@ Syntax: BW2 = imfill(BW, locations)
 Syntax: BW2 = imfill(BW, locations, conn)
 Syntax: I2 = imfill(I)
 Syntax: I2 = imfill(I, conn)
-'holes' sets every background pixel that cannot be reached from the image border through background pixels (conn 4, the default, or 8). locations (linear indices, or a p-by-2 matrix of row and column subscripts) start a flood fill of the background region around each seed; a seed on a foreground pixel changes nothing. For a non-logical image without 'holes', grey holes are filled: each pixel becomes the smallest, over all paths to the border, of the largest value on the path (morphological reconstruction by erosion). Results keep the class of the input.
+For logical BW, 'holes' fills background components disconnected from the image boundary; locations flood background from the specified seeds. Use a column vector of linear indices or a p-by-ndims(BW) matrix of subscripts (one location per row). In 2-D, [r c] is one subscript pair. A foreground seed changes nothing. Numeric I fills grayscale depressions by reconstruction: the minimum, over paths to the boundary, of the maximum intensity on a path. Output keeps the input size and class, including volumes.
+Connectivity defaults to 4 in 2-D and 6 in 3-D (minimal in higher dimensions). Choose 4/8 in 2-D, 6/18/26 in 3-D, or a symmetric 3-by-3(-by-3) logical/0-1 array with a true center. Images up to 10 dimensions are supported subject to work and scratch limits.
 Example: imfill(logical([1 1 1; 1 0 1; 1 1 1]), 'holes')   % true(3)
 Example: imfill(logical([0 0 0; 0 1 0; 0 0 0]), 1)   % true(3)
 Example: imfill(uint8([5 5 5; 5 1 5; 5 5 5]))   % uint8(5*ones(3))
-Differences from MATLAB: no interactive form; a binary image without 'holes' or locations is an error. 2-D only.
+Example: imfill(false(3, 3, 3), [2 2 2], 6)   % true(3,3,3)
+Differences from MATLAB: interactive tools and ROI selection belong to stage 4. imfill(BW) on logical input, imfill(BW,0,conn), and [BW2,locations] = imfill(BW) give a clear interactive-tools error. All noninteractive forms above support 3-D.
 
 ## bwareaopen
 Remove small objects from a binary image.
@@ -13419,6 +14636,143 @@ Example: imclearborder(logical([1 0 0 0; 0 0 0 0; 0 0 1 0; 0 0 0 0]))   % only (
 Example: imclearborder(logical([0 0 0; 0 1 0; 0 0 1]), 4)   % [0 0 0; 0 1 0; 0 0 0]
 Differences from MATLAB: 2-D only.
 
+## conndef
+Create a minimal or maximal N-D connectivity array.
+Syntax: conn = conndef(num_dims, type)
+Returns a 3-by-3-by-...-by-3 double array of 0s and 1s with num_dims dimensions (3-by-1 for num_dims == 1). 'minimal' sets only the center and face-adjacent elements (L1 distance <= 1); 'maximal' sets every element to 1.
+Example: conndef(2, 'minimal')
+Example: conndef(3, 'maximal')
+Differences from MATLAB: none known.
+
+## imreconstruct
+Morphological reconstruction by dilation.
+Syntax: J = imreconstruct(marker, mask)
+Syntax: J = imreconstruct(marker, mask, conn)
+Repeatedly dilates marker under mask using connectivity conn (default maximal: 8 in 2-D, 26 in 3-D, or a symmetric 3x3x...x3 array) until stability. marker and mask must have the same size and class; J has the same class.
+Example: imreconstruct([0 0 0; 0 5 0; 0 0 0], [1 2 1; 2 8 2; 1 2 1])
+Example: imreconstruct(logical([1 0 0; 0 0 0; 0 0 0]), logical([1 0 0; 0 1 0; 0 0 1]), 4)
+Differences from MATLAB: none known.
+
+## imregionalmax
+Regional maxima of an N-D image.
+Syntax: BW = imregionalmax(I)
+Syntax: BW = imregionalmax(I, conn)
+Returns a logical array true at connected components of constant value whose external boundary pixels are all strictly smaller (conn defaults to maximal: 8 in 2-D, 26 in 3-D). A constant image is all true.
+Example: imregionalmax([10 10 10; 10 5 10; 10 10 10])
+Example: imregionalmax([10 1 1; 1 10 1; 1 1 5], 4)
+Differences from MATLAB: none known.
+
+## imregionalmin
+Regional minima of an N-D image.
+Syntax: BW = imregionalmin(I)
+Syntax: BW = imregionalmin(I, conn)
+Returns a logical array true at connected components of constant value whose external boundary pixels are all strictly larger (conn defaults to maximal: 8 in 2-D, 26 in 3-D). A constant image is all true.
+Example: imregionalmin([10 10 10; 10 5 10; 10 10 10])
+Example: imregionalmin([10 1 1; 1 10 1; 1 1 5], 4)
+Differences from MATLAB: none known.
+
+## imhmax
+H-maxima transform.
+Syntax: J = imhmax(I, H)
+Syntax: J = imhmax(I, H, conn)
+Suppresses all maxima in I whose height is less than or equal to the nonnegative scalar H by reconstructing I - H under I. J has the class of I.
+Example: imhmax([10 50 10; 10 10 10], 20)
+Example: imhmax(uint8([10 50 10; 10 10 10]), 20)
+Differences from MATLAB: none known.
+
+## imhmin
+H-minima transform.
+Syntax: J = imhmin(I, H)
+Syntax: J = imhmin(I, H, conn)
+Suppresses all minima in I whose depth is less than or equal to the nonnegative scalar H by reconstructing I + H by erosion under I. J has the class of I.
+Example: imhmin([10 10 10; 10 5 10; 10 10 10], 2)
+Example: imhmin(uint8([10 10 10; 10 5 10; 10 10 10]), 2)
+Differences from MATLAB: none known.
+
+## imextendedmax
+Extended-maxima transform.
+Syntax: BW = imextendedmax(I, H)
+Syntax: BW = imextendedmax(I, H, conn)
+Computes the regional maxima of imhmax(I, H, conn) and returns a logical array.
+Example: imextendedmax([10 50 10; 10 10 10], 20)
+Differences from MATLAB: none known.
+
+## imextendedmin
+Extended-minima transform.
+Syntax: BW = imextendedmin(I, H)
+Syntax: BW = imextendedmin(I, H, conn)
+Computes the regional minima of imhmin(I, H, conn) and returns a logical array.
+Example: imextendedmin([10 10 10; 10 5 10; 10 10 10], 2)
+Differences from MATLAB: none known.
+
+## imimposemin
+Impose minima on an intensity image.
+Syntax: J = imimposemin(I, BW)
+Syntax: J = imimposemin(I, BW, conn)
+Modifies I using morphological reconstruction so that regional minima occur only at nonzero pixels of BW. J has the class of I.
+Example: imimposemin([10 10 10; 10 5 10; 10 10 10], logical([0 0 0; 0 0 0; 1 0 0]))
+Example: imimposemin(uint8([10 10 10; 10 5 10; 10 10 10]), logical([0 0 0; 0 0 0; 1 0 0]))
+Differences from MATLAB: none known.
+
+## imfindcircles
+Find circles using the circular Hough transform.
+Syntax: [centers, radii, metric] = imfindcircles(A, radius)
+Syntax: [centers, radii, metric] = imfindcircles(A, [rmin rmax])
+Syntax: [centers, radii, metric] = imfindcircles(..., Name, Value)
+A is a 2-D grayscale, logical or RGB image; radius values are positive integers with rmin <= rmax. Edge pixels (Sobel gradient magnitude, scaled by its maximum, above EdgeThreshold; default its Otsu threshold) vote along the gradient direction into a circular Hough accumulator. centers is K-by-2 [x y] (1-based, sub-pixel), radii K-by-1, metric K-by-1 (accumulator peak strength, about 1 for a full high-contrast circle), sorted by metric descending; peaks with metric >= 1 - Sensitivity are returned, so empty results are 0-by-2, 0-by-1, 0-by-1. Name-values: ObjectPolarity 'bright' (default, circles brighter than the background) or 'dark'; Method 'PhaseCode' (default, radius from the phase of a phase-coded accumulator) or 'TwoStage' (radius from a radial histogram of edge pixels around each centre); Sensitivity in [0, 1] (default 0.85); EdgeThreshold in [0, 1]. Warns when rmax < 3 or rmax > 3*rmin (accuracy).
+Example: [x, y] = meshgrid(1:60); A = double((x - 30).^2 + (y - 25).^2 <= 100); [c, r] = imfindcircles(A, [6 14]); round(c)   % [30 25]
+Example: [c, r, m] = imfindcircles(zeros(20), [5 8]); size(c)   % [0 2]
+Differences from MATLAB: metric values and radius estimates come from our own accumulator normalisation and may differ slightly; no GPU support.
+
+## imsegfmm
+Binary image segmentation using the fast marching method.
+Syntax: BW = imsegfmm(W, mask, thresh)
+Syntax: BW = imsegfmm(W, C, R, thresh)
+Syntax: BW = imsegfmm(W, C, R, P, thresh)
+Syntax: [BW, D] = imsegfmm(...)
+Computes the geodesic distance from the seed locations (nonzero pixels of mask, or 1-based column C, row R and plane P coordinates) through the non-negative weight array W (2-D or 3-D; the front speed, higher weight = faster) by first-order fast marching. D is the distance normalised by its largest finite value to [0, 1]; pixels that cannot be reached (W = 0) get Inf. BW = D <= thresh (logical), thresh in [0, 1].
+Example: [BW, D] = imsegfmm(ones(1, 5), 1, 1, 0.5); D   % [0 0.25 0.5 0.75 1]
+Example: BW = imsegfmm(ones(5), logical(eye(5)), 0.3); nnz(BW)   % 13
+Differences from MATLAB: unreached pixels get D = Inf.
+
+## superpixels
+2-D superpixel over-segmentation of an image (SLIC).
+Syntax: L = superpixels(A, N)
+Syntax: [L, NumLabels] = superpixels(A, N, Name, Value)
+A is a 2-D grayscale image or an M-by-N-by-3 RGB image (converted to L*a*b*; set IsInputLab true when A already is L*a*b*); N is the desired number of superpixels, a positive integer up to numel of the image plane. Seeds on a regular grid (step S = sqrt(numel/N)) move to the lowest-gradient pixel of their 3x3 neighbourhood; each centre searches a 2S-by-2S window by colour plus scaled spatial distance (Achanta et al. 2012). Name-values: Compactness (default 10; higher = more regular shapes), Method 'slic0' (default; per-superpixel adaptive colour scale after the first iteration) or 'slic', IsInputLab (false), NumIterations (10). Small disconnected fragments join the neighbour of nearest colour, so every label is 4-connected. L is a double label matrix numbered 1..NumLabels in column-major scan order.
+Example: A = [zeros(20, 10), ones(20, 10)]; [L, n] = superpixels(A, 4); n   % 4
+Example: L = superpixels(rand(30, 40, 3), 12, 'Compactness', 20); max(L(:))
+Differences from MATLAB: grayscale input is scaled to the L* range [0, 100] by its class range; exact label boundaries and counts may differ.
+
+## imseggeodesic
+Segment a colour image into two or three regions by geodesic distance from scribbles.
+Syntax: L = imseggeodesic(RGB, BW1, BW2)
+Syntax: L = imseggeodesic(RGB, BW1, BW2, BW3)
+Syntax: [L, P] = imseggeodesic(..., Name, Value)
+RGB is M-by-N-by-3; BW1, BW2 (and BW3) are M-by-N masks of scribble pixels for each region, non-empty and non-overlapping. In L*a*b*, each region gets a colour model from smoothed per-channel histograms of its scribble pixels, giving a probability map per region; the geodesic distance from each scribble set is the path integral of the probability gradient (Bai & Sapiro 2009). L (double, 1..k) is the region of smallest distance; P is M-by-N-by-k with P = (1/D) normalised to sum 1 per pixel. Name-values: AdaptiveChannelWeighting (false; weight colour channels by how well they separate the regions), Threshold in [0, 1] (default 0; pixels whose largest probability is below it get label 0).
+Example: RGB = cat(3, [ones(10, 5) zeros(10, 5)], zeros(10, 10), [zeros(10, 5) ones(10, 5)]); BW1 = false(10); BW1(5, 1) = true; BW2 = false(10); BW2(5, 10) = true; L = imseggeodesic(RGB, BW1, BW2); L(1, :)   % [1 1 1 1 1 2 2 2 2 2]
+Differences from MATLAB: the colour likelihood (64-bin histogram density) and the probability formula are our choices; probabilities differ in detail.
+## lazysnapping
+Segment an image into foreground and background with graph cuts on a label matrix.
+Syntax: BW = lazysnapping(A, L, foremask, backmask)
+Syntax: BW = lazysnapping(A, L, foreind, backind)
+Syntax: BW = lazysnapping(..., Name, Value)
+A is a grayscale or RGB 2-D image (M-by-N or M-by-N-by-3) or a grayscale volume (L is then 3-D), of any numeric or logical class. L is a label matrix the size of the first dimensions of A (for example from superpixels); each label is one graph node and label 0 pixels are never foreground. Seeds are logical masks the size of L (a numeric array the size of L counts as a mask) or vectors of linear indices; every label touched by a foreground (background) seed is fixed to foreground (background), and one label must not hold both. Each other label costs dF/(dF+dB) as foreground and dB/(dF+dB) as background, where dF and dB are the distances of its mean colour to the nearest foreground and background seed colour (seed-label mean colours, reduced to 64 k-means centres when there are more). Adjacent labels (any pixel pair under the connectivity) are joined with weight exp(-|Ci - Cj|^2 / EdgeWeightScaleFactor), colours on the 0..255 scale; an exact minimum cut (Boykov-Kolmogorov max-flow) picks the labelling. BW is logical, the size of L. Name-values: Connectivity 4 or 8 (default 8) for 2-D, 6, 18 or 26 (default 26) for volumes; EdgeWeightScaleFactor positive (default 500; larger values make neighbouring labels more likely to share a label).
+Example: BW = lazysnapping([0.2 0.2 0.8 0.8], [1 2 3 4], [false false false true], [true false false false])   % [0 0 1 1]
+Example: BW = lazysnapping([0.2 0.2 0.8 0.8], [1 2 3 4], 4, 1)   % [0 0 1 1]
+Differences from MATLAB: the data and edge weights follow Li et al. 2004 with our own colour scaling, so results near weak colour edges may differ.
+
+## grabcut
+Segment an image into foreground and background with iterative GMM graph cuts.
+Syntax: BW = grabcut(A, L, ROI)
+Syntax: BW = grabcut(A, L, ROI, foremask, backmask)
+Syntax: BW = grabcut(A, L, ROI, foreind, backind)
+Syntax: BW = grabcut(..., Name, Value)
+A is a grayscale or RGB 2-D image (M-by-N or M-by-N-by-3) or a grayscale volume (L is then 3-D), of any numeric or logical class. L is a nonnegative integer label matrix the size of the first dimensions of A (for example from superpixels); each positive label is one graph node and label 0 pixels are always background. ROI is a non-empty logical mask the size of L marking the region of interest; labels outside ROI are fixed to background. Optional foreground and background seeds (logical masks the size of L or vectors of linear indices; empty masks or [] allowed) act as hard constraints and must not overlap in any label. Following Rother, Kolmogorov & Blake (2004), foreground and background colours are modelled by 5-component full-covariance Gaussian mixture models initialised by deterministic k-means, and the segmentation iterates component assignment, GMM parameter learning and exact s-t minimum cut (Boykov-Kolmogorov max-flow) until convergence or MaximumIterations. BW is logical, the size of L. Name-values: Connectivity 4 or 8 (default 8) for 2-D, 6, 18 or 26 (default 26) for volumes; MaximumIterations positive integer (default 5).
+Example: A = [0.1 0.1 0.9 0.9 0.1]; L = 1:5; ROI = logical([0 1 1 1 0]); BW = grabcut(A, L, ROI)   % [0 0 1 1 0]
+Example: A = [0.1 0.1 0.9 0.9 0.1]; L = 1:5; ROI = logical([0 1 1 1 0]); BW = grabcut(A, L, ROI, 3, 2)   % [0 0 1 1 0]
+Differences from MATLAB: uses deterministic k-means GMM initialisation (K = 5) and our label-graph smoothness scaling (gamma = 10), so boundaries near weak colour edges may differ in detail.
+
 ## bwlabel
 Label the connected components of a binary image.
 Syntax: L = bwlabel(BW)
@@ -13430,13 +14784,13 @@ Example: [L, n] = bwlabel(logical([1 0; 0 1]), 4)   % n = 2
 Differences from MATLAB: none known.
 
 ## bwconncomp
-Connected components of a binary image.
+Connected components of an N-D binary image.
 Syntax: CC = bwconncomp(BW)
 Syntax: CC = bwconncomp(BW, conn)
-Returns a struct with the fields Connectivity (4 or 8, default 8), ImageSize ([rows cols]), NumObjects and PixelIdxList, a 1-by-NumObjects cell array of column vectors with the linear indices of each object in ascending order. Objects are ordered as bwlabel numbers them.
+Returns a struct with the fields Connectivity (4/8 for 2-D, 6/18/26 for 3-D, or a symmetric 3^N connectivity array; defaults to maximal connectivity), ImageSize, NumObjects and PixelIdxList, a 1-by-NumObjects cell array of column vectors with the linear indices of each object in ascending order. Objects are ordered by column-major first-pixel discovery.
 Example: CC = bwconncomp(logical([1 1 0; 0 0 0; 0 1 1])); CC.NumObjects   % 2
 Example: CC = bwconncomp(logical([1 0; 0 1]), 4); CC.PixelIdxList{2}   % 4
-Differences from MATLAB: 2-D only (no N-D connectivities).
+Example: CC = bwconncomp(true(2, 2, 2)); [CC.Connectivity, CC.NumObjects]   % [26 1]
 
 ## labelmatrix
 Label matrix from connected components.
@@ -13448,14 +14802,18 @@ Differences from MATLAB: 2-D only.
 ## regionprops
 Measure properties of image regions.
 Syntax: stats = regionprops(BW, properties...)
+Syntax: stats = regionprops('table', BW, properties...)
+Syntax: stats = regionprops('struct', BW, properties...)
 Syntax: stats = regionprops(L, properties...)
 Syntax: stats = regionprops(CC, properties...)
 Syntax: stats = regionprops(L, I, properties...)
-Returns an n-by-1 struct array with one element per region and one field per property, in the order requested. Regions are the 8-connected objects of a logical image BW, the pixels of each value k = 1..max(L(:)) of a label matrix L (empty labels give zero-area regions), or the objects of a bwconncomp struct CC. Properties are names (any case) or a cell array of names; the default and 'basic' are Area, Centroid and BoundingBox; 'all' lists every supported property. Coordinates: x is the column, y the row, pixel centres at integers. Area: number of pixels. Centroid: [x y] mean. BoundingBox: [ulx uly width height] with half-pixel corners. PixelIdxList: linear indices (column, ascending). PixelList: [x y] of each pixel in that order. Extent: Area over the bounding-box area. EquivDiameter: sqrt(4*Area/pi). FilledArea: pixels after filling the holes of the region. MajorAxisLength, MinorAxisLength, Eccentricity and Orientation describe the ellipse with the same normalised second central moments as the region: uxx = mean((x-mx)^2) + 1/12, uyy = mean((y-my)^2) + 1/12 (with y pointing up), uxy = mean((x-mx)(y-my)); the axes are 2*sqrt(2)*sqrt(uxx + uyy +- sqrt((uxx-uyy)^2 + 4*uxy^2)) and Orientation (degrees, -90 to 90, counterclockwise from the x axis) the direction of the major axis. Perimeter: the distance between each adjoining pair of pixels around the outer border (1 for edge neighbours, sqrt(2) for diagonal ones) on the 8-connected boundary traced from the region's first pixel; a single pixel has perimeter 0. With an intensity image I of the same size: MeanIntensity (double), MaxIntensity and MinIntensity (class of I; NaN only when the whole region is NaN) and WeightedCentroid ([x y] weighted by I).
+Returns an n-by-1 struct array by default, or a table when the leading output format is 'table', with one row per region and one variable per property. PixelIdxList, PixelList, ConvexHull, ConvexImage, Feret coordinate matrices, Extrema, Image, FilledImage, SubarrayIdx, PixelValues and BoundaryCoordinates are cell columns in table output; BorderConnections and HasBorderConnections are logical columns; scalar and row-vector properties are numeric columns (with MaxIntensity and MinIntensity retaining the intensity image's class in both struct and table). Regions are the connected objects of a logical image BW (8-connected in 2-D, maximal connectivity in N-D), the pixels of each value k = 1..max(L(:)) of a numeric label array L (empty labels give zero-area regions), the categories of a categorical label array (adding a LabelName field/variable; <undefined> is background), or the objects of a bwconncomp struct CC (2-D or N-D). Properties are names (any case) or a cell array of names; the default and 'basic' are Area, Centroid and BoundingBox; 'all' lists every supported property for the input dimensionality. Coordinates: x is the column (dim 2), y the row (dim 1), z dim 3, pixel centres at integers. N-D properties: Area (pixel count), Centroid ([x y ...]), BoundingBox ([ulx uly ... wx wy ...]), SubarrayIdx (1-by-ndims cell of 1-based index vectors so L(idx{:}) crops the box), Image (logical mask in the bounding box), FilledImage (Image with interior holes filled using minimal background connectivity), FilledArea (count of true pixels in FilledImage), PixelIdxList (linear indices, ascending), PixelList ([x y ...] in that order), plus with an intensity image I of the same size: PixelValues (column vector retaining I's class), MeanIntensity (double), MaxIntensity and MinIntensity (class of I; NaN only when the whole region is NaN) and WeightedCentroid ([x y ...] weighted by I). 2-D-only properties (requesting them on N-D inputs errors naming regionprops3): Extent, EquivDiameter, MajorAxisLength, MinorAxisLength, Eccentricity, Orientation, Perimeter, ConvexHull, ConvexImage, ConvexArea, Solidity, Circularity, MaxFeretProperties/MinFeretProperties (and their individual Diameter, Angle, Coordinates fields), EulerNumber (8-connected objects minus 4-connected holes), Extrema (8-by-2 [x y] pixel-corner extrema in [top-left; top-right; right-top; right-bottom; bottom-right; bottom-left; left-bottom; left-top] order), BoundaryCoordinates (closed 8-connected exterior [row col] boundary matching bwboundaries 'noholes'), BorderConnections (1-by-4 logical [top bottom left right]) and HasBorderConnections (logical scalar).
 Example: s = regionprops(logical([1 1 0 0; 1 1 0 1])); [s.Area]   % [4 1]
 Example: s = regionprops([1 1 0; 0 0 2], 'Centroid', 'BoundingBox'); s(2).BoundingBox   % [2.5 1.5 1 1]
 Example: s = regionprops(true(2, 4), 'MajorAxisLength', 'Orientation', 'Perimeter')   % Perimeter 8
-Differences from MATLAB: no table output ('table'), and 'ConvexHull', 'ConvexImage', 'ConvexArea', 'Solidity', 'Circularity', 'EulerNumber', 'Extrema', 'Image', 'FilledImage', 'SubarrayIdx', 'PixelValues' and the Feret properties are not supported yet; bwboundaries is not available. The perimeter is the plain boundary chain length the documentation describes; GNU Octave uses a corner-corrected estimate (Vossepoel and Smeulders) and scikit-image a weighted pixel count, so both give other values.
+Example: T = regionprops('table', true(4), 'ConvexArea', 'Solidity', 'MaxFeretProperties'); T.ConvexArea   % 16
+Example: s = regionprops(logical([1 1 1; 1 0 1; 1 1 1]), 'EulerNumber', 'HasBorderConnections'); [s.EulerNumber s.HasBorderConnections]   % [0 1]
+Differences from MATLAB: Perimeter remains the plain boundary chain length; Octave and scikit-image use different estimators. Scikit-image's default convex image and Feret contour use edge midpoints, so they can differ from the specified pixel-corner hull.
 
 ## histeq
 Enhance contrast by histogram equalisation.
@@ -13475,18 +14833,143 @@ Syntax: BW = edge(I)
 Syntax: BW = edge(I, method)
 Syntax: BW = edge(I, method, threshold)
 Syntax: BW = edge(I, method, threshold, direction)
+Syntax: BW = edge(I, 'log', threshold, sigma)
+Syntax: BW = edge(I, 'zerocross', threshold, h)
 Syntax: BW = edge(I, 'canny', threshold, sigma)
+Syntax: BW = edge(I, 'approxcanny', threshold, sigma)
 Syntax: [BW, threshOut] = edge(...)
-Returns a logical image with true at edge pixels. I is scaled to [0, 1] by its class range first. 'sobel' (default), 'prewitt' and 'roberts' take the gradient with the Sobel (divided by 8), Prewitt (divided by 6) or Roberts (divided by 2) kernels, replicating the border, and mark pixels whose gradient magnitude exceeds threshold and is a local maximum across the edge along the dominant gradient axis (one pixel wide; the left or top pixel of a two-pixel ridge). The default threshold is sqrt(4 * mean(gradient magnitude squared)). direction 'horizontal' or 'vertical' keeps only horizontal or vertical edges ('both' is the default); 'nothinning' marks every pixel above the threshold. 'canny' smooths with a Gaussian of sigma (default sqrt(2)), keeps local maxima of the normalised gradient magnitude along the gradient direction, and joins weak edges (above low) to strong ones (above high) through 8-connected paths; threshold is [low high] or a high value with low = 0.4 * high, by default the high value leaves 70 % of the pixels below it. threshOut is the threshold used ([low high] for Canny).
+Returns a logical image with true at edge pixels. I is scaled to [0, 1] by its class range first. 'sobel' (default), 'prewitt' and 'roberts' take the gradient with the Sobel (divided by 8), Prewitt (divided by 6) or Roberts (divided by 2) kernels, replicating the border, and mark pixels whose gradient magnitude exceeds threshold and is a local maximum across the edge along the dominant gradient axis (one pixel wide; the left or top pixel of a two-pixel ridge). The default threshold is sqrt(4 * mean(gradient magnitude squared)). direction 'horizontal' or 'vertical' keeps only horizontal or vertical edges ('both' is the default); 'nothinning' marks every pixel above the threshold. 'log' filters with a zero-mean Laplacian of Gaussian of standard deviation sigma (default 2) and finds zero crossings whose strength exceeds threshold (default 0.75 * mean(|filtered|)). 'zerocross' filters with the supplied 2-D filter h and finds zero crossings above threshold (default 0.75 * mean(|filtered|)). 'canny' and 'approxcanny' smooth with a Gaussian of sigma (default sqrt(2)), keep local maxima of the normalised gradient magnitude (L2 for 'canny', L1 for 'approxcanny') along the gradient direction, and join weak edges (above low) to strong ones (above high) through 8-connected paths; threshold is [low high] or a high value with low = 0.4 * high, by default the high value leaves 70 % of the pixels below it. threshOut is the threshold used ([low high] for 'canny' and 'approxcanny').
 Example: A = zeros(20); A(:, 11:20) = 1; find(any(edge(A), 1))   % 10
 Example: [BW, t] = edge(magic(8) / 64, 'canny'); t(1) / t(2)   % 0.4
+Example: A = zeros(8); A(:, 5:8) = 1; find(any(edge(A, 'log'), 1))   % 4
+Example: A = zeros(8); A(:, 5:8) = 1; find(any(edge(A, 'zerocross', [], [0 1 0; 1 -4 1; 0 1 0]), 1))   % 4
+Example: A = zeros(20); A(:, 11:20) = 1; find(any(edge(A, 'approxcanny'), 1))   % 10
 Example: BW = edge(uint8(magic(6) * 7), 'prewitt', [], 'vertical');
-Differences from MATLAB: the 'log', 'zerocross' and 'approxcanny' methods are not supported yet; thresholds are chosen by the rules above, so edge maps can differ from MATLAB's in single pixels.
+Differences from MATLAB: thresholds and approximate Canny gradient norm are chosen by the rules above, so edge maps can differ from MATLAB's in single pixels.
+
+## hough
+Standard Hough transform for line detection.
+Syntax: [H, theta, rho] = hough(BW)
+Syntax: [H, theta, rho] = hough(BW, 'RhoResolution', res, 'Theta', angles)
+Computes the 2-D standard Hough transform of a 2-D logical or numeric image BW (nonzero pixels are foreground). Uses rho = x*cos(theta) + y*sin(theta) with x = col - 1 and y = row - 1. Theta defaults to -90:89 degrees and must lie in [-90, 90). RhoResolution defaults to 1 and must satisfy 0 < RhoResolution < norm(size(BW)). rho spans -D:RhoResolution:D where D = RhoResolution*ceil(norm(size(BW)-1)/RhoResolution). H is a double matrix of size numel(rho)-by-numel(theta).
+Example: BW = false(10); BW(3, 4) = true; [H, T, R] = hough(BW); size(H)   % [27 180]
+Differences from MATLAB: 2-D inputs only.
+
+## houghpeaks
+Identify peaks in a Hough transform matrix.
+Syntax: P = houghpeaks(H)
+Syntax: P = houghpeaks(H, numpeaks, 'Threshold', t, 'NHoodSize', sz, 'Theta', angles)
+Finds up to numpeaks (default 1) local maxima in H in descending order, returning a Q-by-2 matrix of [row col] 1-based indices. Stops when the remaining maximum is below Threshold (default 0.5*max(H(:))). After each peak, suppresses an odd-sized neighbourhood NHoodSize (default size(H)/50 rounded up to odd, minimum 1) with antisymmetric wrap-around across the theta boundaries.
+Example: H = zeros(11, 11); H(3, 4) = 10; H(9, 8) = 7; P = houghpeaks(H, 2)   % [3 4; 9 8]
+Differences from MATLAB: 2-D numeric inputs only.
+
+## houghlines
+Extract line segments based on Hough transform.
+Syntax: lines = houghlines(BW, theta, rho, peaks)
+Syntax: lines = houghlines(BW, theta, rho, peaks, 'FillGap', g, 'MinLength', l)
+Extracts line segments in 2-D binary image BW corresponding to the Hough peaks (Q-by-2 [rho_idx theta_idx]). Merges collinear segments separated by less than FillGap pixels (default 20) and discards segments shorter than MinLength pixels (default 40). Returns a 1-by-M struct array with fields point1, point2 ([x y], 1-based), theta and rho.
+Example: BW = false(50); BW(25, 5:45) = true; [H, T, R] = hough(BW); P = houghpeaks(H, 1); L = houghlines(BW, T, R, P); L(1).point1   % [5 25]
+Differences from MATLAB: 2-D inputs only.
 
 Classifier overload: Syntax: e = edge(mdl,X,Y)
 Returns the mean of classification score margins, weighted by the model class priors.
 Example: m=fitcknn([0;2],[1;2]); edge(m,[0;2],[1;2])
 Differences from MATLAB: Custom observation weights and learner subsets are unsupported.
+
+
+## cornermetric
+Compute Harris or minimum-eigenvalue corner response map.
+Syntax: C = cornermetric(I)
+Syntax: C = cornermetric(I, method)
+Syntax: C = cornermetric(..., Name, Value)
+Computes a double corner response matrix of the same size as the 2-D grayscale image I (scaled to [0, 1] by its class range). method is 'Harris' (default) or 'MinimumEigenvalue'. Gradients are computed with the [-1 0 1] difference filter and replicated borders, and the structure tensor is smoothed separably with FilterCoefficients (default fspecial('gaussian', [5 1], 1.5)). For 'Harris', C = det(M) - SensitivityFactor * trace(M)^2 with SensitivityFactor in (0, 0.25) (default 0.04); for 'MinimumEigenvalue', C is the smaller eigenvalue of M.
+Example: I = zeros(20); I(6:15, 6:15) = 1; C = cornermetric(I); sum(C(:) > 0.99 * max(C(:)))   % 4
+Example: all(cornermetric(ones(8)) == 0, 'all')   % true
+Differences from MATLAB: none known.
+
+## corner
+Detect Harris or Shi-Tomasi corner points in a 2-D image.
+Syntax: C = corner(I)
+Syntax: C = corner(I, method)
+Syntax: C = corner(I, N)
+Syntax: C = corner(I, method, N)
+Syntax: C = corner(..., Name, Value)
+Finds corners as 8-connected local maxima of cornermetric(I, ...) above QualityLevel * max(metric(:)), returning a Q-by-2 double matrix of 1-based [x y] coordinates sorted strongest first and truncated to at most N points (default 200). method is 'Harris' (default) or 'MinimumEigenvalue'. Name-value parameters are FilterCoefficients, QualityLevel in (0, 1) (default 0.01), and SensitivityFactor in (0, 0.25) (default 0.04).
+Example: I = zeros(20); I(6:15, 6:15) = 1; size(corner(I))   % [4 2]
+Example: I = zeros(20); I(6:15, 6:15) = 1; size(corner(I, 'MinimumEigenvalue', 2))   % [2 2]
+Differences from MATLAB: none known.
+
+## gradientweight
+Compute pixel weights inversely related to gradient magnitude.
+Syntax: W = gradientweight(I)
+Syntax: W = gradientweight(I, sigma)
+Syntax: W = gradientweight(..., Name, Value)
+Computes a double weight matrix of the same size as the 2-D image I from the Gaussian-derivative gradient magnitude Gmag at scale sigma (default 1.5): W = max((1 - Gmag / max(Gmag(:))).^RolloffFactor, WeightCutoff). Defaults are RolloffFactor = 3 and WeightCutoff = 0.25. Constant images return all ones.
+Example: I = zeros(10); I(:, 6:10) = 1; W = gradientweight(I); W(5, 1)   % 1
+Example: I = zeros(10); I(:, 6:10) = 1; min(gradientweight(I), [], 'all')   % 0.25
+Differences from MATLAB: uses (1 - Gmag / maxG).^RolloffFactor clipped to WeightCutoff.
+
+## graydiffweight
+Compute pixel weights from intensity difference to a reference.
+Syntax: W = graydiffweight(I, refGrayVal)
+Syntax: W = graydiffweight(I, mask)
+Syntax: W = graydiffweight(I, C, R)
+Syntax: W = graydiffweight(..., Name, Value)
+Computes a double weight matrix of the same size as the 2-D image I from D = abs(double(I) - ref), where ref is refGrayVal or the mean intensity of I over mask or over 1-based coordinates (C, R). Differences are clipped at GrayDifferenceCutoff (default Inf) and normalized to [0, 1], giving W = max(1 - D_norm.^RolloffFactor, WeightCutoff). Defaults are RolloffFactor = 0.5 and WeightCutoff = 1e-4.
+Example: graydiffweight([0 0.5 1], 0.5)   % [0.0001 1 0.0001]
+Example: graydiffweight([0 0.5 1], logical([0 1 0]))   % [0.0001 1 0.0001]
+Differences from MATLAB: uses 1 - (min(D, GrayDifferenceCutoff) / scale).^RolloffFactor clipped to WeightCutoff.
+
+## makelut
+Create a lookup table for 2-by-2 or 3-by-3 binary neighborhood operations.
+Syntax: lut = makelut(fun, n)
+Syntax: lut = makelut(fun, n, P1, P2, ...)
+Calls the function handle fun on every n-by-n logical block (n = 2 or 3) and returns a 2^(n^2)-by-1 double column: entry k+1 is fun(block) for the block whose column-major element i is bit i-1 of k (weights 1, 2, 4, ... down the columns). fun must return a scalar; extra arguments P1, P2, ... are passed to fun after the block.
+Example: lut = makelut(@(x) sum(x(:)), 2); lut'   % [0 1 1 2 1 2 2 3 1 2 2 3 2 3 3 4]
+Example: lut = makelut(@(x, t) sum(x(:)) >= t, 3, 5); size(lut)   % [512 1]
+Differences from MATLAB: fun must be a function handle (function-name text is not accepted).
+
+## bwlookup
+Apply a 2-by-2 or 3-by-3 neighborhood lookup table to a binary image.
+Syntax: A = bwlookup(BW, lut)
+For every pixel of the 2-D image BW (nonzero = 1), forms the neighborhood index k from the block around it and returns lut(k+1). A 512-element lut uses the 3-by-3 block centred on the pixel with weights [1 8 64; 2 16 128; 4 32 256]; a 16-element lut uses the 2-by-2 block with the pixel in its upper-left corner and weights [1 4; 2 8]. Pixels outside the image count as 0. A has the size of BW and the class of lut.
+Example: lut = makelut(@(x) x(2,2) && sum(x(:)) >= 4, 3); bwlookup(logical(eye(4) + fliplr(eye(4))), lut)
+Example: bwlookup(true(2), (0:15)')   % [15 3; 5 1]
+Differences from MATLAB: none known.
+
+## applylut
+Apply a neighborhood lookup table to a binary image (legacy form of bwlookup).
+Syntax: A = applylut(BW, lut)
+Computes the same lookup as bwlookup(BW, lut). The output class follows the values of lut: logical when every entry is 0 or 1, uint8 when every entry is an integer in 0..255, otherwise double.
+Example: applylut(true(2), makelut(@(x) all(x(:)), 2))   % logical [1 0; 0 0]
+Example: class(applylut(true(3), (0:511)'))   % double
+Differences from MATLAB: none known.
+
+## bwhitmiss
+Binary hit-or-miss operation.
+Syntax: BW2 = bwhitmiss(BW, SE1, SE2)
+Syntax: BW2 = bwhitmiss(BW, interval)
+Keeps the pixels whose SE1 neighborhood is all on and whose SE2 neighborhood is all off, i.e. imerode(BW, SE1) & imerode(~BW, SE2). SE1 and SE2 are strel objects or logical/numeric neighborhoods. interval combines both: 1 = must be on (SE1), -1 = must be off (SE2), 0 = don't care. Neighbors outside the image never rule a match out. BW2 is logical.
+Example: BW = logical([0 0 0 0; 0 1 1 0; 0 0 0 0]); bwhitmiss(BW, [0 0 0; -1 1 1; 0 0 0])   % only (2,2) is true
+Example: bwhitmiss(true(3), strel('square', 3), false(3))
+Differences from MATLAB: none known.
+
+## bwpack
+Pack a binary image into uint32 words.
+Syntax: BWP = bwpack(BW)
+Packs each column of the 2-D image BW (nonzero = 1) into ceil(M/32) uint32 words: bit k (0-based, least significant first) of word w in column j is BW(32*w + k + 1, j). BWP is ceil(M/32)-by-N uint32.
+Example: bwpack(logical([1; 0; 1]))   % uint32 5
+Example: size(bwpack(true(33, 3)))   % [2 3]
+Differences from MATLAB: none known.
+
+## bwunpack
+Unpack a uint32 bit-packed binary image.
+Syntax: BW = bwunpack(BWP)
+Syntax: BW = bwunpack(BWP, M)
+Inverts bwpack: returns the M-by-N logical image whose pixel (32*w + k + 1, j) is bit k of BWP(w + 1, j). M defaults to 32*size(BWP, 1) and may not exceed it.
+Example: bwunpack(uint32(5), 3)'   % [1 0 1]
+Example: BW = rand(40, 4) > 0.5; isequal(bwunpack(bwpack(BW), 40), BW)   % true
+Differences from MATLAB: none known.
 
 
 ## ttest
@@ -15050,14 +16533,22 @@ Example: boundarymask([0 0 0;0 1 0;0 0 0], 4)
 Differences from MATLAB: None for supported forms.
 
 ## impixel
-Sample image pixels at specified columns and rows.
+Sample image pixels at specified columns and rows or select them interactively.
+Syntax: P = impixel()
+Syntax: P = impixel(I)
+Syntax: P = impixel(X, map)
 Syntax: P = impixel(I, c, r)
+Syntax: P = impixel(X, map, c, r)
+Syntax: P = impixel(xref, yref, I, xi, yi)
+Syntax: P = impixel(xref, yref, X, map, xi, yi)
+Syntax: [c, r, P] = impixel(___)
 
-Also accepts impixel(X,map,c,r) for indexed images and [c,r,P] outputs. P is a P-by-3 matrix: actual RGB values, repeated grayscale intensities, or indexed colormap rows. Coordinates round to the nearest pixel; outside samples are NaN. Numeric images return double; indexed samples preserve the colormap class. Integer indexed images use zero-based indices, floating indexed images use one-based indices.
+P is a P-by-3 matrix: actual RGB values, repeated grayscale intensities, or indexed colormap rows. Coordinates round to the nearest pixel; outside samples are NaN. Numeric images return double; indexed samples preserve the colormap class. Integer indexed images use zero-based indices, floating indexed images use one-based indices. With xref = [xmin xmax] and yref = [ymin ymax] (the world coordinates of the first and last pixel centres, as XData and YData) xi and yi are world coordinates; they map to pixels as axes2pix does. The c and r outputs are the coordinates as given (world coordinates in the world forms), as columns.
 
 Example: impixel(uint8([10 20;30 40]), [1 2], [1 2])
+Example: impixel([10 20], [100 300], uint8([1 2;3 4]), 20, 300)   % [4 4 4]
 
-Differences from MATLAB: Interactive and world-coordinate forms are not supported; interactive forms return a clear error.
+Interactive forms use the desktop figure: click pixels, Backspace/Delete removes the last point, Enter finishes, double-click/right-click/shift-click adds the final point and finishes, and Esc returns empty outputs. Interactive coordinate outputs are column/row indices; selection respects image XData/YData. Pixels outside the image return NaN triplets. Headless and browser hosts report that interactive input needs the desktop figure.
 
 ## bwdist
 Distance to the nearest nonzero image pixel.
@@ -15285,6 +16776,45 @@ xmpc is a T-by-1 struct array with Plant, Disturbance, Noise, LastMove and Covar
 Example: c=mpc(ss(.8,.2,1,0,.1)); [y,t,u,xp,xc,o]=sim(c,3,1); size(y)
 Differences from MATLAB: MPC supports the mpc object only, fixed controller weights/constraints, and matching physical signal groups for mismatch plants. Discrete mismatches must already use c.Ts. Controller histories are limited to 13107 samples by struct storage; workspace limits also apply.
 Reference: https://www.mathworks.com/help/mpc/ref/mpc.sim.html
+
+Block diagram form: simulate a model built with new_system, add_block and add_line.
+Syntax: out = sim(model)
+Syntax: out = sim(model, name, value, ...)
+Syntax: out = sim(simIn)
+model is the name or the handle of a loaded model; a name that is not loaded is read from name.mrsim in the current folder or on the path (see load_system). simIn is a Simulink.SimulationInput or an array of them: the runs are made one after the other and out is an array of outputs of the same size. The name-value pairs are model parameters for this run only, for example 'StopTime','5', 'Solver','ode45', 'RelTol','1e-6', 'FixedStep','0.01' or 'SaveFormat','Array'; the model keeps its own settings. Block dialog values and StartTime, StopTime and FixedStep are evaluated in the base workspace when the run starts, so a changed workspace variable takes effect at the next run.
+The result is a Simulink.SimulationOutput with the time vector tout, the root Outport signals yout and one variable per To Workspace block. With SaveFormat 'Dataset' (the default) yout is a Simulink.SimulationData.Dataset with one element per Outport block in port order: out.yout{k}.Values is a timeseries with Time and Data, and the element is named after the signal entering the block or, without a signal name, after the block. With SaveFormat 'Array' yout has one row per time step and the Outport blocks side by side in port order; 'StructureWithTime' and 'Structure' give a structure with time and signals(k).values, dimensions, label and blockName. With ReturnWorkspaceOutputs 'off' the variables are assigned in the current workspace instead and sim returns nothing.
+Logging: SaveState 'on' adds xout (named by StateSaveName), a dataset with one element per block with continuous states and its states side by side over tout; it needs SaveFormat 'Dataset'. A signal is logged by setting DataLogging 'on' on the output port it leaves, set_param(ph.Outport(1),'DataLogging','on') with ph = get_param(block,'PortHandles'): the logged signals are the elements of the dataset logsout (named by SignalLoggingName), each with the path of its block and its port number, sampled at every row of tout; SignalLogging 'off' on the model turns this off. set_param(port, 'Name', text) names the signal. A To Workspace block saves a timeseries by default (SaveFormat 'Timeseries'), sampled at the block's own sample hits.
+Solvers: variable-step 'ode45', 'ode23', 'ode113', 'ode15s', 'ode23s', 'ode23t', 'ode23tb' (the same code as the ode functions) and 'VariableStepDiscrete'; fixed-step 'ode1' (Euler), 'ode2' (Heun), 'ode3' (Bogacki-Shampine), 'ode4' (Runge-Kutta), 'ode5' (Dormand-Prince) and 'FixedStepDiscrete'. 'auto' follows SolverType: with 'Variable-step' (the default) it is ode45 for a model with continuous states and VariableStepDiscrete otherwise; with 'Fixed-step', or when FixedStep is set, it is ode4 or FixedStepDiscrete. FixedStep 'auto' is the greatest common divisor of the discrete sample times, or (StopTime - StartTime)/50 for a model without one. A discrete sample time must be a whole multiple of the step.
+Variable step: every accepted step is a row of tout (Refine n adds n-1 interpolated rows per step). The solver lands exactly on discrete sample hits, Step times and Pulse Generator edges. RelTol (1e-3), AbsTol ('auto' is 1e-6), MaxStep ('auto' is (StopTime - StartTime)/50) and InitialStep apply. VariableStepDiscrete steps from hit to hit (MaxStep apart in a model without discrete rates). ZeroCrossControl: 'UseLocalSettings' (each block's ZeroCross parameter, on by default), 'EnableAll' or 'DisableAll'. A located zero crossing (Abs, Sign, Saturation, Switch, Relay, Hit Crossing, Integrator reset and limits) ends a step exactly at the crossing, where the block changes mode; between crossings the mode holds. More than 1000 consecutive zero crossings at the same time stop the run with an error naming the block.
+Blocks: Constant, Clock, Step, Ramp, Sine Wave and Pulse Generator (time based), Ground, Gain, Sum, Product, Abs, Sign, Trigonometric Function, Algebraic Constraint, Saturation, Relay, Hit Crossing, Switch, Integrator, Integrator Limited, Derivative, Transfer Fcn, State-Space, Zero-Pole, Transport Delay, PID Controller, Discrete PID Controller, Unit Delay, Out1, To Workspace, Scope and Terminator. Signals are real double scalars, vectors or matrices, with scalar expansion. An unconnected input reads 0 with a warning. A block output that is not finite and a block without a simulation yet stop the run with an error naming the block.
+Algebraic loops: a loop of blocks with direct feedthrough and no delay or state in it (for example a Sum whose output returns to it through a Gain) is solved in every major and minor step. One block per loop, the one with the narrowest output that breaks every path round the loop (more than one block where no single one does), gives the unknowns z, and g(z) = z - F(z) = 0 is solved by Newton's method with a finite-difference Jacobian and a line search, starting from the last solution (0 in the first step), to a relative tolerance of 1e-10 on the unknowns (measured against the largest one; the iteration goes on to 1e-13 where rounding allows); at most 50 iterations and 1000 unknowns per loop. A loop that does not converge stops the run with an error naming its blocks and the time. AlgebraicLoopMsg: 'warning' (the default) solves the loops and gives one warning that names the blocks and the algebraic variables of each loop, 'none' solves them silently, 'error' stops the run with an error naming the loop. A loop that closes through an Integrator state port, an Integrator or a Unit Delay is not algebraic. The loop equations should be smooth: with a block that switches in the loop (Saturation, Sign, Relay) the solver may fail to converge, and a Relay may switch on a trial value of the solver.
+Algebraic Constraint: outputs the value z for which its input f(z) is 0 (Constraint 'f(z) = 0', the default) or equals z ('f(z) = z'); the output must reach the input through blocks with direct feedthrough, and the block is the algebraic variable of that loop. InitialGuess (a scalar or a vector, one unknown per element) is the first value of z and selects the root. Solver 'auto' and 'Line search' use the solver above.
+Trigonometric Function: Operator sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, asinh, acosh or atanh of each element, in radians; asin and acos limit the input to [-1, 1] unless RemoveProtectionAgainstOutOfRangeInput is 'on'.
+Integrator: input ports in the order signal, reset (ExternalReset other than 'none'), x0 (InitialConditionSource 'external'); output ports integral, saturation (ShowSaturationPort), state (ShowStatePort, 'Block/State' in add_line). ExternalReset 'rising' resets the state to the initial condition when the reset signal goes from a negative or zero value to a positive value, 'falling' from a positive value to a zero or negative value, 'either' on any change between zero, positive and negative, 'level' while it is nonzero and once more in the step where it returns to zero, 'level hold' only while it is nonzero. In a step with a reset the output is already the initial condition and the state port still shows the state from before the reset. A variable-step solver places a step where the reset signal changes side; a fixed-step solver resets in the first step after the change. An external x0 is read in the first step and at every reset. LimitOutput 'on' keeps the output between LowerSaturationLimit and UpperSaturationLimit: a state that reaches a limit stays on it while the input pushes outward, the saturation port shows 1 at the upper limit, -1 at the lower one and 0 between, and the initial condition must be within the limits. WrapState 'on' gives the state wrapped into [WrappedStateLowerValue, WrappedStateUpperValue). Integrator Limited is the Integrator with LimitOutput 'on' and the limits 1 and 0.
+Relay: starts off; turns on when the input exceeds the switch on point and off when it drops below the switch off point (hysteresis), giving the on or off output value.
+Hit Crossing: outputs 1 at the step where the input reaches the offset in the chosen direction (rising, falling or either) and 0 otherwise; with the output port off it only makes the solver step onto the crossing.
+Transfer Fcn: Numerator (a row vector, or a matrix with one row per output) over Denominator (a row vector), realised in controllable canonical form after the denominator is scaled to a leading 1; zero initial states; direct feedthrough when the orders are equal; an improper transfer function (numerator order above denominator order) is an error.
+State-Space: x' = A x + B u, y = C x + D u with InitialCondition (a scalar or one value per state); A is n-by-n, B n-by-m, C r-by-n and D r-by-m, and a mismatch is an error naming the matrix; direct feedthrough when D is nonzero.
+Zero-Pole: Zeros (a vector, or one column per output), Poles and Gain (one element per output) give the transfer function Gain*prod(s - zeros)/prod(s - poles), realised as Transfer Fcn; complex zeros and poles must come in conjugate pairs.
+Derivative: in each major step (u(t) - u(t_prev))/(t - t_prev) over the previous major step, 0 in the first step, held through the minor steps; CoefficientInTFapproximation (linearization only) is checked and has no effect.
+Transport Delay: u(t - DelayTime) by linear interpolation of the inputs logged at the major steps, InitialOutput until t - DelayTime reaches the start time; DelayTime and InitialOutput may be vectors (one per element). A delay shorter than the step holds the newest logged input. BufferSize is the initial buffer size; FixedBuffer 'on' keeps only that many samples. Direct feedthrough only for a zero delay; PadeOrder and TransDelayFeedthrough (linearization only) have no effect.
+From Workspace: plays back the data VariableName names (any expression, evaluated when the run starts): a matrix [t, u] with the time in the first column and one signal element per further column, a structure with time and signals.values (one row per time value), or a timeseries. Interpolate 'on' interpolates linearly between the data points and, before the first one, along the first two points; 'off' holds the previous data point (zero before the first one), changes the output at major steps only, and makes a variable-step run land a step on every data time. OutputAfterFinalValue is 'Extrapolation' (along the last two points; needs Interpolate 'on'), 'Setting to zero', 'Holding final value' or 'Cyclic repetition' (needs Interpolate 'off' and a structure without time: time [] and a discrete SampleTime, one sample per period). Two samples with one time are a jump: the later one counts from that time on.
+In1 (root Inport): outputs zero unless external input is loaded. With the model parameter LoadExternalInput 'on', ExternalInput (default '[t, u]') is evaluated in the base workspace when the run starts: a matrix [t, u1, ..., un] gives each Inport, in port order, as many columns as its PortDimensions say (one each when they are -1; all of them for a single Inport); a timeseries serves one Inport; a Simulink.SimulationData.Dataset or a structure with time gives one element or signals(k) per Inport; a comma-separated list such as 'a, [], c' has one item per Inport, [] for a port without data. The Inport's Interpolate 'on' interpolates linearly and extrapolates along the first and the last two points; 'off' holds each point until the next and outputs zero before the first and after the last point.
+PID Controller and Discrete PID Controller: Controller P, I, PI, PD or PID; Form 'Parallel' P + I/s + D*N/(1 + N/s) or 'Ideal' P*(1 + I/s + D*N/(1 + N/s)); InitialConditionForIntegrator and InitialConditionForFilter. TimeDomain 'Discrete-time' needs an explicit SampleTime (inherited -1 is not supported yet) and replaces 1/s by Ts/(z-1) ('Forward Euler'), Ts*z/(z-1) ('Backward Euler') or Ts/2*(z+1)/(z-1) ('Trapezoidal') per IntegratorMethod and FilterMethod. Output saturation (LimitOutput), anti-windup, external reset, external initial conditions and UseFilter 'off' are not supported yet and are errors.
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c','Value','2'); add_block('simulink/Continuous/Integrator','m/x','InitialCondition','1'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','x/1'); add_line('m','x/1','y/1'); out = sim('m','SaveFormat','Array','Solver','ode1','FixedStep','0.5','StopTime','1'); out.yout'   % [1 2 3]
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c','Value','2'); add_block('simulink/Continuous/Integrator','m/x','InitialCondition','1'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','x/1'); add_line('m','x/1','y/1'); set_param('m','SaveFormat','Array','StopTime','2','FixedStep','0.5'); out = sim('m'); out.tout'   % [0 0.5 1 1.5 2]
+Example: new_system('m'); add_block('simulink/Sources/Clock','m/t'); add_block('simulink/Math Operations/Gain','m/g','Gain','K'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','t/1','g/1'); add_line('m','g/1','y/1'); K = 3; out = sim('m','SaveFormat','Array','StopTime','2'); out.yout(end)   % 6
+Example: new_system('m'); add_block('simulink/Sources/Step','m/s','Time','0.5'); add_block('simulink/Continuous/Integrator','m/x'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','s/1','x/1'); add_line('m','x/1','y/1'); out = sim('m','SaveFormat','Array','Solver','ode45','StopTime','2'); out.yout(end)   % 1.5
+Example: new_system('m'); add_block('simulink/Sources/Clock','m/t'); add_block('simulink/Math Operations/Gain','m/g','Gain','2'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','t/1','g/1'); add_line('m','g/1','y/1'); out = sim('m','StopTime','2'); out.yout{1}.Values.Data(end)   % 4
+Example: new_system('m'); add_block('simulink/Sources/Clock','m/t'); add_block('simulink/Math Operations/Gain','m/g','Gain','2'); add_block('simulink/Sinks/Terminator','m/e'); add_line('m','t/1','g/1'); add_line('m','g/1','e/1'); ph = get_param('m/g','PortHandles'); set_param(ph.Outport(1),'DataLogging','on'); out = sim('m','StopTime','1'); out.logsout{1}.BlockPath   % 'm/g'
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c'); add_block('simulink/Continuous/Integrator Limited','m/x','UpperSaturationLimit','2'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','x/1'); add_line('m','x/1','y/1'); out = sim('m','SaveFormat','Array','Solver','ode1','FixedStep','1','StopTime','4'); out.yout'   % [0 1 2 2 2]
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c'); add_block('simulink/Sources/Pulse Generator','m/r','Period','2','PulseWidth','50'); add_block('simulink/Continuous/Integrator','m/x','ExternalReset','rising'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','x/1'); add_line('m','r/1','x/2'); add_line('m','x/1','y/1'); out = sim('m','SaveFormat','Array','Solver','ode1','FixedStep','1','StopTime','5'); out.yout'   % [0 1 0 1 0 1]
+Example: new_system('m'); add_block('simulink/Sources/From Workspace','m/src'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','src/1','y/1'); simin = [0 0; 1 1; 2 4]; out = sim('m','SaveFormat','Array','FixedStep','0.5','StopTime','2'); out.yout'   % [0 0.5 1 2.5 4]
+Example: new_system('m'); add_block('simulink/Sources/In1','m/u'); add_block('simulink/Math Operations/Gain','m/g','Gain','2'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','u/1','g/1'); add_line('m','g/1','y/1'); t = (0:2)'; u = t.^2; out = sim('m','LoadExternalInput','on','ExternalInput','[t, u]','SaveFormat','Array','FixedStep','1','StopTime','2'); out.yout'   % [0 2 8]
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/u','Value','3'); add_block('simulink/Math Operations/Sum','m/s','Inputs','+-'); add_block('simulink/Math Operations/Gain','m/g','Gain','0.5'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','u/1','s/1'); add_line('m','s/1','g/1'); add_line('m','g/1','s/2'); add_line('m','s/1','y/1'); out = sim('m','SaveFormat','Array','StopTime','1','AlgebraicLoopMsg','none'); out.yout(end)   % 2, the solution of y = 3 - 0.5*y
+Example: new_system('m'); add_block('simulink/Math Operations/Algebraic Constraint','m/z','InitialGuess','1'); add_block('simulink/Math Operations/Product','m/sq'); add_block('simulink/Sources/Constant','m/c','Value','-2'); add_block('simulink/Math Operations/Sum','m/f'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','z/1','sq/1'); add_line('m','z/1','sq/2'); add_line('m','sq/1','f/1'); add_line('m','c/1','f/2'); add_line('m','f/1','z/1'); add_line('m','z/1','y/1'); out = sim('m','SaveFormat','Array','StopTime','1','AlgebraicLoopMsg','none'); out.yout(end)   % 1.4142, the root of z^2 - 2
+Differences from MATLAB: From Workspace and root Inport data must be real double (no timetable, bus or enumerated data); a From Workspace block with Interpolate 'on' locates only the jumps of repeated time values (its ZeroCross parameter is checked and otherwise has no effect), and a structure without time is not supported for a root Inport. An Inport with inherited dimensions takes its width from the loaded data. Solver 'auto' does not analyse stiffness (ode45 or a discrete solver); a set FixedStep makes 'auto' fixed-step. AbsTol 'auto' stays 1e-6 for the whole run, MinStep must be 'auto', and a zero crossing gives one row of tout (at the right of the crossing). Solvers 'odeN' and 'daessc' are not supported yet. xout holds the continuous states only and is saved as a dataset only (SaveState 'on' with another SaveFormat is an error); a logged signal is sampled at every row of tout, whatever its sample time, and DataLoggingName, decimation and data point limits of signal logging are not supported yet. The solver integrates the unwrapped state of an Integrator with WrapState 'on' (only its outputs are wrapped), LimitOutput and WrapState cannot both be 'on', and the Integrator AbsoluteTolerance and IgnoreLimit have no effect. Algebraic loops are solved by Newton's method with a line search, not by the trust-region method, and the loop-breaking blocks may differ, so a loop with several solutions can settle on another one; the Algebraic Constraint Solver 'Trust region', a Tolerance other than 'auto' and the differential-algebraic equation format are not supported yet, and neither are the Trigonometric Function operators atan2, sincos and cos + jsin and its approximation methods. A time-based Pulse Generator changes at major steps; in a fixed-step run its period, pulse width and phase delay must be whole multiples of the step. The calculation is cancellable and the logged data is limited by the workspace memory budget.
+Reference: https://www.mathworks.com/help/simulink/slref/sim.html
 
 ## profile
 Collect function calls, elapsed time, source-line counts and optional call history.
@@ -16178,12 +17708,32 @@ Opens the Regression Learner window; not available in -batch.
 ## imageViewer
 Inspect image pixels, adjust contrast and measure distances.
 Syntax: imageViewer; imageViewer()
-Opens the Image Viewer window; not available in -batch.
+Syntax: imageViewer(I); imageViewer(I, [low high]); imageViewer(I, [])
+Syntax: imageViewer(RGB); imageViewer(BW)
+Syntax: imageViewer(X, cmap)
+Syntax: imageViewer(filename)
+Syntax: imageViewer(___, Name, Value)
+Opens the Image Viewer window showing the image; not available in -batch. I is a gray image, RGB an M-by-N-by-3 truecolor image, BW a logical image and X an indexed image with the m-by-3 colormap cmap (values in [0, 1]). Classes: uint8, uint16, single, double and logical. [low high] sets the display range of a gray image: low and below show black, high and above white; [] uses [min(I(:)) max(I(:))]. imageViewer(filename) reads the file with imread; an indexed file shows with its own colormap.
+Name-value arguments: 'DisplayRange' ([low high] or []), 'Colormap' (m-by-3, colors a gray image or replaces the map of an indexed image), 'InitialMagnification' ('adaptive' (default: 100 % when the image fits, else fit), 'fit' or a percent, e.g. 200) and 'Interpolation' ('nearest' (default) or 'bilinear', used to draw the zoomed image).
+Argument errors (bad range or colormap, missing file, unknown option) are raised at the call, also in -batch. The image is passed to the viewer directly; no workspace variable is created. The display range and Colormap change only the view; Export to workspace writes the image unchanged and needs an image from a workspace variable or file.
+Differences from MATLAB: no output (hTool = imageViewer(___) is not supported); imageViewer close is not supported. int8, int16 and the other integer classes are not shown.
+Reference: https://www.mathworks.com/help/images/ref/imtool.html
+Reference: https://www.mathworks.com/help/images/ref/imageviewer-app.html
 
 ## imtool
 Inspect pixels and measure distances with Image Viewer (alias for imageViewer).
 Syntax: imtool; imtool()
-Opens the Image Viewer window; not available in -batch.
+Syntax: imtool(I); imtool(I, [low high]); imtool(I, [])
+Syntax: imtool(RGB); imtool(BW)
+Syntax: imtool(X, cmap)
+Syntax: imtool(filename)
+Syntax: imtool(___, Name, Value)
+Opens the Image Viewer window showing the image; not available in -batch. I is a gray image, RGB an M-by-N-by-3 truecolor image, BW a logical image and X an indexed image with the m-by-3 colormap cmap (values in [0, 1]). Classes: uint8, uint16, single, double and logical. [low high] sets the display range of a gray image: low and below show black, high and above white; [] uses [min(I(:)) max(I(:))]. imtool(filename) reads the file with imread; an indexed file shows with its own colormap.
+Name-value arguments: 'DisplayRange' ([low high] or []), 'Colormap' (m-by-3, colors a gray image or replaces the map of an indexed image), 'InitialMagnification' ('adaptive' (default: 100 % when the image fits, else fit), 'fit' or a percent, e.g. 200) and 'Interpolation' ('nearest' (default) or 'bilinear', used to draw the zoomed image).
+Argument errors (bad range or colormap, missing file, unknown option) are raised at the call, also in -batch. The image is passed to the viewer directly; no workspace variable is created. The display range and Colormap change only the view; Export to workspace writes the image unchanged and needs an image from a workspace variable or file.
+Differences from MATLAB: no output (hTool = imtool(___) is not supported); imtool close is not supported. int8, int16 and the other integer classes are not shown.
+Reference: https://www.mathworks.com/help/images/ref/imtool.html
+Reference: https://www.mathworks.com/help/images/ref/imageviewer-app.html
 
 ## imageSegmenter
 Create a binary image mask using thresholding and region operations.
@@ -16607,7 +18157,7 @@ Get or replace this Engine session's active DICOM dictionary.
 Syntax: path = dicomdict('get'); dicomdict('set',filename); dicomdict('factory')
 Factory lookup uses the compiled PS3.6 table. Get returns the file of the active dictionary: the canonical path given to set, or, while factory is active, a generated text copy of the compiled table (5299 rows) at <user cache folder>/matrust/dicom/<16 hexadecimal digits>/dicom-dict.txt on Linux (XDG_CACHE_HOME or ~/.cache), or <temporary folder>/matrust-dicom/<16 hexadecimal digits>/dicom-dict.txt on Windows and macOS. On Linux and other Unix systems except macOS, factory get errors if neither XDG_CACHE_HOME nor HOME supplies an absolute per-user cache folder. That copy is checked on every get and rewritten when missing or changed; it can be copied, edited and passed to set. Set validates and parses a text file once, then atomically replaces the current dictionary; failed sets preserve it. Relative paths use Current Folder. Factory restores the compiled table. dicominfo and dicomread use the active dictionary; their per-call 'Dictionary',filename option is parsed for that call only and leaves session state unchanged.
 Text rows have four columns: (gggg,eeee) VR Keyword VM. Blank lines and # comments are allowed; hexadecimal tags may contain x wildcard nibbles, such as (60xx,0010). VRs use the PS3.5 codes; slash-separated alternatives (US/SS, OB/OW) preserve ambiguous factory VRs. VM accepts positive counts, ranges, n bounds and alternatives separated by ' or '. Keywords are 1..63 ASCII identifier characters starting with a letter. Duplicate tags and keywords are errors naming file and line; exact tags win over masks, and the most specific matching mask wins. A custom dictionary replaces factory naming and VRs, including private odd-group tags. Implicit private VR comes only from that dictionary; unknown primitive tags keep the existing skipped behavior.
-Differences from MATLAB: factory get returns a generated copy in the user cache or temporary folder rather than a file shipped with the product; editing that copy changes nothing until it is passed to set, and the browser version has no file to return. Session state is per Engine; *_current actions are explicitly unsupported. Only text dictionaries are supported; MAT-format dictionaries error explicitly. Limits: 16 MiB input, 65536 entries, 1024 repeaters, 4096 bytes per line, and available engine memory. Parsing polls cancellation. Writer custom dictionaries and every dicomwrite Dictionary option are not supported yet; reset to factory before writing. No GUI or global path changes.
+Differences from MATLAB: factory get returns a generated copy in the user cache or temporary folder rather than a file shipped with the product; editing that copy changes nothing until it is passed to set, and the browser version has no file to return. Session state is per Engine; *_current actions are explicitly unsupported. Only text dictionaries are supported (the format the reference page documents); MAT-format dictionaries error explicitly because their layout is not public. Limits: 16 MiB input, 65536 entries, 1024 repeaters, 4096 bytes per line, and available engine memory. Parsing polls cancellation. dicomwrite uses the active dictionary, or its per-call Dictionary option, to name metadata fields (standard tags keep their standard VRs) and private tags. No GUI or global path changes.
 Example: dicomdict('factory')
 Example: path = dicomdict('get')
 
@@ -16637,10 +18187,10 @@ Differences from MATLAB: folder input only; collection-table and DICOMDIR launch
 Reference: https://www.mathworks.com/help/images/ref/dicombrowser-app.html
 
 ## dicomCollection
-Scan a DICOM folder or file and group series into a table.
+Scan a DICOM folder, file, or DICOMDIR and group series into a table.
 Syntax: collection = dicomCollection(source); collection = dicomCollection(source,'IncludeSubfolders',tf)
-Returns a table with one row per series (row names s1, s2, ...) and variables StudyDateTime, SeriesDateTime, PatientName, PatientSex, Modality, StudyDescription, SeriesDescription, StudyInstanceUID, SeriesInstanceUID, Rows, Columns, Channels, Frames and Filenames. Absent or invalid Gregorian dates and invalid times become NaT; an absent time on a valid date means midnight. TM accepts HH, HHMM or HHMMSS with optional 1-6 fractional digits after seconds. PS3.5 6.2 permits second 60 for a leap second; this engine returns NaT for it because fixed 86400-second datetime days cannot preserve a leap second. Frames sums NumberOfFrames across all files in each series, and Filenames holds a cell of string arrays sorted by InstanceNumber then filename. Non-DICOM files are skipped silently; DICOM files whose headers cannot be collected are skipped with warning dicomCollection:skipped. Retained text is capped in encoded bytes: UI 64, LO 64, PN 320 and descriptions 1024 (the LO cap also applies to LO descriptions); a longer field skips the whole file.
-Differences from MATLAB: DICOMDIR input is not supported yet and errors explicitly. Scanning is bounded to 100000 files and 10000 distinct directories, stops at the first top-level pixel tag, and polls cancellation between files and during header reads. Files larger than 256 MiB are listed without reading native pixel payloads; deflated input decodes only the header with bounded compressed read-ahead. Header storage is capped at 16 MiB and the remaining memory budget. Nested pixel attributes are not supported and skip the file. File summaries, UID group indexes, paths, directory state and table construction are admitted against the remaining engine memory budget; exhaustion errors explicitly. Admission conservatively reserves 8 KiB plus path storage per candidate file, including skipped files, for the duration of a scan. Directory links are followed only within the canonical source root and duplicate canonical directories are scanned once; file symlinks use their opened target metadata. Native file I/O is unavailable in the browser.
+Returns a table with one row per series (row names s1, s2, ...) and variables StudyDateTime, SeriesDateTime, PatientName, PatientSex, Modality, StudyDescription, SeriesDescription, StudyInstanceUID, SeriesInstanceUID, Rows, Columns, Channels, Frames and Filenames. Absent or invalid Gregorian dates and invalid times become NaT; an absent time on a valid date means midnight. TM accepts HH, HHMM or HHMMSS with optional 1-6 fractional digits after seconds. PS3.5 6.2 permits second 60 for a leap second; this engine returns NaT for it because fixed 86400-second datetime days cannot preserve a leap second. Frames sums NumberOfFrames across all files in each series, and Filenames holds a cell of string arrays sorted by InstanceNumber then filename. When source is a DICOMDIR file (or a folder whose scan encounters a DICOMDIR), directory records (PATIENT > STUDY > SERIES > IMAGE) are traversed by explicit record offsets, ReferencedFileID paths are resolved relative to the DICOMDIR folder, inactive records are skipped while following next-record links, and fields absent from directory records are read from the referenced DICOM files. Non-DICOM files are skipped silently; DICOM files whose headers cannot be collected are skipped with warning dicomCollection:skipped. Retained text is capped in encoded bytes: UI 64, LO 64, PN 320 and descriptions 1024 (the LO cap also applies to LO descriptions); a longer field skips the whole file.
+Differences from MATLAB: DICOMDIR parsing is bounded to 200000 directory records and rejects cyclic/invalid offsets, truncated files, deflated DICOMDIRs, and missing referenced files. Scanning is bounded to 100000 files and 10000 distinct directories, stops at the first top-level pixel tag, and polls cancellation between files and during header reads. Files larger than 256 MiB are listed without reading native pixel payloads; deflated input decodes only the header with bounded compressed read-ahead. Header storage is capped at 16 MiB and the remaining memory budget. Nested pixel attributes are not supported and skip the file. File summaries, UID group indexes, paths, directory state and table construction are admitted against the remaining engine memory budget; exhaustion errors explicitly. Admission conservatively reserves 8 KiB plus path storage per candidate file, including skipped files, for the duration of a scan. Directory links are followed only within the canonical source root and duplicate canonical directories are scanned once; file symlinks use their opened target metadata. Native file I/O is unavailable in the browser.
 Example: exist('dicomCollection','builtin')   % 5
 
 ## dicomread
@@ -16656,16 +18206,14 @@ JPEG 2000 Part 1 (.90 lossless only and .91 reversible or irreversible) is avail
 
 
 ## dicomwrite
-Write a native (uncompressed) grayscale, RGB or multiframe DICOM Part 10 file atomically.
-Syntax: dicomwrite(X,filename); dicomwrite(X,filename,metadata); dicomwrite(X,filename,info,'CreateMode','copy'); dicomwrite(___,Name,Value)
-X must be nonempty int8, int16, uint8 or uint16; values are preserved exactly. Shapes: R-by-C grayscale (MONOCHROME2, one sample per pixel); R-by-C-by-3 truecolor (uint8 or uint16 only: SamplesPerPixel 3, PhotometricInterpretation RGB, PlanarConfiguration 0, red, green and blue stored together for each pixel); R-by-C-by-1-by-F grayscale frames and R-by-C-by-3-by-F truecolor frames (NumberOfFrames F, all frames in one file). A 3-D array whose third dimension is not 3 errors and names the 4-D form; other ranks error. Signed classes are written as two's complement with PixelRepresentation 1. Rows, Columns, SamplesPerPixel, PhotometricInterpretation, PlanarConfiguration, NumberOfFrames, BitsAllocated, BitsStored, HighBit and PixelRepresentation are derived from X; supplied values must agree, and the derived values are what the file contains (PlanarConfiguration only for RGB, NumberOfFrames only for more than one frame). BitsStored equals BitsAllocated (8 or 16). Relative paths use Current Folder. Statement-only: requesting any output errors before writing.
-Name/value options (names and text values are case-insensitive; a repeated option errors): TransferSyntax (UID), VR ('implicit' or 'explicit'), Endian ('ieee-le' or 'ieee-be'), CreateMode ('create', the default, or 'copy') and WritePrivate (logical, default false). The three native transfer syntaxes are explicit VR little endian (1.2.840.10008.1.2.1, the default), implicit VR little endian (1.2.840.10008.1.2) and retired explicit VR big endian (1.2.840.10008.1.2.2). VR and Endian choose among them; a given TransferSyntax overrides both; VR 'implicit' with Endian 'ieee-be' and no TransferSyntax errors. File meta is always explicit little endian. CompressionMode 'None', UseMetadataBitDepths false, MultiframeSingleFile true, ObjectType 'Secondary Capture Image Storage' and SOPClassUID 1.2.840.10008.5.1.4.1.1.7 are accepted as their documented defaults and change nothing; any other value of these options errors as not supported yet and names the option.
-Metadata must be one scalar struct. Allowed text fields: PatientName (DICOM PN text or the component struct returned by dicominfo), PatientID, StudyDate (empty or YYYYMMDD), StudyTime (empty or HH, HHMM, HHMMSS with optional 1-6 fractional second digits), Modality, StudyDescription, SeriesDescription, SOPClassUID, SOPInstanceUID, StudyInstanceUID and SeriesInstanceUID. SeriesNumber and InstanceNumber accept empty/text IS or a numeric signed 32-bit integer scalar. The derived numeric pixel fields accept real integer scalars; NumberOfFrames also accepts integer text. Text is VM=1, with VR length/format checks; NUL, control characters, backslash multiplicity and caller-supplied trailing space padding are rejected. PN permits up to three 64-character groups and five components per group. LO permits 64 characters. SpecificCharacterSet accepts empty/ISO_IR 6 (ASCII) or ISO_IR 192 (UTF-8); non-ASCII text automatically adds ISO_IR 192 when absent, and contradicting explicit ASCII declarations error.
-Only Secondary Capture Image Storage SOPClassUID 1.2.840.10008.5.1.4.1.1.7 is accepted. Missing SOPInstanceUID, StudyInstanceUID and SeriesInstanceUID are fresh OS-random UUIDv4 decimal 2.25 UIDs; explicit valid UIDs are preserved. File meta storage UIDs match the dataset. ImplementationClassUID is the stable deterministic UUID-derived 2.25.96426248368486820571789363904423688279 (derivation in tool/refs/dicom/SOURCES.md).
-SC bookkeeping defaults: Modality OT, ConversionType WSD; empty PatientName, PatientID, PatientBirthDate, PatientSex, StudyDate, StudyTime, AccessionNumber, ReferringPhysicianName, StudyID, SeriesNumber, InstanceNumber and PatientOrientation when absent. These defaults do not constitute clinical IOD conformance or validation of arbitrary clinical metadata. In create mode recognized DICOM fields outside the create set and dicominfo bookkeeping fields are dropped silently, so dicomwrite(X,filename,dicominfo(source)) is accepted when the retained metadata agrees with X and the supported Secondary Capture subset. Unknown field names error and name the field; option names used as struct fields remain unsupported. Use CreateMode 'copy' to preserve other attributes.
-CreateMode 'copy' takes the scalar struct dicominfo returns (or one built by hand) and writes every field that names an attribute of the factory dictionary, including repeating-group names such as OverlayRows_2, with the dictionary VR. Nothing is checked against an IOD and no missing value or UID is generated. Text VRs take a character vector or string scalar (several values separated by backslashes). DS and IS also take numeric arrays; DS is written as the shortest decimal that fits 16 bytes, so a double that needs an exponent keeps about 12 significant digits. PN takes text or the dicominfo struct form (FamilyName, GivenName, MiddleName, NamePrefix, NameSuffix, optional Ideographic and Phonetic structs, one struct element per name). US, SS, UL, SL, UV, SV, FL, FD and AT take numeric arrays (AT as 65536*group+element). OB, OW, OL, OV, OF, OD and UN take numeric arrays as raw cells. A sequence is a scalar struct with fields Item_1 ... Item_n, each a scalar struct, written with defined lengths. Attributes listed as US or SS follow PixelRepresentation of the written image, or of the enclosing item when it has one. For LUTDescriptor and the red, green and blue palette descriptors with VR SS, the first and third values are unsigned 16-bit integers and only the second is signed. Attributes that describe X always come from X, whatever the struct says: Rows, Columns, SamplesPerPixel, PhotometricInterpretation (MONOCHROME1 in the struct is kept for grayscale X), PlanarConfiguration, NumberOfFrames, BitsAllocated, BitsStored, HighBit, PixelRepresentation and PixelData. File meta (group 0002) is regenerated: TransferSyntaxUID from the written syntax, the MediaStorage UIDs from SOPClassUID and SOPInstanceUID, or from the struct's MediaStorageSOPClassUID and MediaStorageSOPInstanceUID when those are absent; with neither the call errors. Ignored silently: the dicominfo bookkeeping fields Filename, FileModDate, FileSize, Format, FormatVersion, Width, Height, BitDepth, ColorType and StartOfPixelData, every field whose name contains GroupLength, and other group 7FE0 fields. Private fields (Private_gggg_eeee and Private_gggg_eexx_Creator, hexadecimal) are dropped unless WritePrivate is true; then creators are written as LO and other private data as UN (numeric bytes or text), or with the VR the active custom dictionary gives that private tag. Any other field name errors and names the field. Text must be ASCII or, for LO, LT, PN, SH, ST, UC and UT, UTF-8 with SpecificCharacterSet ISO_IR 192 (added when absent). Copy limits: 16 MiB of serialized metadata, 1 MiB per value, 65534 bytes per short-VR value in the explicit syntaxes, 6 nested sequence levels, 1024 items per sequence and 10000 elements. Attributes with tags above PixelData are written after the pixels.
-Rows and Columns are limited to 1..65535; all samples of all frames count against the existing engine element, evaluation and workspace budgets. In big endian only 16-bit samples are byte-swapped; an odd pixel byte count gets one trailing zero after the last frame. Create-mode serialized metadata is capped at 32 KiB and files at 256 MiB (admission reserves metadata headroom). Input, text projections, metadata and serialized output are admitted before encoding. Encoding (also between frames) and temporary writes poll cancellation. Validation or cancellation observed before atomic rename preserves an existing destination and removes the owned temporary file. Cancellation racing a successful rename cannot undo publication.
-Differences from MATLAB: the default transfer syntax is explicit VR little endian (MATLAB: implicit), so the VR default is 'explicit'. Create mode builds only Secondary Capture and drops recognized attributes outside the listed create set; CT and MR objects and IOD checks are not supported yet. Copy mode needs a metadata struct, errors on field names that are not attributes and on option names used as struct fields (MATLAB accepts options as fields), always takes the pixel attributes from X (UseMetadataBitDepths true is not supported yet) and never writes compressed syntaxes (CompressionMode other than 'None' errors, also next to TransferSyntax). A wrong VR, Endian or CreateMode spelling errors even when TransferSyntax overrides the option. Private field names use the MathWorks dicominfo spelling, but this engine's dicominfo returns private fields only when a custom dictionary names them, so a plain round trip carries no private data. A custom session dictionary is read only for private-tag VRs with WritePrivate true; without it, and for every Dictionary option, the call errors as not supported yet; reset dicomdict to factory before writing. dicominfo charges each value 16 times against its 16 MiB budget, so it reads back about 1 MiB of metadata even though copy mode can write more. Multiframe X is always one file (MultiframeSingleFile false is not supported yet) and keeps the given SOPClassUID. Empty X errors instead of writing an empty image. Signed truecolor (int8/int16 R-by-C-by-3) errors as not supported yet. Indexed images, dicomwrite(X,cmap,filename), error as not supported yet. Classes outside the documented int8, int16, uint8 and uint16 (int32, uint32, int64, uint64, single, double, logical) error naming the class. This bounded engine slice does not support palette, compression or status outputs. Native file I/O is unavailable in the browser. This does not complete Engine 7a.
+Write a native or compressed grayscale, indexed, RGB or multiframe DICOM Part 10 file atomically.
+Syntax: dicomwrite(X,filename); dicomwrite(X,cmap,filename); dicomwrite(X,filename,metadata); dicomwrite(X,filename,info,'CreateMode','copy'); dicomwrite(___,Name,Value); status = dicomwrite(___)
+X must be nonempty int8, int16, uint8 or uint16. Shapes: R-by-C grayscale (MONOCHROME2, one sample per pixel); R-by-C-by-3 truecolor (uint8 or uint16 only: SamplesPerPixel 3, PhotometricInterpretation RGB or YBR_FULL_422 for JPEG lossy, PlanarConfiguration 0); R-by-C-by-1-by-F grayscale frames and R-by-C-by-3-by-F truecolor frames. A 3-D array whose third dimension is not 3 errors and names the 4-D form; other ranks error. Signed classes are written as two's complement with PixelRepresentation 1. Rows, Columns, SamplesPerPixel, PhotometricInterpretation, PlanarConfiguration, NumberOfFrames, BitsAllocated, BitsStored, HighBit and PixelRepresentation are derived from X (unless UseMetadataBitDepths is true for BitsAllocated/BitsStored/HighBit). Relative paths use Current Folder. Indexed X (zero-based rows of cmap, as rgb2ind returns) with a c-by-3 colormap in [0, 1] (1 to 65536 rows) is written as PALETTE COLOR with 16-bit red, green and blue palette lookup tables (DICOM PS3.3 C.7.6.3.1.5: descriptor [entries 0 16], 65536 entries written as 0; data round(cmap*65535)); it needs grayscale-shaped X, a native or RLE Lossless transfer syntax and Secondary Capture in create mode; dicomread returns the stored indices of native and RLE PALETTE COLOR files. status is [] without metadata; otherwise a struct of cell arrays BadAttribute, MissingCondition, MissingData and SuspectAttribute. In create mode MissingData lists the IOD's Type 2 attributes the metadata left without data (written empty) and SuspectAttribute lists PatientSex values outside M, F, O; copy mode verifies nothing, so every list is empty.
+Name/value options (names and text values are case-insensitive; a repeated option errors): TransferSyntax (UID), CompressionMode ('None', 'RLE', 'JPEG lossless', 'JPEG lossy', 'JPEG2000 lossless', 'JPEG2000 lossy'), VR ('implicit' or 'explicit'), Endian ('ieee-le' or 'ieee-be'), CreateMode ('create', the default, or 'copy'), ObjectType ('Secondary Capture Image Storage', 'CT Image Storage', 'MR Image Storage'), SOPClassUID, Dictionary (a text dictionary file for this call, see dicomdict), WritePrivate (logical, default false), UseMetadataBitDepths (logical, default false), and MultiframeSingleFile (logical, default true). Supported transfer syntaxes: explicit VR LE (1.2.840.10008.1.2.1, default), implicit VR LE (1.2.840.10008.1.2), explicit VR BE (1.2.840.10008.1.2.2), RLE Lossless (1.2.840.10008.1.2.5), JPEG Baseline Process 1 lossy (1.2.840.10008.1.2.4.50, uint8 only, requires plot-export), JPEG Lossless Process 14 (1.2.840.10008.1.2.4.57 and SV1 1.2.840.10008.1.2.4.70), JPEG 2000 Lossless (1.2.840.10008.1.2.4.90, unsigned uint8/uint16) and JPEG 2000 Lossy (1.2.840.10008.1.2.4.91, unsigned uint8/uint16). Encapsulated syntaxes write explicit VR LE datasets with PS3.5 A.4 Basic Offset Table and one fragment per frame; lossy syntaxes set LossyImageCompression '01' in create mode. TransferSyntax overrides CompressionMode, VR and Endian; non-'None' CompressionMode overrides VR and Endian. When MultiframeSingleFile is false and X has F > 1 frames, writes F single-frame files named stem_1.ext .. stem_F.ext sharing StudyInstanceUID and SeriesInstanceUID with distinct SOPInstanceUIDs.
+CreateMode 'create' supports Secondary Capture (1.2.840.10008.5.1.4.1.1.7, default), CT Image Storage (1.2.840.10008.5.1.4.1.1.2) and MR Image Storage (1.2.840.10008.5.1.4.1.1.4), selected via ObjectType, SOPClassUID or metadata.SOPClassUID. CT and MR require grayscale X, enforce Modality ('CT'/'MR'), accept CT/MR module attributes (ImageType, FrameOfReferenceUID, PixelSpacing, ImagePositionPatient, ImageOrientationPatient, SliceThickness, KVP, RescaleIntercept, RescaleSlope, ScanningSequence, SequenceVariant, ScanOptions, MRAcquisitionType, RepetitionTime, EchoTime, EchoTrainLength, FlipAngle, WindowCenter, WindowWidth, etc.) and auto-fill missing Type 1/2 defaults and fresh 2.25 UUIDv4 UIDs. Recognized DICOM fields outside the selected IOD set and dicominfo bookkeeping fields are dropped silently. Unknown field names error and name the field; option names used as struct fields remain unsupported.
+CreateMode 'copy' takes the scalar struct dicominfo returns (or one built by hand) and writes every field that names an attribute of the active (or Dictionary option) dictionary, then of the factory one, with the standard VR (private tags: the custom dictionary's VR), generating no missing values or UIDs. Private fields (Private_gggg_eeee and Private_gggg_eexx_Creator) are dropped unless WritePrivate is true. Copy limits: 16 MiB of serialized metadata, 1 MiB per value, 65534 bytes per short-VR value in explicit syntaxes, 6 nested sequence levels, 1024 items per sequence and 10000 elements. Attributes with tags above PixelData are written after the pixels.
+Rows and Columns are limited to 1..65535; files are capped at 256 MiB. Encoding and temporary writes poll cancellation; failures preserve existing destinations and remove temporary files.
+Differences from MATLAB: the default transfer syntax is explicit VR little endian (MATLAB: implicit), so the VR default is 'explicit'. Option names passed as metadata struct fields are not supported yet; status never lists BadAttribute (unknown fields error instead) or MissingCondition entries. MAT-format dictionaries are not supported. Native file I/O is unavailable in the browser.
 Example: exist('dicomwrite','builtin')   % 5
 
 
@@ -16747,7 +18295,7 @@ Syntax: pdeModeler
 Syntax: pdeModeler close
 Example: try, pdeModeler; catch err, disp(err.message); end
 Open the PDE Modeler desktop app to draw 2-D constructive solid geometry domains (Rectangle, Circle, Ellipse, Polygon, Select, Snap, Fit), edit shape coordinates and set formulas, decompose geometry into labelled edges, assign per-edge Dirichlet or Neumann boundary conditions, choose Elliptic, Parabolic, Hyperbolic, or Eigen PDE coefficients and mesh settings (Hmax, Linear/Quadratic), and run Mesh or Solve (with Cancel while running). Switch between the Draw, Geometry (pdegplot), Mesh (pdemesh), and Solution (pdeplot with Contour, Mesh overlay, and 3-D surface toggles) tabs; step through parabolic or hyperbolic time steps with the time slider and Play/Pause, or pick eigenmodes with λ shown. Use one-click samples (Plate with a hole, Heat in a plate), export model and results variables to the workspace, or generate a reproducible createpde script. The command requires the MatRust desktop.
-Differences from MATLAB: 2-D scalar PDEs only; 3-D geometry and STL import, specialised models (structural, thermal, electromagnetic, femodel), adaptive mesh refinement (adaptmesh), and legacy assempde/initmesh/refinemesh/parabolic/hyperbolic workflows are out of scope. Parabolic and hyperbolic solves are refused above 4096 nodes x equations (increase Hmax). Boundary conditions are Dirichlet or Neumann only, on outer boundary edges. One coefficient set applies to all faces (no per-subdomain coefficients).
+Differences from MATLAB: 2-D scalar PDEs only; 3-D geometry and STL import, specialised models (structural, thermal, electromagnetic, femodel), adaptive mesh refinement (adaptmesh), and the legacy assempde/parabolic/hyperbolic solvers are out of scope; the legacy mesh functions initmesh and refinemesh are available. Parabolic and hyperbolic solves are refused above 4096 nodes x equations (increase Hmax). Boundary conditions are Dirichlet or Neumann only, on outer boundary edges. One coefficient set applies to all faces (no per-subdomain coefficients).
 
 ## arguments
 Declare function input and output argument validation.
@@ -18652,3 +20200,3489 @@ Syntax: uistack(h, 'top' | 'bottom' | 'up' | 'down')
 Syntax: uistack(h, 'up' | 'down', n)
 The first child is drawn on top. Handles can be a vector of sibling series.
 Example: h = plot(1:3); uistack(h, 'bottom')
+
+## dct2
+Orthonormal two-dimensional discrete cosine transform.
+Syntax: B = dct2(A)
+Syntax: B = dct2(A, m, n)
+Syntax: B = dct2(A, [m n])
+Applies DCT-II to both axes of a real numeric matrix; the output is double. Optional positive integer sizes zero-pad or crop the input at its bottom and right before transforming. The DC scale is 1/sqrt(n), and other coefficients use sqrt(2/n) on each axis.
+Example: dct2(ones(2))   % [2 0;0 0]
+Example: dct2([1 2;3 4], [3 4])
+Differences from MATLAB: real numeric matrices only; logical and complex input are errors. Axes are limited to 524288, and FFT workspace is bounded by the engine memory budget.
+
+## idct2
+Inverse orthonormal two-dimensional discrete cosine transform.
+Syntax: A = idct2(B)
+Syntax: A = idct2(B, m, n)
+Syntax: A = idct2(B, [m n])
+Applies the inverse of dct2 along both axes, returning double. Optional positive integer sizes zero-pad or crop the coefficients before the inverse transform.
+Example: idct2([2 0;0 0])   % ones(2)
+Example: idct2(dct2([1 2;3 4]))   % [1 2;3 4]
+Differences from MATLAB: real numeric matrices only; logical and complex input are errors. Axes are limited to 524288, and FFT workspace is bounded by the engine memory budget.
+
+## dctmtx
+Orthonormal discrete cosine transform matrix.
+Syntax: D = dctmtx(n)
+For positive integer n, returns the double n-by-n DCT-II basis, so D*A*D' equals dct2(A) for an n-by-n matrix A. Rows have scale 1/sqrt(n) for row 1 and sqrt(2/n) otherwise.
+Example: dctmtx(1)   % 1
+Example: D = dctmtx(8); norm(D'*D-eye(8))   % roundoff near zero
+Differences from MATLAB: output and workspace obey the engine size and memory limits.
+
+## entropyfilt
+Local Shannon entropy of an image.
+Syntax: J = entropyfilt(I)
+Syntax: J = entropyfilt(I, nhood)
+Uses a default true(9) neighborhood and symmetric padding including edge pixels. A custom nonempty 2-D neighborhood must have odd dimensions and contain only zeros and ones, with at least one one. Logical I uses two bins; double, uint8, uint16 and uint32 I are quantised to 256 uint8 bins, with unsigned classes scaled over their full range and floating intensities in [0, 1]. Returns double of the same size as I and filters each 2-D plane independently for N-D input. Entropy is -sum(p.*log2(p)) over nonzero probabilities.
+Example: entropyfilt(uint8([0 0;255 255]), ones(3))
+Example: entropyfilt(logical([0 1]), ones(1,3))
+Differences from MATLAB: follows the current documented I data-type list, rejecting signed integers and single. Double intensities must be finite and in [0, 1]. Only 2-D neighborhoods are accepted, with sides up to 4096 and at most 256000000 total neighborhood samples per call.
+
+## fanbeam
+Fan-beam projections of a two-dimensional image.
+Syntax: F = fanbeam(I, D)
+Syntax: [F, fanSensorPos, fanRotAngles] = fanbeam(I, D, Name, Value)
+D is the source-to-rotation-centre distance in pixels. The centre pixel is floor((size(I)+1)/2); D must put the source outside the image for every view. Real numeric and logical intensities are used without class scaling; outputs are double. Columns are views at 0:FanRotationIncrement:360-FanRotationIncrement (default increment 1 degree). Sensors are in ascending order in a column vector, with a sensor at zero. FanSensorGeometry is 'arc' (default, positions and FanSensorSpacing in degrees) or 'line' (positions and spacing along x-prime in pixels). FanSensorSpacing defaults to 1.
+Example: [F,s,a] = fanbeam(ones(5),20,'FanRotationIncrement',45);
+Example: F = fanbeam(uint8(eye(5)),20,'FanSensorGeometry','line','FanSensorSpacing',2);
+Differences from MATLAB: numerical quadrature can differ. Uses four quarter pixels per image pixel, integer parallel bins at one-degree views, and linear fan rebinning. Symmetric sensor support rounds outwards from the image's half-pixel border. Finite samples only; arc sensors must stay within (-90,90) degrees. Axes, workspace and work are bounded; at most 256000000 projection samples per call.
+
+## fan2para
+Rebin fan-beam projections to parallel-beam projections.
+Syntax: P = fan2para(F, D)
+Syntax: [P, parallelSensorPos, parallelRotAngles] = fan2para(F, D, Name, Value)
+F is a finite real double or single matrix, with sensors in rows and views in columns. The zero sensor is ceil(size(F,1)/2). D is the positive source-to-centre distance. FanSensorGeometry ('arc' or 'line'), FanSensorSpacing (default 1) and FanRotationIncrement (default 1 degree) describe F. FanCoverage is 'cycle' (default) or 'minimal'. A minimal scan starts at zero and must include at least 180 degrees plus twice the largest absolute fan angle. ParallelCoverage defaults to 'halfcycle' ([0,180)); 'cycle' returns [0,360). ParallelRotationIncrement defaults to FanRotationIncrement and must divide 180. ParallelSensorSpacing defaults to the smallest adjacent distance D*sin(gamma) implied by the fan sensors. Positions start at the smallest such distance and increase uniformly within the sensor range. Outputs are double; sensor positions are a column and rotation angles a row.
+Interpolation is 'nearest', 'linear' (default), 'spline', 'pchip' or 'v5cubic'. Uses theta=beta+gamma and t=D*sin(gamma), interpolates sensors then views, and averages available redundant rays. Full cycles wrap at 360 degrees. Spline uses not-a-knot end conditions; v5cubic uses Keys cubic convolution on uniform coordinates and spline on nonuniform coordinates.
+Example: F = fanbeam(ones(5),20,'FanRotationIncrement',30); [P,s,a] = fan2para(F,20,'FanRotationIncrement',30);
+Example: P = fan2para(ones(5,360),20,'Interpolation','pchip','ParallelSensorSpacing',1);
+Differences from MATLAB: internal resampling, endpoint rounding and averaging can differ. Requires at least two sensors and two views, finite samples, and fan angles within (-90,90) degrees. Sensor axes and rotation axes are limited to 1000000 elements; workspace and resampling work are bounded.
+
+## ftrans2
+Transforms a symmetric odd-length 1-D FIR filter into a 2-D correlation kernel. The default is the McClellan transformation.
+Syntax: h = ftrans2(b)
+Syntax: h = ftrans2(b, t)
+
+Example: ftrans2([0.25 0.5 0.25])
+
+## freqz2
+
+Compute the 2-D frequency response of a correlation kernel.
+Syntax: [H, f1, f2] = freqz2(h)
+Syntax: [H, f1, f2] = freqz2(h, [nx ny])
+Syntax: [H, f1, f2] = freqz2(h, nx, ny)
+Syntax: H = freqz2(h, f1, f2)
+Syntax: [H, f1, f2] = freqz2(h, [nx ny], [dx dy])
+Syntax: [H, f1, f2] = freqz2(h, nx, ny, dx)
+
+The default response is 64-by-64. A scalar size applies to both dimensions; H has ny rows and nx columns. Explicit frequency vectors use normalized frequencies in [-1,1]. The default sample spacing is 0.5; a scalar or [dx dy] scales the returned frequency axes. Without outputs, displays the magnitude using mesh.
+Example: [H, f1, f2] = freqz2([0 1 0; 1 4 1; 0 1 0]/8, [8 6])
+Differences from MATLAB: dimensions are bounded by 1048576 and the workspace budget. Explicit-grid evaluation is capped at 100 million tap evaluations. Two positive integer scalar arguments select sizes; use a frequency vector to disambiguate scalar frequencies.
+
+## fsamp2
+
+Design a 2-D FIR correlation kernel by frequency sampling.
+Syntax: h = fsamp2(Hd)
+Syntax: h = fsamp2(f1, f2, Hd, [m n])
+
+The single-input form uses the centred inverse 2-D FFT and returns the same size as Hd. Frequency vectors identify Hd columns and rows. The four-input form returns an m-by-n least-squares Fourier design; an undersampled design emits a warning and returns the minimum-norm solution. Single Hd preserves single precision.
+Example: h = fsamp2([0 0 0; 0 1 0; 0 0 0])
+Differences from MATLAB: transform dimensions, workspace and least-squares work are bounded. Real asymmetric responses can produce complex kernels.
+
+## fwind1
+
+Design a 2-D FIR correlation kernel using one or two 1-D windows.
+Syntax: h = fwind1(Hd, win)
+Syntax: h = fwind1(Hd, win1, win2)
+Syntax: h = fwind1(f1, f2, Hd, win)
+Syntax: h = fwind1(f1, f2, Hd, win1, win2)
+
+A single length-n window forms an n-by-n radial window using Huang's method, with linear interpolation and zero outside its radius. Two windows of lengths n and m form an m-by-n outer product. The frequency-sampling design is multiplied by that window. Single Hd preserves single precision.
+Example: h = fwind1([0 0 0; 0 1 0; 0 0 0], hamming(3))
+Differences from MATLAB: arbitrary grids and sizes differing from Hd use the same bounded least-squares Fourier fit as fsamp2. The radial interpolation rule is linear.
+
+## fwind2
+
+Design a 2-D FIR correlation kernel using a 2-D window.
+Syntax: h = fwind2(Hd, win)
+Syntax: h = fwind2(f1, f2, Hd, win)
+
+Multiplies the centred inverse Fourier design by win. The output has the same rows and columns as win. Frequency vectors identify Hd columns and rows.
+Example: h = fwind2([0 0 0; 0 1 0; 0 0 0], [0 0 0; 0 1 0; 0 0 0])
+Differences from MATLAB: arbitrary grids and sizes differing from Hd use the same bounded least-squares Fourier fit as fsamp2.
+
+## adapthisteq
+Contrast-limited adaptive histogram equalization of a 2-D image.
+Syntax: J = adapthisteq(I)
+Syntax: J = adapthisteq(I, Name, Value)
+Options are NumTiles, ClipLimit, NBins, Range, Distribution, and Alpha.
+Example: J = adapthisteq(uint8(zeros(16,16))); class(J)   % uint8
+Differences from MATLAB: clipping redistribution and edge padding follow a documented CLAHE implementation; exact pixel values may differ.
+
+## decorrstretch
+Enhance band separation using a correlation or covariance decorrelation stretch.
+Syntax: S = decorrstretch(A)
+Syntax: S = decorrstretch(A, Name, Value)
+Options are Mode, TargetMean, TargetSigma, Tol, and SampleSubs.
+Example: S = decorrstretch(reshape([0 1 1 0],2,2,1)); size(S)   % [2 2]
+Differences from MATLAB: singular covariance directions are suppressed using a relative eigenvalue threshold.
+
+## imbilatfilt
+Apply bilateral filtering to an image.
+Syntax: J = imbilatfilt(I)
+Syntax: J = imbilatfilt(I, degreeOfSmoothing, spatialSigma, 'NeighborhoodSize', n, 'Padding', padding)
+
+Edge-preserving spatial and range Gaussian filtering of a grayscale or RGB image. Padding is 'replicate', 'symmetric', or a numeric scalar. The default degree is 0.01 times the squared class range, spatial sigma is 1, and neighborhood size is 2*ceil(2*sigma)+1.
+Example: J = imbilatfilt([0 0.5; 0.5 1])
+Differences from MATLAB: neighborhoods are bounded to 4095 pixels per side and nonfinite images are rejected.
+
+## imdiffusefilt
+Smooth an image using anisotropic diffusion.
+Syntax: J = imdiffusefilt(I, 'GradientThreshold', k, 'NumberOfIterations', n, 'Connectivity', connectivity, 'ConductionMethod', method)
+
+Anisotropic diffusion of a 2-D image or 3-D volume. Connectivity is 'maximal' or 'minimal'; conduction is 'exponential' or 'quadratic'. Threshold may be scalar or one value per iteration.
+Example: J = imdiffusefilt([0 0.5; 0.5 1])
+Differences from MATLAB: the published page does not specify its discrete stencil; this implementation uses zero flux at boundaries, inverse squared distance for diagonal neighbors, and a step of 1/8 in 2-D or 1/26 in 3-D. Iterations are bounded at 10000.
+
+## imdiffuseest
+Estimate parameters for anisotropic diffusion filtering.
+Syntax: [gradientThreshold, numberOfIterations] = imdiffuseest(I, 'Connectivity', connectivity, 'ConductionMethod', method)
+
+Estimate thresholds for anisotropic diffusion of a 2-D image.
+Example: [k, n] = imdiffuseest([0 0.5; 0.5 1])
+Differences from MATLAB: the public documentation does not specify the estimator. This implementation uses five iterations and the 90th percentile of absolute axial neighbor differences at each iteration, updating the image using the selected diffusion options.
+
+## imflatfield
+Correct image shading using flat-field estimation.
+Syntax: J = imflatfield(I, sigma)
+Syntax: J = imflatfield(I, sigma, mask)
+
+Correct a grayscale or RGB image using a Gaussian estimate of the shading. A mask selects which pixels are corrected.
+Example: J = imflatfield([0.2 0.4; 0.6 0.8], 1)
+Differences from MATLAB: the exact mask dilation and boundary handling are not specified in the public description; this implementation estimates shading from the full image with replicate padding, then applies correction only inside the mask. RGB correction scales all channels by the same value-channel ratio. Zero shading leaves the pixel unchanged.
+
+
+## radon
+Compute parallel projections of an image.
+Syntax: [R, xp] = radon(I, theta)
+
+Compute parallel projections of an image at angles in degrees. Theta defaults to 0:179.
+Example: [R, xp] = radon([1 2; 3 4], [0 45 90])
+
+## iradon
+Reconstruct an image from parallel projections.
+Syntax: [I, H] = iradon(R, theta, interp, filter, frequencyScaling, outputSize)
+
+Reconstruct an image by filtered backprojection. A scalar theta specifies the angular increment. Use [] for omitted options.
+Example: [I, H] = iradon(radon(ones(8), 0:179), 1)
+Differences from MATLAB: the finite ramp filter uses a zero-padded, discrete spatial ramp; its precise discretization is not specified by the public documentation.
+
+## imhistmatch
+Match grayscale or RGB histograms to a reference, independently per channel.
+Syntax: B = imhistmatch(A, ref)
+Syntax: [B, hgram] = imhistmatch(A, ref, nbins, 'Method', method)
+Default nbins is 64; Method is 'uniform' or 'polynomial'. The class and size of A are preserved. RGB references match corresponding channels; grayscale references match every source channel. hgram is 1-by-nbins or 3-by-nbins reference counts. Supported classes: double, single, uint8, uint16, int16.
+Example: [B,H] = imhistmatch(uint8([0 40;100 200]), uint8([0 0;180 255]), 4); double(B)   % [0 0; 170 255]
+Example: B = imhistmatch([0 0.5;0.75 1], [0 0;0.5 1], 4, 'Method', 'polynomial'); size(B)   % [2 2]
+Differences from MATLAB: uniform uses the histeq cumulative half-bin rule with darker ties. Polynomial uses monotone cubic Hermite interpolation through occupied 256-bin source CDF match points, a linearly interpolated inverse reference CDF anchored at (0,0), clamped endpoints, and quantization to nbins levels (half-bin ties upward within 1e-12 bin units). These knot and tie details are not specified publicly. One bin maps to the class minimum. nbins is limited to 65536; empty images and all-NaN channels are rejected; NaNs in populated source channels survive.
+
+## gabor
+Create an immutable Gabor filter or row array containing all parameter combinations.
+Syntax: g = gabor(wavelength, orientation)
+Syntax: g = gabor(wavelength, orientation, 'SpatialFrequencyBandwidth', b, 'SpatialAspectRatio', a)
+Wavelength is at least 2 pixels/cycle; orientation is in [0,360] degrees. Bandwidth b defaults to 1 octave and aspect ratio a to 0.5; both are positive. All parameters accept vectors. Read-only properties are Wavelength, Orientation, SpatialFrequencyBandwidth, SpatialAspectRatio and complex SpatialKernel. Bank order varies wavelength fastest, then orientation, bandwidth, aspect ratio.
+Example: g = gabor([4 8],[0 45]); size(g)   % [1 4]
+Example: g = gabor(4,0,'SpatialFrequencyBandwidth',2); g.Wavelength   % 4
+Differences from MATLAB: finite square support has radius ceil(3.5*max(sigma_x,sigma_y)), with sigma_x=lambda/pi*sqrt(log(2)/2)*(2^b+1)/(2^b-1) and sigma_y=sigma_x/a. The Gaussian envelope is unnormalised (peak 1); y points up. These finite-support and scale choices follow Amendment 1 because public docs do not specify them. Duplicate parameter values are removed in supplied order. Banks are limited to 1024 filters and the memory budget; array display lists shape and public properties.
+
+## imgaborfilt
+Compute magnitude and phase of a grayscale image's Gabor response using FFT convolution.
+Syntax: [mag, phase] = imgaborfilt(A, wavelength, orientation)
+Syntax: [mag, phase] = imgaborfilt(A, wavelength, orientation, 'SpatialFrequencyBandwidth', b, 'SpatialAspectRatio', a)
+Syntax: [mag, phase] = imgaborfilt(A, gaborBank)
+Numeric filter parameters are scalar; gaborBank accepts an object array. Bank outputs stack in dimension 3 in bank order. Phase is in radians. Single input returns single outputs; other numeric classes return double.
+Example: [M,P] = imgaborfilt(ones(4),4,0); size(M)   % [4 4]
+Example: M = imgaborfilt(ones(4),gabor([4 8],[0 90])); size(M)   % [4 4 4]
+Differences from MATLAB: uses the finite peak-one kernels described under gabor, symmetric edge-inclusive padding by the largest bank radius, circular FFT convolution on that padded grid and a crop to the original image. The public docs leave padding and finite-kernel details unspecified. Computation uses double precision followed by a single cast for single input. Logical, empty, RGB, complex and nonfinite images are rejected; padded workspaces are bounded by the memory budget.
+## ifanbeam
+Reconstruct an image from fan-beam projections.
+Syntax: I = ifanbeam(F, D); I = ifanbeam(F, D, Name, Value); [I, H] = ifanbeam(___)
+
+Reconstruct an image from fan-beam projections with filtered backprojection. Options include FanCoverage, FanRotationIncrement, FanSensorGeometry, FanSensorSpacing, Filter, FrequencyScaling, Interpolation, and OutputSize. A second output returns the filter response.
+
+Example: F=fanbeam(ones(5),20); I=ifanbeam(F,20);
+
+## para2fan
+Rebin parallel-beam projections to fan-beam projections.
+Syntax: F = para2fan(P, D); F = para2fan(P, D, Name, Value); [F, fanSensorPos, fanRotationAngles] = para2fan(___)
+
+Rebin parallel projections to fan-beam geometry. Name-value options control fan and parallel sampling, coverage, and interpolation. The second and third outputs give sensor positions and fan rotation angles.
+
+Example: P=radon(ones(5)); [F,s,a]=para2fan(P,20);
+## imguidedfilter
+Filter an image using a guidance image.
+Syntax: B = imguidedfilter(A, G, 'NeighborhoodSize', size, 'DegreeOfSmoothing', degree)
+Example: B = imguidedfilter(ones(5))
+
+`B = imguidedfilter(A)`, `imguidedfilter(A,G)`, and name-value options `NeighborhoodSize` and `DegreeOfSmoothing` apply guided filtering. The default neighborhood is `[5 5]` and smoothing is `0.01` times the squared class range of the guide. A scalar neighborhood selects a square. Both images may be grayscale or RGB; an RGB input with an RGB guide uses corresponding channels, while a grayscale input with an RGB guide uses their combined covariance. This implementation extends boundaries by replication; for even sizes the anchor is at floor(size/2). Output has the input class.
+
+## imnlmfilt
+Denoise an image using nonlocal means.
+Syntax: [J, estDoS] = imnlmfilt(I, 'SearchWindowSize', size, 'ComparisonWindowSize', size, 'DegreeOfSmoothing', degree)
+Example: [J, d] = imnlmfilt(ones(5), 'SearchWindowSize', 3, 'ComparisonWindowSize', 3)
+
+`[J,estDoS] = imnlmfilt(I)` accepts grayscale or RGB images and options `DegreeOfSmoothing`, `SearchWindowSize` (default 21), and `ComparisonWindowSize` (default 5). Windows must be odd, comparison no larger than search, and search no larger than the image. The default smoothing is the Immerkær 3-by-3 noise standard deviation estimate, averaged over color channels. Patch distances include all channels; each color channel uses the same weights. This implementation averages squared patch differences over channels and samples, replicates patch boundaries, and truncates the search at image edges. Output has the input class.
+## ordfilt2
+Apply a two-dimensional order-statistic filter.
+Syntax: B = ordfilt2(A, order, domain)
+Syntax: B = ordfilt2(A, order, domain, S, padopt)
+
+Select a neighborhood order statistic with zero or symmetric padding.
+
+Example: ordfilt2([1 2; 3 4], 2, ones(3), 'symmetric')
+
+## rangefilt
+Compute the local range of image values.
+Syntax: J = rangefilt(I)
+Syntax: J = rangefilt(I, nhood)
+
+Compute maximum minus minimum over the selected in-bounds neighbors. N-D neighborhoods have odd dimensions; signed integer inputs return the corresponding unsigned class.
+
+Example: rangefilt([1 2; 3 4])
+
+## stdfilt
+Compute local sample standard deviations.
+Syntax: J = stdfilt(I)
+Syntax: J = stdfilt(I, nhood)
+
+Compute the sample standard deviation in each symmetric-padded neighborhood, using N-1 normalization. Inputs and neighborhoods may be N-D; output is double. A one-sample neighborhood produces NaN (zero degrees of freedom).
+
+Example: stdfilt([1 2; 3 4])
+
+## wiener2
+Apply an adaptive local Wiener filter.
+Syntax: J = wiener2(I)
+Syntax: [J, noise] = wiener2(I, [m n], noise)
+
+Apply an adaptive local Wiener filter, estimating the noise variance if omitted.
+
+Example: wiener2([1 2; 3 4], [3 3], 0.1)
+
+
+## imnoise
+Add noise to an image.
+Syntax: J = imnoise(I, 'gaussian', m, var_gauss)
+Syntax: J = imnoise(I, 'localvar', var_local)
+Syntax: J = imnoise(I, 'localvar', intensity_map, var_local)
+Syntax: J = imnoise(I, 'poisson')
+Syntax: J = imnoise(I, 'salt & pepper', d)
+Syntax: J = imnoise(I, 'speckle', var_speckle)
+
+Add noise using the engine's global rng stream, preserving class and N-D size. Supported classes are double, single, uint8, uint16 and int16; Poisson excludes int16. Gaussian defaults to mean 0 and variance 0.01. Salt and pepper defaults to density 0.05. Speckle is multiplicative uniform noise of mean 0 and default variance 0.05. Mean and variance use unit intensities, including for integer images; input and output are clipped to the class intensity range. Local variance is an image-sized nonnegative array, or a vector linearly interpolated against a strictly increasing intensity map spanning 0 to 1. Poisson uses counts scaled by 1e12 for double, 1e6 for single, and raw counts for uint8 and uint16. Reset rng(seed) to reproduce a result.
+
+Example: rng(12); imnoise(0.5*ones(3), 'gaussian', 0, 0.01)
+Example: imnoise(uint8([0 128 255]), 'salt & pepper', 0)
+
+Differences from MATLAB: random samples are reproducible within MatRust, without claiming identical random sequences across implementations. Intensity maps must include 0 and 1; nonfinite images and noise parameters are rejected.
+
+## imsharpen
+Sharpen an image using unsharp masking.
+Syntax: B = imsharpen(A)
+Syntax: B = imsharpen(A, 'Radius', radius, 'Amount', amount, 'Threshold', threshold)
+
+Sharpen a grayscale or RGB image by unsharp masking, preserving size and class. Radius is a positive Gaussian standard deviation (default 1), Amount is nonnegative (default 0.8), and Threshold is the minimum normalized mask contrast in [0,1] (default 0). RGB uses IEC sRGB with D65 white and CIE 1976 L*a*b*: sharpen L*/100 only, retain a* and b*, and convert back to RGB. This follows the documented lightness-only behavior. Integer intensities are normalized over their full class range; sharpened intensities and RGB gamut values are clipped before conversion back to the input class.
+
+Example: imsharpen([0.1 0.4 0.8; 0.2 0.5 0.9], 'Radius', 0.8, 'Amount', 1)
+Example: imsharpen(reshape([0.2 0.4 0.6 0.8 0.3 0.5 0.7 0.9 0.1 0.3 0.5 0.7], [2 2 3]), 'Threshold', 0.02)
+
+Differences from MATLAB: the public docs do not specify the Gaussian support, border extension or threshold transfer function. MatRust uses 2*ceil(2*Radius)+1 separable Gaussian samples, replicate borders, and applies the mask only when its absolute normalized contrast exceeds Threshold. Radius is bounded at 1023; workspace and work limits also apply. Logical and nonfinite images are rejected.
+
+## integralImage
+Compute 2-D summed-area table (integral image) of an image.
+Syntax: J = integralImage(I)
+Syntax: J = integralImage(I, orientation)
+Orientation is 'upright' (default) or 'rotated' (45-degree rotated summed-area table). For an M-by-N plane, J has size (M+1)-by-(N+1) with a zero first row and zero first column, and output class double. RGB and N-D arrays are integrated independently per 2-D plane.
+Example: J = integralImage([1 2; 3 4]); size(J)   % [3 3]
+Example: J = integralImage([1 2; 3 4], 'rotated'); J(3, 2)   % 8
+
+## integralImage3
+Compute 3-D summed-volume table (integral volume) of a 3-D array.
+Syntax: J = integralImage3(V)
+For an M-by-N-by-P volume, J has size (M+1)-by-(N+1)-by-(P+1) with zero first slices along all three dimensions, and output class double.
+Example: J = integralImage3(ones(2, 2, 2)); J(3, 3, 3)   % 8
+
+## integralKernel
+Create an immutable box-filter kernel object for integralFilter.
+Syntax: K = integralKernel(bbox, weights)
+Syntax: K = integralKernel(bbox, weights, orientation)
+bbox is an N-by-4 integer matrix [x y width height] and weights is a length-N vector. Orientation is 'upright' (default) or 'rotated'. Read-only properties are BoundingBoxes, Weights, Coefficients, Center, Size, and Orientation. Supports rot90 and transpose.
+Example: K = integralKernel([1 1 3 3], 1/9); K.Size   % [3 3]
+Example: K = integralKernel([1 1 2 2; 1 3 2 2], [1 -1]); size(rot90(K).Coefficients)   % [2 4]
+
+## integralFilter
+Filter an integral image with an integralKernel using valid-style output sizing.
+Syntax: J = integralFilter(intI, intKernel)
+Given an (M+1)-by-(N+1) integral image intI and a kernel of size [H W], J has size (M-H+1)-by-(N-W+1) (preserving higher dimensions). Single integral images return single; other real numeric classes return double.
+Example: J = integralFilter(integralImage(ones(4)), integralKernel([1 1 2 2], 0.25)); size(J)   % [3 3]
+
+## imreducehaze
+Reduce haze in an image.
+Syntax: [B, T, L] = imreducehaze(A, amount, 'Method', method, 'AtmosphericLight', L, 'ContrastEnhancement', mode, 'BoostAmount', boost)
+Example: [B, T, L] = imreducehaze(ones(6), 0.8, 'ContrastEnhancement', 'none')
+
+`[B,T,L] = imreducehaze(A)` reduces atmospheric haze in a grayscale or RGB `uint8`, `uint16`, `single`, or `double` image using the dark-channel prior (He, Sun, and Tang, 2009) and guided-filter transmission refinement (He, Sun, and Tang, 2013). `amount` is in `[0, 1]` (default `1`; `0` returns `A` unchanged with unit transmission). Options are `Method` (`'simpledcp'` default, or `'approxdcp'`), `AtmosphericLight` (scalar or 3-element vector in `[0, 1]`), `ContrastEnhancement` (`'global'` default, `'boost'`, or `'none'`), and `BoostAmount` in `[0, 1]` (default `0.1`). `B` has the class of `A`; `T` (`M`-by-`N`) and `L` (`1`-by-`1` or `1`-by-`3` in `[0, 1]`) are `single` for `single` input and `double` otherwise.
+
+Differences from MATLAB: uses a `15x15` dark-channel patch for `'simpledcp'` and a `1x1` pixel-wise dark channel for `'approxdcp'` with replicated boundaries, guided-filter refinement of size `min(size, 15)` (`eps = 1e-3`), transmission floor `0.1` during recovery, `1%`-`99%` global percentile stretch for `'global'`, and `15x15` local unsharp boost for `'boost'`.
+
+## imlocalbrighten
+Brighten dark areas of an image.
+Syntax: [B, D] = imlocalbrighten(A, amount, 'AlphaBlend', tf)
+Example: [B, D] = imlocalbrighten(0.2 * ones(6), 0.9, 'AlphaBlend', true)
+
+`[B,D] = imlocalbrighten(A)` brightens low-light grayscale or RGB `uint8`, `uint16`, `single`, or `double` images by inverting intensity, applying `'approxdcp'` dehazing with `'ContrastEnhancement'` `'none'`, and inverting back (Dong et al., 2011). `amount` is in `[0, 1]` (default `1`; `0` returns `A` unchanged). `'AlphaBlend'` (default `false`) blends the brightened result with the original image weighted by pixel luminance. `B` has the class of `A`; `D` is the `M`-by-`N` transmission map (`single` for `single` input, `double` otherwise).
+
+Differences from MATLAB: uses `'approxdcp'` (`1x1` dark channel) with `min(size, 15)` guided-filter refinement (`eps = 1e-3`) on the inverted image, luminance-weighted alpha blending (`0.2989 R + 0.5870 G + 0.1140 B` for RGB), and returns the transmission map `T` as `D`.
+
+## locallapfilt
+Edge-aware fast local Laplacian filtering for detail enhancement, smoothing, and dynamic range compression.
+Syntax: B = locallapfilt(I, sigma, alpha)
+Syntax: B = locallapfilt(I, sigma, alpha, beta)
+Syntax: B = locallapfilt(___, 'ColorMode', mode, 'NumIntensityLevels', levels)
+Accepts 2-D grayscale or RGB images of class double, single, uint8, uint16, or int16, returning the same size and class. sigma > 0 sets the edge amplitude threshold (normalized [0, 1] scale), alpha > 0 controls detail boost (alpha < 1) or smoothing (alpha > 1), and beta >= 0 (default 1) controls dynamic range compression/expansion. ColorMode is 'luminance' (default) or 'separate'; NumIntensityLevels is 'auto' (default) or a positive integer.
+Example: B = locallapfilt([0 0.2;0.8 1], 0.4, 0.5); size(B)   % [2 2]
+Example: B = locallapfilt(ones(4), 0.3, 1, 1); B(1,1)   % 1
+Differences from MATLAB: uses the Burt-Adelson 5-tap separable pyramid [1 4 6 4 1]/16 down to 1-by-1 with edge-clamped normalized upsampling, the Paris et al. (2011) piecewise power/linear remapping function, and the Aubry et al. (2014) sampled-intensity-levels pyramid interpolation. For 'auto' NumIntensityLevels, uses clamp(ceil(2/sigma), 10, 100) uniformly spaced samples in [min(I), max(I)] (1 sample if constant). Luminance mode uses Rec. 601 rgb2gray weights and restores RGB colour by scaling channels by L_out/L_in (falling back to L_out when L_in <= 1e-12).
+
+## localcontrast
+Enhance or smooth local contrast around edges using fast local Laplacian filtering.
+Syntax: B = localcontrast(I)
+Syntax: B = localcontrast(I, edgeThreshold)
+Syntax: B = localcontrast(I, edgeThreshold, amount)
+Accepts 2-D grayscale or RGB images of class double, single, uint8, uint16, or int16, returning the same size and class. edgeThreshold is in [0, 1] (default 0.4) and amount is in [-1, 1] (default 0.5; positive enhances details, negative smooths).
+Example: B = localcontrast([0 0.2;0.8 1]); size(B)   % [2 2]
+Example: B = localcontrast(ones(4), 0.3, -0.5); B(1,1)   % 1
+Differences from MATLAB: delegates to locallapfilt with sigma = edgeThreshold, alpha = 2^(-2*amount), beta = 1, ColorMode = 'luminance', and NumIntensityLevels = 'auto' (returning I unchanged when edgeThreshold == 0 or amount == 0).
+
+## mean2
+Compute the mean of all elements in an array.
+Syntax: b = mean2(A)
+Accepts real numeric or logical arrays of any dimension. Returns a scalar of class single when A is single, and double otherwise.
+Example: mean2([1 2; 3 4])   % 2.5
+
+## std2
+Compute the sample standard deviation (N-1 normalization) of all elements in an array.
+Syntax: s = std2(A)
+Accepts real numeric or logical arrays of any dimension. Returns a scalar of class single when A is single, and double otherwise.
+Example: std2([1 1; 1 1])   % 0
+
+## corr2
+Compute the 2-D (or N-D) Pearson correlation coefficient between two same-size arrays.
+Syntax: r = corr2(A, B)
+Accepts real numeric or logical arrays A and B of identical size. Returns NaN when either input is constant. Returns single when both inputs are single, and double otherwise.
+Example: corr2([1 2; 3 4], [2 4; 6 8])   % 1
+
+## entropy
+Compute the global Shannon entropy of a grayscale or binary image.
+Syntax: e = entropy(I)
+Accepts double, uint8, uint16, and logical arrays of any dimension. Uses 2 bins for logical and 256 bins (via uint8 scaling) for numeric inputs, returning -sum(p.*log2(p)) over nonzero bins as a double scalar.
+Example: entropy(logical([0 1; 1 0]))   % 1
+
+## graycomatrix
+Compute the gray-level co-occurrence matrix (GLCM) of a 2-D image.
+Syntax: glcm = graycomatrix(I)
+Syntax: [glcm, SI] = graycomatrix(I, Name, Value)
+Name-Value pairs: 'GrayLimits' (2-element [low high] or []; default class range), 'NumLevels' (positive integer; default 2 for logical, 8 otherwise), 'Offset' (p-by-2 row/col offsets; default [0 1]), 'Symmetric' (logical scalar; default false). Scales finite pixels with floor into 1..NumLevels, preserves NaN in SI, and excludes NaN pairs from glcm (NumLevels-by-NumLevels-by-p double).
+Example: size(graycomatrix(uint8([0 255; 0 255])))   % [8 8]
+
+## graycoprops
+Compute texture properties from a gray-level co-occurrence matrix.
+Syntax: stats = graycoprops(glcm, properties)
+Properties can be 'Contrast', 'Correlation', 'Energy', 'Homogeneity', 'all' (default), a space-separated string, or a cell array of names. Each slice of glcm (m-by-n-by-p) is normalized by its sum; returns a struct with 1-by-p double fields. Constant GLCM slices yield NaN for Correlation.
+Example: s = graycoprops([0 1; 1 0], 'Energy'); s.Energy   % 0.5
+
+## bwlabeln
+Label connected components in an N-D binary image.
+Syntax: L = bwlabeln(BW)
+Syntax: L = bwlabeln(BW, conn)
+Syntax: [L, n] = bwlabeln(...)
+Labels objects in column-major first-pixel order with integers 1..n in a double array L of the same size as BW. Connectivity conn defaults to maximal (8 for 2-D, 26 for 3-D, 3^N-1 for N-D) or accepts 4/8 (2-D), 6/18/26 (3-D), or a symmetric 3^N 0/1 array with a true center.
+Example: [L, n] = bwlabeln(ones(2, 2, 2)); n   % 1
+Example: [L, n] = bwlabeln([1 0; 0 1], 4); n   % 2
+
+## bweuler
+Compute the Euler number of a 2-D binary image.
+Syntax: eul = bweuler(BW)
+Syntax: eul = bweuler(BW, n)
+Returns the number of objects minus the number of holes using Gray's bit-quad formula for 4- or 8-connectivity (default 8).
+Example: bweuler([1 1 1; 1 0 1; 1 1 1])   % 0
+Example: bweuler([1 0; 0 1], 4)   % 2
+
+## bwtraceboundary
+Trace the boundary of a single object in a 2-D binary image.
+Syntax: B = bwtraceboundary(BW, P, fstep)
+Syntax: B = bwtraceboundary(BW, P, fstep, conn)
+Syntax: B = bwtraceboundary(BW, P, fstep, conn, N)
+Syntax: B = bwtraceboundary(BW, P, fstep, conn, N, dir)
+Starts at boundary pixel P = [row col] with initial search direction fstep ('N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'), connectivity conn (8 or 4, default 8), optional step limit N (default Inf), and direction dir ('clockwise' or 'counterclockwise', default 'clockwise'). Returns an M-by-2 matrix of [row col] coordinates.
+Example: B = bwtraceboundary([1 1; 1 1], [1 1], 'N'); size(B)   % [5 2]
+
+## bwconvhull
+Compute the convex hull mask of a 2-D binary image.
+Syntax: CH = bwconvhull(BW)
+Syntax: CH = bwconvhull(BW, method)
+Syntax: CH = bwconvhull(BW, 'objects', conn)
+Returns a logical mask where pixels whose centres lie inside or on the convex hull are true. Method is 'union' (default, single hull over all foreground pixels) or 'objects' (union of per-component hulls with connectivity conn, 4 or 8, default 8).
+Example: bwconvhull([1 0 0; 0 0 0; 0 0 1])   % logical([1 0 0; 0 1 0; 0 0 1])
+
+## checkerboard
+Create a checkerboard image with alternating black and light squares.
+Syntax: I = checkerboard()
+Syntax: I = checkerboard(n)
+Syntax: I = checkerboard(n, p, q)
+Squares have n pixels per side (default 10); p and q count 2-by-2 tiles (default 4). Light squares in the left half are white and those in the right half are gray (0.7). The result is double.
+Example: size(checkerboard(2, 1, 2))   % [4 8]
+
+## cmap2gray
+Convert a double RGB colormap in [0, 1] to a grayscale colormap using rgb2gray weights.
+Syntax: graymap = cmap2gray(map)
+Example: cmap2gray([0 0 0; 1 1 1])   % [0 0 0; 1 1 1]
+
+## dither
+Convert a grayscale image to logical using Floyd–Steinberg error diffusion, scanning each row from left to right. Error goes right, down-left, down, and down-right with weights 7/16, 3/16, 5/16, and 1/16.
+Syntax: BW = dither(I)
+Example: dither([0 1])   % [false true]
+RGB-to-indexed forms dither(RGB, map) and dither(RGB, map, Qm, Qe) use an inverse color cube with cell-center nearest palette lookup and quantized errors: a sample v falls in cell floor(v*2^Qm) (v = 1 in the last cell), the cell center takes the nearest map entry (first on ties) and the diffused error is round(v*(2^Qe-1))/(2^Qe-1) minus that entry. Qm and Qe default to 5 and 8 and may be any positive integers (the cube is never tabulated; counts above 52 bits act as 52). When Qe < Qm, errors are not diffused.
+Differences from MATLAB: the reference does not specify scan order, inverse-cube tie handling, or numeric rounding details; results may differ.
+
+## bwferet
+Measure maximum and minimum Feret properties of 2-D regions.
+Syntax: out = bwferet(BW)
+Syntax: out = bwferet(BW, properties)
+Syntax: out = bwferet(CC, properties)
+Syntax: out = bwferet(L, properties)
+Syntax: [out, LM] = bwferet(...)
+Logical BW uses 8-connected objects; CC uses its PixelIdxList; numeric L uses labels 1..max(L(:)), preserving gaps as rows. properties is 'MaxFeretProperties' (default), 'MinFeretProperties' or 'all'. The table columns are MaxDiameter, MaxAngle, MaxCoordinates, then MinDiameter, MinAngle, MinCoordinates for 'all'; a single group has its three columns. Diameters and angles are numeric columns; each coordinate cell contains [x1 y1; x2 y2]. LM is a double label matrix whose labels are the table row numbers. Empty input yields a zero-row table; missing labels have NaN measurements.
+Rotating calipers use the convex hull of all pixel corners (x +/- 0.5, y +/- 0.5), matching the documentation's half-integer endpoint examples. Maximum diameter joins antipodal vertices. Minimum diameter is a support width: coordinates give the opposite hull vertex followed by its perpendicular foot on the parallel supporting line. Angles are atan2 in degrees, [-180,180], with image y increasing downwards: maximum uses endpoint 1 toward endpoint 2; minimum uses the foot toward the vertex, as in the documented minimum examples. Maximum endpoints are ordered by descending (x,y); ties choose the lexicographically smallest ordered pair. Equal minimum widths choose the lexicographically smallest (vertex,foot) pair (relative tolerance 1e-12). ConvexHull in regionprops starts at the smallest (x,y), follows positive cross products in image coordinates, and repeats its start.
+Example: T = bwferet(true(4)); T.MaxDiameter   % sqrt(32)
+Example: [T, LM] = bwferet(bwconncomp(true(2,3)), 'all'); T.MinDiameter   % 2
+Example: T = bwferet([1 0 2;1 0 2], 'MinFeretProperties'); T.MinDiameter   % [1;1]
+Differences from MATLAB: numeric images are interpreted as label matrices; use logical(...) for binary connectivity. Ties and hull order are deterministic as described above because the documentation does not specify them. Scikit-image feret_diameter_max uses marching-squares vertices rather than pixel corners.
+
+## analyze75info
+Read the header of an Analyze 7.5 file.
+Syntax: info = analyze75info(filename)
+Syntax: info = analyze75info(filename, 'ByteOrder', order)
+filename names the .hdr file, the .img file or the common stem (".hdr" is added). The 348-byte header is read; its byte order is detected from the header size field unless ByteOrder ('ieee-le' or 'ieee-be') forces one. Returns a struct with Filename (the .hdr path), FileModDate, HdrFileSize, ImgFileSize ([] when the .img file is missing), Format ('Analyze'), FormatVersion ('7.5'), Width (dim 1), Height (dim 2), BitDepth, ColorType, ByteOrder, HdrDataType, DatabaseName, Extents, SessionError, Regular, Dimensions, VoxelUnits, CalibrationUnits, ImgDataType ('DT_UNSIGNED_CHAR', 'DT_SIGNED_SHORT', 'DT_SIGNED_INT', 'DT_FLOAT', 'DT_DOUBLE', ...), PixelDimensions, VoxelOffset, CalibrationMax, CalibrationMin, Compressed, Verified, GlobalMax, GlobalMin, Descriptor, AuxFile, Orientation (for example 'Transverse unflipped'), Originator, Generated, ScanNumber, PatientID, ExposureDate, ExposureTime, Views, VolumesAdded, StartField, FieldSkip, OMax, OMin, SMax and SMin.
+
+## analyze75read
+Read the image volume of an Analyze 7.5 file.
+Syntax: X = analyze75read(filename)
+Syntax: X = analyze75read(info)
+filename names the .hdr file, the .img file or the common stem; info is the struct analyze75info returns (its Filename and ByteOrder fields are used). The file stores x fastest, then y, z and t; each x-y slice is transposed so X is dim2-by-dim1-by-dim3-by-dim4 (rows follow y, columns follow x). No flip is applied. Classes: uint8 (DT_UNSIGNED_CHAR), int16 (DT_SIGNED_SHORT), int32 (DT_SIGNED_INT), single (DT_FLOAT) and double (DT_DOUBLE). Binary, complex and RGB data types are not supported yet. Data starts at the header's VoxelOffset.
+
+## dpxinfo
+Read the header of a DPX (SMPTE 268M) image file.
+Syntax: info = dpxinfo(filename)
+Big-endian ('SDPX') and little-endian ('XPDS') files are read. Returns a struct with Filename, FileModDate, FileSize, Format ('DPX'), FormatVersion, Width, Height, BitDepth (bits per pixel of image element 1), ColorType ('grayscale' or 'truecolor'), FormatSignature, ByteOrder ('Big-endian' or 'Little-endian'), Orientation (for example 'Left-to-right, Top-to-bottom'), NumberOfImageElements, the per-element fields DataSign (cell), ReferenceLowDataCode, ReferenceLowQuantity, ReferenceHighDataCode, ReferenceHighQuantity, Descriptor (cell, for example 'R,G,B' or 'Luma (Y)'), TransferCharacteristic, Colorimetry, BitSize, Packing, Encoding, OffsetToData, EndOfLinePadding, EndOfImagePadding and ImageElementDescription (cell), then ImageFilename, CreationTime, Creator, Project, Copyright, EncryptionKey, XOffset, YOffset, XCenter, YCenter, XOriginalSize, YOriginalSize, SourceImageFilename, SourceImageTime, InputDevice, InputDeviceSerialNumber, Border and PixelAspectRatio. Undefined numeric header values (all bits set) are NaN.
+
+## dpxread
+Read the image data of a DPX (SMPTE 268M) file.
+Syntax: X = dpxread(filename)
+Reads image element 1: H-by-W for one component (luma, depth, or a single R, G, B or A channel), H-by-W-by-3 for RGB and H-by-W-by-4 for RGBA or ABGR (components in stored order). 8-bit data returns uint8; 10-, 12- and 16-bit data return uint16 with the stored code values. 10-bit data must be filled into 32-bit words (packing 1, method A, or packing 2, method B; each line starts on a new word); 12-bit data must be filled into 16-bit words (methods A and B). Pixels are returned in stored order without reorientation. Packed 10- and 12-bit data (packing 0), 1-, 32- and 64-bit samples, signed data, run-length encoding and other image elements are not supported yet.
+
+## dicomuid
+Generate a new globally unique DICOM identifier.
+Syntax: uid = dicomuid
+Returns a character vector "2.25." followed by a random 128-bit UUID written as one decimal integer (ISO/IEC 9834-8). The UID has at most 44 characters, only digits and dots, and no component with a leading zero.
+Example: u = dicomuid(); strncmp(u, '2.25.', 5)   % 1
+
+## dicomdisp
+Display the structure of a DICOM file.
+Syntax: dicomdisp(filename)
+Syntax: dicomdisp(filename, Name, Value)
+Prints a short header (file name and size, transfer syntax) and one row per data element, sequence item and delimiter: Location (byte offset of the tag, 7 digits), Level (0 at the top, +1 inside each sequence item), Tag, VR, Size ('N bytes' or 'undefined'), Name (dictionary keyword; Private_gggg_eeee for odd groups, Unknown_gggg_eeee otherwise) and Data: text values in brackets (at most 64 characters), up to 8 numbers in brackets, or *Binary* for OB, OW, OF, OD, OL, OV and UN values. Name/value options: 'dictionary' (data dictionary file used for names and implicit VRs, as for dicomdict) and 'UseVRHeuristic' (logical, default true: in an explicit VR file an element without a valid VR is read as implicit VR; false makes that an error). Part 10 files with the DICM prefix only; deflated transfer syntax is not supported yet. Returns no output.
+
+## dicomfind
+Find an attribute in DICOM metadata.
+Syntax: attributeInfo = dicomfind(filename, attributeName)
+Syntax: attributeInfo = dicomfind(info, attributeName)
+Searches the struct dicominfo returns (read from filename, or given as info) at every depth, including sequence items Item_1, Item_2, ... and nested structs. Returns a table with one row per match in field order: Location, the field path joined with dots (for example 'ReferencedStudySequence.Item_1.PatientID'), and Value, the attribute value; both columns are cell arrays. No match gives a 0-by-2 table. attributeName is a character vector or string scalar and must match the field name exactly.
+## dicomupdate
+Update matching fields in DICOM metadata.
+Syntax: newinfo = dicomupdate(info,attribute,value); newinfo = dicomupdate(info,attributeInfo)
+Updates matching fields in nested DICOM metadata, or locations listed in a table with cell columns Location and Value.
+The named form updates every instance at any depth (sequence items included); when the attribute is absent everywhere and is a dictionary keyword it is added at the top level (as pydicom's ds.Keyword = value does), otherwise it errors. Table rows apply in order (a repeated Location: the last row wins); Location joins field names with '.' as dicomfind returns them (for example Seq.Item_2.ROIName) and may be a cell or string column. A missing sequence item or field errors, except that the last component may add a dictionary keyword to an existing item.
+
+Example: s = struct('PatientID','old'); t = dicomupdate(s,'PatientID','new')
+
+
+## dicomanon
+Anonymize DICOM metadata while preserving pixel bytes.
+Syntax: dicomanon(file_in,file_out); dicomanon(file_in,file_out,'keep',fields,'update',attributes,'WritePrivate',tf,'UseVRHeuristic',tf,'Dictionary',filename)
+Uses the DICOM PS3.15 2026e Annex E Table E.1-1 Basic Profile column, including nested sequence attributes, private groups, curve and overlay patterns. D attributes receive VR-compatible dummy values, Z attributes become empty, X attributes are removed, K sequences are cleaned recursively, and U attributes share fresh UUID-derived UIDs within one call. Combined actions use a dummy for alternatives containing D, an empty value for X/Z, and cleaned references for X/Z/U*. Other attributes retain their encoded values. Pixel data, including encapsulated fragment bytes and the basic offset table, is preserved. The preamble and file meta are regenerated, and de-identification markers describe the profile and caller overrides.
+The keep option is a string vector or cell vector of attribute names; a kept sequence preserves its subtree. The update option is a scalar struct of top-level attribute replacements, applied after the profile. Supply the entire sequence subtree when updating nested attributes: omitted items or attributes are deleted. UID updates also replace references to that original UID. Updates take precedence over keep. Updates cannot change pixel data, pixel geometry or file meta. WritePrivate defaults to false; true retains private attributes, with private sequences still cleaned recursively. Dictionary selects a per-call text dictionary without changing session state; standard VRs remain available for structural parsing even when a custom dictionary omits them.
+Differences from MATLAB: the current PS3.15 Basic Profile table is used rather than the older Supplement 55 list. UseVRHeuristic defaults to true and repairs mixed explicit/implicit headers in native datasets after strict parsing fails, issuing warning dicomanon:VRHeuristic; false requires strict VR headers. Mixed-VR compressed datasets are unsupported. Implicit and deflated native input is emitted as explicit little endian; other supported transfer syntaxes are retained. No SOP-class IOD validation, pixel cleaning, or recognizable-feature removal is performed. Calls are statement-only, input/output are capped at 256 MiB, and metadata retains the shared parser's 16 MiB budget, 1 MiB values, 32 sequence levels and 10000 nodes. Update encoding supports five sequence levels and 1024 items per sequence. Memory, evaluation and cancellation limits apply; failures before publication preserve the destination.
+Example: exist('dicomanon','builtin')   % 5
+
+## dicomreadVolume
+Assemble a 4-D image volume from a DICOM series.
+Syntax: [V, spatial, dim] = dicomreadVolume(source)
+Syntax: [V, spatial, dim] = dicomreadVolume(source, seriesName)
+Syntax: [V, spatial, dim] = dicomreadVolume(..., 'MakeIsotropic', tf)
+Reads a DICOM image series from a folder name, a cell or string array of filenames, a single multi-frame file, or a dicomCollection table (a single-row table, or any table together with a seriesName row name or row index). Slices are ordered by ascending projection of ImagePositionPatient onto the slice normal (cross product of the two direction cosines in ImageOrientationPatient), falling back to SliceLocation and InstanceNumber. V is a 4-D array of size Rows-by-Columns-by-SamplesPerPixel-by-NumSlices. spatial is a struct with PatientPositions (NumSlices-by-3), PixelSpacings (NumSlices-by-2) and PatientOrientations (2-by-3-by-NumSlices). dim (1, 2 or 3) is the patient axis along which slices primarily stack. Setting 'MakeIsotropic', true linearly resamples the volume to isotropic voxel spacing equal to the finest spacing. Raises an error if slices belong to different SeriesInstanceUIDs or have inconsistent dimensions or pixel classes.
+
+## dicomContours
+Extract and edit ROI contours from a DICOM-RT Structure Set (RTSTRUCT).
+Syntax: rt = dicomContours(info)
+Constructs a dicomContours value object from a scalar metadata struct returned by dicominfo on an RTSTRUCT file (StructureSetROISequence and ROIContourSequence). The read-only property rt.ROIs is a table with columns Number, Name, ContourData (cell of per-slice M-by-3 matrices), GeometricType (cell of string arrays) and Color (N-by-3 RGB in 0..255). Methods: addContour(rt, num, name, contourData, geometricType[, color]), deleteContour(rt, roiNum), convertToInfo(rt) (returns a struct accepted by dicomwrite([], filename, info, 'CreateMode', 'copy')), and plotContour([ax,] rt[, roiNum, Name, Value]).
+Example: info = struct('StructureSetROISequence', struct('Item_1', struct('ROINumber', 1, 'ROIName', 'Box')), 'ROIContourSequence', struct('Item_1', struct('ReferencedROINumber', 1, 'ROIDisplayColor', [255;0;0], 'ContourSequence', struct('Item_1', struct('ContourGeometricType', 'CLOSED_PLANAR', 'ContourData', [0;0;0;1;0;0;1;1;0]))))); rt = dicomContours(info); height(rt.ROIs)   % 1
+
+## addContour
+Add a region of interest (ROI) contour to a dicomContours object.
+Syntax: rtNew = addContour(rt, num, name, contourData, geometricType)
+Syntax: rtNew = addContour(rt, num, name, contourData, geometricType, color)
+Returns a new dicomContours object with the ROI appended to rt.ROIs. num is a unique positive integer ROI number, name is text, contourData is an M-by-3 matrix or cell array of M-by-3 matrices, geometricType is 'Closed_planar', 'Open_planar', 'Open_nonplanar', or 'Point' (or one per contour), and optional color is a 1-by-3 RGB vector in [0, 255].
+
+## deleteContour
+Delete one or more ROI contours from a dicomContours object.
+Syntax: rtNew = deleteContour(rt, roiNum)
+Returns a new dicomContours object with the ROI rows matching roiNum (scalar or vector of ROI numbers from rt.ROIs.Number) removed.
+
+## convertToInfo
+Convert a dicomContours object back into a DICOM RTSTRUCT metadata struct.
+Syntax: info = convertToInfo(rt)
+Updates StructureSetROISequence and ROIContourSequence (and RTROIObservationsSequence if present) to reflect rt.ROIs. The returned struct can be written with dicomwrite([], filename, info, 'CreateMode', 'copy').
+
+## plotContour
+Plot ROI contours from a dicomContours object into an axes.
+Syntax: plotContour(rt)
+Syntax: plotContour(rt, roiNum)
+Syntax: ax = plotContour(ax, rt, ...)
+Draws each selected ROI contour as a 3-D line object in the current or specified axes, closing CLOSED_PLANAR loops and using each ROI's RGB color. Optional Name/Value pairs: 'Parent' and 'LineWidth'.
+
+## whitepoint
+Return the XYZ row vector of a standard illuminant, normalized to Y=1.
+Syntax: xyz = whitepoint()
+Syntax: xyz = whitepoint(illuminant)
+illuminant is 'a', 'c', 'e', 'd50', 'd55', 'd65', or 'icc' (default). The ICC point is exactly [31595 32768 27030]/32768. Conversion functions use D65 by default, independently of whitepoint's ICC default. Unknown illuminants raise an explicit error.
+Example: whitepoint('e')   % [1 1 1]
+Example: isequal(whitepoint(),whitepoint('icc'))   % 1
+
+## rgb2xyz
+Convert RGB colour lists, images or stacks to CIE 1931 XYZ (2-degree observer).
+Syntax: XYZ = rgb2xyz(RGB, Name, Value, ...)
+RGB is an M-by-3 list, M-by-N-by-3 image or M-by-N-by-3-by-P stack, of class double, single, uint8 or uint16. Integers are scaled to [0,1]; single input gives single output, all others give double. ColorSpace is 'srgb' (default), 'adobe-rgb-1998', or 'linear-rgb' (linear sRGB). WhitePoint is 'd65' (default), another whitepoint illuminant name, or a positive finite single/double 1-by-3 XYZ vector. Shape is preserved. Uses the existing published D65 matrices and Bradford adaptation; no floating-point clipping. Name=value syntax is also supported.
+Example: size(rgb2xyz([1 0 0;0 1 0]))   % [2 3]
+
+## xyz2rgb
+Convert CIE 1931 XYZ colour lists, images or stacks to RGB.
+Syntax: RGB = xyz2rgb(XYZ, Name, Value, ...)
+XYZ is single or double, with the same shapes accepted by rgb2xyz. ColorSpace and WhitePoint have the same choices and defaults as rgb2xyz. OutputType is 'double', 'single', 'uint8' or 'uint16'; by default the input class is preserved. Floating outputs retain negative and greater-than-one values outside the RGB gamut. Integer output is scaled, rounded and saturated to its class range. Reverse matrix conversions solve linear systems.
+Example: max(abs(xyz2rgb(rgb2xyz([.2 .3 .4]))-[.2 .3 .4])) < 1e-10   % 1
+
+## xyz2lab
+Convert CIE 1931 XYZ values to CIE 1976 L*a*b*.
+Syntax: Lab = xyz2lab(XYZ, 'WhitePoint', white)
+Accepts single/double M-by-3 lists, M-by-N-by-3 images and M-by-N-by-3-by-P stacks, preserving shape and class. WhitePoint is 'd65' by default, any whitepoint illuminant name, or a positive finite single/double 1-by-3 XYZ vector. Applies the CIE piecewise cube-root/linear formula without clipping. WhitePoint normalizes XYZ directly; this conversion does not chromatically adapt XYZ.
+Example: xyz2lab([0 0 0])   % [0 0 0]
+
+## lab2xyz
+Convert CIE 1976 L*a*b* values to CIE 1931 XYZ.
+Syntax: XYZ = lab2xyz(Lab, 'WhitePoint', white)
+Accepts the same shapes, floating classes and WhitePoint options as xyz2lab. Preserves shape and input class. Uses the inverse CIE piecewise formula without clipping, scaling XYZ by the selected white point.
+Example: max(abs(lab2xyz(xyz2lab([.25 .4 .1]))-[.25 .4 .1])) < 1e-10   % 1
+
+## rgb2lin
+Remove gamma correction from RGB values.
+Syntax: B = rgb2lin(A, Name, Value, ...)
+ColorSpace is 'srgb' (default) or 'adobe-rgb-1998'. OutputType is 'double', 'single', 'uint8' or 'uint16'; by default the input class is preserved. Input accepts these four classes, including colour lists, images, stacks and vectors. Integers are normalized before applying the transfer function; integer output is scaled, rounded and saturated. Floating results are unclipped. sRGB uses the piecewise IEC transfer function; Adobe RGB uses exponent 563/256. Negative values use the odd extension. Shape is preserved.
+Example: rgb2lin([0 1 0])   % [0 1 0]
+
+## lin2rgb
+Apply gamma correction to linear RGB values.
+Syntax: B = lin2rgb(A, Name, Value, ...)
+Accepts the same classes, shapes, ColorSpace and OutputType options as rgb2lin. Uses the inverse sRGB or Adobe RGB transfer function, including the odd extension for negative values. Floating outputs remain unclipped; integer outputs are scaled, rounded and saturated. The default output class matches A.
+Example: max(abs(lin2rgb(rgb2lin([.2 .3 .4]))-[.2 .3 .4])) < 1e-10   % 1
+
+
+## affinetform3d
+Store a 3-D affine transform using premultiplication of homogeneous column vectors.
+Syntax: t = affinetform3d(); t = affinetform3d(A); t = affinetform3d(tform)
+A is a finite nonsingular 4-by-4 matrix with last row [0 0 0 1]; construction also accepts its 3-by-4 top rows. A and the read-only Dimensionality (3) are properties. Methods: transformPointsForward/Inverse(t,XYZ) for N-by-3 points, or [x,y,z] = transformPointsForward/Inverse(t,u,v,w) for equally sized coordinate arrays; invert(t); [xl,yl,zl] = outputLimits(t,xLimits,yLimits,zLimits). Coordinate arrays preserve shape and single precision. The conversion constructor accepts the four premultiply 3-D transformation classes when their matrices satisfy this class's constraints.
+Example: t = affinetform3d([2 0 0 1; 0 3 0 2; 0 0 4 3]); transformPointsForward(t,[1 1 1])   % [3 5 7]
+
+## rigidtform3d
+Store a nonreflective 3-D rotation followed by translation.
+Syntax: t = rigidtform3d(); t = rigidtform3d(R,translation); t = rigidtform3d(angles,translation); t = rigidtform3d(A); t = rigidtform3d(tform)
+R is an orthonormal 3-by-3 matrix with determinant +1. angles = [rx ry rz] uses degrees and rotates about fixed x, then y, then z axes. Translation has three elements. Properties: A, R, Translation and read-only Dimensionality (3). A construction also accepts its 3-by-4 top rows. Methods: transformPointsForward, transformPointsInverse, invert and outputLimits, with the same coordinate forms as affinetform3d. Matrix and object conversion requires a rigid transform.
+Example: t = rigidtform3d([0 0 90],[1 2 3]); transformPointsForward(t,[1 0 0])   % [1 3 3]
+
+## simtform3d
+Store a positive uniform scale, nonreflective 3-D rotation, and translation.
+Syntax: t = simtform3d(); t = simtform3d(scale,R,translation); t = simtform3d(scale,angles,translation); t = simtform3d(A); t = simtform3d(tform)
+Scale must be finite and positive. R and angles follow rigidtform3d conventions; the linear block of A equals Scale*R. Properties: A, R, Scale, Translation and read-only Dimensionality (3). A construction also accepts its 3-by-4 top rows. Methods: transformPointsForward, transformPointsInverse, invert and outputLimits. Matrix and object conversion requires a nonreflective similarity transform.
+Example: t = simtform3d(2,[0 0 90],[1 2 3]); transformPointsForward(t,[1 0 0])   % [1 4 3]
+
+## transltform3d
+Store a 3-D translation.
+Syntax: t = transltform3d(); t = transltform3d(translation); t = transltform3d(tx,ty,tz); t = transltform3d(A); t = transltform3d(tform)
+Translation is a finite three-element vector. Properties: A, Translation and read-only Dimensionality (3). A construction accepts a 4-by-4 matrix or its 3-by-4 top rows; its linear block must be identity. Methods: transformPointsForward, transformPointsInverse, invert and outputLimits. Matrix and object conversion requires a pure translation.
+Example: t = transltform3d(2,3,4); transformPointsInverse(t,[3 5 7])   % [1 2 3]
+
+## imref3d
+Reference a volume of size [rows columns planes] to world x/y/z coordinates.
+Syntax: R = imref3d(); R = imref3d(imageSize); R = imref3d(imageSize,dx,dy,dz); R = imref3d(imageSize,xWorldLimits,yWorldLimits,zWorldLimits)
+World limits and ImageSize are settable. Derived read-only properties: PixelExtentInWorldX/Y/Z, ImageExtentInWorldX/Y/Z and X/Y/ZIntrinsicLimits. Pixel centers use intrinsic [column row plane]; intrinsic limits start at 0.5 and end at the corresponding size plus 0.5. Defaults use unit pixel extents; explicit extents scale those limits. Methods: [x,y,z] = worldToIntrinsic(R,xw,yw,zw); [xw,yw,zw] = intrinsicToWorld(R,x,y,z); [row,col,plane] = worldToSubscript(R,xw,yw,zw); contains(R,xw,yw,zw); sizesMatch(R,A). Coordinates must have equal shapes. contains includes boundary points; worldToSubscript returns NaN for points outside the volume. sizesMatch requires a 3-D array with exactly ImageSize.
+Example: R = imref3d([3 4 2],0.5,2,3); R.PixelExtentInWorldZ   % 3
+
+## impyramid
+Gaussian pyramid reduction or expansion by one level.
+Syntax: B = impyramid(A, direction)
+direction 'reduce' filters with the Burt and Adelson (1983) kernel w = [1/16 1/4 3/8 1/4 1/16] (a = 0.375) and keeps every other sample, giving ceil(M/2)-by-ceil(N/2); 'expand' interpolates with 2*w to (2M-1)-by-(2N-1) (the input samples sit at the odd positions). Only the first two dimensions change; every further page is filtered alone. Samples past the border mirror the image with the edge sample repeated. The class is kept (integers rounded and saturated; logical results are true above 0.5).
+Example: size(impyramid(zeros(7, 4), 'reduce'))   % [4 2]
+Example: size(impyramid(zeros(7, 4), 'expand'))   % [13 7]
+Example: impyramid(5 * ones(3), 'expand')   % all 5
+Differences from MATLAB: the reference page does not publish the border handling, so values next to the border can differ.
+
+## imadd
+Add two images, or an image and a constant, with saturating arithmetic.
+Syntax: Z = imadd(X, Y)  |  Z = imadd(X, Y, outclass)
+X and Y are real numeric or logical arrays of the same size and class, or Y is a double scalar. The sum is formed in double and converted once to the output class: integers round half away from zero and saturate at the class limits. Z has the class of X, except logical X gives double; outclass ('double', 'single' or an integer class name) chooses another class. No implicit expansion.
+Example: imadd(uint8([250 10]), uint8([10 10]))   % [255 20]
+Example: imadd(uint8([250 10]), uint8([10 10]), 'uint16')   % [260 20]
+
+## imsubtract
+Subtract one image, or a constant, from another with saturating arithmetic.
+Syntax: Z = imsubtract(X, Y)
+X and Y follow the same size and class rules as imadd (Y may be a double scalar). Integer results round half away from zero and saturate, so unsigned differences below zero become 0. Logical X gives double.
+Example: imsubtract(uint8([255 10 75]), uint8([50 50 50]))   % [205 0 25]
+
+## immultiply
+Multiply two images, or an image by a constant, with saturating arithmetic.
+Syntax: Z = immultiply(X, Y)
+X and Y have the same size and class, or Y is a double scalar. Integer products are rounded and saturated. Two logical arrays give a logical result; a logical mask times a numeric array gives the class of the numeric operand; a logical array times a double scalar gives double.
+Example: immultiply(uint8([100 3]), 0.5)   % [50 2]
+Example: immultiply(true(1,2), uint8([200 7]))   % [200 7]
+
+## imdivide
+Divide one image by another, or by a constant, with saturating arithmetic.
+Syntax: Z = imdivide(X, Y)
+X and Y have the same size and class, or Y is a double scalar. Integer quotients round half away from zero and saturate; division by zero gives the class maximum (or minimum for negative values) and 0/0 gives 0. Logical X gives double.
+Example: imdivide(uint8([255 10 75]), uint8([50 20 50]))   % [5 1 2]
+
+## imabsdiff
+Absolute difference of two images with saturating arithmetic.
+Syntax: Z = imabsdiff(X, Y)
+X and Y must have the same size and class. Z has that class (logical inputs give double); signed integer differences that exceed the class range saturate.
+Example: imabsdiff(uint8([255 10 75]), uint8([50 50 50]))   % [205 40 25]
+
+## imlincomb
+Linear combination of images, rounded once at the end.
+Syntax: Z = imlincomb(K1, A1, K2, A2, ..., Kn, An)  |  Z = imlincomb(..., K)  |  Z = imlincomb(..., outclass)
+The images A1..An have the same size and class; the coefficients K1..Kn and the optional offset K are real double scalars. Each element is K1*A1 + ... + Kn*An + K computed in double, then converted once to the output class (class of A1, logical gives double, or outclass). Because there is a single rounding, the result can differ from chaining imadd, imsubtract and imdivide, whose intermediate results are saturated.
+Example: imlincomb(0.5, uint8([255 10]), 0.5, uint8([50 20]))   % [153 15]
+Example: imdivide(imadd(uint8([255 10]), uint8([50 20])), 2)   % [128 15]
+Example: imlincomb(1, uint8([100 20]), -1, uint8([50 40]), 128)   % [178 108]
+
+## imapplymatrix
+Linear combination of the colour channels of an image.
+Syntax: Y = imapplymatrix(M, X)  |  Y = imapplymatrix(M, X, C)  |  Y = imapplymatrix(..., outputType)
+X is an M-by-N-by-P array and M is a Q-by-P matrix; Y is M-by-N-by-Q with Y(i,j,:) = M*X(i,j,:) + C, where the optional offset C has Q elements. The sum is formed in double. outputType is 'double', 'single', 'uint8', 'int8', 'uint16', 'int16', 'uint32' or 'int32'; the default is the class of X (logical X gives double). Integer outputs round and saturate.
+Example: imapplymatrix([0.3 0.59 0.11], uint8(cat(3, 100, 200, 50)))   % 154
+Example: size(imapplymatrix([1 0 0; 0 1 0], ones(4,5,3)))   % [4 5 2]
+
+## intlut
+Convert integer values using a lookup table.
+Syntax: B = intlut(A, LUT)
+A is int8, uint8, int16 or uint16; LUT is a vector of the same class with 256 (8-bit) or 65536 (16-bit) elements. Each element maps to LUT(A - intmin(class(A)) + 1): unsigned values index from LUT(1) at 0, signed values from LUT(1) at the class minimum. B has the size and class of A.
+Example: intlut(uint8([0 1 255]), uint8(255:-1:0))   % [255 254 0]
+Example: intlut(int8([-128 0 127]), int8(127:-1:-128))   % [127 -1 -128]
+
+## padarray
+Pad a numeric, logical or character array along any dimensions.
+Syntax: B = padarray(A,padsize); B = padarray(A,padsize,padval,direction)
+padsize is a double vector of nonnegative integers. Missing axes have zero padding; extra axes extend singleton dimensions. Default padding is zero on both sides. padval is a scalar cast to A's class, or 'circular', 'replicate', 'symmetric' (reflection includes the edge). direction is 'both', 'pre' or 'post', and can follow padsize directly. Integer source values stay exact, including int64 and uint64. Character padding defaults to code unit zero; a character scalar is also accepted. Rank, output and workspace are bounded.
+Example: padarray([1 2],[0 1],9,'post')   % [1 2 9]
+
+## psf2otf
+Convert a point-spread function to an optical transfer function.
+Syntax: OTF = psf2otf(PSF); OTF = psf2otf(PSF,OUTSIZE)
+Accepts finite real or complex numeric arrays of any dimension, returning double. Postpad with zeros to OUTSIZE, shift by -floor(size(PSF)/2), then transform each axis. OUTSIZE is a positive double integer vector at least as large as PSF along each axis. Default (or []) preserves size. Globally negligible imaginary residuals are cleared using a relative floating-point operation-count estimate. Uses bounded serial RustFFT lanes and cancellation polls.
+Example: psf2otf([0 1 0])   % [1 1 1]
+
+## otf2psf
+Convert an optical transfer function to a centered point-spread function.
+Syntax: PSF = otf2psf(OTF); PSF = otf2psf(OTF,OUTSIZE)
+Accepts finite real or complex numeric arrays, returning double. Inverse-transform each axis, shift by floor(OUTSIZE/2), then crop to OUTSIZE. The positive double integer size vector must not exceed OTF along any axis. Default (or []) preserves size. Clears globally negligible imaginary residuals using the relative operation-count estimate used by psf2otf.
+Example: otf2psf([1 1 1])   % [0 1 0]
+
+## edgetaper
+Blend an image with its circularly blurred version to taper its edges.
+Syntax: J = edgetaper(I,PSF)
+I and PSF are finite real double, single, uint8, uint16 or int16 arrays. J preserves I's size and class. PSF must be nonnegative with positive sum; its nonsingleton extents cannot exceed half the image extent. The normalized PSF blurs I. For each axis, autocorrelate the PSF marginal over a period one shorter than the image, repeat the zero-lag endpoint, and form 1-autocorrelation/peak. The product of these weights blends original and blurred images. This sampling convention makes edges blurred and the interior unchanged. Bounds and cancellation apply.
+Example: edgetaper(ones(4),1)   % ones(4)
+
+## deconvwnr
+Restore an image using a Wiener filter in the Fourier domain.
+Syntax: J = deconvwnr(I,PSF); J = deconvwnr(I,PSF,NSR); J = deconvwnr(I,PSF,NCORR,ICORR)
+I is a finite real double, single, uint8, uint16 or int16 array; output preserves size and class and is real. Integer images use normalized image ranges before restoration and are rounded and saturated on output. PSF is a finite nonnegative double array with positive sum, fitting I in every dimension. NSR defaults to zero; a nonnegative double scalar or spectral array of I's size is accepted. The filter is conj(H)/(abs(H)^2+NSR). Zero denominators use zero gain. Correlation arrays are centered at floor(size/2)+1; their Fourier magnitudes supply noise and image power spectra. Scalars specify power. A vector is symmetrically extended as a separable correlation over active PSF axes, preserving zero-lag power; for a vector PSF the first nonsingleton image axis is used. FFT workspace and axes are bounded and cancellable.
+Example: deconvwnr([1 2;3 4],1)   % [1 2;3 4]
+
+## im2col
+Rearrange image blocks into columns.
+Syntax: B = im2col(A,[m n]); B = im2col(A,[m n],blockType); B = im2col(A,'indexed',[m n],blockType)
+blockType 'sliding' (default) gives one column per m-by-n window, (m*n)-by-((M-m+1)*(N-n+1)), windows in column-major order; an image smaller than the block gives (m*n)-by-0. 'distinct' pads A on the bottom and right to whole blocks and gives one column per block, blocks taken down the columns first. Padding is 0; with 'indexed' it is 1 for single and double images. Each column is the block read in column-major order. The class of A is kept. A must be 2-D.
+Example: im2col([1 2 3; 4 5 6], [2 2])   % [1 2; 4 5; 2 3; 5 6]
+Example: size(im2col(magic(5), [2 2], 'distinct'))   % [4 9]
+
+## col2im
+Rearrange columns back into an image.
+Syntax: A = col2im(B,[m n],[mm nn]); A = col2im(B,[m n],[mm nn],blockType)
+'distinct' takes B with m*n rows and one column per block of an mm-by-nn image (ceil(mm/m)*ceil(nn/n) columns), tiles the blocks down the columns first and crops to mm-by-nn. 'sliding' (default) takes a vector of (mm-m+1)*(nn-n+1) values, one per window, and returns it as a (mm-m+1)-by-(nn-n+1) matrix. The class of B is kept.
+Example: col2im(im2col(magic(4), [2 2], 'distinct'), [2 2], [4 4], 'distinct')   % magic(4)
+Example: col2im(sum(im2col(magic(4), [2 2])), [2 2], [4 4])   % 3-by-3 window sums
+
+## colfilt
+Filter an image through the column form of its blocks.
+Syntax: B = colfilt(A,[m n],blockType,fun); B = colfilt(A,[m n],[mblock nblock],blockType,fun); B = colfilt(A,'indexed',___); B = colfilt(___,P1,P2,...)
+fun is called once as fun(X,P1,P2,...) on the im2col matrix X of the zero-padded image. 'sliding' pads so each window is centred at floor(([m n]+1)/2) and fun must return one value per pixel (a row vector of numel(A) values), reshaped to size(A). 'distinct' pads to whole blocks and fun must return a matrix the size of X, which is put back with col2im and cropped to size(A). With 'indexed', single/double images pad with 1. [mblock nblock] is accepted; the whole column matrix is checked against the memory limits instead of being split. The output class is the class fun returns.
+Example: colfilt(magic(4), [3 3], 'sliding', @max)   % 3-by-3 maximum filter, zero padding
+Example: colfilt(magic(4), [2 2], 'distinct', @(x) repmat(mean(x), 4, 1))   % block means
+
+## nlfilter
+Apply a general sliding-neighbourhood function.
+Syntax: B = nlfilter(A,[m n],fun); B = nlfilter(A,'indexed',[m n],fun); B = nlfilter(___,P1,P2,...)
+fun(x,P1,P2,...) is called once per pixel, in column-major order, on the m-by-n neighbourhood centred at floor(([m n]+1)/2), and must return a scalar. Pixels outside A read 0; with 'indexed' single/double images read 1. The output has the class of A: integer results are rounded and saturated, logical results are true where nonzero. A must be 2-D.
+Example: nlfilter(magic(4), [3 3], @(x) median(x(:)))   % 3-by-3 median, zero padding
+Example: class(nlfilter(uint8(magic(4)), [2 2], @(x) mean(x(:))))   % 'uint8'
+
+## bestblk
+Choose a block size for distinct block processing.
+Syntax: siz = bestblk([m n]); siz = bestblk([m n],k); [mb,nb] = bestblk(___)
+For each dimension d: if d <= k the whole dimension is used; otherwise every integer from min(d/10,k/2) (rounded up) to k is tried and the one needing the least padding (ceil(d/x)*x - d) is chosen. k defaults to 100. On a tie the larger size is chosen.
+Example: bestblk([640 800], 72)   % [64 50]
+Example: [mb, nb] = bestblk([50 1000])   % mb = 50, nb = 100
+
+## blockproc
+Process an image in distinct blocks.
+Syntax: B = blockproc(A,[m n],fun); B = blockproc(A,[m n],fun,Name,Value)
+fun receives a struct with fields border ([V H]), blockSize (rows and columns of the block without the border), data (the block with its border; m-by-n-by-C), imageSize (size(A)) and location ([row col] of the block's first pixel). Blocks run down the grid columns first. Outputs are concatenated in grid order: blocks in one grid row must have equal heights and in one grid column equal widths, so outputs may be larger or smaller than the block. If every output is empty the result is []. Options: BorderSize [V H] (default [0 0]) adds V rows and H columns of neighbouring pixels on each side; TrimBorder (default true) removes them again from each output; PadPartialBlocks (default false) pads the last row and column of blocks to full size; PadMethod: a numeric value (default 0), 'replicate' or 'symmetric', used for pixels outside A. UseParallel and DisplayWaitbar are accepted; blocks always run serially without a waitbar. Not supported: image file names, blockedImage or ImageAdapter inputs and the Destination option.
+Example: blockproc(magic(4), [2 2], @(b) mean(b.data(:)))   % 2-by-2 block means
+Example: blockproc(magic(4), [2 2], @(b) b.data', 'BorderSize', [1 1], 'TrimBorder', false)   % 8-by-8
+Example: size(blockproc(ones(5), [2 2], @(b) b.data, 'PadPartialBlocks', true))   % [6 6]
+
+## affine3d
+3-D affine transformation object, postmultiply convention (value class).
+Syntax: tform = affine3d  |  tform = affine3d(T)
+T is 4-by-4 with last column [0; 0; 0; 1], finite and invertible; points map as rows: [x y z 1] = [u v w 1]*T, the same as affinetform3d(T.'). Properties: T (settable) and Dimensionality (read-only, 3). Methods: transformPointsForward and transformPointsInverse (n-by-3 [x y z] or three arrays), invert, outputLimits(tform, xLimits, yLimits, zLimits), isRigid, isSimilarity, isTranslation. imwarp warps volumes with it. MATLAB recommends affinetform3d for new code.
+Example: t = affine3d([2 0 0 0; 0 1 0 0; 0 0 1 0; 1 2 3 1]); transformPointsForward(t, [1 1 1])   % [3 3 4]
+Example: t = affine3d([2 0 0 0; 0 1 0 0; 0 0 1 0; 1 2 3 1]); a = affinetform3d(t.T.'); a.A(1:3, 4)'   % [1 2 3]
+Differences from MATLAB: isRigid, isSimilarity and isTranslation use an absolute tolerance of 1e-10 on the 3-by-3 part (similarity: relative to the squared scale).
+
+## rigid2d
+2-D rigid transformation object (rotation then translation), postmultiply convention (value class).
+Syntax: tform = rigid2d  |  tform = rigid2d(T)  |  tform = rigid2d(rot, trans)
+rot is a 2-by-2 rotation matrix in row-vector form ([x y] = [u v]*rot + trans; for a counterclockwise angle r it is [cosd(r) sind(r); -sind(r) cosd(r)]) and trans has two elements; T = [rot [0; 0]; trans 1]. Properties: Rotation, Translation and T (all settable, kept consistent) and Dimensionality (read-only, 2). Methods: transformPointsForward, transformPointsInverse, invert, outputLimits. rot (or the 2-by-2 part of T) must be orthonormal with determinant 1 within 1e-10. Convert with rigidtform2d(tform.T.') or rigidtform2d(tform).
+Example: t = rigid2d([0 1; -1 0], [2 3]); transformPointsForward(t, [1 0])   % [2 4]
+Example: r = rigidtform2d(rigid2d([0 1; -1 0], [2 3])); r.RotationAngle   % 90
+
+## rigid3d
+3-D rigid transformation object (rotation then translation), postmultiply convention (value class).
+Syntax: tform = rigid3d  |  tform = rigid3d(T)  |  tform = rigid3d(rot, trans)
+rot is a 3-by-3 rotation matrix in row-vector form ([x y z] = [u v w]*rot + trans, the transpose of rigidtform3d's R) and trans has three elements; T = [rot [0; 0; 0]; trans 1]. Properties: Rotation, Translation and T (settable, kept consistent) and Dimensionality (read-only, 3). Methods: transformPointsForward, transformPointsInverse, invert, outputLimits. rot must be orthonormal with determinant 1 within 1e-10. imwarp warps volumes with it.
+Example: t = rigid3d([0 1 0; -1 0 0; 0 0 1], [1 2 3]); transformPointsForward(t, [1 0 0])   % [1 3 3]
+
+## projective2d
+2-D projective transformation object, postmultiply convention (value class).
+Syntax: tform = projective2d  |  tform = projective2d(T)
+T is an invertible 3-by-3 matrix; a point maps as [x y w] = [u v 1]*T followed by division by w (points on the line w = 0 go to infinity). The same transformation is projtform2d(T.'). Properties: T (settable) and Dimensionality (read-only, 2). Methods: transformPointsForward, transformPointsInverse (solves with the LU factors of T), invert, outputLimits. imwarp maps every output pixel back through the inverse homography.
+Example: t = projective2d([1 0 0.5; 0 1 0; 0 0 1]); transformPointsForward(t, [2 0])   % [1 0]
+Example: B = imwarp(magic(4), projective2d([1 0 0; 0 1 0; 0 0 1]), 'OutputView', imref2d([4 4]))   % magic(4)
+Differences from MATLAB: outputLimits uses the transformed corners, exact for a rectangle on one side of the line w = 0; a rectangle that reaches that line gives [-Inf Inf].
+
+## projtform2d
+2-D projective transformation object, premultiply convention (value class).
+Syntax: tform = projtform2d  |  tform = projtform2d(A)  |  tform = projtform2d(tform2)
+A is an invertible 3-by-3 matrix; a point maps as [x; y; w] = A*[u; v; 1] followed by division by w. tform2 may be any 2-D transformation object (affinetform2d, rigidtform2d, ..., or a projective2d, giving A = T.'). Properties: A (settable) and Dimensionality (read-only, 2). Methods: transformPointsForward, transformPointsInverse, invert, outputLimits, isRigid, isSimilarity, isTranslation (true only when the last row of A is [0 0 c], tested on the 2-by-2 part divided by c). imwarp maps every output pixel back through the inverse homography.
+Example: t = projtform2d([1 0 0; 0 1 0; 0.5 0 1]); transformPointsForward(t, [2 0])   % [1 0]
+Example: p = projtform2d(projective2d([1 0 0.5; 0 1 0; 0 0 1])); p.A(3, 1)   % 0.5
+Differences from MATLAB: outputLimits uses the transformed corners, exact for a rectangle on one side of the line w = 0; a rectangle that reaches that line gives [-Inf Inf].
+
+## lab2lch
+Convert rectangular CIE Lab values to cylindrical L*C*h*.
+Syntax: LCH = lab2lch(LAB)
+Real single or double colour lists, images and stacks preserve shape and class. L is unchanged; C=hypot(a,b); hue is atan2(b,a) in degrees modulo 360. Zero chroma uses hue zero.
+Example: lab2lch([50 40 0])
+
+## lch2lab
+Convert cylindrical L*C*h* values to CIE Lab.
+Syntax: LAB = lch2lab(LCH)
+Real single or double colour lists, images and stacks preserve shape and class. Hue is in degrees: a=C*cos(h*pi/180), b=C*sin(h*pi/180). Hue 0 and 360 are equivalent.
+Example: lch2lab([50 40 360])
+
+## rgb2lch
+Convert sRGB values to CIE L*C*h*.
+Syntax: LCH = rgb2lch(RGB); LCH = rgb2lch(RGB,Name,Value)
+RGB is a real double, single, uint8 or uint16 colour list, image or stack. Integer RGB is normalized by its class range. Output is single for single input, double otherwise. Uses the shared sRGB/XYZ/CIE Lab kernels with D65 by default. WhitePoint accepts a, c, e, d50, d55, d65, icc or a positive finite 1-by-3 float vector. ColorSpace accepts srgb, adobe-rgb-1998 or linear-rgb. Hue is in degrees [0,360).
+Example: rgb2lch([1 0 0])
+
+## lch2rgb
+Convert CIE L*C*h* values to sRGB.
+Syntax: RGB = lch2rgb(LCH); RGB = lch2rgb(LCH,Name,Value)
+LCH is a real single or double colour list, image or stack; hue is in degrees. Default output preserves class. WhitePoint and ColorSpace use the shared XYZ/Lab options (D65 and srgb by default). OutputType accepts double, single, uint8 or uint16. Floating output keeps out-of-gamut values; integer output rounds and saturates.
+Example: lch2rgb([50 40 0],OutputType="uint8")
+
+## rgb2lightness
+Extract CIE L* lightness from sRGB.
+Syntax: L = rgb2lightness(RGB)
+Accepts real double, single, uint8 or uint16 RGB images with D65 white. Returns the L* component of rgb2lab, nominally [0,100], as an M-by-N array. Output is double for double input, single otherwise. Colour lists are also accepted and return M-by-1 values.
+Example: rgb2lightness(reshape([1 0 0],1,1,3))
+
+## rgb2ntsc
+Convert RGB colour lists or images to NTSC YIQ.
+Syntax: YIQ = rgb2ntsc(RGB)
+Accepts real double, single, uint8, uint16 or int16. Integer RGB uses the full class range. Returns double with the same shape. Published forward matrix rows are [0.299 0.587 0.114], [0.596 -0.274 -0.322], [0.211 -0.523 0.312].
+Example: rgb2ntsc([1 0 0])
+
+## ntsc2rgb
+Convert NTSC YIQ colour lists or images to RGB.
+Syntax: RGB = ntsc2rgb(YIQ)
+Accepts real double, single, uint8, uint16 or int16 (integer inputs use full class-range normalization). Solves the published forward YIQ system for reversible double conversion. Negative RGB channels become zero; each triplet is then divided by max(1,R,G,B). Returns single for single input, double otherwise, preserving shape.
+Example: ntsc2rgb(rgb2ntsc([.2 .3 .4]))
+
+## lab2double
+Decode ICC v2 Lab integers to CIE 1976 Lab doubles.
+Syntax: LAB = lab2double(A)
+A is uint8 or uint16, M-by-3 or M-by-N-by-3. Divide uint16 codes by 256 first; then L=100*code/255, a=code-128, b=code-128. Codes above the nominal Lab range remain representable. Other classes are rejected.
+Example: lab2double(uint16([65280 32768 32768]))
+
+## lab2uint8
+Encode CIE Lab values as ICC v2 8-bit integers.
+Syntax: A = lab2uint8(LAB)
+LAB is double or uint16, M-by-3 or M-by-N-by-3. Double encoding is [255*L/100,a+128,b+128]. uint16 codes are divided by 256. Rounds to nearest and saturates to [0,255]; single and other classes are rejected.
+Example: lab2uint8([100 0 0])
+
+## lab2uint16
+Encode CIE Lab values as ICC v2 16-bit integers.
+Syntax: A = lab2uint16(LAB)
+LAB is double or uint8, M-by-3 or M-by-N-by-3. Double encoding is 256*[255*L/100,a+128,b+128]. uint8 codes multiply by 256. L=100 encodes as 65280; a=b=0 encode as 32768. Rounds to nearest and saturates to [0,65535]. Other classes are rejected.
+Example: lab2uint16([100 0 0])
+
+## xyz2double
+Decode ICC XYZ 16-bit integers to double.
+Syntax: XYZ = xyz2double(A)
+A must be a uint16 M-by-3 colour list or M-by-N-by-3 image. Divide each code by 32768; 65535 decodes to 2-1/32768. Shape is preserved. Other classes are rejected.
+Example: xyz2double(uint16([0 32768 65535]))
+
+## xyz2uint16
+Encode double XYZ values as ICC 16-bit integers.
+Syntax: A = xyz2uint16(XYZ)
+XYZ must be a real double M-by-3 colour list or M-by-N-by-3 image. Multiply by 32768, round to nearest and saturate to [0,65535]. Shape is preserved. Single and integer inputs are rejected.
+Example: xyz2uint16([0 1 65535/32768])
+
+## deconvreg
+Restore an image with a regularized (constrained least-squares) filter.
+Syntax: J = deconvreg(I,PSF); J = deconvreg(I,PSF,NOISEPOWER); J = deconvreg(I,PSF,NOISEPOWER,LRANGE); J = deconvreg(I,PSF,NOISEPOWER,LRANGE,REGOP); [J,LAGRA] = deconvreg(...)
+I is a finite real double, single, uint8, uint16 or int16 array; J has its size and class. Integer images are restored in normalized [0,1] units (NOISEPOWER too). PSF is a nonnegative double array with positive sum. The filter is conj(H)/(abs(H)^2+LAGRA*abs(R)^2), R the transfer function of REGOP (default: discrete Laplacian over the nonsingleton PSF axes). LAGRA solves residual power sum((I-PSF*J).^2) = NOISEPOWER (default 0) by a bisection in log(LAGRA) over LRANGE (default [1e-9 1e9]), clamped to the range ends; a scalar LRANGE is LAGRA itself. Empty arguments take defaults. Circular boundaries: use edgetaper first to reduce ringing.
+Example: [J,L] = deconvreg([1 2;3 4],1,0,0)   % J = [1 2;3 4], L = 0
+
+## deconvlucy
+Restore an image with the accelerated, damped Lucy-Richardson algorithm.
+Syntax: J = deconvlucy(I,PSF); J = deconvlucy(I,PSF,NUMIT,DAMPAR,WEIGHT,READOUT,SUBSMPL); J = deconvlucy({I,...},PSF,...)
+NUMIT defaults to 10, DAMPAR (damping threshold, White 1994) to 0, WEIGHT (per-pixel weight, scalar or I-sized) to ones, READOUT (additive noise, scalar or I-sized) to 0, SUBSMPL (PSF on a finer grid; J returned on that grid) to 1. The PSF is normalized to sum 1. Iterations use the Biggs-Andrews vector extrapolation with circular convolution. A cell input {I} or {I,J,J_prev,internal} resumes iterations and returns that 1-by-4 cell. Integer images use normalized units; DAMPAR and READOUT are in image class units. J keeps I's class.
+Example: J = deconvlucy(magic(4),1,3)   % magic(4)
+
+## deconvblind
+Jointly restore an image and its PSF by blind (maximum likelihood) deconvolution.
+Syntax: [J,PSF] = deconvblind(I,INITPSF); [J,PSF] = deconvblind(I,INITPSF,NUMIT,DAMPAR,WEIGHT,READOUT); [J,PSF] = deconvblind(...,FUN,P1,...)
+Options as for deconvlucy (no SUBSMPL). Each iteration applies one accelerated Lucy-Richardson step to the image and one multiplicative step to the PSF on INITPSF's support; the PSF is clipped to nonnegative values and normalized to sum 1, then passed to FUN(PSF,P1,...) when given, which must return an array of the same size. Cell inputs {I,J,J_prev,internal} and {INITPSF,PSF,PSF_prev,internal} resume iterations and return cells.
+Example: [J,P] = deconvblind(magic(4),1,2)   % J = magic(4), P = 1
+
+## deltaE
+Calculate CIE76 colour differences in D65 Lab.
+Syntax: dE = deltaE(I1,I2,'isInputLab',false)
+Inputs are real double, single, uint8 or uint16 sRGB colour lists (C-by-3), images (M-by-N-by-3), or image batches with channel dimension 3. Sizes must match unless either input is a 1-by-3 reference colour. isInputLab=true accepts unencoded single/double Lab instead of RGB. Integer RGB is scaled by its class maximum. Returns one difference per colour; the channel dimension becomes 1. Output is double if either input is double, single otherwise.
+Example: deltaE([1 0 0],[.8 .1 .1])
+
+## imcolordiff
+Calculate perceptual CIE94 or CIEDE2000 colour differences.
+Syntax: dE = imcolordiff(I1,I2,'Standard','CIE94','isInputLab',false)
+Supports the same sizes, reference-colour broadcasting, RGB classes, Lab option and output classes as deltaE. Standard is 'CIE94' (default) or 'CIEDE2000'. Positive kL, kC and kH default to 1. Nonnegative K1=0.045 and K2=0.015 affect CIE94 only; textile settings commonly use kL=2, K1=0.048, K2=0.014. CIE94 uses I1 as its reference for chroma weighting, so argument order can change the result.
+Example: imcolordiff([50 2 -80],[50 0 -83],'isInputLab',true,'Standard','CIEDE2000')
+
+## colorangle
+Calculate the angle in degrees between two RGB vectors.
+Syntax: angle = colorangle(rgb1,rgb2)
+Each input is a real single, double, uint8 or uint16 three-element row or column vector. Returns a double scalar using acos of the normalized dot product. Vector magnitudes do not affect the result. An all-zero vector gives NaN because its direction is undefined.
+Example: colorangle([1 0 0],[0 1 0])
+
+## chromadapt
+Balance RGB colours using a scene illuminant and chromatic adaptation.
+Syntax: B = chromadapt(A,illuminant,'ColorSpace','srgb','Method','bradford')
+A is a real single, double, uint8 or uint16 M-by-N-by-3 image; M-by-3 colour lists are also accepted. illuminant is a positive three-element RGB vector in the same colour space, normalized according to its own class. ColorSpace accepts 'srgb', 'adobe-rgb-1998' or 'linear-rgb'. Method accepts 'bradford', 'vonkries' or 'simple' (XYZ diagonal scaling). Adapts illuminant chromaticity to D65 while retaining luminance, clips RGB to [0,1], and preserves the input image class and size. Unsupported colour spaces are rejected explicitly.
+Example: chromadapt(reshape([.2 .3 .4],1,1,3),[.4 .5 .6],'ColorSpace','linear-rgb')
+
+## illumgray
+Estimate the scene illuminant using the gray-world assumption.
+Syntax: illuminant = illumgray(A,percentile,'Mask',mask,'Norm',p)
+A is a real single, double, uint8 or uint16 RGB image; colour lists are also accepted. The optional percentile defaults to 1 and excludes that percentage at both ends of each channel. A scalar is in [0,50]; [bottom top] entries are in [0,100), with sum at most 100. Mask is an image-sized real numeric or logical matrix; nonzero entries select pixels before clipping. Norm is a positive finite scalar (default 1); the estimate uses the generalized mean of the absolute selected channel values. Returns a double 1-by-3 vector in normalized image intensity units. Assumes linear RGB: use rgb2lin first for encoded images. Percentiles use midpoint ranks; coincident thresholds retain ties.
+Example: illumgray(reshape([.2 .4 .6],1,1,3),0)
+
+## illumpca
+Estimate the scene illuminant from dark and bright RGB colours using PCA.
+Syntax: illuminant = illumpca(A,percentage,'Mask',mask)
+Accepts real single, double, uint8 or uint16 RGB images or colour lists. percentage defaults to 3.5 and lies in (0,50]. Mask selects nonzero image-sized entries. Ranks colours by projection on the mean colour, retains ceil(N*percentage/100) samples at each end, and computes the principal direction of their centered covariance. Returns a positive double 1-by-3 vector of unit Euclidean length. Equal projections retain pixel order. Constant data uses the mean direction; all-black data returns zero. Assumes linear RGB. Norm is not an option for this function.
+Example: illumpca(reshape([.2 .4 .6],1,1,3),25)
+
+## illumwhite
+Estimate the scene illuminant using the White Patch Retinex assumption.
+Syntax: illuminant = illumwhite(A,topPercentile,'Mask',mask)
+Accepts real single, double, uint8 or uint16 RGB images or colour lists. topPercentile defaults to 1 and lies in [0,100); zero selects the channel maxima. Returns each channel's 100-topPercentile threshold using midpoint percentile ranks, as a double 1-by-3 vector in normalized image intensity units. Mask selects nonzero image-sized entries before calculating thresholds. Assumes linear RGB. Norm is not an option for this function.
+Example: illumwhite(reshape([.2 .4 .6],1,1,3),0)
+
+## cmpermute
+Rearrange the colours of a colormap and update the indexed image to match.
+Syntax: [Y,newmap] = cmpermute(X,map); [Y,newmap] = cmpermute(X,map,index)
+Without index the order is randperm(size(map,1)), so rng(seed) makes it reproducible. index must be a permutation of 1:size(map,1); newmap = map(index,:). Y has the class of X (double/single one-based, uint8/uint16 zero-based; logical X gives zero-based uint8) and ind2rgb(Y,newmap) equals ind2rgb(X,map). Indices outside the colormap are errors.
+Example: [Y,newmap] = cmpermute([1 2;3 1],[0 0 0;1 0 0;0 1 0],[3 1 2])   % Y = [2 3;1 2]
+
+## cmunique
+Remove duplicate and unused colours from an indexed image, or index a truecolor or grayscale image.
+Syntax: [Y,newmap] = cmunique(X,map); [Y,newmap] = cmunique(RGB); [Y,newmap] = cmunique(I)
+newmap holds each colour that appears in the image once, in ascending (R,G,B) order. Y is uint8 (zero-based) when newmap has at most 256 rows, otherwise double (one-based). uint8, uint16 and int16 images are scaled to [0,1]; double, single and logical values must lie in [0,1]. A grayscale level v becomes the map row [v v v].
+Example: [Y,newmap] = cmunique([1 2;3 1],[1 0 0;0 0 1;1 0 0])   % Y = uint8([1 0;1 1]), newmap = [0 0 1;1 0 0]
+
+## imapprox
+Approximate an indexed image with fewer colours.
+Syntax: [Y,newmap] = imapprox(X,map,n); [Y,newmap] = imapprox(X,map,tol); [Y,newmap] = imapprox(X,map,inmap); [...] = imapprox(...,'dither'|'nodither')
+Calls rgb2ind(ind2rgb(X,map),...) with the same arguments: n colours by minimum variance quantization, tol in (0,1) for uniform quantization, or the nearest colours of inmap (newmap = inmap). Dithering (default 'dither') is Floyd-Steinberg. Y is zero-based uint8 for at most 256 colours, otherwise uint16.
+Example: [Y,newmap] = imapprox([1 2;3 4],[0 0 0;0.1 0 0;1 1 1;0.9 1 1],2,'nodither')
+
+## rgbplot
+Plot the red, green and blue columns of a colormap.
+Syntax: rgbplot(cmap)
+cmap is a nonempty M-by-3 real matrix. Draws cmap(:,1), cmap(:,2) and cmap(:,3) against 1:M in red, green and blue with one plot call (three line objects; replaces the axes contents unless hold is on). Returns nothing.
+Example: rgbplot(gray(8))
+
+## maketform
+Create a legacy spatial transformation struct.
+Syntax: T = maketform('affine',A)
+Syntax: T = maketform('affine',U,X)
+Syntax: T = maketform('projective',P)
+Syntax: T = maketform('projective',U,X)
+Syntax: T = maketform('custom',ndims_in,ndims_out,forward_fcn,inverse_fcn,tdata)
+Syntax: T = maketform('box',tsize,LOW,HIGH)
+Syntax: T = maketform('box',inbounds,outbounds)
+Syntax: T = maketform('composite',T1,T2,...)
+Syntax: T = maketform('composite',[T1 T2 ...])
+Matrices act on homogeneous row vectors. Affine also accepts the first N columns. Point pairs are (N+1)-by-N for affine, 4-by-2 for projective. A composite applies the last component first. Custom handles receive (points,T) and return a coordinate matrix; either handle can be [].
+Example: T = maketform('affine',[2 0;0 3;4 -1]); tformfwd(T,[1 2])
+Differences from MATLAB: At most 32 coordinate dimensions. Box corners use 2-by-N arrays. Internal tdata and built-in handle names are implementation details.
+Reference: https://www.mathworks.com/help/images/ref/maketform.html
+
+## tformfwd
+Apply a legacy TFORM forward mapping.
+Syntax: X = tformfwd(T,U)
+Syntax: [X,Y,...] = tformfwd(T,U,V,...)
+Syntax: [X,Y,...] = tformfwd(T,U)
+Syntax: X = tformfwd(T,U,V,...)
+Packed coordinates occupy the last dimension; separate arrays have equal sizes. Separate outputs preserve the coordinate-array shape. The older tformfwd(U,T) order works. A missing forward handle is an error.
+Example: T = maketform('box',[3 6],[10 20],[20 10]); [x,y] = tformfwd(T,2,3)
+Reference: https://www.mathworks.com/help/images/ref/tformfwd.html
+
+## tforminv
+Apply a legacy TFORM inverse mapping.
+Syntax: U = tforminv(T,X)
+Syntax: [U,V,...] = tforminv(T,X,Y,...)
+Syntax: [U,V,...] = tforminv(T,X)
+Syntax: U = tforminv(T,X,Y,...)
+Coordinates follow tformfwd's packed or separate conventions. The older tforminv(X,T) order works. A missing inverse handle is an error.
+Example: T = maketform('affine',[2 0;0 3;4 -1]); tforminv(T,[6 5])
+Reference: https://www.mathworks.com/help/images/ref/tforminv.html
+
+## makeresampler
+Create a separable legacy RESAMPLER struct.
+Syntax: R = makeresampler(interpolant,padmethod)
+Interpolants are 'nearest', 'linear', 'cubic', {half_width,fn}, {half_width,samples}, or a cell vector of kernels, one per dimension. Padding accepts 'bound', 'fill', 'replicate', 'circular', 'symmetric'. Fields are ndims, padmethod, resamp_fcn, rdata. A shared kernel uses ndims=Inf; a kernel list fixes ndims to its length.
+Example: R = makeresampler('linear','fill'); R.padmethod
+Differences from MATLAB: rdata.interpolant retains the kernel specification. Custom name-value resampler constructors are not supported yet. Resampling is performed by the consuming transform routine.
+Reference: https://www.mathworks.com/help/images/ref/makeresampler.html
+
+## normxcorr2
+Compute full normalized two-dimensional cross-correlation.
+Syntax: C = normxcorr2(template,A)
+Accepts nonempty finite real numeric or logical matrices. template must be nonconstant, no larger than A along either dimension, and smaller along at least one. C is double, has size size(A)+size(template)-1, and lies in [-1,1]. A is padded with zeros. Output row r and column c put the template's top left at [r-size(template,1)+1,c-size(template,2)+1]. Windows with zero variance give zero. Uses direct correlation for small inputs and an FFT for large inputs.
+Example: c = normxcorr2([1 2;3 4],[0 0 0;0 1 2;0 3 4]); c(3,3)   % 1
+Differences from MATLAB: finite inputs only; FFT workspace is limited to 4194304 points, subject to the host memory budget.
+
+## cpcorr
+Refine moving control points using local normalized cross-correlation.
+Syntax: movingPointsAdjusted = cpcorr(movingPoints,fixedPoints,moving,fixed)
+Points are equally sized finite double M-by-2 matrices of intrinsic [x y] coordinates. Images are real numeric or logical grayscale matrices at the same scale and orientation. Correlates an 11-by-11 moving template with a 21-by-21 fixed neighborhood, fits a quadratic near the peak, and returns double coordinates to a tenth of a pixel. Adjustments are limited to four pixels per coordinate. Points remain unchanged near image edges, with nonfinite neighborhood values, constant templates, weak correlation, or an unusable peak.
+Example: cpcorr([3 3],[3 3],ones(25),ones(25))   % [3 3]
+Differences from MATLAB: weak correlation means a peak below 0.5; requires full neighborhoods; rejects peaks outside the four-pixel search and nonconcave quadratic fits.
+
+## cpstruct2pairs
+Extract valid matched points from a saved control-point selection structure.
+Syntax: [movingPoints,fixedPoints] = cpstruct2pairs(CPSTRUCT)
+Accepts a scalar structure with inputPoints, basePoints, inputBasePairs, ids, inputIdPairs, baseIdPairs, isInputPredicted and isBasePredicted. Point and pair matrices have two columns. Point indices are one-based; ID-pair rows associate a point index with an ID from ids. Removes unmatched and predicted points, and requires the moving and fixed IDs to agree. Preserves inputBasePairs row order. Returns two double M-by-2 coordinate matrices; one output returns movingPoints. Zero point indices represent unmatched entries.
+Example: s=struct('inputPoints',[2 3],'basePoints',[4 5],'inputBasePairs',[1 1],'ids',7,'inputIdPairs',[1 7],'baseIdPairs',[1 7],'isInputPredicted',false,'isBasePredicted',false); [movingPoints,fixedPoints]=cpstruct2pairs(s)   % movingPoints = [2 3], fixedPoints = [4 5]
+Differences from MATLAB: malformed indices, duplicate IDs and duplicate pairs produce errors; ID-pair values are interpreted as IDs from ids.
+
+## tformarray
+Resample a numeric N-D array through a legacy TFORM and RESAMPLER.
+Syntax: B = tformarray(A,T,R,TDIMS_A,TDIMS_B,TSIZE_B,TMAP_B,F)
+TDIMS_A and TDIMS_B are unique one-based dimension row vectors in coordinate order. Nontransform dimensions retain their relative order. Use TSIZE_B for a one-based output subscript grid, or [] with TMAP_B, whose axes are [transform-grid sizes, coordinate count]. T=[] resamples coordinates directly. F=[] means zero; scalar or broadcastable nontransform fill arrays are accepted. NaN or infinite input coordinates receive F under every padding method.
+R is created by makeresampler: nearest, linear, Keys cubic convolution (a=-0.5), custom sampled/callback kernels, or one kernel per transform dimension. Padding supports bound, fill, replicate, circular and symmetric. Bound uses the half-pixel domain [0.5,n+0.5) and replicated border taps. Fill blends virtual fill samples at edges. Output preserves input class; complex arrays are supported.
+Example: A = reshape(1:12,3,4); T = maketform('affine',eye(3)); R = makeresampler('linear','fill'); B = tformarray(A,T,R,[1 2],[1 2],[3 4],[],0)
+Differences from MATLAB: input must be nonempty; custom half widths are limited to 32 and the tensor stencil to 4096 taps. Output, map, memory and interpolation work limits are checked. Cubic convolution differs from SciPy's order-3 B-spline. RESAMPLER callback is invoked as B=f(A,M,TDIMS_A,TDIMS_B,FSIZE_A,FSIZE_B,F,R), with M packed as point-by-input-coordinate columns.
+Reference: https://www.mathworks.com/help/images/ref/tformarray.html
+
+## imtransform
+Apply a legacy two-dimensional TFORM independently to every image plane.
+Syntax: B = imtransform(I,T)
+Syntax: [B,xdata,ydata] = imtransform(I,T,interp,...)
+Default interpolation is bilinear. interp accepts nearest, bilinear/linear, bicubic/cubic, or a RESAMPLER struct. Options UData, VData, XData, YData, Size, XYScale and FillValues are case insensitive and permit unique prefixes. UData/VData describe the first and last input pixel centres; defaults are [1,columns] and [1,rows]. Coordinates are horizontal then vertical. FillValues broadcasts over higher dimensions, including RGB columns [R;G;B]. Default padding is bound.
+Automatic bounds forward-map the nine input centre-domain corners, edge midpoints and centre, then take their bounding box. Explicit XData and YData permit inverse-only transforms. Size is [rows,columns]. Without Size, count=ceil(abs(span)/scale)+1, retaining the first endpoint and extending the last endpoint to a whole grid step. Default scale uses input pixel spacing. With Size alone both endpoints are used; with Size and XYScale the scale sets the last endpoints. Decreasing world extents are supported.
+Example: I = reshape(1:12,3,4); T = maketform('affine',[1 0;0 1;2 -1]); [B,xdata,ydata] = imtransform(I,T)
+Differences from MATLAB: automatic bounds require a forward mapping; inverse-only numerical bounds optimization is not implemented. The undocumented automatic scale enlargement threshold uses the available workspace budget. Uses Keys cubic convolution (a=-0.5). Images must be nonempty and real. Size/XYScale rounding and conflicting-option precedence are explicit choices where the reference text does not specify a formula.
+Reference: https://www.mathworks.com/help/images/ref/imtransform.html
+
+## imregcorr
+Estimate a 2-D transform aligning a moving image with a fixed image by correlation.
+Syntax: [T,peakcorr] = imregcorr(moving,fixed)
+Syntax: [T,peakcorr] = imregcorr(moving,Rmoving,fixed,Rfixed,tformType,'Window',true,'Method','phasecorr')
+The default type is 'similarity'; 'translation' and 'rigid' are also accepted. Outputs are transltform2d, rigidtform2d or simtform2d objects mapping moving world coordinates to fixed world coordinates. Grayscale, binary and RGB images are supported; RGB is converted to luminance. Translation and rigid require matching pixel extents when references are supplied. Method defaults to 'gradcorr'; 'phasecorr' uses cross-power normalisation. Vector inputs use phase correlation. Window defaults to true and applies a Blackman window for phase correlation; gradient correlation ignores it. peakcorr lies in [0,1].
+Example: F=zeros(16); F(6:9,5:8)=[1 2 1 0;2 5 3 1;1 4 2 0;0 1 0 0]; M=circshift(F,[2 -3]); [T,p]=imregcorr(M,F,'translation','Window',false,'Method','phasecorr'); T.Translation
+Differences from MATLAB: Independent Fourier-Mellin estimator with bilinear spatial refinement. peakcorr is spatial normalised correlation after alignment; proprietary peak normalisation and gradient-method modifications are not reproduced. Phase scale search is limited to [1/4,4]. At most 4194304 working pixels and 4096 samples per resampled axis; host workspace limits also apply. Flat images return identity and zero confidence. No worker pool is created.
+Reference: https://www.mathworks.com/help/images/ref/imregcorr.html
+
+## imregmtb
+Align images with different exposures using median threshold bitmaps.
+Syntax: [R1,R2,...,Rn,shift] = imregmtb(M1,M2,...,Mn,F)
+All inputs must have the same size and data type (single, double, uint8 or uint16), and be grayscale or RGB. A coarse-to-fine Ward bitmap/exclusion pyramid estimates integer translations. Registered images retain their input size, channels and class, with zero fill outside the source. The n-by-2 shift matrix lists horizontal and vertical displacements applied to each moving image. Fewer outputs return the corresponding prefix of registered images.
+Example: F=reshape(mod((1:1024)*37,251),32,32); M=F*.7+.1; [R,shift]=imregmtb(M,F)
+Differences from MATLAB: Exclusion width is 4/255 of each pyramid image's luminance range, with 2-by-2 average reduction and four retained coarse candidates. The public reference does not specify these tuning choices or boundary filling. At most 64 moving images and 4194304 array elements per image, subject to the host memory budget. Flat images use zero displacement. No worker pool is created.
+Reference: https://www.mathworks.com/help/images/ref/imregmtb.html
+
+## camresponse
+Estimate a camera response function from bracketed exposures.
+Syntax: crf = camresponse(files,'ExposureTimes',t) | crf = camresponse(images,'ExposureTimes',t) | crf = camresponse(files)
+files is a string array or cell array of image file names; images is a cell array of equally sized uint8 grayscale or RGB images. t holds one positive exposure time per image; without it, times are read from the files' EXIF ExposureTime. Solves the Debevec-Malik least-squares system per channel with hat weights w(z)=min(z,255-z), smoothness weight 10 and g(128)=0. crf is 256-by-3 (RGB) or 256-by-1 (grayscale) double: row z+1 is the natural log exposure that produces intensity z.
+Example: I = uint8(repmat(0:15:255,16,1)); crf = camresponse({I, I/2, I/4},'ExposureTimes',[4 2 1]); size(crf)   % [256 1]
+Differences from MATLAB: uint8 images only; image datastores are not accepted. Uses all pixels up to 1024, else a regular sample grid; pixels with zero weight in every image are skipped.
+Reference: https://www.mathworks.com/help/images/ref/camresponse.html
+
+## makehdr
+Merge bracketed exposures into one high dynamic range radiance map.
+Syntax: HDR = makehdr(files) | HDR = makehdr(files,Name,Value) | HDR = makehdr(images,'RelativeExposure',r,Name,Value)
+Inputs are file names or a cell array of equally sized uint8, uint16, single or double images. Exposure, one of: 'RelativeExposure' (one positive value per image), 'ExposureValues' (an increase of 1 halves the exposure), 'BaseFile' (file whose exposure is the reference; times from EXIF), or none (EXIF exposure times, middle exposure as reference). 'MinimumLimit' and 'MaximumLimit' (class units, default 2 % and 98 % of the class maximum) mark the correctly exposed values. 'CameraResponse' is a camresponse curve (uint8/uint16 images). Each pixel is a hat-weighted average of value/relative exposure (linear), or the exponential of the weighted mean of crf(value)-log(relative exposure). Returns a single array the size of one input image.
+Example: I = uint8(repmat(20:10:170,16,1)); hdr = makehdr({I, I/2},'RelativeExposure',[1 0.5]); hdr(1,1:3)
+Differences from MATLAB: Pixels outside the limits in every image take the image whose value is nearest the limits. EXIF exposure uses ExposureTime only; image datastores are not accepted.
+Reference: https://www.mathworks.com/help/images/ref/makehdr.html
+
+## blendexposure
+Fuse bracketed exposures into one well-exposed image (exposure fusion).
+Syntax: J = blendexposure(I1,I2,...,In) | J = blendexposure(___,Name,Value)
+Inputs are two or more equally sized grayscale or RGB images of one class (uint8, uint16, single or double). Per-pixel weights are contrast (absolute Laplacian of the gray image), saturation (standard deviation of R, G, B) and well-exposedness (Gaussian around 0.5, sigma 0.2), raised to the 'Contrast', 'Saturation' and 'WellExposedness' exponents (default 1). 'ReduceStrongLight' (default true) drops weights where the gray level exceeds 0.9 unless it does in every image. The normalized weights blend Laplacian pyramids with floor(log2(min(M,N))) levels. J has the class of the inputs, clipped to the class range.
+Example: I = repmat(linspace(0,1,8),8,1); J = blendexposure(I.^2, sqrt(I)); size(J)   % [8 8]
+Differences from MATLAB: the strong-light rule and pyramid edge handling are MatRust choices.
+Reference: https://www.mathworks.com/help/images/ref/blendexposure.html
+
+## iccread
+Read an ICC v2 or v4 color profile into a scalar structure.
+Syntax: P = iccread(filename)
+Returns Header, an n-by-3 TagTable (signature, byte offset, byte size), Description.String, Copyright, MediaWhitePoint, PrivateTags (m-by-2 signature/raw uint8 cells), Filename and the tags present in the file. MatTRC contains RedColorant, GreenColorant, BlueColorant and RedTRC/GreenTRC/BlueTRC. Sample curves are uint16 columns; a one-entry curve is a double gamma; an empty curve is identity. Parametric curves have Type, FunctionType and Parameters. LUT fields have Type and channel counts; mft1/mft2 expose Matrix, GridPoints, InputTable, CLUT and OutputTable. mAB/mBA expose BCurves, Matrix/MatrixOffsets, MCurves, CLUT and ACurves where present. CLUT.Table has one row per grid node. Integer table samples retain their bit depth. Accepts TIFF 6.0 embedded ICCProfile tags. Bare filenames search the engine folder, its search path, then iccroot.
+Example: H=struct('Version',2.1,'CMMType','','DeviceClass','mntr','ColorSpace','GRAY','ConnectionSpace','XYZ','PrimaryPlatform','','DeviceManufacturer','','DeviceModel','','Creator','','Signature','acsp','Flags',0,'RenderingIntent',0,'CreationDate',[2026 1 1 0 0 0],'Illuminant',[0.9642 1 0.8249],'DeviceAttributes',zeros(1,8,'uint8'),'Reserved',zeros(1,28,'uint8')); P=struct('Header',H,'Description',struct('String','Gray gamma 2.2'),'Copyright','No copyright','MediaWhitePoint',[0.9642 1 0.8249],'GrayTRC',2.2); f=[tempname(pwd) '.icc']; iccwrite(P,f); Q=iccread(f); delete(f); Q.Header.ColorSpace   % GRAY
+Limits and choices: 16 MiB input/profile/decoded-tag budget and the host memory budget; at most 1024 tags. Header signatures use ICC codes (mntr, RGB, XYZ), Version is numeric (2.1, 4.3). Localized descriptions prefer en-US, then the first record, retaining all records. Unknown public tags remain raw in their named fields; private tags retain their complete type headers. BigTIFF and remote URLs are unsupported.
+Reference: https://www.mathworks.com/help/images/ref/iccread.html ; ICC.1:2010
+
+## iccwrite
+Write an ICC profile structure and return the profile actually written.
+Syntax: Q = iccwrite(P,filename)
+Accepts the structure returned by iccread, including edited descriptions, curves, matrices, LUT tables and private bytes. Rebuilds the tag table, sizes and aligned offsets, shares identical tag bodies, and computes Header.ProfileID using MD5 with flags, rendering intent and ID zeroed as specified by ICC.1:2010. The output Filename identifies the destination. Required tags and encoded payloads are checked before opening the destination.
+Example: H=struct('Version',2.1,'CMMType','','DeviceClass','mntr','ColorSpace','GRAY','ConnectionSpace','XYZ','PrimaryPlatform','','DeviceManufacturer','','DeviceModel','','Creator','','Signature','acsp','Flags',0,'RenderingIntent',0,'CreationDate',[2026 1 1 0 0 0],'Illuminant',[0.9642 1 0.8249],'DeviceAttributes',zeros(1,8,'uint8'),'Reserved',zeros(1,28,'uint8')); P=struct('Header',H,'Description',struct('String','Gray gamma 2.2'),'Copyright','No copyright','MediaWhitePoint',[0.9642 1 0.8249],'GrayTRC',2.2); f=[tempname(pwd) '.icc']; Q=iccwrite(P,f); delete(f); Q.Header.ProfileSize   % 348
+Limits and choices: preserves v2/v4 format without automatic version conversion. TagTable order is retained, with newly added public/private tags appended. Padding is canonical zero bytes. CopyrightLocalized retains v4 localization records while Copyright remains text. Writes compute an ID for both versions; v2 readers can ignore its reserved ID bytes. The same bounded workspace limits as iccread apply.
+Reference: https://www.mathworks.com/help/images/ref/iccwrite.html ; ICC.1:2010 section 7.2.18
+
+## isicc
+Check whether a structure contains a valid ICC profile.
+Syntax: tf = isicc(P)
+Returns a logical scalar. Checks Header.Version, DeviceClass, color/connection spaces, required tags for input, display, output, device-link, color-space, abstract or named-color profiles, and whether their supported payloads can be serialized and read. Missing fields, malformed tables, unsupported versions and invalid encodings return false. Cancellation propagates.
+Example: isicc(struct())
+Limits and choices: validates presence for public tags whose payload types remain raw; it does not certify colorimetric quality or evaluate color transforms. ChromaticAdaptation is retained when supplied; conditional illuminant-dependent requirements are not inferred from device measurements.
+Reference: https://www.mathworks.com/help/images/ref/isicc.html ; ICC.1:2010 section 8
+
+## iccfind
+Find ICC profiles by description.
+Syntax: profiles = iccfind(folder); [profiles,descriptions] = iccfind(folder,pattern)
+Reads .icc and .icm files (case-insensitive extensions) directly in folder. Returns column cell arrays of profile structures and description character vectors. An optional pattern performs a case-insensitive literal substring search in Description.String. Empty pattern matches every profile. Files sort by path; unreadable, oversized or malformed profiles are skipped. Searches are fresh on each call.
+Example: H=struct('Version',2.1,'CMMType','','DeviceClass','mntr','ColorSpace','GRAY','ConnectionSpace','XYZ','PrimaryPlatform','','DeviceManufacturer','','DeviceModel','','Creator','','Signature','acsp','Flags',0,'RenderingIntent',0,'CreationDate',[2026 1 1 0 0 0],'Illuminant',[0.9642 1 0.8249],'DeviceAttributes',zeros(1,8,'uint8'),'Reserved',zeros(1,28,'uint8')); P=struct('Header',H,'Description',struct('String','Gray gamma 2.2'),'Copyright','No copyright','MediaWhitePoint',[0.9642 1 0.8249],'GrayTRC',2.2); d=tempname(pwd); mkdir(d); iccwrite(P,fullfile(d,'gray.icc')); [profiles,descriptions]=iccfind(d,'GAMMA'); rmdir(d,'s'); descriptions   % {'Gray gamma 2.2'}
+Limits and choices: no recursion or cache; at most 4096 candidate profiles, with aggregate output bounded by the host memory budget. An unreadable directory produces an error.
+Reference: https://www.mathworks.com/help/images/ref/iccfind.html
+
+## iccroot
+Return the default system ICC profile directory, or an empty character vector when absent.
+Syntax: folder = iccroot()
+Uses /usr/share/color/icc on Linux, /Library/ColorSync/Profiles on macOS, and %SystemRoot%/System32/spool/drivers/color on Windows. Does not create the directory.
+Example: folder=iccroot(); ischar(folder)
+Differences from MATLAB: includes a Linux directory as required by MatRust; absent directories return ''.
+Reference: https://www.mathworks.com/help/images/ref/iccroot.html
+
+## tonemap
+Render a nonnegative single or double HDR RGB image as uint8 RGB.
+Syntax: RGB = tonemap(HDR)
+Syntax: RGB = tonemap(HDR,'AdjustLightness',[low high],'AdjustSaturation',s,'NumberOfTiles',[rows cols])
+Logarithmic Rec.709 luminance is equalized in local tiles, then contrast adjusted and recombined with RGB chromaticity. AdjustSaturation is positive (default 1); NumberOfTiles contains two integers at least 2 (default [4 4]). AdjustLightness maps low/high luminances to 0/1; omitted limits use the 1st and 99th percentiles. All options accept case insensitive names and either row or column vectors.
+Example: H = cat(3,reshape(logspace(-2,3,64),8,8),ones(8),2*ones(8)); RGB = tonemap(H,'AdjustLightness',[.05 .95],'AdjustSaturation',.8,'NumberOfTiles',[2 2])
+Differences from MATLAB: internal details are unspecified by the public reference. Uses natural log with a 1e-6 floor and CLAHE with 256 bins, clip fraction .01, reflected partial tiles and bilinear interpolation (skimage conventions). Explicit low=0 is accepted. Tile counts cannot exceed the dimensions. Images, scratch and work are bounded; nonfinite and negative radiance is rejected.
+Reference: https://www.mathworks.com/help/images/ref/tonemap.html
+
+## tonemapfarbman
+Render a grayscale or RGB HDR image with edge-preserving multiscale tone mapping.
+Syntax: LDR = tonemapfarbman(HDR)
+Syntax: LDR = tonemapfarbman(HDR,'RangeCompression',r,'Saturation',s,'Exposure',e,'NumberOfScales',n,'Weights',w)
+Input is nonnegative finite single or double; output is uint8 of the same size. RangeCompression is in [0,1] (default .3), Saturation is nonnegative (default 1.6), Exposure is positive (default 3). NumberOfScales defaults to 3 or the length of supplied Weights; positive detail weights default to 1.5 per scale. Saturation does not affect grayscale input. Increasing exposure brightens the image.
+Example: H = reshape(logspace(-2,3,64),8,8); LDR = tonemapfarbman(H,'Exposure',1.5,'NumberOfScales',2,'Weights',[1 1.5])
+Differences from MATLAB: uses the Farbman WLS system directly with bounded cancellable conjugate gradients, rather than the documented imdiffusefilt approximation. Chosen WLS settings are lambda=.1*4^scale, gradient exponent 1.2 and epsilon=1e-4. RangeCompression blends the base log slope toward a 100:1 span; exposure is linear and gamma is fixed at 2.2. Gamma and RangeSigma are not documented options and are rejected. At most 16 scales and 256 million stencil pixel visits; nonconvergence is an error. Images and workspace are bounded.
+Reference: https://www.mathworks.com/help/images/ref/tonemapfarbman.html
+
+## localtonemap
+Compress HDR dynamic range while preserving or enhancing local contrast.
+Syntax: RGB = localtonemap(HDR)
+Syntax: RGB = localtonemap(HDR,'RangeCompression',r,'EnhanceContrast',e)
+HDR is a nonnegative finite single grayscale or RGB image. Output is single of the same size, in [0,1]. RangeCompression is in [0,1] (default 1); EnhanceContrast is in [0,1] (default 0). Filtering operates in logarithmic luminance space; the middle 99 percent of filtered intensities maps to a 100:1 display range, followed by gamma correction with exponent 1/2.2. Compression=0 and enhancement=0 skips local filtering.
+Example: H = single(reshape(logspace(-2,3,64),8,8)); RGB = localtonemap(H,'RangeCompression',.4,'EnhanceContrast',.5)
+Differences from MATLAB: unspecified parameter mapping uses Paris/Aubry local Laplacian filtering with sigma=.4, alpha=2^(-EnhanceContrast), beta=1-.9*RangeCompression and 128 intensity samples. Uses Rec.709 luminance, a 1e-6 logarithm floor, interpolated .5/99.5 percentiles and luminance-ratio color restoration. Absolute black maps to zero; constant positive luminance maps to white. All three tone mappers cap input at 1,048,576 pixels and admit workspace against engine memory limits.
+Reference: https://www.mathworks.com/help/images/ref/localtonemap.html
+
+## colorcloud
+Plot the colours of an RGB image as a 3-D point cloud in a colour space.
+Syntax: colorcloud(RGB)
+Syntax: colorcloud(RGB,colorspace)
+Syntax: ax = colorcloud(___,Name,Value)
+RGB is a real numeric M-by-N-by-3 image (double/single in [0,1] or integer classes). colorspace is 'rgb' (default), 'hsv', 'ycbcr' or 'lab'. Each distinct pixel colour is one filled point of a scatter3 coloured by that pixel: rgb [R G B]; hsv as a cone [S*V*cos(2*pi*H) S*V*sin(2*pi*H) V]; ycbcr [Cb Cr Y]; lab [a* b* L*]. A wireframe outlines the RGB gamut in the space. Options: Parent (figure), BackgroundColor (default [0.94 0.94 0.94]), WireFrameColor (default black, 'none' hides it), OrbitAxis ('x', 'y' or 'z'). Draws in a new figure unless Parent is given.
+Example: RGB = uint8(cat(3,[255 0;0 128],[0 255;0 128],[0 0;255 128])); ax = colorcloud(RGB,'lab');
+Differences from MATLAB: returns the axes instead of a uipanel; OrbitAxis is validated but has no effect on the static view. Duplicate colours are drawn once.
+Reference: https://www.mathworks.com/help/images/ref/colorcloud.html
+
+## plotChromaticity
+Plot the CIE 1931 chromaticity diagram.
+Syntax: plotChromaticity
+Syntax: plotChromaticity(x,y)
+Syntax: plotChromaticity(___,Name,Value)
+Draws the spectral locus of the CIE 1931 2-degree observer (380 to 700 nm in 5 nm steps, closed by the purple line) over a filled gamut, with wavelength labels, in the current axes or Parent. x and y are optional chromaticity samples drawn as markers. Options: ColorSpace 'xy' (default) or 'uv' (CIE 1976 u' v'), BrightnessThreshold in [0,1] (default 0.2: gamut colours darker than this luma are lightened to it), View (2, 3 or [azimuth elevation]), Parent (axes). Axis limits are [0 0.8] by [0 0.9] for xy and [0 0.7] by [0 0.7] for uv. Obeys hold.
+Example: plotChromaticity('ColorSpace','uv')
+Differences from MATLAB: the gamut is an image with white outside the locus; the BrightnessThreshold rule above is this implementation's choice.
+Reference: https://www.mathworks.com/help/images/ref/plotchromaticity.html
+
+## randomAffine2d
+Create a randomized 2-D affine transformation.
+Syntax: tform = randomAffine2d(Name,Value)
+Options: XReflection, YReflection (logical; reflect with probability 0.5), Rotation (degrees), Scale (positive, same factor on both axes), XShear, YShear (degrees in (-90,90)), XTranslation, YTranslation. Ranges are [min max] and drawn uniformly with rand (so rng reproduces them); a function handle taking no inputs returns the value instead. Returns an affinetform2d with A = T*Shy*Shx*S*R*F (reflection applied first). With no options the result is the identity.
+Example: rng(0); tform = randomAffine2d('Rotation',[-30 30],'Scale',[0.9 1.1]); tform.A
+Differences from MATLAB: the random draw sequence is this implementation's (one rand per randomized option in the order above).
+Reference: https://www.mathworks.com/help/images/ref/randomaffine2d.html
+
+## randomAffine3d
+Create a randomized 3-D affine transformation.
+Syntax: tform = randomAffine3d(Name,Value)
+Options: XReflection, YReflection, ZReflection, Rotation (angle range in degrees about a random axis uniform on the sphere, or a function handle returning [axis,angle]), Scale, XShear, YShear, ZShear (degrees in (-90,90); XShear adds tan(angle)*(y+z) to x, and likewise), XTranslation, YTranslation, ZTranslation. Returns an affinetform3d with A = T*Shz*Shy*Shx*S*R*F.
+Example: tform = randomAffine3d('Rotation',@() deal([0 0 1],90)); tform.A
+Differences from MATLAB: the random draw sequence is this implementation's.
+Reference: https://www.mathworks.com/help/images/ref/randomaffine3d.html
+
+## demosaic
+Reconstruct an RGB image from a Bayer sensor mosaic.
+Syntax: RGB = demosaic(I,sensorAlignment)
+Syntax: RGB = demosaic(I,sensorAlignment,'BitsPerSample',bps)
+Syntax: RGB = demosaic(I,sensorAlignment,BitsPerSample=bps)
+I must be a 2-D uint8, uint16 or uint32 image with at least 5 rows and 5 columns. sensorAlignment is 'gbrg', 'grbg', 'bggr' or 'rggb', describing the upper-left 2-by-2 tile in row order. RGB has size M-by-N-by-3 and the same class as I.
+Uses the gradient-corrected 5-by-5 linear filters of Malvar, He and Cutler (ICASSP 2004, Fig. 2). Known sensor samples are retained, subject to output clipping. Estimates round to nearest integer (half ties away from zero) and saturate. BitsPerSample defaults to 8, 16 or 32 according to the class; an explicit numeric integer from 1 to the storage width clips to [0,2^bps-1] without rescaling.
+Example: I=uint8(20*ones(5,6)); R=demosaic(I,'rggb'); size(R) % [5 6 3]
+Example: I=uint16(1000*ones(5)); R=demosaic(I,"gbrg",BitsPerSample=12); double(R(3,3,1)) % 1000
+Differences from MATLAB: the public documentation does not specify border extension or half-tie rounding. MatRust reflects without repeating edge samples, preserving Bayer parity, and uses the rounding described above; border equality to MATLAB is unconfirmed. BitsPerSample above the storage width is rejected; known samples above its range are clipped too. Workspace/output limits and cancellation apply.
+Reference: https://www.mathworks.com/help/images/ref/demosaic.html
+Reference: H. S. Malvar, L. He, R. Cutler, "High-quality linear interpolation for demosaicing of Bayer-patterned color images", ICASSP 2004.
+
+## makecform
+Create a color transformation structure for applycform.
+Syntax: C = makecform(type,Name,Value)
+Syntax: C = makecform('icc',sourceProfile,destProfile,Name,Value)
+Syntax: C = makecform('mattrc',MatTRC_or_profile,Name,Value)
+Syntax: C = makecform('graytrc',profile,Name,Value)
+Syntax: C = makecform('clut',profile,LUTtype)
+Predefined types: srgb2lab, lab2srgb, srgb2xyz, xyz2srgb, xyz2lab, lab2xyz, xyz2xyl, xyl2xyz, xyz2uvl, uvl2xyz, xyz2upvpl, upvpl2xyz, lab2lch, lch2lab and adapt. xyL, uvL and upvpL retain Y as their third component; LCh hue is in degrees. WhitePoint (xyz2lab/lab2xyz) and AdaptedWhitePoint (sRGB conversions) default to whitepoint('ICC'). adapt requires WhiteStart and WhiteEnd (WhitePoint and AdaptedWhitePoint aliases also accepted), with AdaptModel 'Bradford' (default) or 'vonKries'. Whitepoints are positive finite 1-by-3 vectors with Y=1; named whitepoint illuminants are also accepted.
+ICC profiles are structures from iccread. Matrix/TRC and gray/TRC Direction is 'forward' (default) or 'inverse'; RenderingIntent is 'RelativeColorimetric' (default) or 'AbsoluteColorimetric'. ICC SourceRenderingIntent and DestRenderingIntent are 'Perceptual' (default), 'RelativeColorimetric', 'Saturation' or 'AbsoluteColorimetric'. ICC transforms select the corresponding LUT with AToB0/BToA0 fallback, or use the matrix/TRC model when no LUT is available. clut selects AToB0..3, BToA0..3, Preview0..2 or Gamut (AToB0 by default); supports ICC mft1, mft2, mAB and mBA stages. Three-channel CLUTs use tetrahedral interpolation; other channel counts use multilinear interpolation. Scalar gamma, sampled monotone TRCs and ICC parametric curve functions 0..4 are supported.
+Returns a scalar struct with c_func (internal function handle), ctype (conversion name), cdata (immutable parameters), encoding ('double', internal calculation precision), ColorSpace_in and ColorSpace_out. srgb2cmyk/cmyk2srgb require the default SWOP profile swop.icm, swop.icc or USWebCoatedSWOP.icc/icm in the current folder, search path or system ICC folder; otherwise a clear missing-profile error is returned. RenderingIntent selects the profile's intent. Named-color transforms are unsupported.
+Example: C=makecform('srgb2lab'); B=applycform([0 0 0],C);
+Differences from MATLAB: cdata and c_func are implementation details; ctype names the conversion. Positive finite whitepoints and finite inputs are required. ICC results are checked against an independent evaluation of the ICC equations only; no SWOP profile data is bundled.
+Reference: https://www.mathworks.com/help/images/ref/makecform.html
+
+## applycform
+Apply a color transformation created by makecform.
+Syntax: B = applycform(A,C)
+A is a real uint8, uint16 or double P-by-C list or M-by-N-by-C image. Grayscale profile inputs interpret a 2-D matrix as pixels and produce M-by-N-by-3 PCS data; an inverse grayscale transform produces a grayscale image. RGB/CMYK/device integer channels span the class range and double channels span [0,1]. Lab integer encodings follow ICC v2: uint8 L*100/255, a/b minus 128; uint16 L*100/65280, a/b divided by 256 minus 128. XYZ uint16 uses 32768 for 1.0 and has no uint8 encoding. Floating Lab and XYZ use physical CIE values.
+The output retains the input class where the destination supports it. XYZ output from uint8 input is uint16. xyL, uvL, upvpL and LCh outputs are double; their inputs must be double. The image's first two dimensions or list's row count are preserved. All arrays and profile tables are bounded and work is cancellable. Input values must be finite; device TRCs clip to [0,1] and integer outputs saturate and round to nearest with half ties upward. Zero chromaticity denominators produce zero chromaticity coordinates; inverse transforms with zero y/v/v' produce black.
+Example: B=applycform([0 0 0],makecform('xyz2lab'));
+Differences from MATLAB: single input, image stacks and named-color input are unsupported. Integer conversion uses the explicit rounding above; behavior for singular chromaticities is the stated policy.
+Reference: https://www.mathworks.com/help/images/ref/applycform.html
+Reference: https://www.mathworks.com/help/images/device-independent-color-spaces.html
+
+## colorChecker
+Locate the 24 patches of a classic ColorChecker in an RGB image.
+Syntax: chart = colorChecker(I, 'RegistrationPoints', P)
+Syntax: chart = colorChecker(I, 'Downsample', tf, 'Sensitivity', s)
+P has four rows, ordered by the neighboring patches: black, white, dark skin, bluish green. Image and ColorROIs are read-only; assigning RegistrationPoints updates the grid in the changed value. ColorROIs is a 24-by-1 struct array with ROI [X Y Width Height] and class-preserving ROIIntensity. Image accepts double, single, uint8 and uint16. Automatic detection options cannot accompany P.
+Example: c=colorChecker(zeros(40,60,3),'RegistrationPoints',[60 40;1 40;1 1;60 1]); numel(c.ColorROIs)   % 24
+Differences from MATLAB: automatic detection requires four isolated achromatic cross fiducials on a plain background. Thresholded connected components are filtered by aspect and area/bounding-box ratio; patch colors choose the orientation. Downsample caps detection resolution at a smallest dimension of 1000, preserving original property coordinates. At most 16 candidate blobs. A projective 6-by-4 grid uses centered square sampling windows of half the smaller local pitch. References are X-Rite post-November-2014 D50 values published by BabelColor. InputColorSpace, ReferenceLAB and ReferenceLABWhitePoint report srgb, the 24-by-3 data and d50; their newer constructor overrides are unsupported.
+Reference: https://www.mathworks.com/help/images/ref/colorchecker.html
+
+## measureColor
+Measure each ColorChecker patch and optionally fit a color correction matrix.
+Syntax: [colorTable, ccm] = measureColor(chart)
+Returns a table with ROI, Color, Measured_R/G/B, Reference_L/a/b and Delta_E. Measured columns retain the image class. Delta_E uses CIE76 in D50 Lab. ccm is a 4-by-3 affine least-squares fit: rows 1:3 mix channels and row 4 supplies the offset.
+Example: c=colorChecker(zeros(40,60,3),'RegistrationPoints',[60 40;1 40;1 1;60 1]); [T,C]=measureColor(c); size(C)   % [4 3]
+Differences from MATLAB: the fit uses normalized linear sRGB and SVD, including a minimum-norm solution for rank-deficient charts. Reference RGB is derived by Bradford adaptation from X-Rite D50 Lab and may be outside the sRGB gamut. Only the ColorChecker object form is supported here.
+Reference: https://www.mathworks.com/help/images/ref/esfrchart.measurecolor.html
+
+## displayChart
+Show a ColorChecker image and annotate its sampling regions in the current axes.
+Syntax: displayChart(chart, 'displayROIs', tf, 'displayROIIndex', tf, 'displayRegistrationPoints', tf)
+Each switch defaults to true. displayColorROIs is an alias for displayROIs. ROI rectangles are blue, indices white, and the four fiducials red diamonds. Works with the headless figure backend.
+Example: c=colorChecker(zeros(40,60,3),'RegistrationPoints',[60 40;1 40;1 1;60 1]); displayChart(c,'displayRegistrationPoints',false)
+Differences from MATLAB: overlays are standard rectangle, text and line objects. Index labels follow the visibility of the ROI rectangles. For an esfrChart the switches are displayEdgeROIs (pale yellow), displayGrayROIs (blue), displayColorROIs (dark yellow) and displayRegistrationPoints, each with its index labels. Simulated charts and the newer Parent argument are unsupported.
+Reference: https://www.mathworks.com/help/images/ref/esfrchart.displaychart.html
+
+## imregdemons
+Estimate a smooth displacement field aligning grayscale images or volumes.
+Syntax: [D,movingReg] = imregdemons(moving,fixed)
+Syntax: [D,movingReg] = imregdemons(moving,fixed,N)
+Syntax: [D,movingReg] = imregdemons(___,'AccumulatedFieldSmoothing',s,'PyramidLevels',p,'DisplayWaitbar',tf)
+Syntax: [D,movingReg] = imregdemons(___,AccumulatedFieldSmoothing=s,PyramidLevels=p,DisplayWaitbar=tf)
+moving and fixed must have the same size and class: real, finite, nonempty 2-D or 3-D grayscale arrays of class double, single, int8, int16, int32, uint8, uint16, uint32 or logical. An M-by-N-by-3 array is treated as a volume, so convert colour images with rgb2gray first. D is double, M-by-N-by-2 for images or M-by-N-by-P-by-3 for volumes. Its components are x (column), y (row), then z (plane) displacements in pixels: movingReg equals imwarp(moving,D), with linear interpolation, zero fill outside the pixel-centre hull, and the class of moving. Integer outputs round and saturate; logical outputs threshold at 0.5.
+N defaults to 100 iterations at each level. A positive integer scalar applies to every level; a vector gives counts from coarsest to finest. PyramidLevels defaults to 3; a vector N also selects its number of levels unless PyramidLevels is explicit. AccumulatedFieldSmoothing is a positive Gaussian standard deviation in pixels (default 1), held constant across levels. DisplayWaitbar accepts true/false or 1/0 and is ignored. Parameter names accept case-insensitive unique prefixes. Every level completes all its iterations unless cancelled.
+Example: [D,R]=imregdemons(ones(8),ones(8)); isequal(R,ones(8)) % true
+Example: A=uint8(reshape(1:64,8,8)); [D,R]=imregdemons(A,A,2,'PyramidLevels',1,'DisplayWaitbar',false); isequal(imwarp(A,D),R) % true
+Example: V=reshape(1:768,8,8,12); [D,R]=imregdemons(V,V,[2 1],AccumulatedFieldSmoothing=1.5,DisplayWaitbar=true); size(D) % [8 8 12 3]
+Differences from MATLAB: uses classic additive Thirion demons with the fixed-image gradient, without intensity rescaling. Gradients use central differences and one-sided borders. Each update is (fixed-warpedMoving)*gradient/(gradientSquared+intensityDifferenceSquared), zero for a zero denominator or an out-of-bounds sample. The accumulated field is smoothed after each update by a separable Gaussian truncated at ceil(2*s) with replicated borders. Pyramid reduction uses [1 3 3 1]/8 over pixel pairs with replicated borders and ceil-halved sizes; expansion linearly interpolates at fine pixel centres and doubles displacement. These numerical choices can differ from other implementations. Each axis needs at least two pixels at the coarsest level. N is limited to 1,000,000 per level, smoothing to 1,000 pixels, and padded smoothing arrays to 33,554,432 elements; engine memory/output limits and cancellation apply. No progress window is created.
+Reference: https://www.mathworks.com/help/images/ref/imregdemons.html
+Reference: J.-P. Thirion, "Image matching as a diffusion process: an analogy with Maxwell's demons", Medical Image Analysis 2(3), 1998; T. Vercauteren et al., "Diffeomorphic demons: efficient non-parametric image registration", NeuroImage 45, 2009.
+
+## fitgeotform2d
+Fit a 2-D geometric transformation object to control point pairs.
+Syntax: tform = fitgeotform2d(movingPoints, fixedPoints, tformType)
+movingPoints and fixedPoints are M-by-2 [x y] lists of the same size. tformType is "rigid" (rigidtform2d, M >= 2), "similarity" (simtform2d without reflection, M >= 2), "affine" (affinetform2d, M >= 3) or "projective" (projtform2d, M >= 4); case-insensitive, unambiguous abbreviations allowed. The fit maps moving points onto fixed points by least squares: rigid by the closed-form Procrustes rotation, similarity and affine by linear least squares, projective by the DLT with Hartley normalization (each point set centered with mean distance sqrt(2)), scaled so A(3,3) = 1. Too few points, collinear or coincident point sets and singular results are errors.
+Example: t=fitgeotform2d([0 0;1 0;0 1],[2 3;4 3;2 5],"affine"); t.A   % [2 0 2;0 2 3;0 0 1]
+Also supports "polynomial",degree (2-4), "pwl", and "lwm",n (6 <= n <= M), returning the inverse-only images.geotrans classes described below. Nonlinear fits minimize fixed-to-moving residuals.
+Reference: https://www.mathworks.com/help/images/ref/fitgeotform2d.html
+
+## fitgeotrans
+Fit a legacy 2-D geometric transformation to control point pairs.
+Syntax: tform = fitgeotrans(movingPoints, fixedPoints, transformationType)
+transformationType is 'nonreflectivesimilarity' (M >= 2), 'similarity' (reflection allowed, M >= 3), 'affine' (M >= 3), returning affine2d, or 'projective' (M >= 4), returning projective2d. The similarity fit tries the points and their mirror image in x and keeps the smaller residual (a tie keeps no reflection). Fits are forward least squares as in fitgeotform2d.
+Example: t=fitgeotrans([0 0;1 0;0 1],[2 3;4 3;2 5],'affine'); t.T   % [2 0 0;0 2 0;2 3 1]
+Also supports 'polynomial',degree (2-4), 'pwl', and 'lwm',n, returning the inverse-only images.geotrans classes described below.
+Reference: https://www.mathworks.com/help/images/ref/fitgeotrans.html
+
+## cp2tform
+Fit a legacy TFORM structure to control point pairs.
+Syntax: tform = cp2tform(movingPoints, fixedPoints, transformtype)
+Syntax: [tform, movingPointsOut, fixedPointsOut] = cp2tform(cpstruct, transformtype)
+transformtype is 'nonreflective similarity' ('linear conformal' also accepted, M >= 2), 'similarity' (reflection allowed, M >= 3), 'affine' (M >= 3) or 'projective' (M >= 4). Returns the maketform 'affine' or 'projective' structure, usable by tformfwd, tforminv and imtransform. A cpselect structure is reduced to valid pairs as cpstruct2pairs does; the extra outputs are the pairs used.
+Example: t=cp2tform([0 0;1 0;0 1],[2 3;4 3;2 5],'affine'); tformfwd(t,[1 1])   % [4 5]
+Also supports 'polynomial'[,degree] (default 3), 'piecewise linear', and 'lwm'[,n] (default 12). These return custom inverse-only TFORM structs: tforminv and imtransform with explicit XData/YData accept them; tformfwd reports a missing forward function. Polynomial tdata is the documented coefficient matrix for ordinary coordinates; large-offset fits retain the normalized immutable object inside custom tdata for stable evaluation, as do PWL/LWM. Piecewise linear additionally accepts [t,usedMP,usedFP,badMP,badFP], returning any removed fold-over middle vertices. Linear TFORM tdata continues to hold T only.
+Reference: https://www.mathworks.com/help/images/ref/cp2tform.html
+
+
+## findbounds
+Estimate the bounds of a transformed region for a legacy TFORM struct.
+Syntax: outbounds = findbounds(tform, inbounds)
+Input bounds have two rows (minimum, maximum) and ndims_in columns. Output has ndims_out columns. Samples include corners, center and edge midpoints. If forward_fcn is empty, a Nelder-Mead search uses inverse_fcn to estimate each mapped sample.
+Example: T=maketform('affine',[2 0 0;0 3 0;1 -2 1]); findbounds(T,[0 0;4 2])   % [1 -2;9 4]
+Differences from MATLAB: at most 65536 grid points, engine workspace limits and one million inverse callback evaluations per call. Failed inverse searches and nonfinite samples produce errors. Bounds are estimates for nonlinear maps, not guaranteed enclosures. Input bounds must be finite and ordered; equal endpoints are allowed.
+Reference: https://www.mathworks.com/help/images/ref/findbounds.html
+
+## fliptform
+Reverse the input and output roles of a legacy spatial transformation.
+Syntax: tflip = fliptform(tform)
+Swaps ndims_in/ndims_out and forward_fcn/inverse_fcn. Keeps tdata and extra struct fields shared. A one-way transform stays one-way in the opposite direction.
+Example: T=maketform('affine',[2 0 0;0 3 0;1 -2 1]); F=fliptform(T); tformfwd(F,[9 4])   % [4 2]
+Differences from MATLAB: accepts the same scalar TFORM structs as maketform, including custom callbacks. No numerical matrix inverse or coordinate array copy is required to flip a transform.
+Reference: https://www.mathworks.com/help/images/ref/fliptform.html
+
+## affineOutputView
+Create an imref2d or imref3d output reference for an affine image transformation.
+Syntax: R = affineOutputView(sizeA, tform)
+Syntax: R = affineOutputView(sizeA, tform, 'BoundsStyle', style)
+sizeA is [rows cols] for 2-D (a third element, as in size(RGB), is ignored) or [rows cols planes] for 3-D. Supports affine, rigid, similarity and translation objects, including legacy postmultiply affine2d, rigid2d, affine3d and rigid3d. CenterOutput (default) retains ImageSize and centers the view using the linear transformation of the input center, ignoring translation. FollowOutput contains the transformed pixel-edge bounds. SameAsInput retains the input size and intrinsic world limits.
+Example: R=affineOutputView([6 9],transltform2d([8 -3]),'BoundsStyle','FollowOutput'); R.XWorldLimits   % [8.5 17.5]
+Differences from MATLAB: size-vector input only; the newer Rin overload is unsupported. Output pixels have unit extent. FollowOutput rounds each continuous span up to a whole pixel (ignoring rounding noise below 1e-9, as imwarp does) and adds padding equally at both ends. Dimensions are bounded by the engine element limit. Legacy TFORM structs and projective objects are unsupported.
+Reference: https://www.mathworks.com/help/images/ref/affineoutputview.html
+
+## qtdecomp
+Quadtree decomposition of a grayscale image into square blocks.
+Syntax: S = qtdecomp(I)
+Syntax: S = qtdecomp(I, threshold)
+Syntax: S = qtdecomp(I, threshold, mindim)
+Syntax: S = qtdecomp(I, threshold, [mindim maxdim])
+Syntax: S = qtdecomp(I, fun)
+Syntax: S = qtdecomp(I, fun, P1, P2, ...)
+S is a sparse matrix the size of I; each block's side length is stored at its upper-left corner. By default a block splits unless all its elements are equal; with threshold it splits when max minus min exceeds threshold (multiplied by 255 for uint8 and by 65535 for uint16). Blocks are never split below mindim and always split above maxdim. fun receives all current m-by-m blocks stacked as m-by-m-by-k and returns k split flags. A block whose side is odd or 1 is not split further, so a 96-by-96 image stops at 3-by-3 blocks.
+Example: S=qtdecomp(uint8([1 1 9 9;1 1 9 9;1 2 3 4;5 6 7 8])); full(S)   % 2-blocks on top, 1-blocks below
+Example: S=qtdecomp(magic(8),0.5,[2 4]); nnz(S)   % 16 blocks of size 2
+Differences from MATLAB: a non-square image is first tiled by squares of its smaller side, which must divide the larger one. Integer classes other than uint8/uint16 use the threshold unscaled.
+Reference: https://www.mathworks.com/help/images/ref/qtdecomp.html
+
+## qtgetblk
+Get the blocks of one size from a quadtree decomposition.
+Syntax: vals = qtgetblk(I, S, dim)
+Syntax: [vals, idx] = qtgetblk(I, S, dim)
+Syntax: [vals, r, c] = qtgetblk(I, S, dim)
+vals is dim-by-dim-by-k in the class of I, with blocks in the order of find(S == dim). idx holds the linear indices and r, c the row and column of each block's upper-left corner. With no blocks of that size vals is dim-by-dim-by-0 and idx, r, c are empty.
+Example: I=magic(4); S=qtdecomp(I,0,2); [v,r,c]=qtgetblk(I,S,2); size(v)   % [2 2 4]
+Reference: https://www.mathworks.com/help/images/ref/qtgetblk.html
+
+## qtsetblk
+Replace the blocks of one size in a quadtree decomposition.
+Syntax: J = qtsetblk(I, S, dim, vals)
+vals is dim-by-dim-by-k, one block per entry of S equal to dim in the order of find(S == dim). J keeps the class of I; integer values are rounded and saturated.
+Example: I=magic(4); S=qtdecomp(I,0,2); J=qtsetblk(I,S,2,zeros(2,2,4)); nnz(J)   % 0
+Reference: https://www.mathworks.com/help/images/ref/qtsetblk.html
+
+
+## images.geotrans.PolynomialTransformation2D
+Fit or specify an inverse-only 2-D polynomial coordinate mapping.
+Syntax: t = images.geotrans.PolynomialTransformation2D(movingPoints,fixedPoints,degree)
+Syntax: t = images.geotrans.PolynomialTransformation2D(A,B)
+Properties: A, B, Degree, Dimensionality (2). Degree is 2, 3, or 4, requiring at least 6, 10, or 15 point pairs. A and B are finite vectors of length 6, 10, or 15. The inverse maps fixed coordinates to moving coordinates. Coefficient order is [1 x y xy x^2 y^2 x^2*y x*y^2 x^3 y^3 x^3*y x^2*y^2 x*y^3 x^4 y^4], truncated at the degree. A/B may be replaced by vectors of the same length; copies keep their previous values. Degree and Dimensionality are read-only.
+Methods: transformPointsInverse(t,XY), [u,v]=transformPointsInverse(t,x,y), outputLimits(t,xLimits,yLimits). Separate coordinate arrays preserve shape; single input coordinates produce single outputs. No transformPointsForward or invert method. imwarp accepts this object and an explicit OutputView avoids approximate bound estimation.
+Example: t=images.geotrans.PolynomialTransformation2D([0 1 0 0 0 0],[0 0 1 0 0 0]); transformPointsInverse(t,[2 3]) % [2 3]
+Differences from MATLAB: at most 4096 control pairs. Fits use centered/scaled SVD; rank-deficient systems are rejected. outputLimits and automatic imwarp views estimate a forward bounding box using a 17-by-17 grid and at most 40 Newton steps per sample, so an explicit OutputView is recommended for curved/non-injective maps. A failed finite bound requires OutputView.
+Reference: https://www.mathworks.com/help/images/ref/images.geotrans.polynomialtransformation2d.html
+Reference: https://www.mathworks.com/help/images/ref/cp2tform.html
+
+## images.geotrans.PiecewiseLinearTransformation2D
+Create an inverse-only piecewise affine 2-D coordinate mapping.
+Syntax: t = images.geotrans.PiecewiseLinearTransformation2D(movingPoints,fixedPoints)
+At least four finite, non-collinear, unique fixed points are needed. A Delaunay triangulation in fixed coordinates selects affine maps from fixed to moving coordinates. transformPointsInverse returns NaN outside the fixed convex hull. Dimensionality is 2 and read-only. Methods: transformPointsInverse and outputLimits. imwarp accepts the object, including OutputView and FillValues; undefined samples use FillValues.
+Example: p=[0 0;4 0;4 4;0 4]; t=images.geotrans.PiecewiseLinearTransformation2D(p,p); transformPointsInverse(t,[1 2;8 8]) % [1 2;NaN NaN]
+Differences from MATLAB: at most 4096 control pairs; duplicate fixed points are rejected. Fold handling removes the interior vertex with most triangles whose orientation disagrees with the majority, retriangulating each time; an unresolved hull fold is an error. Co-circular ties follow the engine Delaunay kernel. outputLimits/automatic views sample a 17-by-17 grid; give OutputView for precise output bounds. No forward or invert method.
+Reference: https://www.mathworks.com/help/images/ref/images.geotrans.piecewiselineartransformation2d.html
+
+## images.geotrans.LocalWeightedMeanTransformation2D
+Create an inverse-only local weighted mean 2-D coordinate mapping.
+Syntax: t = images.geotrans.LocalWeightedMeanTransformation2D(movingPoints,fixedPoints,n)
+For each fixed point, fit a second-degree polynomial to its n nearest control pairs (including itself), with 6 <= n <= M. Radius is the distance to its nth nearest fixed point. At a query, average all local polynomials with Goshtasby weight (1-r)^2*(1+2*r) for normalized distance r < 1, zero otherwise. Dimensionality is 2 and read-only. Methods: transformPointsInverse and outputLimits. imwarp accepts the object and OutputView.
+Example: p=[0 0;5 0;5 5;0 5;2 1;4 3]; t=images.geotrans.LocalWeightedMeanTransformation2D(p,p,6); max(abs(transformPointsInverse(t,[2 3])-[2 3]))<1e-10 % true
+Differences from MATLAB: at most 4096 control pairs and M*n*36 <= 16000000 fitting work units. Duplicate fixed points and rank-deficient local fits are rejected; neighbour ties use input order. Queries outside every influence disk return NaN. Mapping work is bounded to 256 million units per block and cancellable; outputLimits and automatic views use the approximation described for PolynomialTransformation2D. No forward or invert method.
+Reference: https://www.mathworks.com/help/images/ref/images.geotrans.localweightedmeantransformation2d.html
+Reference: Goshtasby, Image registration by local approximation methods, Image and Vision Computing 6, 1988, pp. 255-261.
+
+## dbstop
+Set a session breakpoint in a saved script, function or class method.
+Syntax: dbstop in FILE; dbstop in FILE at LINE; dbstop in FILE if EXPR; dbstop in FILE at LINE if EXPR; dbstop in FILE>LOCALFN; dbstop in FILE>LOCALFN at LINE; dbstop FILE [LINE]; dbstop('in',FILE,'at',LINE,'if',EXPR); dbstop(s)
+Syntax: dbstop if error [ID]; dbstop if caught error [ID]; dbstop if warning [ID]; dbstop if naninf; dbstop('if','caught error',ID)
+FILE is a name on the search path, a relative path or an absolute path, with or without .m or .mr. An explicit extension binds only that file. The first executable line is the default; comments, blank lines and function headers snap forward. FILE>LOCALFN selects a local function; its optional LINE is file-relative and cannot snap outside that function. Nested function names can be separated with >.
+EXPR is evaluated in the active function workspace before the breakpoint line executes. It must return one logical value. False continues; an evaluation error or a nonlogical or nonscalar result reports an error. Quote expressions containing spaces or quotes when using command syntax. Calling dbstop again on the same file and line replaces its expression. dbstop(s) restores the records returned by dbstatus, preserving other existing breakpoints.
+Event conditions are shown by dbstatus. Identifiers restrict error, caught error or warning to particular messages; omit ID to select every message. Multiple ID commands accumulate until an unrestricted command covers all IDs.
+Event stops: error pauses at an uncaught error before unwinding; caught error pauses in a try body before entering catch. The error message is displayed. Continue or quit from an uncaught error ends the run with that error; continue from a caught error enters catch. warning pauses after a displayed warning. Optional IDs restrict error and warning stops to matching identifiers. naninf pauses after a statement with a nonfinite real or complex arithmetic expression result.
+Differences from MATLAB: naninf checks interpreted binary arithmetic results, not all possible numeric operations.
+Debugging in the terminal: In the console REPL, a breakpoint or keyboard pauses at K>>. Inspect variables or enter dbstep, dbcont, or dbquit; exit and quit end the process. Ctrl+C at the prompt quits debugging. Script, --eval, and -batch runs do not pause and emit one warning per run.
+Example: dbstop if error; s = dbstatus; dbclear all; dbstop(s); dbclear all
+Differences from MATLAB: Anonymous-function invocation breakpoints (LINE@N) and unsuppressed output events are not supported. FILE>LOCALFN at LINE is an extension. Invalid conditional results report an evaluation error. Pausing requires debugger input from the host; non-interactive runs continue with one warning per run. At most 4096 breakpoints, 1 MB of condition text and 1 MB per source file are accepted.
+
+## dbclear
+Remove selected session breakpoints.
+Syntax: dbclear all; dbclear in FILE; dbclear in FILE at LINE; dbclear in FILE>LOCALFN; dbclear in FILE>LOCALFN at LINE; dbclear FILE [LINE]; dbclear('in',FILE,'at',LINE)
+Syntax: dbclear if error [ID]; dbclear if caught error [ID]; dbclear if warning [ID]; dbclear if naninf; dbclear('if','caught error',ID)
+Without LINE remove every breakpoint in FILE, or in the selected local function and its nested functions. With LINE remove exactly that file-relative line; clearing does not snap to a later executable line. Clearing a line with no breakpoint does nothing. in and at are optional. all also clears stored event conditions. Clearing an event without ID removes all identifiers for that event; with ID it removes only that identifier. Removing one identifier from an unrestricted event leaves the unrestricted event in place.
+Event forms remove the selected event or identifier filter; an unrestricted event cannot be narrowed by clearing one identifier. dbclear all removes all event and line breakpoints.
+Example: dbstop if warning Example:message; dbclear if warning Example:message; dbclear all
+Differences from MATLAB: LINE@N and unsuppressed output events are not supported.
+
+## dbstatus
+List session breakpoints or return their saved state.
+Syntax: dbstatus; dbstatus FILE; dbstatus -completenames; dbstatus FILE -completenames; s = dbstatus; s = dbstatus(FILE); s = dbstatus('-completenames'); s = dbstatus(FILE,'-completenames')
+Display lists breakpoint lines, conditional expressions and stored event conditions. A FILE filter includes that file's local functions and excludes session-wide events; FILE>LOCALFN restricts the function subtree. -completenames includes the full path and function nesting in name.
+The result is a column struct array. name is the function name (FILE>LOCALFN for a local function), file is the canonical full path, line is a row vector of breakpoint lines, anonymous is the matching vector of zeroes, and expression is the matching cell vector of character conditions (empty text for unconditional breakpoints). One record groups each function's breakpoints. Event records have cond equal to error, caught error, warning or naninf and identifier containing a cell vector of message identifiers, empty for every identifier. Other event fields are empty. Other file-breakpoint cond and identifier fields are empty. An empty state retains all seven fields. Use dbstop(s) to restore the saved records.
+Example: dbstop if error; s = dbstatus; dbclear all; dbstop(s); dbclear all; numel(s)
+Differences from MATLAB: Display uses plain text without Editor hyperlinks. anonymous is always zero because invocation-level breakpoints are not supported.
+
+## immse
+Mean squared error between equally sized images of the same class.
+Syntax: m = immse(X,Y)
+Example: immse([1 2],[1 3]) % 0.5
+Reference: https://www.mathworks.com/help/images/ref/immse.html
+
+## psnr
+Peak signal-to-noise ratio, optionally with a peak value and a second SNR output.
+Syntax: [p,s] = psnr(A,ref,peakval)
+Example: [p,s]=psnr([1 2],[1 3],3); p
+Reference: https://www.mathworks.com/help/images/ref/psnr.html
+
+## ssim
+Structural similarity and local similarity map for images or volumes.
+Syntax: [s,m] = ssim(A,ref)
+Example: [s,m]=ssim(ones(12,12),ones(12,12)); s
+Reference: https://www.mathworks.com/help/images/ref/ssim.html
+
+## imgaussfilt3
+Smooth a volume with a 3-D Gaussian filter.
+Syntax: B = imgaussfilt3(V, sigma, 'FilterSize', size, 'Padding', pad, 'FilterDomain', domain)
+Sigma is positive, scalar or a 1-by-3 vector. FilterSize contains odd positive integers. Padding is replicate (default), symmetric, circular, or a numeric constant. FilterDomain accepts auto, spatial, and frequency.
+Example: imgaussfilt3(ones(2,2,2))
+Differences from MATLAB: All domains use the spatial implementation. Work and workspace are bounded.
+
+## imboxfilt3
+Smooth a volume with a 3-D box filter.
+Syntax: B = imboxfilt3(V, size, 'Padding', pad, 'NormalizationFactor', factor)
+Size contains odd positive integers. Padding is replicate (default), symmetric, circular, or a numeric constant. The default normalization factor is the reciprocal of the filter volume.
+Example: imboxfilt3(ones(2,2,2))
+Differences from MATLAB: Work and workspace are bounded.
+
+## medfilt3
+Apply a 3-D median filter to a volume.
+Syntax: B = medfilt3(V, [m n p], padopt)
+The default neighborhood is [3 3 3]; padding is symmetric (default), replicate, or zeros.
+Example: medfilt3(ones(2,2,2))
+Differences from MATLAB: NaNs sort after numbers. Work and workspace are bounded.
+
+## im2gray
+Convert RGB to grayscale, or return a grayscale image unchanged.
+Syntax: I = im2gray(RGB)
+Example: im2gray(cat(3,1,0,0))
+Reference: https://www.mathworks.com/help/matlab/ref/im2gray.html
+
+## im2int16
+Convert image intensities to signed 16-bit integers.
+Syntax: J = im2int16(I)
+Example: im2int16([0 0.5 1])
+Reference: https://www.mathworks.com/help/images/ref/im2int16.html
+
+## im2bw
+Threshold an intensity, RGB, or indexed image to logical values.
+Syntax: BW = im2bw(I,level); BW = im2bw(X,map,level)
+Example: im2bw([0 0.5 1],0.5)
+Reference: https://www.mathworks.com/help/images/ref/im2bw.html
+
+## getrangefromclass
+Return the standard intensity range for an image class.
+Syntax: r = getrangefromclass(I)
+Example: getrangefromclass(uint8(0))
+Reference: https://www.mathworks.com/help/images/ref/getrangefromclass.html
+
+## imsplit
+Split an image into its individual channels, with one output per channel.
+Syntax: [c1,c2,...] = imsplit(I)
+Example: [r,g,b] = imsplit(cat(3,1,2,3)); r
+Reference: https://www.mathworks.com/help/images/ref/imsplit.html
+## imgradientxyz
+Directional gradients of a 3-D grayscale or binary volume.
+Syntax: [Gx, Gy, Gz] = imgradientxyz(V)
+Syntax: [Gx, Gy, Gz] = imgradientxyz(V, method)
+Methods are sobel (default), prewitt, central and intermediate. Sobel and Prewitt use 3-by-3-by-3 derivatives with replicate borders and are not divided by their normalisation factors. Central differences are (I(k+1)-I(k-1))/2. Intermediate differences are I(k+1)-I(k), and the last sample along an axis is zero. Positive Gx, Gy and Gz point toward increasing columns, rows and planes. Integer and logical input is converted to double; single input stays single. One output returns Gx.
+Example: [Gx,Gy,Gz] = imgradientxyz(reshape(1:8,[2 2 2]))
+Example: [Gx,Gy,Gz] = imgradientxyz(single(reshape(1:8,[2 2 2])), 'central')
+Differences from MATLAB: workspace and work are bounded.
+
+## imgradient3
+3-D gradient magnitude, azimuth and elevation.
+Syntax: [Gmag, Gazimuth, Gelevation] = imgradient3(V)
+Syntax: [Gmag, Gazimuth, Gelevation] = imgradient3(V, method)
+Syntax: [Gmag, Gazimuth, Gelevation] = imgradient3(Gx, Gy, Gz)
+Magnitude is the Euclidean norm of the unnormalised directional gradients. Azimuth is in degrees from -180 to 180, from the positive column axis; a derivative toward increasing rows has negative azimuth. Elevation is in degrees from -90 to 90, positive toward increasing planes. A zero in-plane gradient has azimuth zero. The component form requires three equally sized numeric volumes. Outputs are double, or single when any component input is single. One output returns magnitude.
+Example: [Gmag,Gaz,Gelev] = imgradient3(reshape(1:8,[2 2 2]), 'prewitt')
+Example: [Gx,Gy,Gz] = imgradientxyz(reshape(1:8,[2 2 2])); [Gmag,Gaz,Gelev] = imgradient3(Gx,Gy,Gz)
+Differences from MATLAB: workspace and work are bounded.
+
+## edge3
+Find edges in a 3-D grayscale or binary volume.
+Syntax: BW = edge3(V, method, thresh)
+Syntax: BW = edge3(V, 'approxcanny', thresh, sigma)
+Syntax: BW = edge3(V, 'sobel', thresh, 'nothinning')
+method is approxcanny or sobel. Intensities are scaled to the class range before the gradient. Sobel magnitude is the Euclidean norm divided by 44, and a voxel is an edge when that magnitude is strictly above thresh. Thinning is the default and keeps local maxima; nothinning keeps every voxel above thresh. approxcanny smooths with a Gaussian of sigma sqrt(2) by default (a positive scalar or 1-by-3 vector, each at most 64), takes central differences, uses the sum of absolute components scaled by its maximum, and applies non-maximum suppression and hysteresis. A scalar thresh is the high threshold and the low threshold is 0.4 times that value. A two-element thresh is [low high] with 0 <= low < high < 1. The result is a logical volume of the same size.
+Example: BW = edge3(reshape(1:27,[3 3 3]), 'sobel', 0.2)
+Example: BW = edge3(ones(4,4,4), 'approxcanny', 0.4)
+Example: BW = edge3(ones(4,4,4), 'sobel', 0.1, 'nothinning')
+Differences from MATLAB: automatic threshold selection is not supported. Non-maximum suppression uses the nearest of 13 half-directions of the 26-neighborhood, treats directions and magnitude plateaus within 1e-12 as ties, and hysteresis is 26-connected. Workspace and work are bounded.
+
+## dice
+Sørensen-Dice similarity of two segmentations.
+Syntax: similarity = dice(BW1,BW2)
+Logical images return one scalar. Double label images and categorical images return one value per class as a column, with label 0 omitted. The value is NaN when both sets for that class are empty. An all-background label image returns a scalar NaN.
+Example: dice(logical([1 1 0; 0 1 0]), logical([1 0 0; 0 1 1]))
+Differences from MATLAB: Numeric labels must be nonnegative double integers. Single and integer arrays are rejected.
+Reference: https://www.mathworks.com/help/images/ref/dice.html
+
+## jaccard
+Jaccard similarity of two segmentations.
+Syntax: similarity = jaccard(BW1,BW2)
+Logical images return one scalar. Double label images and categorical images return one value per class as a column, with label 0 omitted. The value is NaN when both sets for that class are empty. An all-background label image returns a scalar NaN.
+Example: jaccard(logical([1 1; 0 0]), logical([1 0; 0 0]))
+Differences from MATLAB: Numeric labels must be nonnegative double integers. Single and integer arrays are rejected.
+Reference: https://www.mathworks.com/help/images/ref/jaccard.html
+
+## bfscore
+Boundary F1 score between a predicted segmentation and ground truth.
+Syntax: [score,precision,recall] = bfscore(prediction,groundTruth,threshold)
+The default threshold is 0.75 percent of the image diagonal. Boundaries use face connectivity, 4-connected in 2-D and 6-connected in 3-D, and a voxel outside the image counts as background. A boundary point matches when its Euclidean distance to the other boundary is strictly below the threshold. Label and categorical images return a column vector with one value per class. Both ratios 0 score as 0. One empty boundary makes that ratio and the score NaN and the other ratio 0. Both empty is NaN.
+Example: [s,p,r]=bfscore(logical([0 1 0; 0 1 0; 0 0 0]), logical([0 0 0; 0 1 0; 0 1 0]), 2); s
+Differences from MATLAB: Numeric labels must be nonnegative double integers. Single and integer arrays are rejected. Input must be 2-D or 3-D.
+Reference: https://www.mathworks.com/help/images/ref/bfscore.html
+## gray2ind
+Convert a grayscale or binary image to an indexed image.
+Syntax: [X, cmap] = gray2ind(I, c)
+Syntax: X = gray2ind(I)
+c defaults to 64, or to 2 when I is logical. X is uint8 when c is at most 256, and uint16 otherwise. cmap is the gray ramp with one row per level. Intensities are scaled by the class range and multiplied by c-1. Values outside that range saturate in the output integer class. double and single inputs are in [0, 1].
+Example: [X, map] = gray2ind([0 0.5 1], 4)
+Differences from MATLAB: c above 65536 is rejected.
+
+## grayslice
+Convert a grayscale image to an indexed image by multilevel thresholding.
+Syntax: X = grayslice(I, N)
+Syntax: X = grayslice(I, thresholds)
+Syntax: X = grayslice(I)
+N defaults to 10 and is the number of bins. Bin edges are max_intensity times k/N. max_intensity is 1 for single and double, 255 for uint8, and 65535 for int16 and uint16. The last bin includes the maximum. For int16, 32768 is added to each pixel before thresholding; thresholds use the resulting unsigned range. Up to 256 bins produce uint8 indices starting at 0; more bins produce double indices starting at 1. A threshold vector produces one more bin than its length.
+Example: X = grayslice([0 0.5 1], 4)
+Differences from MATLAB: a one-element vector is N, because a scalar is the level count. Threshold vectors are sorted ascending. N above 1048576 is rejected.
+
+## ind2gray
+Convert an indexed image to a grayscale image.
+Syntax: I = ind2gray(X, cmap)
+cmap is c-by-3 with values in [0, 1]. Luminance is 0.299*R + 0.587*G + 0.114*B. double and single indices are 1-based. uint8 and uint16 indices are 0-based. I has the size and class of X.
+Example: I = ind2gray([1 2], [0 0 0; 1 1 1])
+Differences from MATLAB: an index outside the colormap is an error.
+
+## imtile
+Combine image frames into one tiled image.
+Syntax: out = imtile(I)
+Syntax: out = imtile(images)
+Syntax: out = imtile(filenames)
+Syntax: out = imtile(X, map)
+Name-value arguments: Frames, GridSize, ThumbnailSize, BorderSize, BackgroundColor.
+An M-by-N-by-K array is K grayscale frames. An M-by-N-by-1-by-K or M-by-N-by-3-by-K array is K grayscale or truecolor frames. Each cell or file is one image, and M-by-N-by-3 there is truecolor. GridSize may contain NaN or Inf. The default grid is near-square. Each image is fitted inside ThumbnailSize and the leftover is numeric zero. BorderSize pads every side of each thumbnail with the background color.
+Example: out = imtile(cat(3, [1 2; 3 4], [5 6; 7 8]), 'GridSize', [1 2])
+Differences from MATLAB: an image datastore is not accepted. The default grid uses ceil(sqrt(n)) columns. A scalar BackgroundColor does not add color channels. At most 1048576 frames are combined.
+
+## iptcheckconn
+Check validity of a connectivity argument.
+Syntax: iptcheckconn(conn,func_name,var_name,arg_pos)
+Returns nothing when conn is valid; otherwise errors with "Function FUNC_NAME expected input number ARG_POS, VAR_NAME, to be a valid connectivity specifier." followed by the reason. Valid scalars are 1, 4, 8 (2-D) and 6, 18, 26 (3-D). A nonscalar conn must be a 3-by-3-by-...-by-3 numeric or logical array of 0s and 1s whose central element is nonzero and that is symmetric about its center. func_name and var_name are character vectors or string scalars; arg_pos is a positive integer.
+Example: iptcheckconn(8, 'myfun', 'conn', 2)
+Example: iptcheckconn(ones(3,3,3), 'myfun', 'conn', 2)
+Example: try; iptcheckconn(eye(4), 'myfun', 'conn', 2); catch err; disp(err.message); end
+Differences from MATLAB: any real numeric class is accepted besides double and logical. Sparse and complex arrays are rejected. The reason sentences other than the size one are worded independently.
+Reference: https://www.mathworks.com/help/images/ref/iptcheckconn.html
+
+## iptcheckmap
+Check validity of a colormap.
+Syntax: iptcheckmap(map,func_name,var_name,arg_pos)
+Returns nothing when map is a valid colormap: a nonempty, real, full double 2-D matrix with 3 columns and every value in [0,1]. Otherwise errors with "Function FUNC_NAME expected input number ARG_POS, VAR_NAME, to be a valid colormap." followed by the reason.
+Example: iptcheckmap(gray(4), 'myfun', 'map', 2)
+Example: try; iptcheckmap(ones(10), 'myfun', 'map', 2); catch err; disp(err.message); end
+Differences from MATLAB: NaN entries count as outside [0,1]. Sparse and complex maps are rejected.
+Reference: https://www.mathworks.com/help/images/ref/iptcheckmap.html
+
+## iptnum2ordinal
+Convert a positive integer to an ordinal character vector.
+Syntax: ordstr = iptnum2ordinal(number)
+Numbers up to twenty are spelled out ('first' ... 'twentieth'). Larger numbers are the numeral followed by 'st', 'nd', 'rd' or 'th'; numbers ending in 11, 12 or 13 take 'th' ('111th').
+Example: iptnum2ordinal(4)
+Example: iptnum2ordinal(23)
+Example: iptnum2ordinal(112)
+Reference: https://www.mathworks.com/help/images/ref/iptnum2ordinal.html
+
+## iptgetpref
+Get Image Processing Toolbox settings.
+Syntax: prefs = iptgetpref
+Syntax: value = iptgetpref(prefname)
+With no argument, returns a struct with one field per setting: ImshowAxesVisible ('off'), ImshowBorder ('loose'), ImshowInitialMagnification (100), ImtoolInitialMagnification ('adaptive'), ImtoolStartWithOverview (false), VolumeViewerUseHardware (true) and UseIPPL (true); defaults in parentheses. Setting names are case insensitive and can be abbreviated to a unique prefix.
+Example: prefs = iptgetpref
+Example: value = iptgetpref('ImshowAxesVisible')
+Differences from MATLAB: settings last for the session only and are not saved. No display function reads them yet.
+Reference: https://www.mathworks.com/help/images/ref/iptgetpref.html
+
+## iptsetpref
+Set Image Processing Toolbox settings or list their valid values.
+Syntax: iptsetpref(prefname)
+Syntax: iptsetpref(prefname,prefvalue)
+iptsetpref(prefname) displays the valid values, with the default in braces. ImshowAxesVisible takes 'on' or 'off'; ImshowBorder 'loose' or 'tight'; ImshowInitialMagnification 'fit' or a positive numeric scalar in percent; ImtoolInitialMagnification 'adaptive', 'fit' or a positive numeric scalar; ImtoolStartWithOverview, VolumeViewerUseHardware and UseIPPL true or false. Names and text values are case insensitive; names can be abbreviated.
+Example: iptsetpref('ImshowBorder')
+Example: iptsetpref('ImshowBorder', 'tight'); iptgetpref('ImshowBorder')
+Example: iptsetpref('ImshowInitialMagnification', 'fit')
+Differences from MATLAB: settings last for the session only and are not saved; no display function (imshow, imtool) reads them yet. The listing format is this implementation's own.
+Reference: https://www.mathworks.com/help/images/ref/iptsetpref.html
+
+## multissim
+Multiscale structural similarity (MS-SSIM) of an image against a reference, with the local map of every scale.
+Syntax: score = multissim(I,ref)
+Syntax: score = multissim(I,ref,Name,Value)
+Syntax: [score,qualitymaps] = multissim(___)
+I and ref have the same size and class (single, double, int16, uint8 or uint16). Each 2-D slice of a larger array is a separate grayscale image (RGB gives one score per channel); score has singleton first two dimensions. Each of the NumScales scales after the first halves the image with a 2-by-2 mean. qualitymaps is a 1-by-NumScales cell: the contrast-structure map of each scale, and the full SSIM map (luminance included) at the coarsest one. score is the product of the map means raised to the normalized ScaleWeights. Every image dimension must be at least 2^(NumScales-1).
+Options: NumScales (5), ScaleWeights (fspecial('gaussian',[1 NumScales],1); normalized to sum 1), Sigma (1.5), DynamicRange (from the class, 255 for uint8 and 1 for double or single), FilterSize (odd, default 2*floor(3.5*Sigma+0.5)+1) and K ([0.01 0.03], so C1 = (K1*L)^2 and C2 = (K2*L)^2).
+Example: [s,m]=multissim(ones(32,32),ones(32,32)); s
+Example: I=reshape(mod(0:1023,29),32,32); s=multissim(uint8(I+3),uint8(I),'NumScales',3,'ScaleWeights',[1 2 1])
+Differences from MATLAB: dlarray inputs are not supported. FilterSize and K are MatRust additions, not in the MATLAB doc. Computes in double precision and returns single for non-double inputs. The window uses symmetric (reflect) padding, like ssim here. A scale whose mean similarity is negative counts as 0.
+Reference: https://www.mathworks.com/help/images/ref/multissim.html
+
+## multissim3
+Multiscale structural similarity (MS-SSIM) of a volume against a reference, with the local map of every scale.
+Syntax: score = multissim3(V,ref)
+Syntax: score = multissim3(V,ref,Name,Value)
+Syntax: [score,qualitymaps] = multissim3(___)
+Same options and rules as multissim with a 3-D Gaussian window and 2-by-2-by-2 downsampling; each 3-D volume of a larger array is scored separately, so score has singleton first three dimensions. Every volume dimension must be at least 2^(NumScales-1).
+Example: [s,m]=multissim3(ones(16,16,16),ones(16,16,16)); s
+Example: V=reshape(mod(0:4095,23),16,16,16)/23; s=multissim3(V+0.01*reshape(mod(0:4095,5),16,16,16),V,'NumScales',2)
+Differences from MATLAB: see multissim.
+Reference: https://www.mathworks.com/help/images/ref/multissim3.html
+
+## imresize3
+Resize a 3-D volume.
+Syntax: B = imresize3(V, scale)
+Syntax: B = imresize3(V, [numrows numcols numplanes])
+Syntax: B = imresize3(___, method)
+Syntax: B = imresize3(___, Name, Value)
+Name-value arguments: Method, Antialiasing, OutputSize, Scale.
+Methods are nearest, linear, cubic (default), box, triangle, lanczos2 and lanczos3. triangle is the linear kernel. A scalar scale gives ceil(scale*size) samples per axis. Scale may also be a 3-element vector. In an output size, NaN entries keep the aspect ratio: they take the ratio of the first given entry. Antialiasing defaults to true for every method except nearest. It widens the kernel on each shrinking axis. Edges are replicated. The rows, columns and planes are resampled in turn with the kernels of imresize. With both OutputSize and Scale, OutputSize takes precedence. B keeps the class of V: integers are rounded and saturated, and logical results are thresholded at 0.5.
+Example: B = imresize3(reshape(1:24, [2 3 4]), 2, 'linear'); size(B)
+Example: B = imresize3(rand(8,9,10), [NaN 6 NaN]); size(B)
+Differences from MATLAB: categorical volumes and custom kernels are not accepted. Method names must be spelled in full.
+Reference: https://www.mathworks.com/help/images/ref/imresize3.html
+
+## imrotate3
+Rotate a 3-D volume about an axis through its centre.
+Syntax: B = imrotate3(V, angle, w)
+Syntax: B = imrotate3(V, angle, w, method)
+Syntax: B = imrotate3(V, angle, w, method, bbox)
+Syntax: B = imrotate3(___, 'FillValues', fillValue)
+angle is in degrees. w = [x y z] is the axis, with x along columns, y along rows and z along planes. Positive angles turn counterclockwise: a turn about [0 0 1] equals imrotate on every plane, so 90 degrees is rot90 of each plane. Methods are nearest (default), linear and cubic (Keys, a = -0.5). bbox 'loose' (default) holds the whole rotated volume; 'crop' keeps the size of V. Voxels that map outside V get the fill value, 0 by default. Multiples of 90 degrees use exact sines and cosines. B keeps the class of V.
+Example: B = imrotate3(reshape(1:24, [2 3 4]), 90, [0 0 1]); size(B)
+Example: B = imrotate3(ones(5,5,5), 45, [1 1 0], 'linear', 'crop', 'FillValues', 0); size(B)
+Differences from MATLAB: categorical volumes are not accepted. Rotation runs on one core.
+Reference: https://www.mathworks.com/help/images/ref/imrotate3.html
+
+## imcrop3
+Crop a cuboid from a 3-D volume.
+Syntax: Vout = imcrop3(V, cuboid)
+cuboid is [xmin ymin zmin width height depth], with x along columns, y along rows and z along planes. Voxel k covers k-0.5 to k+0.5, and Vout holds every voxel the cuboid overlaps. An integer cuboid gives height+1 rows, width+1 columns and depth+1 planes. Parts outside V are clipped. Vout keeps the class of V.
+Example: Vout = imcrop3(reshape(1:60, [3 4 5]), [2 1 2 1 1 2]); size(Vout)
+Differences from MATLAB: images.roi.Cuboid objects and categorical volumes are not accepted; pass the position vector.
+Reference: https://www.mathworks.com/help/images/ref/imcrop3.html
+
+## hdrread
+Read a Radiance high dynamic range (RGBE) image.
+Syntax: hdr = hdrread(filename)
+Reads Radiance .hdr/.pic files: the header starts with #? (#?RADIANCE, #?RGBE) and FORMAT is 32-bit_rle_rgbe (assumed when the line is missing). Scanlines may be flat, old-style run-length (1,1,1,n repeat pixels) or new-style run-length. All eight resolution-line orientations are read (-Y M +X N is the usual one); hdr is M-by-N-by-3 with the first row at the top. hdr is single with values in [0, Inf): each component is mantissa*2^(exponent-136), the rgbe.c convention that OpenCV also uses; exponent 0 is black.
+Example: f=[tempname(pwd) '.hdr']; hdrwrite(cat(3, [0.5 2], [1 4], [8 0]), f); hdr=hdrread(f); delete(f); squeeze(hdr)   % [0.5 1 8; 2 4 0]
+Differences from MATLAB: EXPOSURE, GAMMA and other header settings are not applied; values come back as stored. XYZE files (32-bit_rle_xyze) and files above 256 MiB are refused.
+Reference: https://www.mathworks.com/help/images/ref/hdrread.html
+
+## hdrwrite
+Write a Radiance high dynamic range (RGBE) image.
+Syntax: hdrwrite(hdr, filename)
+hdr is a nonempty M-by-N-by-3 single or double array of finite, nonnegative values below 2^127. Each pixel is stored as RGBE: the largest component sets the shared exponent and every component keeps an 8-bit mantissa (truncated), so a value is exact to about 1/128 of its pixel's largest component; pixels whose largest component is below 1e-32 become black. The header is #?RADIANCE, a comment line, FORMAT=32-bit_rle_rgbe and the resolution line -Y M +X N. Rows 8 to 32767 pixels wide use new-style run-length encoding; other widths are written flat. The file name is used as given.
+Example: f=[tempname(pwd) '.hdr']; x=reshape(1:30, 2, 5, 3); hdrwrite(x, f); y=hdrread(f); delete(f); isequal(y, single(x))   % 1
+Differences from MATLAB: none known; MATLAB's header comment text may differ.
+Reference: https://www.mathworks.com/help/images/ref/hdrwrite.html
+
+## interfileinfo
+Read the header of an Interfile 3.3 file.
+Syntax: info = interfileinfo(filename)
+filename names the header: key := value lines whose first key is !INTERFILE. info has Filename, FileModDate and FileSize, then one field per key in file order. A field name is the key without its leading ! in CamelCase words: matrix size [1] gives MatrixSize1, scaling factor (mm/pixel) [1] gives ScalingFactorMmPixel1. Plain decimal values become doubles; other values stay text. A key given more than once (one per frame group in dynamic studies) gives a 1-by-K cell array. Keys without a value (section headers such as !GENERAL DATA) are left out; ';' starts a comment; reading stops at !END OF INTERFILE.
+Example: f=[tempname(pwd) '.hdr']; fid=fopen(f, 'w'); fprintf(fid, '!INTERFILE :=\n!version of keys := 3.3\n!matrix size [1] := 64\n'); fclose(fid); s=interfileinfo(f); delete(f); s.MatrixSize1   % 64
+Differences from MATLAB: field names follow the rule above; MATLAB does not document its own naming.
+Reference: https://www.mathworks.com/help/images/ref/interfileinfo.html
+
+## interfileread
+Read the images of an Interfile 3.3 file.
+Syntax: X = interfileread(filename)
+Syntax: X = interfileread(filename, window)
+filename names the header (see interfileinfo); the name of data file key gives the raw data file, relative to the header's folder. Type of data Static (the default) and Dynamic are read; other types give an error. Number formats: unsigned integer (1, 2 or 4 bytes per pixel give uint8, uint16, uint32), signed integer (int8, int16, int32), short float (single) and long float (double). imagedata byte order is BIGENDIAN (the default) or LITTLEENDIAN; data offset in bytes or data starting block (2048-byte blocks) skips a lead-in. Pixels run along a row first: matrix size [1] is the number of columns, matrix size [2] the number of rows. X is rows-by-columns for one image and rows-by-columns-by-P for P images. window picks an energy window (default 1): the images are split evenly over number of energy windows, or number of images/energy window each. Dynamic headers sum number of images this frame group when total number of images is missing; all frame groups must share one matrix size and number format.
+Example: f=tempname(pwd); [~, n]=fileparts(f); fid=fopen([f '.img'], 'w'); fwrite(fid, [0 1 0 2 0 3 0 4 0 5 0 6]); fclose(fid); fid=fopen([f '.hdr'], 'w'); fprintf(fid, '!INTERFILE :=\n!name of data file := %s.img\n!number format := signed integer\n!number of bytes per pixel := 2\n!matrix size [1] := 3\n!matrix size [2] := 2\n', n); fclose(fid); X=interfileread([f '.hdr']); delete([f '.img']); delete([f '.hdr']); X   % int16 [1 2 3; 4 5 6]
+Differences from MATLAB: bit and ASCII number formats and Gated, Tomographic, Curve and ROI data are refused with an error.
+Reference: https://www.mathworks.com/help/images/ref/interfileread.html
+
+## imformats
+Manage the image file format registry.
+Syntax: imformats
+Syntax: formats = imformats
+Syntax: formatStruct = imformats(fmt)
+Syntax: registry = imformats(formatStruct)
+Syntax: registry = imformats('add', formatStruct)
+Syntax: registry = imformats('remove', fmt)
+Syntax: registry = imformats('update', fmt, formatStruct)
+Syntax: registry = imformats('factory')
+The registry is a 1-by-K struct array with fields ext (cell array of extensions), isa, info, read, write (function handles, or [] when the operation is not supported), alpha (1 when the format can hold an alpha channel) and description. The factory list holds the formats imread, imfinfo and imwrite handle here: BMP, GIF (write and info only), JPEG, PBM, PCX, PGM, PNG, PNM, PPM, RAS, TIFF and XWD. Without output, imformats prints the list as a table. imformats(fmt) finds the entry with that extension (case-insensitive, a leading dot is allowed) and returns an empty struct when there is none. formatStruct needs exactly the seven fields; 'add' refuses an extension that is already listed, 'remove' and 'update' need a listed one. Changes last for the session only; 'factory' restores the list.
+Example: f = imformats('png'); f.description   % Portable Network Graphics
+Example: s = struct('ext','abc','isa',@isabc,'info',@abcinfo,'read',@readabc,'write','','alpha',0,'description','My ABC Format'); r = imformats('add', s); numel(r)   % 13
+Example: imformats
+Differences from MATLAB: imread, imfinfo and imwrite do not consult the registry, so added formats are listed but not used. The isa handles call imfinfo with the format and raise its error for a file of another format instead of returning false. The table layout is this implementation's own.
+Reference: https://www.mathworks.com/help/matlab/ref/imformats.html
+
+## exrinfo
+Read metadata from an OpenEXR file: one struct per part.
+Syntax: info = exrinfo(filename)
+info is a P-by-1 struct array, one element per part, with fields FileName (absolute path), PartName ("" when unnamed), PartType ("Scanline" or "Tiled"), DisplayWindow and DataWindow ([xstart ystart xend yend] in pixels), LineOrder ("TopDown", "BottomUp" or "Random"), Views, ChannelInfo (table with one row per channel, row names = channel names, variables PixelType ("half", "single" or "uint32"), XSubSampling and YSubSampling), Compression ("None", "RLE", "ZIPS", "ZIP", "PIZ", "PXR24", "B44", "B44A", "DWAA" or "DWAB"), ScreenWindowWidth, ScreenWindowCenter, PixelAspectRatio, TileInfo (struct with TileWidth, TileHeight, LevelMode and LevelRoundingMode for tiled parts, else ""), IsDeepData and AttributeInfo.
+Example: f=[tempname '.exr']; exrwrite(magic(4)/16,f); info=exrinfo(f); delete(f); info.DataWindow
+Example: f=[tempname '.exr']; exrwrite(rand(8,6,3),f,TileDimensions=[4 4],Compression="PIZ"); info=exrinfo(f); delete(f); info.TileInfo
+Differences from MATLAB: AttributeInfo lists only optional attributes with text, numeric, 2-vector or box values (other attribute types are skipped). Needs the desktop build (the browser build has no EXR codec).
+Reference: https://www.mathworks.com/help/images/ref/exrinfo.html
+
+## exrread
+Read image channels and alpha from one part of an OpenEXR file.
+Syntax: [I,alpha] = exrread(filename)
+Syntax: [I,alpha] = exrread(filename,Name,Value)
+I is M-by-N-by-C, the size of the part's data window: single for half or float channels, uint32 for unsigned-integer channels. Without Channels, exrread reads R, G and B when present, else Y, RY and BY (luminance/chroma, converted to RGB; first part only), else Y; any other content is an error. alpha is the A channel when present and Channels is not given, else []. Multiresolution parts are read at the highest resolution only.
+Options: Channels (names in output order, matched case-sensitively; all unsigned-integer or all floating point) and PartIdentifier (1-based part index or part name; default 1).
+Example: f=[tempname '.exr']; exrwrite(rand(4,5,3),f,Alpha=ones(4,5)); [I,a]=exrread(f); delete(f); size(I), class(a)
+Example: f=[tempname '.exr']; exrwrite(reshape(1:12,3,4),f,Channels="depth",OutputType="single"); D=exrread(f,Channels="depth"); delete(f); D
+Differences from MATLAB: channels with subsampling and deep-data parts are not read (clear error). Channels of half and float type may be read together (both give single). Needs the desktop build.
+Reference: https://www.mathworks.com/help/images/ref/exrread.html
+
+## exrwrite
+Write image data to an OpenEXR file, or add a part to one.
+Syntax: exrwrite(I,filename)
+Syntax: exrwrite(I,filename,Name,Value)
+I is an M-by-N (grayscale, channel "Y"), M-by-N-by-3 (RGB, channels "R", "G", "B") or, with Channels, M-by-N-by-C numeric array, or a cell array of equally sized 2-D matrices (classes may differ). filename must end in .exr. Values are converted to half by default (rounded to nearest, ties to even; beyond 65504 gives Inf); uint32 output rounds and saturates (NaN gives 0).
+Options: Alpha (M-by-N, written as channel "A"), Channels (unique nonempty labels), OutputType ("half", "single" or "uint32"; one for all channels, or one per channel for cell input), Compression ("ZIP" default, "None", "RLE", "ZIPS", "PIZ", "PXR24", "B44", "B44A", "DWAA", "DWAB"), LineOrder ("TopDown" or "BottomUp"), TileDimensions ([tileWidth tileHeight]; writes a tiled part), DisplayWindow and DataWindow ([xstart ystart xend yend]; the data window must match the image size), AppendToFile (adds a part; an unnamed single existing part becomes "Part_0" and an unnamed new part "Part_<k>"), PartName and ViewName.
+Example: f=[tempname '.exr']; exrwrite(magic(4)/16,f); I=exrread(f); delete(f); class(I)
+Example: f=[tempname '.exr']; exrwrite(ones(4),f); exrwrite(zeros(4),f,AppendToFile=true,PartName="second"); info=exrinfo(f); delete(f); [info.PartName]
+Differences from MATLAB: the Attributes option is not supported yet (an error unless empty). AppendToFile re-encodes the existing parts (lossy B44/DWA parts lose a little more) and needs the new part's DisplayWindow to match the file's. Overwriting (AppendToFile false) replaces the whole file. Needs the desktop build.
+Reference: https://www.mathworks.com/help/images/ref/exrwrite.html
+
+## regionprops3
+Measure properties of 3-D volumetric regions.
+Syntax: stats = regionprops3(BW, properties...)
+Syntax: stats = regionprops3(CC, properties...)
+Syntax: stats = regionprops3(L, properties...)
+Syntax: stats = regionprops3(L, V, properties...)
+Returns a table with one row per region and one variable per property. Regions are the 26-connected objects of a logical volume BW (numbered by first voxel in column-major order), the objects of a bwconncomp struct CC (ImageSize with 2 or 3 elements), or the voxels of each value k = 1..max(L(:)) of a label volume L (empty labels give zero-volume rows). V is an intensity volume of the same size. Properties are names (any case) or a cell array/string array of names; the default and 'basic' are Volume, Centroid and BoundingBox; 'all' is every shape property, plus the intensity properties when V is given. Coordinates: x is the column (dim 2), y the row (dim 1), z the page (dim 3), voxel centres at integers.
+Shape properties: Volume (voxel count), Centroid ([x y z]), BoundingBox ([ulf_x ulf_y ulf_z width_x width_y width_z]), SubarrayIdx (1-by-3 cell of row, column, page index vectors), Image (logical volume of the bounding box), EquivDiameter ((6*Volume/pi)^(1/3)), Extent (Volume / bounding-box volume), VoxelIdxList (linear indices, ascending), VoxelList ([x y z] per voxel, same order), EigenValues (3-by-1, descending) and EigenVectors (3-by-3, columns) of the normalized second central moments (covariance with 1/N) of the voxel centres, PrincipalAxisLength (1-by-3 full axis lengths 2*sqrt(5*EigenValues) of the ellipsoid with the same second moments), Orientation (1-by-3 Euler angles [phi theta psi] in degrees with EigenVectors = Rz(phi)*Ry(theta)*Rx(psi); each eigenvector's largest component is made positive and the matrix a proper rotation), ConvexHull (p-by-3 [x y z] corner vertices of the convex hull of the voxel centres, in linear-index order), ConvexImage (voxels of the bounding box whose centres lie in that hull), ConvexVolume (voxels in ConvexImage), Solidity (Volume / ConvexVolume) and SurfaceArea (area of the classic marching-cubes isosurface at level 0.5 of the zero-padded region mask).
+Intensity properties (need V): VoxelValues (column vector in V's class), WeightedCentroid ([x y z] weighted by V), MeanIntensity (double), MaxIntensity and MinIntensity (V's class).
+Table variables Image, SubarrayIdx, VoxelIdxList, VoxelList, EigenVectors, EigenValues, ConvexHull, ConvexImage and VoxelValues are cell columns; the others are numeric.
+Example: T = regionprops3(true(3, 3, 3)); T.Volume   % 27
+Example: L = zeros(4, 4, 4); L(1:2, 1:2, 1:2) = 1; L(3:4, 3:4, 3:4) = 2; T = regionprops3(L, 'Volume', 'Centroid'); T.Centroid   % [1.5 1.5 1.5; 3.5 3.5 3.5]
+Example: T = regionprops3(true(4, 4, 4), 'ConvexVolume', 'Solidity', 'SurfaceArea'); [T.ConvexVolume T.Solidity]   % [64 1]
+Example: V = reshape(1:27, 3, 3, 3); T = regionprops3(true(3, 3, 3), V, 'MeanIntensity', 'MaxIntensity'); T.MaxIntensity   % 27
+Differences from MATLAB: the ellipsoid, Euler-angle and surface-area conventions above are documented choices pinned to scikit-image, SciPy and marching-cubes references; eigenvector signs are normalized as stated.
+Reference: https://www.mathworks.com/help/images/ref/regionprops3.html
+
+## niftiinfo
+Read metadata from a NIfTI-1 or NIfTI-2 file.
+Syntax: info = niftiinfo(filename)
+filename names a .nii file, a .hdr/.img pair (either name) or their gzip-compressed forms (.nii.gz, .hdr.gz, .img.gz); without an extension, .nii, .nii.gz, .hdr and .hdr.gz are tried in turn. Both byte orders are read (detected from sizeof_hdr). info has fields Filename, Filemoddate, Filesize, Version ('NIfTI1' or 'NIfTI2'), Description, ImageSize, PixelDimensions, Datatype (class niftiread returns), BitsPerPixel, SpaceUnits ('Unknown', 'Meter', 'Millimeter', 'Micron'), TimeUnits ('None', 'Second', 'Millisecond', 'Microsecond', 'Hertz', 'PartsPerMillion', 'Radian'), AdditiveOffset (scl_inter), MultiplicativeScaling (scl_slope), TimeOffset, SliceCode, FrequencyDimension, PhaseDimension, SpatialDimension (dim_info bits), DisplayIntensityRange ([cal_min cal_max]), TransformName ('Sform' when sform_code > 0, else 'Qform' when qform_code > 0, else 'Old'), Transform (affine3d with T = A', A the voxel-to-world affine), Qfactor (pixdim(1)) and raw (every header field with its C type as class).
+Example: f=[tempname '.nii']; niftiwrite(int16(magic(4)),f); info=niftiinfo(f); delete(f); info.ImageSize
+Example: f=[tempname '.nii']; niftiwrite(rand(3,3,2),f,'Version','NIfTI2'); info=niftiinfo(f); delete(f); info.Transform.T
+Differences from MATLAB: header extensions are skipped. Analyze 7.5 headers (no NIfTI magic) are rejected.
+Reference: https://www.mathworks.com/help/images/ref/niftiinfo.html
+
+## niftiread
+Read the volume stored in a NIfTI file.
+Syntax: V = niftiread(filename)
+Syntax: V = niftiread(info)
+Syntax: V = niftiread(hdrfile, imgfile)
+V has size info.ImageSize, in file order (first dimension fastest). Scaling (scl_slope, scl_inter) is not applied. Classes by datatype: uint8, int8, uint16, int16, uint32, int32, uint64, int64, single, double; DT_BINARY gives logical; complex64 and complex128 give complex double; RGB24 and RGBA32 give uint8 with a trailing dimension of 3 or 4. Files may be gzip-compressed and in either byte order.
+Example: f=[tempname '.nii']; niftiwrite(uint8(magic(4)),f); V=niftiread(f); delete(f); class(V)
+Example: f=tempname; niftiwrite(reshape(1:24,2,3,4),f,'Combined',false); V=niftiread([f '.hdr'],[f '.img']); delete([f '.hdr']); delete([f '.img']); size(V)
+Differences from MATLAB: complex64 data comes back as complex double. float128 and complex256 are not supported.
+Reference: https://www.mathworks.com/help/images/ref/niftiread.html
+
+## niftiwrite
+Write a volume to a NIfTI file.
+Syntax: niftiwrite(V, filename)
+Syntax: niftiwrite(V, filename, info)
+Syntax: niftiwrite(___, Name, Value)
+V is a numeric or logical array with at most 7 dimensions. Any .nii, .hdr, .img (or .gz) extension on filename is replaced: one .nii file by default, a .hdr/.img pair with 'Combined',false, and .gz appended with 'Compressed',true. Without info the header has unit voxel sizes, millimetre and second units and an identity sform. With info (from niftiinfo, possibly edited) its Datatype must match the class of V and its ImageSize the size of V; Description, PixelDimensions, units, scaling fields, TimeOffset, SliceCode, dim_info fields, DisplayIntensityRange, TransformName with Transform (an affine3d or affinetform3d object, or a 4-by-4 T) and Qfactor are written, other header fields come from info.raw.
+Options: Compressed (false), Endian ('little' or 'big'), Version ('NIfTI1' or 'NIfTI2'; default info.Version, else 'NIfTI1'; NIfTI-1 dimensions must not exceed 32767) and Combined (true).
+Example: f=[tempname '.nii']; niftiwrite(single(rand(4,4,3)),f,'Endian','big'); info=niftiinfo(f); delete(f); info.Datatype
+Example: f=tempname; niftiwrite(rand(2,2,2)>0.5,f,'Compressed',true); V=niftiread([f '.nii.gz']); delete([f '.nii.gz']); class(V)
+Differences from MATLAB: logical data is written as DT_BINARY with one byte per voxel; complex data as complex128. A Qform transform is stored as its quaternion (scale from PixelDimensions).
+Reference: https://www.mathworks.com/help/images/ref/niftiwrite.html
+
+## bwmorph3
+Morphological operations on binary volumes with zero-valued exterior.
+Syntax: J = bwmorph3(V, operation)
+Syntax: J = bwmorph3(V, operation, n)
+Operations: branchpoints, clean, endpoints, fill, majority, remove, skel, spur. Nonzero numeric elements are foreground; J is logical with the input shape. One-dimensional and two-dimensional inputs use volume rules. Clean removes isolated 26-connected voxels; endpoints have exactly one 26-neighbor. Fill adds a zero voxel surrounded by six foreground faces; remove deletes a foreground voxel surrounded by six foreground faces. Majority sets a voxel when at least 14 of the 27 positions (including the center) are foreground. Spur removes endpoints simultaneously. Branchpoints have at least three incident branches, suppressing redundant diagonal links through occupied shorter steps. Skel uses Lee, Kashyap and Chu (1994), Building skeleton models via 3-D medial surface/axis thinning algorithms, CVGIP 56(6):462-478, with Euler preservation and sequential simple-point checks.
+Iterations: n is a nonnegative integer or Inf (until stable); default 1, except skel which defaults to Inf. Zero iterations return the binarized input. Work is cancellable and bounded at 200 million charged work units; oversized volumes are rejected.
+Example: V=false(5,5,5); V(2:4,3,3)=true; J=bwmorph3(V,'endpoints'); find(J)
+Example: J=bwmorph3(ones(3,3,3),'skel'); nnz(J(:))
+Differences from MATLAB: the current bwmorph3 page documents six operations without n; skel, spur and n are extensions requested for volume workflows. Skel is the Lee medial-axis thinning used by scikit-image, with its directional tie order. Redundant diagonal branch links are suppressed as described above. Not an Euclidean-distance ridge approximation.
+Reference: https://www.mathworks.com/help/images/ref/bwmorph3.html
+Reference: https://www.mathworks.com/help/images/ref/bwskel.html
+
+## bwselect3
+Select binary volume components containing specified seed voxels.
+Syntax: J = bwselect3(V, c, r, p)
+Syntax: [J, idx] = bwselect3(V, c, r, p, n)
+The column, row and plane coordinates are equally sized vectors of finite one-based integer indices within V. Seeds on background select nothing. Connectivity n is 6, 18 or 26 (default 26). J is logical; idx is a column of ascending one-based column-major voxel indices, with no duplicates.
+Example: V=false(3,3,3); V(1,1,1)=true; V(2,2,2)=true; [J,idx]=bwselect3(V,1,1,1,26); idx
+Differences from MATLAB: interactive selection, world-coordinate syntax and more than two outputs are not supported. Out-of-bounds and fractional seed coordinates are rejected. Singleton-depth volumes are accepted.
+Reference: https://www.mathworks.com/help/images/ref/bwselect3.html
+
+## imadjustn
+Adjust intensity values over an entire N-D grayscale image.
+Syntax: J = imadjustn(V)
+Syntax: J = imadjustn(V, [low_in high_in], [low_out high_out], gamma)
+Optional arguments can be omitted from the right. With only V, saturates the lowest and highest 1 percent using stretchlim(V(:)) histogram limits over the whole volume. Explicit [] limits mean [0 1]. Input limits satisfy 0 <= low_in < high_in <= 1; output limits may descend for a negative image. Gamma defaults to 1 and is a nonnegative finite scalar. uint8, uint16 and int16 are scaled to [0 1] for mapping, then restored to their class range; double and single use [0 1]. Shape and class are preserved. Logical images are unsupported.
+Example: V=reshape(single(0:7)/7,[2 2 2]); J=imadjustn(V,[0.2 0.8],[],2); class(J)
+Differences from MATLAB: workspace and volume size are bounded; long loops are cancellable. Default floating histograms use 256 bins, consistent with the existing imadjust and stretchlim implementation.
+Reference: https://www.mathworks.com/help/images/ref/imadjustn.html
+
+## imhistmatchn
+Match an N-D grayscale image to an N-D reference histogram.
+Syntax: J = imhistmatchn(V, ref)
+Syntax: [J, hgram] = imhistmatchn(V, ref, nbins)
+nbins defaults to 64 and is an integer from 1 to 65536. The reference histogram has equally spaced class-range centers; hgram is a 1-by-nbins double vector of counts. Input and reference may have different shapes, dimensions and classes (double, single, uint8, uint16 or int16). J keeps V's size and class and has at most nbins discrete levels. Uniform cumulative matching uses 256 source bins, a half-source-count tolerance, and darker levels for ties, consistent with imhistmatch. NaNs are omitted from histograms and preserved in floating output; each histogram needs at least one counted value.
+Example: V=reshape(uint8(0:7)*30,[2 2 2]); [J,hgram]=imhistmatchn(V,uint16([0 32768 65535]),4); hgram
+Differences from MATLAB: nbins is bounded at 65536; no Method option. Cumulative-map tie handling follows the existing imhistmatch implementation. Logical images are unsupported.
+Reference: https://www.mathworks.com/help/images/ref/imhistmatchn.html
+## niqe
+Compute a no-reference Naturalness Image Quality Evaluator score; lower is better.
+Syntax: score = niqe(I)
+Syntax: score = niqe(I,model)
+I is a nonempty grayscale or RGB image of class single, double, uint8, uint16 or int16. Floating-point pixels must be finite in [0,1]. Integer pixels are mapped to [0,255] (int16 uses its full signed range). RGB is converted using BT.601 luminance coefficients. The default model uses nonoverlapping 96-by-96 blocks. Incomplete bottom and right blocks are discarded; at least one complete block is required.
+Each patch yields 18 NSS features at the original resolution and 18 after antialiased bicubic reduction by two: 36 total. MSCN uses a 7-by-7 Gaussian (sigma 7/6), replicate borders and stabilizer 1. AGGD moment matching uses alpha 0.2:0.001:10 and periodic patch products. The score is the multivariate Gaussian distance using the average pristine/test covariance. Singular covariance is handled by an SVD solve with relative cutoff 1e-12. One test patch has zero sample covariance. Zero/one-sided distributions use finite limiting features. Scoring includes all blocks, regardless of model.SharpnessThreshold, following section II-E of the paper.
+Default model: the pristine parameters released by Mittal, Soundararajan and Bovik (2013), trained on 125 natural images with 96-by-96 patches and training sharpness threshold 0.75. These are the original LIVE parameters, also redistributed by scikit-video as niqe_image_params.mat. They are bundled with the permissive UT Austin copyright notice under assets/image/models/NIQE-NOTICE.txt; no substitute training set was used. Model.SharpnessThreshold defaults to 0 for new fitting, as in the public API documentation.
+Limits: 4194304 input elements, 65536 blocks, model block dimensions at most 2048, and the active engine memory budget. Loops are cancellable and serial.
+Example: I=reshape(mod((0:36863)*37,256),192,192)/255; s=niqe(I); isfinite(s)
+Reference: https://www.mathworks.com/help/images/ref/niqe.html
+Reference: A. Mittal, R. Soundararajan and A. C. Bovik, "Making a Completely Blind Image Quality Analyzer", IEEE Signal Process. Lett. 20(3), 2013, doi:10.1109/LSP.2012.2227726
+
+## niqeModel
+Create a value object holding the mean and covariance of pristine NIQE features.
+Syntax: model = niqeModel
+Syntax: model = niqeModel(mean,covariance,blockSize,sharpnessThreshold)
+Mean is a finite 1-by-36 numeric row vector. Covariance is a finite symmetric positive semidefinite 36-by-36 numeric matrix. BlockSize is a row vector of two positive even integers (default [96 96], maximum 2048 per dimension). SharpnessThreshold is a finite scalar in [0,1] (default 0). All four custom constructor inputs are required. Properties can be read and assigned, including indexed property assignment; assignments preserve other copies of the object. properties(model) lists the four properties.
+The default mean/covariance are the original permissively licensed LIVE pristine model described by help niqe. Model storage is shared on assignment. Invalid covariance is rejected rather than used as an indefinite Gaussian model.
+Example: m=niqeModel; [size(m.Mean),size(m.Covariance),m.BlockSize,m.SharpnessThreshold]
+Example: m=niqeModel(zeros(1,36),eye(36),[48 96],.5); n=m; n.Mean(1)=2; m.Mean(1)
+Reference: https://www.mathworks.com/help/images/ref/niqemodel.html
+
+## fitniqe
+Fit a NIQE multivariate Gaussian model from reference images.
+Syntax: model = fitniqe(imds)
+Syntax: model = fitniqe(images,Name,Value)
+images may be a nonempty cell array of images or filenames, or an ImageDatastore made by imageDatastore. Images have the classes/ranges described in help niqe. Filename images are read one at a time using imread. Training never changes the datastore or the input images.
+Options: BlockSize (default [96 96], two positive even integers), SharpnessThreshold (default 0, scalar in [0,1]). For each image, compute the average local Gaussian standard deviation in each full block; retain blocks with sharpness strictly greater than SharpnessThreshold times that image's maximum. Pool the selected 36-element vectors across images and compute their mean and unbiased sample covariance. The resulting niqeModel records both options. At least two selected blocks are required. An image with no selected blocks raises an error. At threshold 1 no blocks pass.
+Limits: at most 4096 images, 67108864 total training pixels, 65536 pooled selected blocks, the per-image limits of niqe and the engine memory budget. No parallel pool is created.
+Example: I=reshape(mod((0:36863)*37,256),192,192)/255; m=fitniqe({I},'BlockSize',[48 96],'SharpnessThreshold',.5); m.BlockSize
+Reference: https://www.mathworks.com/help/images/ref/fitniqe.html
+
+## piqe
+Compute a perception-based no-reference image quality score and optional masks.
+Syntax: score = piqe(I)
+Syntax: [score,activityMask,noticeableArtifactsMask,noiseMask] = piqe(I)
+I is a grayscale or RGB image, at least 16-by-16, with the classes and finite pixel ranges described in help niqe. A lower score means better perceptual quality; scores lie in [0,100]. Masks are logical arrays with the same height and width as I. Activity marks spatially variable blocks. Noticeable artifacts and noise mark only active blocks, and either or both can be true.
+Venkatanath et al. (NCC 2015) method: normalize luminance by its maximum to 8-bit intensity (a zero image stays zero), symmetrically pad bottom/right to multiples of 16, then compute Gaussian MSCN coefficients. A 16-by-16 block is active when its unbiased variance exceeds 0.1. Any six-pixel boundary segment with standard deviation below 0.1 marks noticeable artifacts. Noise uses the standard-deviation ratio of the two center columns to the remaining columns and the criterion sigma > 2*abs(sigma-ratio)/max(sigma,ratio). Both distortions give block penalty 1, artifacts alone 1-variance, noise alone variance, otherwise 0. Block penalties are clipped to [0,1]. Pool as 100*(1+sum(penalties))/(1+activeBlockCount). No active blocks gives 100 with all masks false. Padding is cropped from output masks. Processing is cancellable, serial and bounded as in niqe.
+Example: [s,a,b,n]=piqe(zeros(16)); [s,nnz(a),nnz(b),nnz(n)]
+Reference: https://www.mathworks.com/help/images/ref/piqe.html
+Reference: https://doi.org/10.1109/NCC.2015.7084843
+
+## imageDatastore
+Create an image filename datastore for fitting no-reference quality models.
+Syntax: imds = imageDatastore(location,Name,Value)
+location is a filename, folder, or cell/string array of locations. Files are stored as a sorted, unique list in the read-only Files property; the class is matlab.io.datastore.ImageDatastore. Folder discovery does not decode images. IncludeSubfolders (default false) scans subfolders without following directory symlinks. FileExtensions accepts text or a cell/string array of extensions, with or without the leading dot. Defaults include PNG, JPEG, TIFF, BMP and Netpbm images; decoding uses the available imread codecs.
+This engine implements the filename and folder forms used by fitniqe. Custom ReadFcn, label handling, wildcard locations and datastore iteration methods are not supported; unrecognized options raise errors. Limits: 4096 image paths, 16384 scanned entries total, 1 MiB of filename text, depth 32, and the engine memory budget.
+Example: f=fullfile(pwd,'niqe-help-example.pgm'); imwrite(uint8(ones(16)),f); d=imageDatastore({f}); numel(d.Files); delete(f)
+Reference: https://www.mathworks.com/help/matlab/ref/matlab.io.datastore.imagedatastore.html
+
+## brisque
+Calculate the Blind/Referenceless Image Spatial Quality Evaluator score.
+Syntax: score = brisque(I)
+Syntax: score = brisque(I, model)
+I is a finite grayscale H-by-W or RGB H-by-W-by-3 image, with at least two rows and columns. Classes: double or single in [0,1], uint8, uint16, int16. RGB is converted with rgb2gray luminance weights, rounded in the original integer class. Intensities are mapped to [0,255]. Lower scores indicate better quality relative to the model's training distortions; unusual inputs can score above 100. Negative predictions are returned as zero.
+The 36 Mittal/Moorthy/Bovik features contain MSCN shape and variance plus AGGD shape, mean, left variance and right variance of horizontal, vertical and diagonal products, at original and half resolution. Local statistics use a 7-by-7 Gaussian with sigma 7/6 and replicated borders, MSCN denominator sigma+1. Half resolution uses cubic interpolation (a=-0.75), floor dimensions and no antialiasing. Directional products use zero exterior. Shape search is 0.2:0.001:10; zero-variance fits use shape 0.2 and zero moments. Features are scaled by model.FeatureRanges to [-1,1] before Gaussian epsilon-SVR prediction; constant feature ranges map to zero.
+Example: I=reshape(mod((0:255)*37,256),16,16)/255; score=brisque(I)
+Example: model=brisqueModel(0,47,zeros(1,36),0.25); brisque(ones(8)/2,model)
+Differences from MATLAB: the default is the OpenCV-contrib 4.12.0 BRISQUE LIVE model (774 support vectors), supplied under Apache-2.0, not MATLAB's own model. Scores, coefficients, kernel scale and boundary/resizing conventions differ. Scores are not upper-clipped to 100 (OpenCV QualityBRISQUE clips). No pretrained MATLAB data is included. Work is cancellable; limit 4194304 pixels per image and the engine workspace budget.
+Reference: https://www.mathworks.com/help/images/ref/brisque.html
+Reference: https://doi.org/10.1109/TIP.2012.2214050
+
+## brisqueModel
+Construct a BRISQUE Gaussian support-vector regression value object.
+Syntax: model = brisqueModel
+Syntax: model = brisqueModel(alpha, bias, supportVectors, scale)
+Syntax: model = brisqueModel(alpha, bias, supportVectors, scale, featureRanges)
+Alpha is a finite nonempty numeric vector with m entries. Bias is a finite scalar, SupportVectors is finite m-by-36, and Scale is positive and finite. Kernel is read-only 'gaussian'. Prediction is sum(Alpha(i)*exp(-sum(((x-SupportVectors(i,:))/Scale).^2)))+Bias. The four-argument constructor uses raw features (identity ranges [-1;1]). Default and fitted models include a 2-by-36 FeatureRanges property with finite minima and maxima; equal endpoints map that feature to zero. The optional fifth argument preserves ranges when rebuilding these models. Alpha, Bias, SupportVectors, Scale and FeatureRanges can be edited with value semantics; changing a copied model preserves the original.
+Example: model=brisqueModel; [size(model.SupportVectors), model.Scale]
+Example: model=brisqueModel([1;-1],40,zeros(2,36),2); copy=model; copy.Bias=50; model.Bias
+Differences from MATLAB: default properties come from the Apache-2.0 OpenCV LIVE model and differ from MATLAB's. FeatureRanges and the fifth constructor argument are extensions. At most 16384 support vectors; all model outputs and workspaces obey engine limits.
+Reference: https://www.mathworks.com/help/images/ref/brisquemodel.html
+
+## fitbrisque
+Train a BRISQUE epsilon-SVR model on images with known opinion scores.
+Syntax: model = fitbrisque(images, opinionScores)
+Syntax: model = fitbrisque(images, opinionScores, 'UseParallel', flag)
+images is a cell array of grayscale or RGB images accepted by brisque. opinionScores is a finite numeric vector with one value in [0,100] per image, in cell linear order. Features are min-max scaled to [-1,1] using the training data; constant columns map to zero. Training uses a deterministic hand-written SMO epsilon-SVR solver with Gaussian/RBF kernel. Libsvm parameters: -s 3 -t 2 -c 1024 -g 0.05 -p 0.1 -e 0.001, shrinking disabled. Scale=1/sqrt(0.05). Training errors explicitly if the KKT gap has not reached 0.001 within 200000 updates.
+Example: images={zeros(8),ones(8)/2,ones(8)}; model=fitbrisque(images,[20 20 20]); brisque(zeros(8),model)
+Example: model=fitbrisque({zeros(8),ones(8)},[30 30],'UseParallel',true); model.Kernel
+Differences from MATLAB: imageDatastore inputs are not accepted by fitbrisque; pass a cell array of images. UseParallel is a logical scalar scheduling hint with serial fallback; bounded jobs create no pool. Hyperparameters are fixed as stated above; no automatic tuning. Limits: 1 to 512 images, 16777216 total pixels, the per-image limit and engine workspace budget. Training and feature extraction are cancellable.
+Reference: https://www.mathworks.com/help/images/ref/fitbrisque.html
+## esfrChart
+Locate the regions of an enhanced ISO 12233 eSFR test chart in an image.
+Syntax: chart = esfrChart(I)
+Syntax: chart = esfrChart(I, 'Sensitivity', s)
+Syntax: chart = esfrChart(I, 'RegistrationPoints', P, 'Style', style)
+I is an m-by-n-by-3 RGB or m-by-n grayscale image of class single, double, uint8 or uint16 (grayscale is replicated to three channels). P has four [x y] rows: the top-left, top-right, bottom-right and bottom-left registration marks. Without P the four quartered-disc marks are detected; Sensitivity in [0,1] (default 0.5) lowers the contrast a mark needs. Style is 'Enhanced' (3:2) or 'Extended' (16:9); without it the style whose outer squares match the image is chosen. Read-only properties: Image, SlantedEdgeROIs (60-by-1 struct), GrayROIs (20-by-1), ColorROIs (16-by-1), RegistrationPoints (4-by-2), Style, ReferenceGrayLab (20-by-3), ReferenceColorLab (16-by-3). Each struct has ROI [X Y Width Height] and ROIIntensity (Height-by-Width-by-3, image class). Edge ROIs 4k-3..4k are the left, top, right and bottom edge of square k (squares numbered row by row, 5 per row); for 'Enhanced' edges 1, 19, 41 and 59 have ROI NaN and ROIIntensity []. Gray patch 1 is the darkest, 20 the lightest. Methods: measureNoise, measureIlluminant, displayChart.
+Example: I=0.5*ones(470,820,3); c=esfrChart(I,'RegistrationPoints',[278 136;543 136;543 335;278 335],'Style','Extended'); [numel(c.SlantedEdgeROIs) numel(c.GrayROIs) numel(c.ColorROIs)]   % [60 20 16]
+Differences from MATLAB: the reference page gives no chart coordinates. The layout was measured on the public Imatest renderings of the Enhanced and Extended charts; ReferenceGrayLab comes from the published patch densities and ReferenceColorLab from the published CIELAB (D50) table (Imatest colour numbering). ROI rectangles are our choice: the central 60 % of each patch, and 22-by-33 chart units centred on each edge. ROI sizes and positions, the top/bottom edge order and the colour patch order can differ from MATLAB. Detection needs marks at least about 6 pixels in radius and a chart close to upright or upside down; the four marks are confirmed by the gray ring rising from patch 1 to 20, the mark polarity and the dark inner squares. 'WedgeEnhanced', 'WedgeExtended' and CameraParameters are not supported; RefinePoints is accepted and has no effect (ROIs follow the projective fit). measureSharpness, measureChromaticAberration and measureColor do not accept this object yet.
+Reference: https://www.mathworks.com/help/images/ref/esfrchart.html
+Reference: https://docs.imatest.com/docs/esfriso_instructions
+
+## measureNoise
+Measure noise on the 20 gray patches of an eSFR chart.
+Syntax: noiseTable = measureNoise(chart)
+Returns a 20-row table: ROI, MeanIntensity_R/G/B, RMSNoise_R/G/B, PercentNoise_R/G/B, SignalToNoiseRatio_R/G/B, SNR_R/G/B, PSNR_R/G/B, RMSNoise_Y/Cb/Cr. Values are double in the units of the image class. RMSNoise is the sample standard deviation of the ROI; PercentNoise = 100*RMSNoise/peak with peak 255, 65535 or 1; SignalToNoiseRatio = MeanIntensity/RMSNoise; SNR = 20*log10(SignalToNoiseRatio) dB; PSNR = 20*log10(peak/RMSNoise) dB. The Y, Cb, Cr columns are the standard deviations of rgb2ycbcr of the ROI. Linearize sRGB images with rgb2lin before esfrChart for linear measurements.
+Example: I=0.5*ones(470,820,3); c=esfrChart(I,'RegistrationPoints',[278 136;543 136;543 335;278 335],'Style','Extended'); T=measureNoise(c); [height(T) width(T) T.MeanIntensity_G(1)]   % [20 22 0.5]
+Differences from MATLAB: the standard deviation uses N-1 and the Y'CbCr noise is taken after rgb2ycbcr in the image class (integer images are rounded there); the reference page does not state either. The (image, roiPositions) form is not supported.
+Reference: https://www.mathworks.com/help/images/ref/esfrchart.measurenoise.html
+
+## measureIlluminant
+Estimate the scene illuminant from the gray patches of an eSFR chart.
+Syntax: illuminant = measureIlluminant(chart)
+Returns a 1-by-3 double [R G B]: the mean intensity of each gray patch ROI, averaged over the 20 patches, per channel, in the units of the image class. Use rgb2lin before esfrChart for a linear-RGB illuminant, for example for chromadapt.
+Example: I=0.5*ones(470,820,3); I(:,:,3)=0.25; c=esfrChart(I,'RegistrationPoints',[278 136;543 136;543 335;278 335],'Style','Extended'); measureIlluminant(c)   % [0.5 0.5 0.25]
+Differences from MATLAB: the (image, roiPositions) form and colorChecker charts are not supported.
+Reference: https://www.mathworks.com/help/images/ref/esfrchart.measureilluminant.html
+
+## measureIlluminance
+Same as measureIlluminant (the documented name): gray-patch illuminant of an eSFR chart.
+Syntax: illuminant = measureIlluminance(chart)
+Example: I=0.5*ones(470,820,3); c=esfrChart(I,'RegistrationPoints',[278 136;543 136;543 335;278 335],'Style','Extended'); measureIlluminance(c)   % [0.5 0.5 0.5]
+Reference: https://www.mathworks.com/help/images/ref/esfrchart.measureilluminant.html
+
+## isnitf
+Check a file header for NITF 2.0, NITF 2.1 or NSIF 1.0.
+Syntax: tf = isnitf(filename)
+Syntax: [tf, version] = isnitf(filename)
+tf is logical. version is '2.0', '2.1' or '1.0', and 'UNK' for a different or short header. Detection checks the first nine bytes (FHDR/FVER). filename accepts a character vector or string scalar. Missing files and directories raise errors.
+Example: [tf,version]=isnitf('B_INT8.ntf');
+Differences from MATLAB: the example uses the repository reference fixture (change to your own filename). File functions raise the browser Files error. Regular files only, at most 4 GiB.
+Reference: https://www.mathworks.com/help/images/ref/isnitf.html
+
+## nitfinfo
+Read file and image metadata from NITF 2.0/2.1 or NSIF 1.0.
+Syntax: info = nitfinfo(filename)
+File header fields appear directly and in FileHeaderMetadata. Both standard acronyms (FHDR, FVER, FTITLE, FL, HL, NUMI, etc.) and descriptive names (FileProfileName, FileVersion, FileTitle, FileLength, FileHeaderLength, NumberOfImageSegments, etc.) are available. Acronym fields retain encoded text; descriptive count and length fields are doubles. ImageSubheaderMetadata is a struct array with NumberOfRows, NumberOfColumns, PixelValueType, ImageRepresentation, ActualBitsPerPixel, PixelJustification, ImageCompression, NumberOfBands, ImageMode, block geometry, NumberOfBitsPerPixel and the original field acronyms. BandMetadata contains band descriptors and uint8 LookupTables. GraphicsSubheaderMetadata, TextSubheaderMetadata and DataExtensionSubheaderMetadata list SubheaderLength, DataLength, SubheaderOffset and DataOffset. Label and reserved extension directories are also listed. Offsets are zero based. Encoded extensions are exposed as uint8; TRE payloads are not interpreted.
+Example: info=nitfinfo('B_INT8.ntf'); info.ImageSubheaderMetadata(1).NumberOfRows
+Differences from MATLAB: metadata field names beyond those in the public documentation follow the MIL-STD-2500C table names; segment lists are struct arrays. Text, graphic and DES payloads are not decoded. Truncated or inconsistent lengths are rejected. Metadata is bounded to 16 MiB encoded and the engine workspace budget; subheaders to 1 MiB, image bands to 4096. Example needs the repository reference fixture or your own file. File functions are unavailable in the browser.
+Reference: https://www.mathworks.com/help/images/ref/nitfinfo.html
+
+## nitfread
+Read an uncompressed NITF image, with optional image index and pixel region.
+Syntax: X = nitfread(filename)
+Syntax: X = nitfread(filename, idx)
+Syntax: X = nitfread(filename, 'PixelRegion', {rows, cols})
+Syntax: X = nitfread(filename, idx, 'PixelRegion', {rows, cols})
+idx is a positive integer, default 1. Each region vector is [start stop] or [start increment stop], with positive integer coordinates within the image, inclusive stop. All bands are returned in row-by-column-by-band order. NC and NM support B/P/R/S interleave modes, blocking, edge fill, byte-aligned block padding and NM block masks. One-bit B/INT data returns logical; 8/16/32-bit INT returns uint8/uint16/uint32, SI returns int8/int16/int32, and 32-bit R returns single. Integer values respect ABPP and PJUST. Samples are big endian. Band lookup tables do not transform pixel values.
+Example: X=nitfread('B_INT8.ntf',1,'PixelRegion',{[1 2 5],[2 3 7]}); size(X)
+Differences from MATLAB: compressed IC codes (including C3/JPEG and C8/JPEG2000) raise an error naming the code. Complex PVTYPE and other storage bit widths are unsupported. NM pad codes are preserved, with missing blocks filled by TPXCD (zero when absent); no presentation/compositing is performed. Limits are the engine output and workspace budgets, including a whole storage block and the mask index. Work is cancellable and uses no worker pool. Example needs the repository reference fixture or your own file. File functions are unavailable in the browser.
+Reference: https://www.mathworks.com/help/images/ref/nitfread.html
+
+## isdicom
+Check for the DICOM Part 10 DICM marker at byte offset 128.
+Syntax: tf = isdicom(filename)
+Return a logical scalar. filename is a character vector or string scalar. Short files and other formats return false; missing files and directories raise errors.
+Example: isdicom('B_INT8.ntf')
+Differences from MATLAB: headerless datasets return false because the existing DICOM reader requires the Part 10 marker; no DICOM modules are changed. A marker alone is sufficient and does not validate the dataset. Regular files only, at most 4 GiB. Example uses the repository reference fixture. File functions are unavailable in the browser.
+Reference: https://dicom.nema.org/medical/dicom/current/output/chtml/part10/chapter_7.html
+
+## rawinfo
+Read metadata from a DNG (Digital Negative) camera RAW file.
+Syntax: info = rawinfo(filename)
+Returns a struct with the documented fields: Filename, CFASensorType ("Bayer", "Fuji X-Trans" or "Non-Bayer"), CFALayout (for Bayer sensors, such as "RGGB", from the top-left of the visible image), CFAImageSize [rows cols], SamplesPerPixel, ImageSizeInfo, ColorInfo, ExifTags, LensInfo, MiscInfo, XMPData, FormatSpecificInfo and LibrawVersion. Text fields are string scalars. ImageSizeInfo holds CFAImageSize, VisibleImageSize (the DNG ActiveArea), VisibleImageStartLocation [row col] (1-based), PixelAspectRatio (DefaultScale horizontal/vertical), ImageRotation (0, 90, 180 or 270 degrees from Orientation) and RenderedImageSize. ColorInfo holds LinearizationTable (1-by-65536 uint16; identity without the tag, the last entry repeated past a short table), BlackLevel and WhiteLevel (1-by-4 for CFA images: one value per cell of the 2-by-2 block in raw2planar plane order), CameraToXYZ and CameraTosRGB (3-by-3, for white-balanced camera values, D65), CameraAsTakenWhiteBalance and D65WhiteBalance (multipliers in CFALayout order) and ICCProfile (uint8 bytes of AsShotICCProfile, or []). ExifTags lists the Exif directory by tag name (text as strings, rationals as doubles, undefined data as uint8). LensInfo holds LensMake, LensModel, LensSerialNumber, FocalLength and the four LensSpecification values. MiscInfo holds CameraMake, CameraModel, UniqueCameraModel, CameraSerialNumber, Software, Artist, Copyright, ImageDescription, DateTime, FileModDate and FileSize. FormatSpecificInfo holds Format ("DNG"), FormatVersion, BackwardVersion, ByteOrder, Width, Height, BitsPerSample, Compression, PhotometricInterpretation, SampleFormat and DNGTags (every DNG 1.4 tag present, by name, as stored).
+Example: e=@(t,y,n,v)[typecast(uint16([t y]),'uint8') typecast(uint32([n v]),'uint8')]; b=[uint8([73 73 42 0 8 0 0 0 8 0]) e(256,3,1,4) e(257,3,1,2) e(258,3,1,8) e(262,3,1,32803) e(273,4,1,110) e(279,4,1,8) e(33422,1,4,33620224) e(50706,1,4,1025) uint8([0 0 0 0 1:8])]; f=fopen('tiny.dng','w'); fwrite(f,b); fclose(f); info=rawinfo('tiny.dng'); info.CFALayout   % "RGGB"
+Differences from MATLAB: only DNG files are read; other RAW formats (CR2, CR3, NEF, ARW, RAF, ORF, RW2 and so on) raise an error naming the format. No LibRaw is used, so LibrawVersion is "". The colour matrices follow the DNG specification: XYZ to camera = AnalogBalance * CameraCalibration * ColorMatrix for the D65 calibration (else the first), scaled so that D65 white gives equal camera values; D65WhiteBalance holds those scale factors, and the matrices and white balances are [] when the file has no ColorMatrix or as-shot white tags. The subfields of ExifTags, LensInfo, MiscInfo and FormatSpecificInfo are not listed on the reference page and are this implementation's choice; mirrored orientations report ImageRotation 0. Classic TIFF layout only (no BigTIFF), at most 4 GiB, 64 directories, 16 MiB per tag value (1 MiB in the tag listings). File functions are unavailable in the browser.
+Reference: https://www.mathworks.com/help/images/ref/rawinfo.html
+Reference: Adobe Digital Negative (DNG) Specification 1.4.0.0
+
+## rawread
+Read the color filter array (CFA) image of a DNG camera RAW file.
+Syntax: cfa = rawread(filename)
+Syntax: cfa = rawread(filename, 'VisibleImageOnly', tf)
+Syntax: cfa = rawread(filename, VisibleImageOnly=tf)
+Returns the unprocessed sensor mosaic as an m-by-n uint16 matrix (single for floating-point DNG files). With VisibleImageOnly true (the default) the size is info.ImageSizeInfo.VisibleImageSize of rawinfo; with false the masked frame is included and the size is info.CFAImageSize. Stored values are returned as they are: apply ColorInfo.LinearizationTable, BlackLevel and WhiteLevel from rawinfo yourself. Reads strips and tiles, either byte order, uncompressed 8 to 16 bits per sample (8, 16 and packed depths), uncompressed 32-bit floating point, and lossless JPEG (predictors 1 to 7, restart intervals).
+Example: e=@(t,y,n,v)[typecast(uint16([t y]),'uint8') typecast(uint32([n v]),'uint8')]; b=[uint8([73 73 42 0 8 0 0 0 8 0]) e(256,3,1,4) e(257,3,1,2) e(258,3,1,8) e(262,3,1,32803) e(273,4,1,110) e(279,4,1,8) e(33422,1,4,33620224) e(50706,1,4,1025) uint8([0 0 0 0 1:8])]; f=fopen('tiny.dng','w'); fwrite(f,b); fclose(f); cfa=rawread('tiny.dng'); planes=raw2planar(cfa); size(planes)   % [1 2 4]
+Differences from MATLAB: only DNG files with CFA data are read. Lossy JPEG, Deflate and JPEG XL compressed DNG data, LinearRaw (demosaiced) DNG files and other RAW formats raise an error that names the storage or format. A lossless JPEG frame must span its whole strip or tile width. The output is bounded by the engine element limit and workspace budget; the read is cancellable. File functions are unavailable in the browser.
+Reference: https://www.mathworks.com/help/images/ref/rawread.html
+Reference: ITU-T T.81 Annex H (lossless JPEG)
+
+## raw2planar
+Split a Bayer CFA mosaic into four half-size planes.
+Syntax: planar = raw2planar(cfa)
+Syntax: planar = raw2planar(cfa, layout)
+cfa is an M-by-N real numeric matrix with M and N even; planar is (M/2)-by-(N/2)-by-4 of the same class. Without layout the planes follow the 2-by-2 cell positions: planar(:,:,1) = cfa(1:2:end,1:2:end), planar(:,:,2) = cfa(1:2:end,2:2:end), planar(:,:,3) = cfa(2:2:end,1:2:end), planar(:,:,4) = cfa(2:2:end,2:2:end). layout is 'rggb', 'bggr', 'grbg' or 'gbrg' (any letter case): the planes are then red, first green, second green and blue, the greens in raster order, so 'rggb' equals the default.
+Example: cfa=uint16(reshape(1:16,4,4)); p=raw2planar(cfa); squeeze(p(1,1,:))'   % [1 5 2 6]
+Example: p=raw2planar(reshape(1:16,4,4),'bggr'); squeeze(p(1,1,:))'   % [6 5 2 1]
+Differences from MATLAB: the layout argument is an extension; the reference page has the one-input form only. Odd sizes, arrays with more than two dimensions, logical and complex inputs raise errors.
+Reference: https://www.mathworks.com/help/images/ref/raw2planar.html
+
+## planar2raw
+Combine four planes into a Bayer CFA mosaic; the inverse of raw2planar.
+Syntax: cfa = planar2raw(planar)
+Syntax: cfa = planar2raw(planar, layout)
+planar is an M-by-N-by-4 real numeric array; cfa is 2M-by-2N of the same class, with planar(:,:,1) at cfa(1:2:end,1:2:end), planar(:,:,2) at cfa(1:2:end,2:2:end), planar(:,:,3) at cfa(2:2:end,1:2:end) and planar(:,:,4) at cfa(2:2:end,2:2:end). With layout ('rggb', 'bggr', 'grbg' or 'gbrg') the planes are taken as red, first green, second green and blue and placed at that layout's positions, undoing raw2planar(cfa, layout).
+Example: b=planar2raw(reshape([64 65 66 67],[1 1 4]))   % [64 65; 66 67]
+Example: c=magic(4); isequal(planar2raw(raw2planar(c,'gbrg'),'gbrg'),c)   % true
+Differences from MATLAB: the layout argument is an extension; the reference page has the one-input form only.
+Reference: https://www.mathworks.com/help/images/ref/planar2raw.html
+## imsegkmeans3
+Segment a 3-D volume into k clusters using k-means clustering.
+Syntax: L = imsegkmeans3(V, k)
+Syntax: [L, C] = imsegkmeans3(V, k)
+Syntax: [L, C] = imsegkmeans3(V, k, Name, Value)
+V is a 3-D grayscale volume (M-by-N-by-P) or 4-D multichannel volume (M-by-N-by-P-by-C) of class single, uint8, uint16, int8 or int16 (convert double with im2single). Voxels are observations and channels are features. Name-values: NumAttempts (default 3), MaxIterations (100), Threshold (1e-4; convergence tolerance per center), NormalizeInput (true; per-channel zero-mean/unit-variance scaling). L has size [M N P] with class uint8 for k<=255, uint16 for k<=65535, then uint32. C is k-by-channels in the input class and units. Uses the engine rng stream and k-means++ seeding.
+Example: V = uint8(cat(3, 10*ones(4,4,2), 200*ones(4,4,2))); rng(1); [L, C] = imsegkmeans3(V, 2); sort(C)'   % [10 200]
+Differences from MATLAB: rng controls reproducibility as in imsegkmeans; repeated calls advance the stream.
+Reference: https://www.mathworks.com/help/images/ref/imsegkmeans3.html
+
+## superpixels3
+3-D SLIC supervoxel over-segmentation of a grayscale volume.
+Syntax: L = superpixels3(A, N)
+Syntax: [L, NumLabels] = superpixels3(A, N, Name, Value)
+A is a 3-D grayscale volume (M-by-N-by-P) of numeric or logical class; N is the desired number of superpixels, a positive integer up to numel(A). Seeds on a regular 3-D grid of step S = (numel(A)/N)^(1/3) move to the lowest-gradient voxel in their 3-by-3-by-3 neighbourhood; each centre searches a 2S-by-2S-by-2S window by intensity plus scaled spatial distance (Achanta et al. 2012 extended to 3-D). Name-values: Compactness (default 0.001 for 'slic0', 0.05 for 'slic'; typical [0.01, 0.1]; higher = more regular shapes), Method 'slic0' (default; adaptive per-supervoxel intensity scale after the first iteration) or 'slic', NumIterations (10). Small disconnected fragments join the 6-connected neighbour of nearest mean intensity, so every label is 6-connected. L is a double M-by-N-by-P label array numbered 1..NumLabels in column-major scan order.
+Example: A = cat(3, zeros(8,8,4), ones(8,8,4)); [L, n] = superpixels3(A, 8); [isequal(size(L), [8 8 8]) n >= 1]   % [1 1]
+Differences from MATLAB: single and double input is normalized to [0, 1] by its actual minimum and maximum (constant volumes map to zero); integer input uses its class range. Exact label boundaries and counts may differ.
+Reference: https://www.mathworks.com/help/images/ref/superpixels3.html
+
+## phantom
+Generate a 2-D Shepp-Logan head phantom image from additive ellipses.
+Syntax: P = phantom
+Syntax: P = phantom(def)
+Syntax: P = phantom(def, n)
+Syntax: P = phantom(E)
+Syntax: P = phantom(E, n)
+Syntax: P = phantom(n)
+Syntax: [P, E] = phantom(...)
+def is 'Modified Shepp-Logan' (default, Toft 1996 contrast weights) or 'Shepp-Logan' (Shepp & Logan 1974). E is an M-by-6 real matrix whose rows [A, a, b, x0, y0, phi] give the additive intensity, horizontal and vertical semi-axes, center coordinates in [-1, 1], and counterclockwise angle in degrees. n is the output side length (default 256). Returns an n-by-n double image P and optionally the M-by-6 ellipse table E.
+Example: [P, E] = phantom('Modified Shepp-Logan', 64); size(P)   % [64 64]
+Differences from MATLAB: def matches 'Modified Shepp-Logan' and 'Shepp-Logan' case-insensitively. Output size is bounded by the engine element and remaining workspace limits; at most 4096 ellipses and 2^30 pixel-ellipse evaluations are allowed. Rendering is cancellable. The extension n=0 returns an empty image.
+Reference: https://www.mathworks.com/help/images/ref/phantom.html
+Reference: L. A. Shepp and B. F. Logan, IEEE Trans. Nucl. Sci. NS-21(3), 1974; P. A. Toft, DTU Ph.D. thesis, 1996
+
+## rsetwrite
+Write a reduced-resolution HDF5 image pyramid (R-Set file) from an image file.
+Syntax: filename = rsetwrite(imagefile)
+Syntax: filename = rsetwrite(imagefile, outputfilename)
+Reads TIFF and other imread formats, or uncompressed NITF via nitfread, and writes a compressed, chunked HDF5 pyramid (R-Set file) with datasets /L0 (full resolution), /L1, ... halving each level via 2-by-2 box averaging (ceil(h/2) by ceil(w/2)) until min(h, w) < 1024 (twice the 512-pixel tile size). Chunks are up to 512-by-512 (clamped to the dataset size and the 8 MiB HDF5 chunk limit). Preserves the input numeric class (logical is stored as uint8). Each dataset uses Deflate level 1. Integer levels round half away from zero; subsequent levels use the unrounded box averages. Returns the output filename as a character vector.
+Example: p = [tempname '.png']; imwrite(uint8(phantom(64)*255), p); f = rsetwrite(p); s = size(h5read(f, '/L0')); delete(p); delete(f); s   % [64 64]
+Differences from MATLAB: only the imagefile input form is supported (ImageAdapter objects are not implemented). Optional 'WaitBar' name-value pairs are accepted and ignored. Datasets are named /L0, /L1, ... and decimation uses 2-by-2 box averaging. The decoded image, double working levels and bounded HDF5 tile scratch must fit the remaining workspace budget. PNG and other imread codecs are accepted as an extension. File functions are unavailable in the browser.
+Reference: https://www.mathworks.com/help/images/ref/rsetwrite.html
+
+## measureSharpness
+Measure the spatial frequency response (SFR) of slanted edges on an eSFR chart or in rectangles of an image.
+Syntax: sharpnessValues = measureSharpness(chart)
+Syntax: sharpnessValues = measureSharpness(chart, 'ROIIndex', idx, 'ROIOrientation', orientation, 'PercentResponse', p)
+Syntax: sharpnessValues = measureSharpness(im, roiPositions)
+Syntax: sharpnessValues = measureSharpness(im, roiPositions, 'PercentResponse', p)
+Syntax: [sharpnessValues, averageSharpness] = measureSharpness(___)
+chart is an esfrChart. idx lists edge ROIs (integers 1 to 60, default all) and orientation is 'both' (default), 'vertical' or 'horizontal'; the intersection is measured. im is an RGB or grayscale numeric image and roiPositions an n-by-4 matrix of [X Y Width Height] rows: a wide rectangle holds a near-horizontal edge, a tall one a near-vertical edge. p (default 50) is an integer or a vector of distinct integers in [1,100]. sharpnessValues has one row per ROI: ROI, slopeAngle (degrees between the edge and the vertical or horizontal), confidenceFlag, SFR (a cell holding a table with F, SFR_R, SFR_G, SFR_B, SFR_Y, or F and SFR_I for a grayscale image), comment, and for each p the columns MTFp and MTFpP: the frequency in cycles per pixel at which the SFR falls to p percent of its value at zero frequency and of its peak value, as [R G B Y] (a scalar for a grayscale image). The image form adds ROIPositions. confidenceFlag is false, with the reason in comment, when slopeAngle is outside 3.5 to 15 degrees or the contrast 100*(IHigh-ILow)/(IHigh+ILow) of the red channel is below 20; otherwise comment is []. averageSharpness has one row per orientation that was measured (vertical first): Orientation ("vertical" or "horizontal"), SFR (the mean curve) and the mean MTFp and MTFpP. Y = 0.213R + 0.715G + 0.072B. Method (ISO 12233 e-SFR): windowed centroid of each scan line, straight-line edge fit, 4x oversampled edge profile, three-point derivative, Hamming window, DFT modulus normalised at zero frequency, derivative-response correction, frequencies scaled by 1/cos(slopeAngle).
+Example: [X,Y]=meshgrid(1:80,1:100); I=0.1+0.4*(1+erf(((X-40.3)*cos(pi/36)+(Y-50.5)*sin(pi/36))/sqrt(2))); T=measureSharpness(I,[11 11 59 79]); round(100*[T.slopeAngle T.MTF50])/100   % [5 0.19]
+Example: [X,Y]=meshgrid(1:80,1:100); I=0.1+0.4*(1+erf(((X-40.3)*cos(pi/36)+(Y-50.5)*sin(pi/36))/sqrt(2))); [T,A]=measureSharpness(I,[11 11 59 79],'PercentResponse',[70 30]); round(100*[A.MTF70 A.MTF30])/100   % [0.13 0.25]
+Example: I=0.5*ones(470,820,3); c=esfrChart(I,'RegistrationPoints',[278 136;543 136;543 335;278 335],'Style','Extended'); T=measureSharpness(c,'ROIIndex',25:28); [height(T) width(T) any(T.confidenceFlag)]   % [4 7 0]
+Differences from MATLAB: the numbers follow the open description of the ISO 12233:2017 slanted-edge method and are not checked against MATLAB. The edge is fitted on the luminance (or intensity) plane and that fit aligns every channel. A rectangle covers the pixels whose centres lie inside it (Width+1 columns for whole numbers, as imcrop does), and the SFR has one row more than there are pixels across the edge, from 0 to about 1 cycle per pixel. A square rectangle takes its orientation from its pixels. Chart ROIs are those of esfrChart (see its page); the edges the 'Enhanced' style excludes have no row. An ROI without an edge gives NaN values with confidenceFlag false. ROIs of different size are averaged after linear resampling onto the coarsest frequency vector; NaN curves are left out. The method form chart.measureSharpness(...) and SimulatedESFRChart are not supported. Limits: at most 4096 rectangles, each at least 5-by-5 pixels inside the image; cancellable.
+Reference: https://www.mathworks.com/help/images/ref/esfrchart.measuresharpness.html
+Reference: ISO 12233:2017, Annex D; P. D. Burns, Slanted-edge MTF for digital camera and scanner analysis, Proc. IS&T PICS 2000, 135-138
+
+## measureChromaticAberration
+Measure lateral chromatic aberration at slanted edges on an eSFR chart or in rectangles of an RGB image.
+Syntax: aberrationValues = measureChromaticAberration(chart)
+Syntax: aberrationValues = measureChromaticAberration(chart, 'ROIIndex', idx, 'ROIOrientation', orientation)
+Syntax: aberrationValues = measureChromaticAberration(im, roiPositions)
+chart, idx, orientation and roiPositions are as for measureSharpness; im must be an m-by-n-by-3 RGB image. The table has one row per ROI: ROI, aberration, percentAberration, edgeProfile and normalizedEdgeProfile (cells holding s-by-4 tables edgeProfile_R, _G, _B, _Y and normalizedEdgeProfile_R, _G, _B, _Y), and ROIPositions for the image form. The profiles are the mean intensity across the edge at four samples per pixel (s = 4 times the pixels across the edge), aligned along the fitted edge of the luminance Y = 0.213R + 0.715G + 0.072B. Each normalised profile is (profile - front)/(tail - front) with front and tail the means of the first and last 5 percent of the samples, so it runs from 0 to 1. aberration is the area between the largest and the smallest of the normalised R, G and B profiles, in pixels along the rows (vertical edge) or columns (horizontal edge): colour planes displaced by d pixels give d. percentAberration is 100*aberration divided by the distance in pixels between the image centre and the ROI centre.
+Example: [X,Y]=meshgrid(1:120,1:100); d=X-40.3+0.09*(Y-50); I=cat(3,erf((d+0.3)/sqrt(2)),erf(d/sqrt(2)),erf((d-0.45)/sqrt(2)))/2+0.5; T=measureChromaticAberration(I,[11 11 59 79]); round(100*[T.aberration T.percentAberration])/100   % [0.75 3.75]
+Example: I=0.5*ones(470,820,3); c=esfrChart(I,'RegistrationPoints',[278 136;543 136;543 335;278 335],'Style','Extended'); T=measureChromaticAberration(c,'ROIOrientation','vertical'); [height(T) width(T)]   % [30 5]
+Differences from MATLAB: the reference page gives the definition only; the alignment, the four-times oversampling and the 5 percent normalisation are implemented from it and are not checked against MATLAB. Image noise adds to the area, as the definition implies. A rectangle covers the pixels whose centres lie inside it (Width+1 columns for whole numbers); an ROI without an edge gives NaN; the edges the 'Enhanced' style excludes have no row. The method form chart.measureChromaticAberration(...) and SimulatedESFRChart are not supported. Limits: at most 4096 rectangles, each at least 5-by-5 pixels inside the image; cancellable.
+Reference: https://www.mathworks.com/help/images/ref/esfrchart.measurechromaticaberration.html
+
+## viewer3d
+Create a viewer for 3-D volumes: a figure that volshow draws into.
+Syntax: viewer = viewer3d
+Syntax: viewer = viewer3d(Name, Value)
+Syntax: viewer = viewer3d(Name=Value)
+viewer3d opens a new figure and returns a handle object. volshow(V, Parent=viewer) adds a Volume to it, and viewer.Children lists the Volume objects, the newest first. Properties are read with viewer.Name or get and changed with viewer.Name = value or set; names ignore letter case. BackgroundColor (an RGB triplet, a color name or '#RRGGBB'; default [0 0.251 0.451]), BackgroundGradient ('on'), GradientColor ([0.0667 0.4431 0.7451]), CameraPosition ([1 1 1]), CameraTarget ([0 0 0]), CameraUpVector ([0 0 1]), CameraZoom (1), Lighting ('on'), AmbientLight (0.4), DiffuseLight (0.6), RenderingQuality ('auto', 'low', 'medium' or 'high'), OrientationAxes ('on'), Box ('off'), ScaleBar ('off'), Denoising ('off'), Title (''), and the read-only Parent (the figure) and Children. close(viewer) or delete(viewer) closes the window; isvalid(viewer) is false afterwards.
+Example: viewer = viewer3d(BackgroundColor='black', Title='Head'); V = reshape(1:64, 4, 4, 4); h = volshow(V, Parent=viewer); numel(viewer.Children)   % 1
+Example: viewer = viewer3d; viewer.CameraPosition = [0 -5 0]; viewer.CameraZoom = 2; close(viewer); isvalid(viewer)   % 0
+Differences from MATLAB: the viewer is a MatRust figure with 3-D axes, drawn by the CPU raycaster of volshow. Drawn: BackgroundColor (plain, also when BackgroundGradient is on), Title, OrientationAxes (the axes frame and ticks) and the direction from CameraTarget to CameraPosition as the view azimuth and elevation. Stored without an effect on the picture: BackgroundGradient, GradientColor, CameraUpVector, CameraZoom, Lighting, AmbientLight, DiffuseLight, RenderingQuality, Box, ScaleBar and Denoising. viewer3d(parent), a changed Parent and the other Viewer properties (clipping planes, annotations, callbacks) raise an error. Not available in the browser build.
+Reference: https://www.mathworks.com/help/images/ref/viewer3d.html
+
+## labelvolshow
+Display a 3-D labeled volume, alone or over an intensity volume.
+Syntax: h = labelvolshow(L)
+Syntax: h = labelvolshow(L, V)
+Syntax: h = labelvolshow(L, Name, Value)
+Syntax: h = labelvolshow(L, V, Name, Value)
+L is a 3-D numeric, logical or categorical array of labels and V a 3-D numeric or logical array of the same size. The volume is drawn in the current figure, or in the figure given as Parent, and h is a handle object. h.LabelsPresent lists the numLabels distinct values of L in ascending order; row k of LabelColor (numLabels-by-3, values in [0, 1]), LabelOpacity (numLabels-by-1, values in [0, 1]) and LabelVisibility (numLabels-by-1 logical) belongs to the label LabelsPresent(k). Label 0 starts hidden with opacity 0; every other label starts visible and opaque. ShowIntensityVolume (true with V, false without) draws V in gray: intensities below VolumeThreshold (default 0.4, as a fraction of the range of V) are transparent and the others have the opacity VolumeOpacity (default 0.5). Further properties: BackgroundColor ([0.3 0.75 0.93]), CameraPosition ([4 4 2.5]), CameraTarget ([0 0 0]), CameraUpVector ([0 0 1]), CameraViewAngle (15), InteractionsEnabled (true) and ScaleFactors ([1 1 1]). Change a property with h.Name = value, h.Name(k) = value or set; delete(h) removes the volume from its figure.
+Example: L = zeros(4,4,2); L(1:2,:,:) = 1; L(3:4,:,:) = 2; h = labelvolshow(L); h.LabelsPresent'   % [0 1 2]
+Example: L = zeros(4,4,2); L(3:4,:,:) = 2; V = rand(4,4,2); h = labelvolshow(L, V, LabelColor=[0 0 0; 1 0 0]); h.LabelVisibility(2) = false; h.ShowIntensityVolume = false; size(h.LabelColor)   % [2 3]
+Differences from MATLAB: the default LabelColor is not random: label 0 is black and the other labels take the fixed volshow overlay palette in ascending label order, so a script draws the same picture every run. While the intensity volume is shown the visible labels are opaque; LabelOpacity applies to labels shown alone. The direction from CameraTarget to CameraPosition sets the view azimuth and elevation; CameraUpVector, CameraViewAngle and InteractionsEnabled are stored without an effect on the picture. Parent is a figure handle (panels are not supported) and cannot be changed later. A categorical L is labeled by its category codes. At most 4096 distinct labels. setVolume is not provided: create a new object. MATLAB removed labelvolshow in R2025a in favour of viewer3d and volshow. Not available in the browser build.
+Reference: https://www.mathworks.com/help/images/ref/labelvolshow.html
+
+## Tiff
+Open a TIFF file as a Tiff object and read or write its tags, strips, tiles, images and directories.
+Syntax: t = Tiff(filename)
+Syntax: t = Tiff(filename, mode)
+Syntax: value = getTag(t, tagId)
+Syntax: imageData = read(t)
+Syntax: stripData = readEncodedStrip(t, stripNumber)
+Syntax: tileData = readEncodedTile(t, tileNumber)
+Syntax: [RGB, alpha] = readRGBAImage(t)
+Syntax: [RGB, alpha] = readRGBAStrip(t, row)
+Syntax: [RGB, alpha] = readRGBATile(t, row, col)
+Syntax: setDirectory(t, dirNum)
+Syntax: setSubDirectory(t, offset)
+Syntax: setTag(t, tagId, value)
+Syntax: setTag(t, tagStruct)
+Syntax: write(t, imageData)
+Syntax: writeEncodedStrip(t, stripNumber, imageData)
+Syntax: writeEncodedTile(t, tileNumber, imageData)
+Syntax: writeDirectory(t)
+Syntax: rewriteDirectory(t)
+Syntax: close(t)
+Syntax: names = Tiff.getTagNames()
+mode is 'r' (default), 'r+', 'w', 'w8' or 'a'. A Tiff object is a handle: copies share the open file and the current image directory (IFD), which starts at the first one. t.FileName is the full file name. Every function can also be called as t.name(...). close(t) releases the file.
+Tags: getTag(t, tagId) takes a tag name ('ImageWidth'), a number (256) or a field of Tiff.TagID. Numbers come back as double (a scalar or a row vector; rationals as their value; BitsPerSample, SampleFormat and the sample value tags as one value when all samples agree), text as a character vector, ICCProfile, RichTIFFIPTC, Photoshop and undefined-type data as a uint8 row, XMP as text and ColorMap as an n-by-3 double matrix scaled to [0,1]. A tag the directory leaves out returns its TIFF 6.0 default when it has one (BitsPerSample 1, Compression 1, Orientation 1, SamplesPerPixel 1, RowsPerStrip 2^32-1, PlanarConfiguration 1, SampleFormat 1, ResolutionUnit 2, SubFileType 0, Thresholding 1, FillOrder 1, MinSampleValue 0, MaxSampleValue 2^BitsPerSample-1, InkSet 1, NumberOfInks 4, YCbCrSubSampling [2 2], YCbCrPositioning 1, ImageDepth 1) and raises an error otherwise. Tiff.getTagNames() (also getTagNames(t)) lists the 74 tag names as a column cell array, in the order of Tiff.TagID.
+Constants: Tiff.TagID, Tiff.Compression, Tiff.Photometric, Tiff.PlanarConfiguration, Tiff.SampleFormat, Tiff.ExtraSamples, Tiff.Orientation, Tiff.ResolutionUnit, Tiff.SubFileType, Tiff.Thresholding, Tiff.InkSet, Tiff.Group3Options, Tiff.JPEGColorMode, Tiff.SGILogDataFmt and Tiff.YCbCrPositioning are structures of the numbers the TIFF specification assigns, for example Tiff.Compression.LZW = 5 and Tiff.Photometric.RGB = 2.
+Image data: read(t) returns the image of the current directory as stored, ImageLength-by-ImageWidth(-by-SamplesPerPixel). The class follows BitsPerSample and SampleFormat: logical for 1 bit, uint8 for 2, 4 and 8 bits, uint16, uint32, uint64, int8 to int64 for signed samples, single and double for IEEE samples. No photometric conversion is applied: MinIsWhite data, palette indices and CMYK samples come back unchanged. isTiled(t) tells how the image is organized; numberOfStrips(t) and numberOfTiles(t) count the strips or tiles (every plane counted when PlanarConfiguration is Separate). readEncodedStrip(t, n) and readEncodedTile(t, n) read strip or tile n (one-based), trimmed to ImageLength and ImageWidth; with separate planes each strip or tile is one plane. computeStrip(t, row) and computeStrip(t, row, plane), computeTile(t, [row col]) and computeTile(t, [row col], plane) return the number of the strip or tile that holds a one-based pixel position; positions outside the image are clamped. [Y, Cb, Cr] = read(t) (also for strips and tiles) splits a YCbCr image without chroma subsampling.
+RGBA interface: readRGBAImage(t) returns RGB as m-by-n-by-3 uint8 and alpha as m-by-n uint8, converted from grey (MinIsWhite and MinIsBlack, 1 to 16 bits), palette (through ColorMap), RGB (8 and 16 bits) and 8-bit CMYK data; 16-bit colour maps to 8 bits as (v+128)/257 and 16-bit grey keeps its high byte. alpha is 255 when the image has no alpha sample; unassociated alpha is multiplied into the colours, (v*alpha+127)/255, and associated alpha data are returned as stored. Orientation flips the rows and columns so the visual top-left pixel comes first. readRGBAStrip(t, row) converts the strip that holds row and readRGBATile(t, row, col) the tile that holds the pixel, trimmed to the image.
+Directories: currentDirectory(t) is the one-based number of the current directory, lastDirectory(t) is true on the last one, nextDirectory(t) moves on (an error on the last directory) and setDirectory(t, dirNum) selects a directory of the main chain. setSubDirectory(t, offset) selects a SubIFD by a byte offset from getTag(t, 'SubIFD'); currentDirectory then counts from 1 along that SubIFD chain and setDirectory returns to the main chain.
+Writing: mode 'w' starts a new TIFF file and 'w8' a new BigTIFF file (existing contents are discarded), 'a' opens or creates a file and adds image directories at its end, and 'r+' opens an existing file for reading and writing. setTag(t, tagId, value) sets one tag of the current directory and setTag(t, tagStruct) every field of a structure whose field names are tag names. Before image data are written the tags ImageLength, ImageWidth, Photometric, BitsPerSample, SamplesPerPixel and PlanarConfiguration must be set, and RowsPerStrip for strips or TileWidth and TileLength (multiples of 16) for tiles; Compression defaults to None and SampleFormat to UInt, and SamplesPerPixel must equal the colour channels of Photometric plus the number of ExtraSamples. The class of the data follows BitsPerSample and SampleFormat as for read(t). write(t, imageData) splits an ImageLength-by-ImageWidth(-by-SamplesPerPixel) array into the strips or tiles. writeEncodedStrip(t, stripNumber, imageData) and writeEncodedTile(t, tileNumber, imageData) write one strip or tile (one plane of it with PlanarConfiguration Separate), in any order: smaller data are padded with zeros, larger data are cut with a warning. writeDirectory(t) writes the current directory to the file and starts a new, empty one, which is how a file gets several images. rewriteDirectory(t) writes the tags changed with setTag for a directory the file already has (mode 'r+'). close(t) writes the directory that is still pending. numberOfStrips, numberOfTiles, computeStrip, computeTile and isTiled work on the tags set so far.
+Example: e=@(t,y,n,v)[typecast(uint16([t y]),'uint8') typecast(uint32([n v]),'uint8')]; b=[uint8([73 73 42 0 8 0 0 0 7 0]) e(256,3,1,2) e(257,3,1,2) e(258,3,1,8) e(262,3,1,1) e(273,4,1,98) e(278,3,1,2) e(279,4,1,4) uint8([0 0 0 0 10 20 30 40])]; f=[tempname '.tif']; h=fopen(f,'w'); fwrite(h,b); fclose(h); t=Tiff(f); A=read(t); w=getTag(t,'ImageWidth'); n=numberOfStrips(t); close(t); delete(f); [w n double(A(:)')]   % [2 1 10 30 20 40]
+Example: [Tiff.TagID.ImageWidth Tiff.Compression.LZW Tiff.Photometric.RGB Tiff.SampleFormat.IEEEFP]   % [256 5 2 3]
+Example: n=Tiff.getTagNames(); [numel(n) strcmp(n{2},'ImageWidth')]   % [74 1]
+Example: f=[tempname '.tif']; t=Tiff(f,'w'); setTag(t,struct('ImageLength',2,'ImageWidth',3,'Photometric',Tiff.Photometric.MinIsBlack,'BitsPerSample',8,'SamplesPerPixel',1,'PlanarConfiguration',Tiff.PlanarConfiguration.Chunky,'RowsPerStrip',2,'Compression',Tiff.Compression.LZW)); setTag(t,'Software','MatRust'); write(t,uint8([1 2 3; 4 5 6])); close(t); A=imread(f); delete(f); double(A(:)')   % [1 4 2 5 3 6]
+Example: f=[tempname '.tif']; t=Tiff(f,'w'); for k=1:2, setTag(t,'ImageLength',1); setTag(t,'ImageWidth',2); setTag(t,'Photometric',1); setTag(t,'BitsPerSample',16); setTag(t,'SamplesPerPixel',1); setTag(t,'PlanarConfiguration',1); setTag(t,'RowsPerStrip',1); writeEncodedStrip(t,1,uint16([k 10*k])); writeDirectory(t); end; close(t); t=Tiff(f,'r+'); setDirectory(t,2); setTag(t,'Artist','me'); rewriteDirectory(t); B=read(t); a=getTag(t,'Artist'); close(t); delete(f); [double(B) double(a)]   % [2 20 109 101]
+Differences from MATLAB: Not checked against MATLAB yet. The file is read and written by this program's own TIFF code, not LibTIFF, and the error messages are this program's own. Writing: Compression None, LZW, PackBits, Deflate and AdobeDeflate; BitsPerSample 1, 8, 16, 32 and 64, the same for every sample; Predictor 1 and 2 (tag number 317, integer samples); YCbCr data only with YCbCrSubSampling [1 1]. JPEG and the other compression schemes, the SubIFD tag, TransferFunction, the GeoTIFF tags, the codec settings (JPEGQuality, ZipQuality and the like) and tags outside Tiff.TagID other than 317 cannot be set. Once image data are written to a directory its layout tags cannot be changed. With mode 'w', 'w8' or 'a' the reading functions and getTag raise an error. New files are little-endian; mode 'a' and 'r+' keep the byte order and the TIFF or BigTIFF layout of the file. In mode 'r+' a changed directory is written at the end of the file and linked in place of the old one (the old directory stays in the file unused, as with LibTIFF): by rewriteDirectory, by close, and before the next reading function, getTag or change of directory; strip or tile data that are not longer than the stored ones are overwritten where they lie; writeDirectory raises an error in mode 'r+', and a SubIFD cannot be changed. close(t) raises an error when the pending directory lacks a required tag (the object is closed all the same), and clearing the last copy of an open object closes it. Reading: classic TIFF and BigTIFF, either byte order, strips and tiles, chunky and separate planes, compression None, LZW, AdobeDeflate, Deflate and PackBits, Predictor 1, 2 and 3 (floating point). JPEG, CCITT, JPEG 2000 and the other schemes, samples of other bit depths or of different depths per sample, complex samples, ImageDepth above 1 and YCbCr images with subsampled chroma raise an error that names the reason; getTag still works on such directories. The RGBA interface does not convert YCbCr, CIELab or signed and floating-point data. numberOfStrips, computeStrip and the strip readers raise an error on a tiled image, and the tile functions on a stripped one. Tags outside Tiff.TagID can be read by number. The unsuppressed display of a Tiff object, whos and fieldnames show a 1-by-1 structure with the field FileName; class, isa, isobject, isstruct, isvalid, disp and delete treat it as a Tiff object, and disp(t) prints the file, the mode and the main tags. In dot form a method used as an argument or as a whole right-hand side needs its parentheses: n = t.numberOfStrips(). [RGB, alpha] = t.readRGBAImage() needs t to be a variable. The name Tiff without arguments is a structure of the constant structures instead of an error. methods, properties, isprop, ismethod and Tiff.getVersion are not available for Tiff objects, and a Tiff object saved in a MAT-file loads as a structure. Outputs are bounded by the engine element limit and workspace budget, at most 512 Tiff objects exist at once, tag values over 16 MiB are refused, and reads are cancellable. File functions are unavailable in the browser.
+Reference: https://www.mathworks.com/help/matlab/ref/tiff.html
+Reference: TIFF Revision 6.0 (Adobe, 1992); Adobe Photoshop TIFF Technical Notes (2002)
+
+## plotSFR
+Plot spatial frequency response curves from eSFR sharpness measurements.
+Syntax: plotSFR(sharpnessTable)
+Syntax: plotSFR(sharpnessTable, 'ROIIndex', idx, 'displayLegend', tf, 'displayTitle', tf)
+sharpnessTable is a per-ROI or aggregate table returned by measureSharpness. By default the first measured ROI is shown. ROIIndex selects ROI numbers (duplicates are dropped); aggregate tables show each Orientation and ignore ROIIndex. Each axes has channel curves versus F, solid up to 0.5 line pairs per pixel and dashed beyond Nyquist. displayLegend and displayTitle default to true and accept logical or numeric 0 or 1.
+Example: [X,Y]=meshgrid(1:120,1:160); t=5*(pi/180); d=(X-60.3)*cos(t)+(Y-80.5)*sin(t); I=0.1+0.8*0.5*(1+erf(d/sqrt(2))); T=measureSharpness(I,[11 11 98 138]); plotSFR(T); numel(get(gcf,'Children'))   % 1
+Differences from MATLAB: selected ROIs or aggregate orientations are tiled in one new figure instead of opening one figure per ROI. At most 16 axes and 1,000,000 plotted samples per call, within the engine memory budget; cancellable. Parent is not supported yet. ShowMTF50 is not a documented option and is rejected.
+Reference: https://www.mathworks.com/help/images/ref/plotsfr.html
+
+## poly2mask
+Convert a polygon to a binary region mask.
+Syntax: BW = poly2mask(xi, yi, m, n)
+xi and yi are the vertex x (column) and y (row) coordinates, vectors of equal length; the polygon is closed automatically. BW is an m-by-n logical mask. Pixels follow the documented subpixel rule: each pixel is split into a 5-by-5 grid, the vertices snap to the nearest grid intersection, the edges run along grid lines between them, and a pixel is in the mask when its central subpixel lies inside. To cover a block of pixels exactly, put the edges on the outer pixel borders (for example 0.5 and 3.5). Self-intersecting polygons use the even-odd rule. Fewer than three vertices, or a polygon of zero area, give an all-false mask.
+Example: double(poly2mask([0.5 3.5 3.5 0.5], [0.5 0.5 2.5 2.5], 3, 4))   % [1 1 1 0; 1 1 1 0; 0 0 0 0]
+Example: nnz(poly2mask([1 3 3 1], [1 1 3 3], 4, 4))   % 4
+Differences from MATLAB: Not checked against MATLAB yet. A coordinate exactly halfway between two subpixel grid lines (every integer coordinate is) snaps to the lower line, so pixel centres on a left or top edge are inside and those on a right or bottom edge are outside. NaN and Inf coordinates raise an error, and coordinates must lie within 1e12. The mask is bounded by the engine element limit and workspace budget; cancellable.
+Reference: https://www.mathworks.com/help/images/ref/poly2mask.html
+
+## roipoly
+Create a polygonal region-of-interest mask from specified or interactively drawn vertices.
+Syntax: BW = roipoly()
+Syntax: BW = roipoly(I)
+Syntax: BW = roipoly(xref, yref, I)
+Syntax: BW = roipoly(I, xi, yi)
+Syntax: BW = roipoly(m, n, xi, yi)
+Syntax: BW = roipoly(xref, yref, I, xi, yi)
+Syntax: [BW, xi2, yi2] = roipoly(___)
+Syntax: [xrefout, yrefout, BW, xi2, yi2] = roipoly(___)
+The mask has the size of the first two dimensions of the grayscale or RGB image I (or m-by-n) and follows the poly2mask pixel rule. With xref and yref (2-element world limits of the first and last column and row centres) the vertices are world coordinates. xi2 and yi2 are the vertices as given, as column vectors, with the first vertex repeated at the end when the polygon was not closed. xrefout and yrefout are the world limits ([1 n] and [1 m] without xref and yref).
+Example: double(roipoly(zeros(3,4), [0.5 2.5 2.5 0.5], [0.5 0.5 3.5 3.5]))   % [1 1 0 0; 1 1 0 0; 1 1 0 0]
+Example: [BW, xi, yi] = roipoly(4, 4, [1 3 3], [1 1 3]); xi'   % [1 3 3 1]
+Interactive forms use the desktop figure: click polygon vertices, double-click or Enter finishes, and Esc returns empty outputs. Returned xi2/yi2 close the polygon by repeating its first vertex. XData/YData are respected. Headless and browser hosts report that interactive input needs the desktop figure. Differences from MATLAB: roipoly with no output does not display the resulting mask.
+Reference: https://www.mathworks.com/help/images/ref/roipoly.html
+
+## roicolor
+Select a region of interest by intensity or colour index.
+Syntax: BW = roicolor(I, low, high)
+Syntax: BW = roicolor(I, v)
+BW = roicolor(I, low, high) is (I >= low) & (I <= high); BW = roicolor(I, v) is true where I equals one of the values in the vector v (as ismember). BW is a logical array the size of I. I may be any real numeric or logical array.
+Example: double(roicolor(uint8([0 10; 20 30]), 5, 25))   % [0 1; 1 0]
+Example: double(roicolor([1 2 3 4], [2 4]))   % [0 1 0 1]
+Differences from MATLAB: Not checked against MATLAB yet.
+Reference: https://www.mathworks.com/help/images/ref/roicolor.html
+
+## roifilt2
+Filter a region of interest of an image.
+Syntax: J = roifilt2(h, I, BW)
+Syntax: J = roifilt2(I, BW, fun)
+J = roifilt2(h, I, BW) filters the 2-D image I with the 2-D filter h as imfilter does by default (correlation, zero padding, output the size of I) and keeps the filtered values where the mask BW is nonzero and the values of I elsewhere. J has the class of I; integer results are rounded and saturated. J = roifilt2(I, BW, fun) calls the function handle fun once on I; fun must return an array the size of I, and J is fun(I) where BW is nonzero and I elsewhere, in the class of fun's result. BW must be the size of I.
+Example: J = roifilt2(ones(3)/9, magic(3), logical([0 0 0; 0 1 0; 0 0 0])); J(2,2)   % 5
+Example: J = roifilt2(uint8(magic(3)), logical(eye(3)), @(x) x * 2); double(J)   % [16 1 6; 3 10 7; 4 9 4]
+Differences from MATLAB: Not checked against MATLAB yet. Only the masked pixels are computed; pixels next to the image border use zero padding as imfilter does.
+Reference: https://www.mathworks.com/help/images/ref/roifilt2.html
+
+## regionfill
+Fill image regions by inward interpolation.
+Syntax: J = regionfill(I, mask)
+Syntax: J = regionfill(I, x, y)
+Each pixel where mask is nonzero is replaced by the solution of the discrete Laplace equation (each filled pixel equals the mean of its 4 in-image neighbours), with the unmasked pixels around the regions as fixed boundary values. regionfill(I, x, y) fills the polygon with vertices x, y (the poly2mask pixel rule). I is a 2-D single, double, int8, int16, int32, uint8, uint16 or uint32 matrix and J has its size and class.
+Example: J = regionfill(magic(5), logical([0 0 0 0 0; 0 0 0 0 0; 0 0 1 0 0; 0 0 0 0 0; 0 0 0 0 0])); J(3,3)   % 13
+Example: [X, Y] = meshgrid(1:6); R = X + Y; J = regionfill(R, [2.5 4.5 4.5 2.5], [2.5 2.5 4.5 4.5]); max(abs(J(:) - R(:)))   % 0
+Differences from MATLAB: Not checked against MATLAB yet. With every pixel masked there is no boundary and I is returned unchanged. The sparse system is solved by a direct Cholesky factorization, bounded by the workspace budget; cancellable before and after the solve.
+Reference: https://www.mathworks.com/help/images/ref/regionfill.html
+
+## axes2pix
+Convert axes coordinates to intrinsic pixel coordinates.
+Syntax: pixelCoord = axes2pix(n, extent, axesCoord)
+n is the number of image columns (for x) or rows (for y) and extent the world limits [first last] of the first and last pixel centres (an image's XData or YData). pixelCoord = (axesCoord - first) * (n - 1) / (last - first) + 1, element by element, with the shape of axesCoord. Reversed limits flip the direction. A scalar extent (or n = 1) means unit spacing from that first centre. Values outside the extent are extrapolated. The result is single when all inputs are single, otherwise double.
+Example: axes2pix(10, [10 100], [10 30 100])   % [1 3 10]
+Example: axes2pix(10, [100 10], 30)   % 8
+Differences from MATLAB: Not checked against MATLAB yet.
+Reference: https://www.mathworks.com/help/images/ref/axes2pix.html
+## visboundaries
+Draw region boundaries of a binary image on the current axes.
+Syntax: visboundaries(BW)
+Syntax: visboundaries(B)
+Syntax: visboundaries(ax, ___)
+Syntax: visboundaries(___, Name, Value)
+Syntax: h = visboundaries(___)
+BW is a 2-D logical or numeric image (nonzero is foreground); its boundaries come from bwboundaries(BW). B is a cell array of Q-by-2 [row column] boundary points, as bwboundaries returns. The lines are added to the axes without clearing them. Name-Value: Color (default 'red'), LineStyle ('-'), LineWidth (2), EnhanceVisibility (true: a white line LineWidth + 1 wide is drawn under the coloured one).
+Example: BW=false(5); BW(2:3,2:4)=true; h=visboundaries(BW); [numel(h) get(h(1),'LineWidth')]   % [2 2]
+Differences from MATLAB: there is no hggroup object: h is the coloured line, followed by the white under-line when EnhanceVisibility is on. All boundaries of one call are one line with NaN separators. At most 4,000,000 points per call; cancellable.
+Reference: https://www.mathworks.com/help/images/ref/visboundaries.html
+
+## viscircles
+Draw circles on the current axes.
+Syntax: viscircles(centers, radii)
+Syntax: viscircles(ax, centers, radii)
+Syntax: viscircles(___, Name, Value)
+Syntax: h = viscircles(___)
+centers is an N-by-2 matrix of [x y] centres and radii an N-element vector (one value is used for every circle). The circles are added to the axes without clearing them. Name-Value: Color (default 'red'), LineStyle ('-'), LineWidth (2), EnhanceVisibility (true: a white circle LineWidth + 1 wide is drawn under each coloured circle).
+Example: h=viscircles([10 10],5,'EnhanceVisibility',false); x=get(h,'XData'); y=get(h,'YData'); max(abs(hypot(x-10,y-10)-5))<1e-12   % 1
+Differences from MATLAB: there is no hggroup object: h is the coloured line, followed by the white under-line when EnhanceVisibility is on. Each circle is a closed polygon of about one segment per unit of perimeter (32 to 1024 segments); circles are separated by NaN in one line. At most 100,000 circles per call; cancellable.
+Reference: https://www.mathworks.com/help/images/ref/viscircles.html
+
+## imcontour
+Contour plot of image data on image-style axes.
+Syntax: imcontour(I)
+Syntax: imcontour(I, n)
+Syntax: imcontour(I, v)
+Syntax: imcontour(x, y, ___)
+Syntax: imcontour(___, LineSpec)
+Syntax: [C, h] = imcontour(___)
+I is a 2-D grayscale image (double, single, integer or logical). n draws n levels equally spaced strictly inside the data range (linspace(min, max, n+2) without its end points); a vector v draws those levels ([v v] draws one). x and y are [min max] spans or one coordinate per column / row. The axes get y reversed (axis ij) and one data unit square (axis image). C is the contour matrix and h the contour object.
+Example: [C,h]=imcontour((0:4)'+(0:5),3); get(h,'LevelList')   % [2.25 4.5 6.75]
+Differences from MATLAB: without n or v the automatic levels of contour are used. Bounded by the contour limits; cancellable.
+Reference: https://www.mathworks.com/help/images/ref/imcontour.html
+
+## warp
+Display an image as a texture on a surface.
+Syntax: warp(X, map)
+Syntax: warp(I, n)
+Syntax: warp(BW)
+Syntax: warp(RGB)
+Syntax: warp(Z, ___)
+Syntax: warp(X, Y, Z, ___)
+Syntax: h = warp(___)
+Without Z the surface is flat (height 0) on the image grid and seen from above; with Z (and X, Y) the image is stretched over that surface. Gray images use n gray levels over the class range (64 by default, 2 for logical images); indexed images use map (doubles index from 1, integers from 0); truecolor images are reduced to at most 256 colours with rgb2ind(RGB, 256, 'nodither'). The surface has EdgeColor 'none'; the axes y direction is reversed and the axes colormap and CLim are set for the image.
+Example: h=warp(uint8([0 128; 255 64]),4); get(h,'CData')   % [1 4 3 2]
+Differences from MATLAB: the surface object has no 'texturemap' FaceColor yet: the image is sampled at the surface vertices (nearest pixel when the sizes differ) and shown with FaceColor 'interp' through the axes colormap, so CData holds colormap rows. At most 1,000,000 vertices.
+Reference: https://www.mathworks.com/help/images/ref/warp.html
+
+## subimage
+Display an image with its own colours in the current axes.
+Syntax: subimage(X, map)
+Syntax: subimage(I)
+Syntax: subimage(BW)
+Syntax: subimage(RGB)
+Syntax: subimage(x, y, ___)
+Syntax: h = subimage(___)
+The image is converted to truecolor so several images with different colormaps can share one figure: indexed images through map (doubles index from 1, integers from 0, clamped to the map), gray and binary images as gray on their class range (double values clipped to [0, 1]), truecolor images unchanged. x and y set XData and YData. The image is drawn with image and axis image.
+Example: h=subimage(uint8([0 1]),[1 0 0;0 0 1]); c=get(h,'CData'); c(:)'   % [1 0 0 0 0 1]
+Differences from MATLAB: the converted CData is double for indexed and gray images.
+Reference: https://www.mathworks.com/help/images/ref/subimage.html
+
+## truesize
+Resize a figure so one image pixel is one screen pixel.
+Syntax: truesize
+Syntax: truesize(fig)
+Syntax: truesize([mrows ncols])
+Syntax: truesize(fig, [mrows ncols])
+Uses the last image in the current axes of fig (default: the current figure), or the given [mrows ncols], and sets the figure width and height so the axes is ncols by mrows pixels. Images smaller than 32 pixels on a side leave the figure size unchanged (as imshow). The current figure stays current.
+Example: imshow(rand(64,128),'Border','tight'); truesize; p=get(gcf,'Position'); p(3:4)   % [128 64]
+Differences from MATLAB: the axes keeps its normalized position; the figure is resized around it.
+Reference: https://www.mathworks.com/help/images/ref/truesize.html
+
+## montage
+Display several images as one image in a grid.
+Syntax: montage(imagelist)
+Syntax: montage(I)
+Syntax: montage(___, map)
+Syntax: montage(___, Name, Value)
+Syntax: h = montage(___)
+imagelist is a cell array of images or file names, or a string array of file names. I is M-by-N-by-K or M-by-N-by-1-by-K (gray) or M-by-N-by-3-by-K (colour). The grid is filled row by row and is about square by default. With map, gray and binary images are indexed images shown through map. Mixed classes are converted with im2double; the result is RGB when any image is RGB, map is given or the background is not black. h is the image object; get(h, 'CData') is the montage.
+Name-Value: Size [nrows ncols] (NaN or Inf: computed), Indices, DisplayRange (gray results), BorderSize (padding on every side of each thumbnail), BackgroundColor (default 'black'), ThumbnailSize [height width] (default: the first image's size; images are resized keeping their aspect ratio and centred), ThumbnailInterpolation (default 'bicubic'), Interpolation, Parent.
+Example: h=montage(uint8(cat(3,[1 2],[3 4],[5 6]))); size(get(h,'CData'))   % [2 4]
+Differences from MATLAB: image datastores are not accepted (pass a cell array or a string array of file names); file images are read with their first output only (an indexed file shows its indices). The montage is bounded by the engine element limit; cancellable.
+Reference: https://www.mathworks.com/help/images/ref/montage.html
+
+## imblend
+Blend a foreground image into a background image.
+Syntax: B = imblend(fg, bg)
+Syntax: B = imblend(fg, bg, mask)
+Syntax: B = imblend(___, Name, Value)
+fg and bg are 2-D gray or RGB images (single, double, int16, uint8, uint16); B has the size and class of bg. The foreground's top-left pixel is placed at Location [x y] of bg (default [1 1]; zero, negative and fractional values are allowed, fractional ones interpolate bilinearly) and only the overlap is blended. mask (the foreground size, nonzero = blend; default all true) selects the pixels. Values are blended on the unit scale (im2double); a gray fg on an RGB bg is repeated in all channels, an RGB fg on a gray bg is converted with rgb2gray weights.
+Mode: "Alpha" (default) a*fg + (1-a)*bg with ForegroundOpacity a (default 0.7); "Min", "Max", "Average"; "Overlay" with bg as the base (bg < 0.5: 2*fg*bg, else 1 - 2*(1-fg)*(1-bg)); "Guided" smooths the mask with imguidedfilter guided by fg (FilterSize, default [3 3]) and blends with it; "Poisson" solves the Poisson equation inside the mask with the foreground gradients and the background on the mask boundary; "PoissonMixGradients" uses at each pixel pair the larger of the foreground and background gradients.
+Example: imblend([1 1],[0 0],'ForegroundOpacity',0.25)   % [0.25 0.25]
+Differences from MATLAB: the Poisson modes are solved with conjugate gradients (at most 20,000 iterations, relative residual 1e-12) and their results are not clipped for single and double images. Cancellable.
+Reference: https://www.mathworks.com/help/images/ref/imblend.html
+
+## imgca
+Current axes that contains an image.
+Syntax: ax = imgca
+Syntax: ax = imgca(fig)
+imgca returns the axes holding an image in the most recent image figure: the current figure when it holds an image, otherwise the first figure in get(groot, 'Children') order that does. Within a figure it is the CurrentAxes when that axes holds an image, otherwise the axes of the figure's last image (findobj order). This can differ from gca. With no figure holding an image, imgca creates new axes; imgca(fig) then returns [].
+Example: f = figure; subplot(1,2,1); imshow(magic(4), []); subplot(1,2,2); plot(1:3); isequal(imgca, gca)   % false
+Differences from MATLAB: UI figures (uifigure) are not searched by imgca without arguments; pass the UI figure as fig. There is no Image Tool.
+Reference: https://www.mathworks.com/help/images/ref/imgca.html
+
+## imgcf
+Current figure that contains an image.
+Syntax: fig = imgcf
+fig is the current figure when it holds an image, otherwise the first figure in get(groot, 'Children') order that holds one. When no open figure holds an image, imgcf creates a new figure.
+Example: f = figure; imshow(magic(4), []); figure; plot(1:3); isequal(imgcf, f)   % true
+Differences from MATLAB: UI figures (uifigure) are not searched. There is no Image Tool.
+Reference: https://www.mathworks.com/help/images/ref/imgcf.html
+
+## imhandles
+Image objects under a figure, axes, panel or image.
+Syntax: himage = imhandles(hparent)
+hparent is a figure, axes, uipanel or image. himage is a column of the image objects that have hparent as an ancestor (hparent itself when it is an image), in findobj order: axes by axes, the images of each axes newest first (the axes Children order). Without images the result is an empty graphics array.
+Example: figure; subplot(1,2,1); imshow(magic(4), []); subplot(1,2,2); imshow(rand(3)); numel(imhandles(gcf))   % 2
+Differences from MATLAB: none known; color bars are never image objects here.
+Reference: https://www.mathworks.com/help/images/ref/imhandles.html
+
+## imattributes
+Size, class and type of an image.
+Syntax: attrs = imattributes
+Syntax: attrs = imattributes(img)
+Syntax: attrs = imattributes(I)
+attrs is a cell array of character vectors: names in the first column, values in the second. Rows: 'Width (columns)', 'Height (rows)', 'Class', 'Image type' ('intensity', 'truecolor', 'binary' or 'indexed'), and for intensity and indexed images 'Minimum intensity' and 'Maximum intensity' (the smallest and largest value or index, NaN ignored): 6-by-2 for intensity and indexed images, 4-by-2 for truecolor and binary images. Without arguments imattributes describes the image of the current figure (the one imgca would choose) and returns [] when the current figure holds no image. img is an image object: M-by-N-by-3 CData is truecolor, direct CDataMapping indexed, logical CData binary, anything else intensity. I is an image array (truecolor, binary or intensity). Values are num2str of the number.
+Example: attrs = imattributes(uint8([0 10; 200 255]))   % 6x2 cell; Minimum intensity '0', Maximum intensity '255'
+Example: h = imshow(cat(3, [1 0], [0 1], [0 0])); imattributes(h)   % 4x2 cell; Image type 'truecolor'
+Differences from MATLAB: there is no imagemodel object; pass the image object or the image array.
+Reference: https://www.mathworks.com/help/images/ref/imattributes.html
+
+## imdisplayrange
+Display range readout for the images of a figure.
+Syntax: imdisplayrange
+Syntax: imdisplayrange(h)
+Syntax: imdisplayrange(hParent, hImage)
+Syntax: hTool = imdisplayrange(___)
+Adds a text readout "Display range: [lo hi]" at the lower right of the figure (h a figure, axes or image: its figure; hParent a figure or uipanel). For one intensity image it shows the CLim of the image's axes; for an indexed, truecolor or binary image "[]"; with several images "[black white]". h must contain at least one image. hTool is the readout object; its String is the text.
+Example: imshow(uint8([0 10; 200 255])); t = imdisplayrange; get(t, 'String')   % 'Display range: [0 255]'
+Differences from MATLAB: there is no pointer tracking: the readout follows CLim and image changes after each statement but does not follow the pointer over several images. hTool is a text uicontrol (160 by 24 pixels), not a panel, because classic figures hold no uipanel here.
+Reference: https://www.mathworks.com/help/images/ref/imdisplayrange.html
+## images.roi.Point
+Point region-of-interest object on an axes.
+Syntax: roi = images.roi.Point
+Syntax: roi = images.roi.Point(ax)
+Syntax: roi = images.roi.Point(___, Name, Value)
+Creates the ROI on the axes ax (default: the current axes). Position is [x y]. Until Position is set the ROI is not drawn.
+Properties: Position, MarkerSize (points, default 6), Color (RGB triplet, color name or hexadecimal code; default [0 0.447 0.741]), LineWidth (points, default 2.25), StripeColor and SelectedColor ('none' or a color), Selected, Visible, Label, LabelVisible, LabelTextColor, LabelAlpha, Tag, UserData, HandleVisibility, Parent, and the stored interaction properties Deletable, DrawingArea, InteractionsAllowed and ContextMenu.
+The ROI is a graphics handle: copies refer to the same object, get, set and dot access read and write the properties, class(roi) is 'images.roi.Point', and isvalid, delete, findobj and the axes Children list work as for other axes children. Methods: bringToFront, addlistener, delete, isvalid. A point has no area: createMask and inROI are not defined for it.
+Example: p = images.roi.Point(gca,'Position',[3 4],'Label','A'); p.Position   % [3 4]
+Example: p = images.roi.Point; p.Position = [7 2]; class(p)   % 'images.roi.Point'
+Differences from MATLAB: only the programmatic forms exist; draw, wait and beginDrawingFromPoint report that interactive drawing needs the desktop figure (not yet supported). The interaction properties are stored and returned but have no effect yet, and addlistener stores listeners that no event fires yet. ROIs do not change the axes limits and are not saved in figure files. An axes holds at most 256 ROIs.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.point.html
+
+## images.roi.Line
+Line segment region-of-interest object on an axes.
+Syntax: roi = images.roi.Line
+Syntax: roi = images.roi.Line(ax)
+Syntax: roi = images.roi.Line(___, Name, Value)
+Creates the ROI on the axes ax (default: the current axes). Position is the 2-by-2 matrix [x1 y1; x2 y2] of the two end points.
+Properties: Position, MarkerSize (points, default 6), Color (RGB triplet, color name or hexadecimal code; default [0 0.447 0.741]), LineWidth (points, default 2.25), StripeColor and SelectedColor ('none' or a color), Selected, Visible, Label, LabelVisible, LabelTextColor, LabelAlpha, Tag, UserData, HandleVisibility, Parent, and the stored interaction properties Deletable, DrawingArea, InteractionsAllowed and ContextMenu.
+The ROI is a graphics handle: copies refer to the same object, get, set and dot access read and write the properties, class(roi) is 'images.roi.Line', and isvalid, delete, findobj and the axes Children list work as for other axes children. Methods: createMask (the pixels of the Bresenham line between the end points rounded to the nearest pixel), bringToFront, addlistener, delete, isvalid. inROI is not defined for a line.
+Example: l = images.roi.Line('Position',[1 1; 5 3]); createMask(l,4,6)   % the pixels of the digital line from (1,1) to (5,3)
+Example: l = images.roi.Line('Position',[1 1; 5 3],'Color','r'); l.Position(2,:)   % [5 3]
+Differences from MATLAB: only the programmatic forms exist; draw, wait and beginDrawingFromPoint report that interactive drawing needs the desktop figure (not yet supported). The interaction properties are stored and returned but have no effect yet, and addlistener stores listeners that no event fires yet. ROIs do not change the axes limits and are not saved in figure files. An axes holds at most 256 ROIs.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.line.html
+
+## images.roi.Rectangle
+Rectangular region-of-interest object on an axes.
+Syntax: roi = images.roi.Rectangle
+Syntax: roi = images.roi.Rectangle(ax)
+Syntax: roi = images.roi.Rectangle(___, Name, Value)
+Creates the ROI on the axes ax (default: the current axes). Position is [xmin ymin width height]. RotationAngle is in degrees; a positive angle turns the shape from the +x axis towards the +y axis, which is clockwise on an image (its y axis points down). Position is the rectangle before rotation; Vertices holds the four corners after rotation about the center.
+Properties: Position, RotationAngle, AspectRatio (height/width), FixedAspectRatio, Rotatable, FaceAlpha (0..1, default 0.2), FaceSelectable, MarkerSize, Vertices (read-only), Color (RGB triplet, color name or hexadecimal code; default [0 0.447 0.741]), LineWidth (points, default 2.25), StripeColor and SelectedColor ('none' or a color), Selected, Visible, Label, LabelVisible, LabelTextColor, LabelAlpha, Tag, UserData, HandleVisibility, Parent, and the stored interaction properties Deletable, DrawingArea, InteractionsAllowed and ContextMenu.
+The ROI is a graphics handle: copies refer to the same object, get, set and dot access read and write the properties, class(roi) is 'images.roi.Rectangle', and isvalid, delete, findobj and the axes Children list work as for other axes children. Methods: createMask, inROI, bringToFront, addlistener, delete, isvalid.
+Example: r = images.roi.Rectangle(gca,'Position',[2 3 4 5]); r.Position   % [2 3 4 5]
+Example: r = images.roi.Rectangle('Position',[1 1 4 2],'RotationAngle',90); r.Vertices   % [4 0; 4 4; 2 4; 2 0]
+Example: r = images.roi.Rectangle('Position',[3.5 3.5 7 7]); nnz(createMask(r,12,12))   % 49
+Differences from MATLAB: only the programmatic forms exist; draw, wait and beginDrawingFromPoint report that interactive drawing needs the desktop figure (not yet supported). The interaction properties are stored and returned but have no effect yet, and addlistener stores listeners that no event fires yet. ROIs do not change the axes limits and are not saved in figure files. An axes holds at most 256 ROIs.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.rectangle.html
+
+## images.roi.Circle
+Circular region-of-interest object on an axes.
+Syntax: roi = images.roi.Circle
+Syntax: roi = images.roi.Circle(ax)
+Syntax: roi = images.roi.Circle(___, Name, Value)
+Creates the ROI on the axes ax (default: the current axes). Center is [x y] and Radius a nonnegative number; both are needed before the circle is drawn.
+Properties: Center, Radius, FaceAlpha (0..1, default 0.2), FaceSelectable, MarkerSize, Vertices (read-only), Color (RGB triplet, color name or hexadecimal code; default [0 0.447 0.741]), LineWidth (points, default 2.25), StripeColor and SelectedColor ('none' or a color), Selected, Visible, Label, LabelVisible, LabelTextColor, LabelAlpha, Tag, UserData, HandleVisibility, Parent, and the stored interaction properties Deletable, DrawingArea, InteractionsAllowed and ContextMenu.
+The ROI is a graphics handle: copies refer to the same object, get, set and dot access read and write the properties, class(roi) is 'images.roi.Circle', and isvalid, delete, findobj and the axes Children list work as for other axes children. Methods: createMask, inROI, bringToFront, addlistener, delete, isvalid. Vertices holds 100 points of the perimeter; createMask and inROI use the exact circle.
+Example: c = images.roi.Circle('Center',[5 5],'Radius',3); inROI(c,[5 9],[5 5])   % [1; 0]
+Example: c = images.roi.Circle('Center',[10.5 10.5],'Radius',4); nnz(createMask(c,20,20))   % 52
+Differences from MATLAB: only the programmatic forms exist; draw, wait and beginDrawingFromPoint report that interactive drawing needs the desktop figure (not yet supported). The interaction properties are stored and returned but have no effect yet, and addlistener stores listeners that no event fires yet. ROIs do not change the axes limits and are not saved in figure files. An axes holds at most 256 ROIs.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.circle.html
+
+## images.roi.Ellipse
+Elliptical region-of-interest object on an axes.
+Syntax: roi = images.roi.Ellipse
+Syntax: roi = images.roi.Ellipse(ax)
+Syntax: roi = images.roi.Ellipse(___, Name, Value)
+Creates the ROI on the axes ax (default: the current axes). Center is [x y] and SemiAxes [semiaxis1 semiaxis2], the half lengths along x and y before rotation. RotationAngle is in degrees; a positive angle turns the shape from the +x axis towards the +y axis, which is clockwise on an image (its y axis points down).
+Properties: Center, SemiAxes, RotationAngle, AspectRatio (SemiAxes(2)/SemiAxes(1)), FixedAspectRatio, FaceAlpha (0..1, default 0.2), FaceSelectable, MarkerSize, Vertices (read-only), Color (RGB triplet, color name or hexadecimal code; default [0 0.447 0.741]), LineWidth (points, default 2.25), StripeColor and SelectedColor ('none' or a color), Selected, Visible, Label, LabelVisible, LabelTextColor, LabelAlpha, Tag, UserData, HandleVisibility, Parent, and the stored interaction properties Deletable, DrawingArea, InteractionsAllowed and ContextMenu.
+The ROI is a graphics handle: copies refer to the same object, get, set and dot access read and write the properties, class(roi) is 'images.roi.Ellipse', and isvalid, delete, findobj and the axes Children list work as for other axes children. Methods: createMask, inROI, bringToFront, addlistener, delete, isvalid. Vertices holds 100 points of the perimeter; createMask and inROI use the exact ellipse.
+Example: e = images.roi.Ellipse('Center',[8 6],'SemiAxes',[5 3],'RotationAngle',30); nnz(createMask(e,12,16))   % 47
+Example: e = images.roi.Ellipse('Center',[8 6],'SemiAxes',[5 3]); e.AspectRatio   % 0.6
+Differences from MATLAB: only the programmatic forms exist; draw, wait and beginDrawingFromPoint report that interactive drawing needs the desktop figure (not yet supported). The interaction properties are stored and returned but have no effect yet, and addlistener stores listeners that no event fires yet. ROIs do not change the axes limits and are not saved in figure files. An axes holds at most 256 ROIs.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.ellipse.html
+
+## images.roi.Crosshair
+Crosshair region-of-interest object on an axes.
+Syntax: roi = images.roi.Crosshair
+Syntax: roi = images.roi.Crosshair(ax)
+Syntax: roi = images.roi.Crosshair(___, Name, Value)
+Creates the ROI on the axes ax (default: the current axes). Position is [x y], where the horizontal and the vertical line cross. The lines span the axes.
+Properties: Position, Color (RGB triplet, color name or hexadecimal code; default [0 0.447 0.741]), LineWidth (points, default 2.25), StripeColor and SelectedColor ('none' or a color), Selected, Visible, Label, LabelVisible, LabelTextColor, LabelAlpha, Tag, UserData, HandleVisibility, Parent, and the stored interaction properties Deletable, DrawingArea, InteractionsAllowed and ContextMenu.
+The ROI is a graphics handle: copies refer to the same object, get, set and dot access read and write the properties, class(roi) is 'images.roi.Crosshair', and isvalid, delete, findobj and the axes Children list work as for other axes children. Methods: bringToFront, addlistener, delete, isvalid. createMask and inROI are not defined for a crosshair.
+Example: h = images.roi.Crosshair('Position',[10 20]); class(h)   % 'images.roi.Crosshair'
+Example: h = images.roi.Crosshair('Position',[10 20],'Color','y'); h.Position   % [10 20]
+Differences from MATLAB: only the programmatic forms exist; draw, wait and beginDrawingFromPoint report that interactive drawing needs the desktop figure (not yet supported). The interaction properties are stored and returned but have no effect yet, and addlistener stores listeners that no event fires yet. ROIs do not change the axes limits and are not saved in figure files. An axes holds at most 256 ROIs.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.crosshair.html
+
+## drawpoint
+Create a point ROI on an image or axes.
+Desktop: Click to place the point. Esc cancels without creating a ROI. Post-draw moving, reshaping, listener events and wait(roi) are supported in desktop figures.
+Syntax: roi = drawpoint(Name, Value)
+Syntax: roi = drawpoint(ax, Name, Value)
+Creates an images.roi.Point object on the axes ax (default: the current axes) and returns its handle. Give Position as [x y]. Every property of the class can be given as a name-value argument; see help images.roi.Point.
+The ROI is drawn over the image with its edge in Color and, for filled shapes, its face at FaceAlpha.
+Example: imshow(zeros(20,30)); p = drawpoint('Position',[12 7],'Color','r'); p.Position   % [12 7]
+Differences from MATLAB: the form without geometry blocks for desktop pointer input; headless and browser hosts report a clear error. ROIs do not change the axes limits and are not saved in figure files.
+Reference: https://www.mathworks.com/help/images/ref/drawpoint.html
+
+## drawline
+Create a line segment ROI on an image or axes.
+Desktop: Drag from the first endpoint to the second. Esc cancels without creating a ROI. Post-draw moving, reshaping, listener events and wait(roi) are supported in desktop figures.
+Syntax: roi = drawline(Name, Value)
+Syntax: roi = drawline(ax, Name, Value)
+Creates an images.roi.Line object on the axes ax (default: the current axes) and returns its handle. Give Position as [x1 y1; x2 y2]. Every property of the class can be given as a name-value argument; see help images.roi.Line.
+The ROI is drawn over the image with its edge in Color and, for filled shapes, its face at FaceAlpha.
+Example: imshow(zeros(20,30)); l = drawline('Position',[3 4; 25 15]); nnz(createMask(l))   % 23
+Differences from MATLAB: the form without geometry blocks for desktop pointer input; headless and browser hosts report a clear error. ROIs do not change the axes limits and are not saved in figure files.
+Reference: https://www.mathworks.com/help/images/ref/drawline.html
+
+## drawrectangle
+Create a rectangular ROI on an image or axes.
+Desktop: Drag between opposite corners. Esc cancels without creating a ROI. Post-draw moving, reshaping, listener events and wait(roi) are supported in desktop figures.
+Syntax: roi = drawrectangle(Name, Value)
+Syntax: roi = drawrectangle(ax, Name, Value)
+Creates an images.roi.Rectangle object on the axes ax (default: the current axes) and returns its handle. Give Position as [xmin ymin width height]; RotationAngle (degrees) is optional. Every property of the class can be given as a name-value argument; see help images.roi.Rectangle.
+The ROI is drawn over the image with its edge in Color and, for filled shapes, its face at FaceAlpha.
+Example: imshow(zeros(20,30)); r = drawrectangle('Position',[5 4 10 8]); nnz(createMask(r))   % 80
+Example: imshow(zeros(20,30)); r = drawrectangle(gca,'Position',[5 4 10 8],'StripeColor','r','Label','ROI 1'); r.Label   % 'ROI 1'
+Differences from MATLAB: the form without geometry blocks for desktop pointer input; headless and browser hosts report a clear error. ROIs do not change the axes limits and are not saved in figure files.
+Reference: https://www.mathworks.com/help/images/ref/drawrectangle.html
+
+## drawcircle
+Create a circular ROI on an image or axes.
+Desktop: Press at the center and drag to set the radius. Esc cancels without creating a ROI. Post-draw moving, reshaping, listener events and wait(roi) are supported in desktop figures.
+Syntax: roi = drawcircle(Name, Value)
+Syntax: roi = drawcircle(ax, Name, Value)
+Creates an images.roi.Circle object on the axes ax (default: the current axes) and returns its handle. Give Center as [x y] and Radius. Every property of the class can be given as a name-value argument; see help images.roi.Circle.
+The ROI is drawn over the image with its edge in Color and, for filled shapes, its face at FaceAlpha.
+Example: imshow(zeros(20,20)); c = drawcircle('Center',[10.5 10.5],'Radius',4); nnz(createMask(c))   % 52
+Differences from MATLAB: the form without geometry blocks for desktop pointer input; headless and browser hosts report a clear error. ROIs do not change the axes limits and are not saved in figure files.
+Reference: https://www.mathworks.com/help/images/ref/drawcircle.html
+
+## drawellipse
+Create an elliptical ROI on an image or axes.
+Desktop: Drag between opposite bounding-box corners. Esc cancels without creating a ROI. Post-draw moving, reshaping, listener events and wait(roi) are supported in desktop figures.
+Syntax: roi = drawellipse(Name, Value)
+Syntax: roi = drawellipse(ax, Name, Value)
+Creates an images.roi.Ellipse object on the axes ax (default: the current axes) and returns its handle. Give Center as [x y] and SemiAxes as [semiaxis1 semiaxis2]; RotationAngle (degrees) is optional. Every property of the class can be given as a name-value argument; see help images.roi.Ellipse.
+The ROI is drawn over the image with its edge in Color and, for filled shapes, its face at FaceAlpha.
+Example: imshow(zeros(20,30)); e = drawellipse('Center',[15.5 10.5],'SemiAxes',[8 4]); nnz(createMask(e))   % 100
+Differences from MATLAB: the form without geometry blocks for desktop pointer input; headless and browser hosts report a clear error. ROIs do not change the axes limits and are not saved in figure files.
+Reference: https://www.mathworks.com/help/images/ref/drawellipse.html
+
+## drawcrosshair
+Create a crosshair ROI on an image or axes.
+Desktop: Click to place the crosshair. Esc cancels without creating a ROI. Post-draw moving, reshaping, listener events and wait(roi) are supported in desktop figures.
+Syntax: roi = drawcrosshair(Name, Value)
+Syntax: roi = drawcrosshair(ax, Name, Value)
+Creates an images.roi.Crosshair object on the axes ax (default: the current axes) and returns its handle. Give Position as [x y]. Every property of the class can be given as a name-value argument; see help images.roi.Crosshair.
+The ROI is drawn over the image with its edge in Color and, for filled shapes, its face at FaceAlpha.
+Example: imshow(zeros(20,30)); h = drawcrosshair('Position',[12 7]); h.Position   % [12 7]
+Differences from MATLAB: the form without geometry blocks for desktop pointer input; headless and browser hosts report a clear error. ROIs do not change the axes limits and are not saved in figure files.
+Reference: https://www.mathworks.com/help/images/ref/drawcrosshair.html
+
+## createMask
+Create a binary mask image from a ROI object.
+Syntax: bw = createMask(roi)
+Syntax: bw = createMask(roi, m, n)
+Syntax: bw = createMask(roi, I)
+Syntax: bw = createMask(roi, hImage)
+Returns a logical image that is true at the pixels inside the ROI. createMask(roi) sizes the mask like the image shown in the ROI's axes; m and n, an image array I or an Image object hImage give the size instead. Pixel (r, c) is centred at x = c, y = r, or at the XData/YData position of the image shown in the axes.
+A pixel is inside when its centre is inside the ROI. A centre exactly on the boundary counts only when the ROI lies to its left (then above it): a rectangle with corners at pixel centres keeps the pixels of its right and bottom edges and not those of its left and top edges, as poly2mask does. Circles and ellipses are tested exactly. For images.roi.Line the mask holds the pixels of the Bresenham line between the end points rounded to the nearest pixel.
+Supported classes: images.roi.Rectangle, Circle, Ellipse and Line. A mask larger than the image shown in the axes is false beyond that image; a smaller one is cropped.
+Example: r = images.roi.Rectangle('Position',[3.5 3.5 7 7]); bw = createMask(r,12,12); nnz(bw)   % 49
+Example: r = images.roi.Rectangle('Position',[4 4 6 6]); bw = createMask(r,12,12); [find(any(bw,2),1) find(any(bw,1),1)]   % [5 5]
+Example: imshow(zeros(20,30)); c = drawcircle('Center',[15 10],'Radius',5.5); size(createMask(c))   % [20 30]
+Differences from MATLAB: MATLAB rasterizes the outline polygon of a circle or ellipse; MatRust tests the exact shape, so single boundary pixels can differ. The mask is limited by the workspace memory budget; the calculation is cancellable.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.assistedfreehand.createmask.html
+Reference: https://www.mathworks.com/help/images/ref/poly2mask.html
+
+## inROI
+Test whether points are inside a ROI object.
+Syntax: tf = inROI(roi, x, y)
+Returns a logical column with one element per point (x(k), y(k)): true when the point is inside the ROI or on its boundary. x and y are numeric arrays with the same number of elements. Supported classes: images.roi.Rectangle, Circle and Ellipse (rotation included).
+Example: r = images.roi.Rectangle('Position',[190 308 682 276]); inROI(r,[335 335 190],[200 400 308])   % [0; 1; 1]
+Example: c = images.roi.Circle('Center',[5 5],'Radius',3); inROI(c,[5 8 9],[5 5 5])   % [1; 1; 0]
+Differences from MATLAB: the four-argument form inROI(roi,x,y,z) is for images.roi.Cuboid, which is not supported yet. NaN coordinates are outside.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.assistedfreehand.inroi.html
+
+## bringToFront
+Bring a ROI to the front of the stacking order of its axes.
+Syntax: bringToFront(roi)
+Moves the ROI in front of the other ROIs of its axes: it is drawn last and becomes the first ROI in the axes Children list.
+Example: a = images.roi.Circle('Center',[5 5],'Radius',3); b = images.roi.Circle('Center',[6 5],'Radius',3); bringToFront(a); c = get(gca,'Children'); c(1) == a   % 1
+Differences from MATLAB: ROIs are always drawn above the images, lines and other children of the axes; bringToFront orders the ROIs among themselves.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.assistedfreehand.bringtofront.html
+
+## beginDrawingFromPoint
+Draw an existing ROI starting at a specified data coordinate.
+Syntax: beginDrawingFromPoint(roi,[x y])
+Enters desktop drawing mode anchored at the supplied point, then updates the existing ROI geometry. Uses the same click, drag, Enter and double-click completion rules as draw*. Interactive forms require the desktop figure; 3-D drawing is unsupported.
+Example: r = images.roi.Rectangle; ismethod(r,'beginDrawingFromPoint')   % 1
+Reference: https://www.mathworks.com/help/images/ref/images.roi.assistedfreehand.begindrawingfrompoint.html
+
+## images.roi.Polygon
+Create an images.roi.Polygon graphics handle from an explicit position.
+Syntax: roi = images.roi.Polygon(Name, Value)
+Syntax: roi = images.roi.Polygon(ax, Name, Value)
+Position is an N-by-2 array with at least three vertices. The last vertex connects to the first. createMask uses the same 5-by-5 subpixel lattice rule as poly2mask, including its rounding and boundary ties. inROI uses even-odd membership and includes boundary points.
+Shared properties include Color, FaceAlpha for closed shapes, LineWidth, MarkerSize, StripeColor, SelectedColor, Selected, Label, LabelVisible, LabelAlpha, LabelTextColor, Visible, Tag, UserData, Parent, HandleVisibility, ContextMenu, Deletable, DrawingArea and InteractionsAllowed. Objects support class, get, set, dot properties, delete and isvalid, and appear in axes Children.
+Example: r = images.roi.Polygon('Position',[2 2;8 2;7 7;2 8]); r.Position
+Differences from MATLAB: forms without Position require interactive ROI drawing and report "needs the desktop figure (not yet supported)". Interaction settings are stored for later desktop support. ROIs retain axes limits and are not serialized in figure files. Position is limited to 65536 points. Open mask work is limited to 20000000 pixel steps and inROI polygon queries to 50000000 edge tests; calculations are cancellable.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.polygon.html
+
+## drawpolygon
+Create an images.roi.Polygon graphics handle from an explicit position or desktop pointer input.
+Desktop: Click vertices, then double-click or press Enter to finish. Esc cancels without creating a ROI. Post-draw moving, reshaping, listener events and wait(roi) are supported in desktop figures.
+Syntax: roi = drawpolygon(Name, Value)
+Syntax: roi = drawpolygon(ax, Name, Value)
+Position is an N-by-2 array with at least three vertices. The last vertex connects to the first. createMask uses the same 5-by-5 subpixel lattice rule as poly2mask, including its rounding and boundary ties. inROI uses even-odd membership and includes boundary points.
+Shared properties include Color, FaceAlpha for closed shapes, LineWidth, MarkerSize, StripeColor, SelectedColor, Selected, Label, LabelVisible, LabelAlpha, LabelTextColor, Visible, Tag, UserData, Parent, HandleVisibility, ContextMenu, Deletable, DrawingArea and InteractionsAllowed. Objects support class, get, set, dot properties, delete and isvalid, and appear in axes Children.
+Example: r = drawpolygon('Position',[2 2;8 2;7 7;2 8]); r.Position
+Differences from MATLAB: forms without Position block for desktop pointer input; headless and browser hosts report a clear error. Interaction settings are stored for later desktop support. ROIs retain axes limits and are not serialized in figure files. Position is limited to 65536 points. Open mask work is limited to 20000000 pixel steps and inROI polygon queries to 50000000 edge tests; calculations are cancellable.
+Reference: https://www.mathworks.com/help/images/ref/drawpolygon.html
+
+## images.roi.Polyline
+Create an images.roi.Polyline graphics handle from an explicit position.
+Syntax: roi = images.roi.Polyline(Name, Value)
+Syntax: roi = images.roi.Polyline(ax, Name, Value)
+Position is an N-by-2 array with at least two points, connected in order without a closing segment. createMask unions Bresenham line pixels between endpoints rounded to the nearest pixel (half ties away from zero in zero-based image indices), including both endpoints, independently of LineWidth. inROI returns true only on continuous line segments.
+Shared properties include Color, FaceAlpha for closed shapes, LineWidth, MarkerSize, StripeColor, SelectedColor, Selected, Label, LabelVisible, LabelAlpha, LabelTextColor, Visible, Tag, UserData, Parent, HandleVisibility, ContextMenu, Deletable, DrawingArea and InteractionsAllowed. Objects support class, get, set, dot properties, delete and isvalid, and appear in axes Children.
+Example: r = images.roi.Polyline('Position',[2 2;8 2;7 7;2 8]); r.Position
+Differences from MATLAB: forms without Position require interactive ROI drawing and report "needs the desktop figure (not yet supported)". Interaction settings are stored for later desktop support. ROIs retain axes limits and are not serialized in figure files. Position is limited to 65536 points. Open mask work is limited to 20000000 pixel steps and inROI polygon queries to 50000000 edge tests; calculations are cancellable.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.polyline.html
+
+## drawpolyline
+Create an images.roi.Polyline graphics handle from an explicit position or desktop pointer input.
+Desktop: Click vertices, then double-click or press Enter to finish. Esc cancels without creating a ROI. Post-draw moving, reshaping, listener events and wait(roi) are supported in desktop figures.
+Syntax: roi = drawpolyline(Name, Value)
+Syntax: roi = drawpolyline(ax, Name, Value)
+Position is an N-by-2 array with at least two points, connected in order without a closing segment. createMask unions Bresenham line pixels between endpoints rounded to the nearest pixel (half ties away from zero in zero-based image indices), including both endpoints, independently of LineWidth. inROI returns true only on continuous line segments.
+Shared properties include Color, FaceAlpha for closed shapes, LineWidth, MarkerSize, StripeColor, SelectedColor, Selected, Label, LabelVisible, LabelAlpha, LabelTextColor, Visible, Tag, UserData, Parent, HandleVisibility, ContextMenu, Deletable, DrawingArea and InteractionsAllowed. Objects support class, get, set, dot properties, delete and isvalid, and appear in axes Children.
+Example: r = drawpolyline('Position',[2 2;8 2;7 7;2 8]); r.Position
+Differences from MATLAB: forms without Position block for desktop pointer input; headless and browser hosts report a clear error. Interaction settings are stored for later desktop support. ROIs retain axes limits and are not serialized in figure files. Position is limited to 65536 points. Open mask work is limited to 20000000 pixel steps and inROI polygon queries to 50000000 edge tests; calculations are cancellable.
+Reference: https://www.mathworks.com/help/images/ref/drawpolyline.html
+
+## images.roi.Freehand
+Create an images.roi.Freehand graphics handle from an explicit position.
+Syntax: roi = images.roi.Freehand(Name, Value)
+Syntax: roi = images.roi.Freehand(ax, Name, Value)
+Position is an N-by-2 array of points. Closed defaults to true; closed masks use poly2mask, and open masks use the same Bresenham rule as drawpolyline. Smoothing (default 1, finite and nonnegative) and Multiclick (default false) are stored interaction settings: explicit Position points are preserved. Waypoints is a logical N-by-1 vector matching Position, or empty by default. Closed, Smoothing, Multiclick and Waypoints support get/set/dot access.
+Shared properties include Color, FaceAlpha for closed shapes, LineWidth, MarkerSize, StripeColor, SelectedColor, Selected, Label, LabelVisible, LabelAlpha, LabelTextColor, Visible, Tag, UserData, Parent, HandleVisibility, ContextMenu, Deletable, DrawingArea and InteractionsAllowed. Objects support class, get, set, dot properties, delete and isvalid, and appear in axes Children.
+Example: r = images.roi.Freehand('Position',[2 2;8 2;7 7;2 8]); r.Position
+Differences from MATLAB: forms without Position require interactive ROI drawing and report "needs the desktop figure (not yet supported)". Interaction settings are stored for later desktop support. ROIs retain axes limits and are not serialized in figure files. Position is limited to 65536 points. Open mask work is limited to 20000000 pixel steps and inROI polygon queries to 50000000 edge tests; calculations are cancellable.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.freehand.html
+
+## drawfreehand
+Create an images.roi.Freehand graphics handle from an explicit position or desktop pointer input.
+Desktop: Press and drag a trace; release to finish. Esc cancels without creating a ROI. Post-draw moving, reshaping, listener events and wait(roi) are supported in desktop figures.
+Syntax: roi = drawfreehand(Name, Value)
+Syntax: roi = drawfreehand(ax, Name, Value)
+Position is an N-by-2 array of points. Closed defaults to true; closed masks use poly2mask, and open masks use the same Bresenham rule as drawpolyline. Smoothing (default 1, finite and nonnegative) and Multiclick (default false) are stored interaction settings: explicit Position points are preserved. Waypoints is a logical N-by-1 vector matching Position, or empty by default. Closed, Smoothing, Multiclick and Waypoints support get/set/dot access.
+Shared properties include Color, FaceAlpha for closed shapes, LineWidth, MarkerSize, StripeColor, SelectedColor, Selected, Label, LabelVisible, LabelAlpha, LabelTextColor, Visible, Tag, UserData, Parent, HandleVisibility, ContextMenu, Deletable, DrawingArea and InteractionsAllowed. Objects support class, get, set, dot properties, delete and isvalid, and appear in axes Children.
+Example: r = drawfreehand('Position',[2 2;8 2;7 7;2 8]); r.Position
+Differences from MATLAB: forms without Position block for desktop pointer input; headless and browser hosts report a clear error. Interaction settings are stored for later desktop support. ROIs retain axes limits and are not serialized in figure files. Position is limited to 65536 points. Open mask work is limited to 20000000 pixel steps and inROI polygon queries to 50000000 edge tests; calculations are cancellable.
+Reference: https://www.mathworks.com/help/images/ref/drawfreehand.html
+
+## images.roi.AssistedFreehand
+Create an images.roi.AssistedFreehand graphics handle from an explicit position.
+Syntax: roi = images.roi.AssistedFreehand(Name, Value)
+Syntax: roi = images.roi.AssistedFreehand(ax, Name, Value)
+Needs a live Image object through Image, a leading image handle, or an image in the parent axes. Image is stored and supports get/set/dot access. Position stores supplied points unchanged. Closed defaults to true; closed masks use poly2mask, open masks use Bresenham segments. Smoothing, Multiclick and logical N-by-1 Waypoints are stored as for Freehand. Edge-snapping tracing and smoothing of mouse-drawn paths run only in the future interactive pipeline (S4-05); the Position form does not trace edges.
+Shared properties include Color, FaceAlpha for closed shapes, LineWidth, MarkerSize, StripeColor, SelectedColor, Selected, Label, LabelVisible, LabelAlpha, LabelTextColor, Visible, Tag, UserData, Parent, HandleVisibility, ContextMenu, Deletable, DrawingArea and InteractionsAllowed. Objects support class, get, set, dot properties, delete and isvalid, and appear in axes Children.
+Example: imshow(zeros(12,12)); r = images.roi.AssistedFreehand('Position',[2 2;8 2;7 7;2 8]); r.Position
+Differences from MATLAB: forms without Position require interactive ROI drawing and report "needs the desktop figure (not yet supported)". Interaction settings are stored for later desktop support. ROIs retain axes limits and are not serialized in figure files. Position is limited to 65536 points. Open mask work is limited to 20000000 pixel steps and inROI polygon queries to 50000000 edge tests; calculations are cancellable.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.assistedfreehand.html
+
+## drawassisted
+Create an images.roi.AssistedFreehand graphics handle from an explicit position or desktop pointer input.
+Desktop: Press and drag a plain freehand trace on the image; release to finish. Esc cancels without creating a ROI. Post-draw moving, reshaping, listener events and wait(roi) are supported in desktop figures.
+Syntax: roi = drawassisted(Name, Value)
+Syntax: roi = drawassisted(ax, Name, Value)
+Needs a live Image object through Image, a leading image handle, or an image in the parent axes. Image is stored and supports get/set/dot access. Position stores supplied points unchanged. Closed defaults to true; closed masks use poly2mask, open masks use Bresenham segments. Smoothing, Multiclick and logical N-by-1 Waypoints are stored as for Freehand. Interactive drawassisted currently records a plain freehand trace, without edge snapping or smoothing.
+Shared properties include Color, FaceAlpha for closed shapes, LineWidth, MarkerSize, StripeColor, SelectedColor, Selected, Label, LabelVisible, LabelAlpha, LabelTextColor, Visible, Tag, UserData, Parent, HandleVisibility, ContextMenu, Deletable, DrawingArea and InteractionsAllowed. Objects support class, get, set, dot properties, delete and isvalid, and appear in axes Children.
+Example: imshow(zeros(12,12)); r = drawassisted('Position',[2 2;8 2;7 7;2 8]); r.Position
+Differences from MATLAB: forms without Position block for desktop pointer input; headless and browser hosts report a clear error. Interaction settings are stored for later desktop support. ROIs retain axes limits and are not serialized in figure files. Position is limited to 65536 points. Open mask work is limited to 20000000 pixel steps and inROI polygon queries to 50000000 edge tests; calculations are cancellable.
+Reference: https://www.mathworks.com/help/images/ref/drawassisted.html
+
+## images.roi.Cuboid
+Create an images.roi.Cuboid graphics handle from an explicit position.
+Syntax: roi = images.roi.Cuboid(Name, Value)
+Syntax: roi = images.roi.Cuboid(ax, Name, Value)
+Position is [xmin ymin zmin width height depth], with nonnegative extents. The axes switches to a 3-D view. RotationAngle is [x_angle y_angle z_angle] in degrees about the centroid, applied z then y then x. Vertices is read-only, 8-by-3. Six quadrilateral patches outline the twelve edges. inROI(roi,x,y,z) includes the boundary and returns a logical column. createMask is not defined for Cuboid. Rotatable accepts none, x, y, z or all. DrawingArea accepts auto, unlimited or [x y z w h d].
+Shared properties include Color, FaceAlpha for closed shapes, LineWidth, MarkerSize, StripeColor, SelectedColor, Selected, Label, LabelVisible, LabelAlpha, LabelTextColor, Visible, Tag, UserData, Parent, HandleVisibility, ContextMenu, Deletable, DrawingArea and InteractionsAllowed. Objects support class, get, set, dot properties, delete and isvalid, and appear in axes Children.
+Example: r = images.roi.Cuboid('Position',[1 2 3 4 5 6]); r.Position
+Differences from MATLAB: forms without Position require interactive ROI drawing and report "needs the desktop figure (not yet supported)". Interaction settings are stored for later desktop support. ROIs retain axes limits and are not serialized in figure files. Position is limited to 65536 points. Open mask work is limited to 20000000 pixel steps and inROI polygon queries to 50000000 edge tests; calculations are cancellable.
+Reference: https://www.mathworks.com/help/images/ref/images.roi.cuboid.html
+
+## drawcuboid
+Create an images.roi.Cuboid graphics handle from an explicit position.
+Syntax: roi = drawcuboid(Name, Value)
+Syntax: roi = drawcuboid(ax, Name, Value)
+Position is [xmin ymin zmin width height depth], with nonnegative extents. The axes switches to a 3-D view. RotationAngle is [x_angle y_angle z_angle] in degrees about the centroid, applied z then y then x. Vertices is read-only, 8-by-3. Six quadrilateral patches outline the twelve edges. inROI(roi,x,y,z) includes the boundary and returns a logical column. createMask is not defined for Cuboid. Rotatable accepts none, x, y, z or all. DrawingArea accepts auto, unlimited or [x y z w h d].
+Shared properties include Color, FaceAlpha for closed shapes, LineWidth, MarkerSize, StripeColor, SelectedColor, Selected, Label, LabelVisible, LabelAlpha, LabelTextColor, Visible, Tag, UserData, Parent, HandleVisibility, ContextMenu, Deletable, DrawingArea and InteractionsAllowed. Objects support class, get, set, dot properties, delete and isvalid, and appear in axes Children.
+Example: r = drawcuboid('Position',[1 2 3 4 5 6]); r.Position
+Differences from MATLAB: forms without Position require interactive ROI drawing and report "needs the desktop figure (not yet supported)". Interaction settings are stored for later desktop support. ROIs retain axes limits and are not serialized in figure files. Position is limited to 65536 points. Open mask work is limited to 20000000 pixel steps and inROI polygon queries to 50000000 edge tests; calculations are cancellable.
+Reference: https://www.mathworks.com/help/images/ref/drawcuboid.html
+## imgetfile
+Open a file selection dialog filtered to supported image formats.
+Syntax: [filename, user_canceled] = imgetfile
+Syntax: [filename, user_canceled] = imgetfile(Name=Value)
+Opens the host file-open dialog filtered to the image formats supported by imread. Returns the full file path in filename and false in user_canceled, or '' (empty char) and true if canceled.
+Name-Value arguments: InitialPath (starting folder), MultiSelect (logical scalar; when true, filename is a cell array of full paths, or {} on cancel).
+Example: try, [f, c] = imgetfile; catch err, disp(err.message); end   % opens the image file picker in desktop MatRust
+Differences from MATLAB: requires an interactive desktop host (or scripted test host); headless hosts report that no dialog UI is available.
+Reference: https://www.mathworks.com/help/images/ref/imgetfile.html
+
+## imputfile
+Open a save-image file dialog and return the chosen path and format extension.
+Syntax: [filename, ext, user_canceled] = imputfile
+Opens the host save-file dialog filtered to image formats supported by imwrite. Returns the chosen full path in filename, the lowercase format extension without a leading dot in ext, and false in user_canceled. If canceled, returns '', '' and true.
+Example: try, [f, ext, c] = imputfile; catch err, disp(err.message); end   % opens the save-image dialog in desktop MatRust
+Differences from MATLAB: requires an interactive desktop host (or scripted test host); headless hosts report that no dialog UI is available.
+Reference: https://www.mathworks.com/help/images/ref/imputfile.html
+
+## imsave
+Open a save-image dialog for a displayed image and write it with imwrite.
+Syntax: imsave
+Syntax: imsave(h)
+Syntax: [filename, user_canceled] = imsave(...)
+Saves the image displayed in the current image figure, or in the image, axes, figure, imageshow, or viewer2d handle h, using the save-image file dialog and imwrite. Returns the saved file path and false, or '' and true if canceled.
+Example: imshow(uint8(zeros(4,4))); try, [f, c] = imsave; catch err, disp(err.message); end   % saves the current image in desktop MatRust
+Differences from MATLAB: requires an interactive desktop host (or scripted test host); headless hosts report that no dialog UI is available.
+Reference: https://www.mathworks.com/help/images/ref/imsave.html
+
+## immovie
+Convert a multiframe image array into a movie structure array.
+Syntax: mov = immovie(X, map)
+Syntax: mov = immovie(RGB)
+Converts an M-by-N-by-1-by-K indexed multiframe image X with colormap map, or an M-by-N-by-3-by-K truecolor multiframe image RGB, into a 1-by-K struct array with fields cdata and colormap (matching getframe). Truecolor frames are stored as uint8 M-by-N-by-3 arrays with an empty colormap; indexed frames preserve X's class with colormap set to map.
+Example: RGB = uint8(zeros(4,5,3,2)); RGB(1,1,1,2) = 200; mov = immovie(RGB); [numel(mov) mov(2).cdata(1,1,1)]   % [2 200]
+Example: X = uint8(reshape(0:23, 2, 3, 1, 4)); mov = immovie(X, gray(16)); [numel(mov) size(mov(1).colormap, 1)]   % [4 16]
+Differences from MATLAB: frame count is bounded at 32768 frames and array memory is bounded by the workspace limit.
+Reference: https://www.mathworks.com/help/images/ref/immovie.html
+
+## viewer2d
+Create a 2-D image viewer object backed by a figure.
+Syntax: v = viewer2d
+Syntax: v = viewer2d(parent)
+Syntax: v = viewer2d(..., Name=Value)
+Creates a 2-D image viewer handle object (class images.ui.graphics2d.Viewer) in a new figure or the given figure handle parent. Supported properties: BackgroundColor, Title, ScaleBar, ScaleBarUnits, OrientationAxes, Interactions, CurrentPoint, Visible, Tag, UserData, Parent, Children.
+Example: v = viewer2d('Title', 'Scan', 'BackgroundColor', [0.2 0.2 0.2]); v.Title   % 'Scan'
+Differences from MATLAB: headless graphics handle object backed by a figure; interactive pan/zoom pointer events are not wired yet.
+Reference: https://www.mathworks.com/help/images/ref/viewer2d.html
+
+## imageshow
+Display a 2-D image in a viewer2d object.
+Syntax: h = imageshow(I)
+Syntax: h = imageshow(filename)
+Syntax: h = imageshow(..., Name=Value)
+Displays a 2-D grayscale, binary, or RGB image I (or image read from filename via imread) in a viewer2d container and returns an images.ui.graphics.Image handle object. If Parent is not specified, a new viewer2d is created in a new figure. Supported properties: Data, DisplayRange, DisplayRangeMode, Colormap, Interpolation, AlphaData, Visible, Parent, Tag, UserData, Transformation, OverlayData, OverlayColormap, OverlayAlphamap, OverlayDisplayRange.
+Example: h = imageshow(uint8([0 128; 255 64]), 'Interpolation', 'linear'); [h.DisplayRange strcmp(h.Interpolation, 'linear')]   % [0 255 1]
+Differences from MATLAB: draws through the figure's existing image renderer; interactive pan/zoom pointer events are not wired yet.
+Reference: https://www.mathworks.com/help/images/ref/imageshow.html
+
+## ginput
+Pick coordinates on the current 2-D desktop axes.
+Syntax: [x,y,button] = ginput(n)
+Syntax: [x,y,button] = ginput
+The desktop displays a crosshair and waits for clicks or character keys. Mouse buttons are 1 (left), 2 (middle), 3 (right); character keys return Unicode codes. Enter finishes early. Esc cancels and returns empty columns. Without n, input ends at Enter or the 100000-point limit. Linear/log scales and reversed axes are respected. Headless and browser hosts report a clear interactive error. 3-D axes are unsupported.
+Example: [x,y,button] = ginput(0); isempty(x)   % 1
+Reference: https://www.mathworks.com/help/matlab/ref/ginput.html
+
+## waitforbuttonpress
+Wait for a click or key over the current desktop axes.
+Syntax: k = waitforbuttonpress
+Returns 0 for a mouse button or 1 for a keyboard key. Esc cancels and returns empty. Requires a 2-D desktop figure; headless and browser hosts report a clear error.
+Example: exist('waitforbuttonpress','builtin')   % 5
+Reference: https://www.mathworks.com/help/matlab/ref/waitforbuttonpress.html
+
+## wait
+Wait until a desktop ROI operation is finished.
+Syntax: wait(roi)
+Blocks until the ROI is double-clicked or deleted, or its figure is closed. Has no position output: read ROI properties after it returns. The ROI can be moved or reshaped while waiting. Headless and browser hosts report a clear interactive error. Esc cancels the wait.
+Example: r = drawrectangle('Position',[1 2 3 4]); ismethod(r,'wait')   % 1
+Reference: https://www.mathworks.com/help/images/ref/images.roi.assistedfreehand.wait.html
+
+## draw
+Interactively draw an existing ROI in a desktop figure.
+Syntax: draw(roi)
+Uses the desktop pointer pipeline and changes the existing ROI geometry. Drag an ROI face to move it and drag a shape handle to resize it. Rectangle edges/corners, circle radius handles, ellipse axis handles, line ends, path vertices and point positions are supported. InteractionsAllowed, DrawingArea, FixedAspectRatio and Deletable control post-draw interactions. Right-click for Delete ROI; the Delete key removes selected ROIs.
+Stored listeners run on the script worker. MovingROI fires at most once per repaint; ROIMoved fires once at drag end. Event structs contain Source, EventName and the shape's previous/current geometry properties. ROIClicked also supplies SelectionType, SelectedPart, PreviousSelected and CurrentSelected. DeletingROI fires before removal. Explicit delete(roi) works even when interactive deletion is disabled.
+Example: r = images.roi.Rectangle; ismethod(r,'draw')   % 1
+Reference: https://www.mathworks.com/help/images/ref/images.roi.rectangle.html
+
+## imscrollpanel
+Create a scrollable viewport around a displayed image.
+Syntax: hpanel = imscrollpanel(hparent, himage)
+Wraps the image handle himage in a scroll panel and attaches an API struct retrievable with iptgetapi(hpanel) or getappdata(hpanel, 'api'). The API provides getMagnification, setMagnification, setMagnificationAndCenter, findFitMag, findMagnification, getVisibleImageRect, getVisibleLocation, setVisibleLocation, getViewportSize, addNewMagnificationCallback, removeNewMagnificationCallback, addNewLocationCallback, removeNewLocationCallback, and replaceImage.
+Example: f = figure('Position',[0 0 100 80]); h = imshow(zeros(200,300)); p = imscrollpanel(f,h); api = iptgetapi(p); api.setMagnification(2); api.getMagnification()   % 2
+Differences from MATLAB: when hparent is a classic figure, the returned uipanel lives in a backing UI figure because classic figures do not accept uipanel children directly; magnification and location still drive the target axes XLim/YLim.
+Reference: https://www.mathworks.com/help/images/ref/imscrollpanel.html
+
+## imoverview
+Open an overview navigation window for an image.
+Syntax: hfig = imoverview(himage)
+Opens a new figure showing the entire image himage with a detail rectangle indicating the visible region of its scroll panel or axes. Moving the rectangle via iptgetapi(hfig).setPosition(pos) updates the target view.
+Example: f = figure('Position',[0 0 80 60]); h = imshow(zeros(200,200)); imscrollpanel(f,h); ov = imoverview(h); isgraphics(ov)   % 1
+Reference: https://www.mathworks.com/help/images/ref/imoverview.html
+
+## imoverviewpanel
+Embed an overview navigation panel in a figure or UI container.
+Syntax: hpanel = imoverviewpanel(hparent, himage)
+Displays the entire image himage inside hparent with a detail rectangle showing the visible region of himage's scroll panel or axes. Moving the rectangle via iptgetapi(hpanel).setPosition(pos) updates the target view.
+Example: f = figure('Position',[0 0 80 60]); h = imshow(zeros(120,120)); imscrollpanel(f,h); f2 = figure; op = imoverviewpanel(f2,h); isgraphics(op)   % 1
+Reference: https://www.mathworks.com/help/images/ref/imoverviewpanel.html
+
+## imcontrast
+Open an interactive Adjust Contrast tool for a grayscale image.
+Syntax: hfig = imcontrast
+Syntax: hfig = imcontrast(h)
+Opens an Adjust Contrast figure with a histogram of the target grayscale image and uicontrols for Minimum, Maximum, Width, Center, Eliminate Outliers (%), Match Data Range, and Adjust Data. Editing the window updates the target axes CLim; Adjust Data rescales CData to the full class range. Truecolor RGB images produce an error.
+Example: imshow(uint8(reshape(0:99,10,10))); h = imcontrast; isgraphics(h)   % 1
+Reference: https://www.mathworks.com/help/images/ref/imcontrast.html
+
+## imcolormaptool
+Open a Choose Colormap tool for a figure.
+Syntax: hfig = imcolormaptool
+Syntax: hfig = imcolormaptool(h)
+Opens a Choose Colormap figure with a listbox of built-in colormap names and an Evaluate Colormap edit box. Selecting a name or evaluating a colormap expression updates the target figure Colormap.
+Example: f = figure; imshow(rand(8,8)); h = imcolormaptool(f); isgraphics(h)   % 1
+Reference: https://www.mathworks.com/help/images/ref/imcolormaptool.html
+
+## iptgetapi
+Retrieve the application programmer interface (API) struct for a handle.
+Syntax: api = iptgetapi(h)
+Returns the API struct stored on graphics handle h (such as an imscrollpanel or imoverviewpanel handle), or [] if no API is attached.
+Example: f = figure('Position',[0 0 80 80]); h = imshow(zeros(100,100)); p = imscrollpanel(f,h); isstruct(iptgetapi(p))   % 1
+Reference: https://www.mathworks.com/help/images/ref/iptgetapi.html
+
+## imrect
+Create a legacy draggable rectangle ROI object.
+Syntax: h = imrect
+Syntax: h = imrect(hparent)
+Syntax: h = imrect(hparent, position)
+Syntax: h = imrect(..., Name=Value)
+Creates a legacy imrect ROI with position [xmin ymin width height]. Supports getPosition, setPosition, setConstrainedPosition, addNewPositionCallback, removeNewPositionCallback, getPositionConstraintFcn, setPositionConstraintFcn, setColor, getColor, setResizable, setFixedAspectRatioMode, createMask, wait, and delete. Without position, starts interactive drawing on a desktop figure (errors in headless and browser hosts).
+Example: h = imrect(gca, [10 20 30 40]); getPosition(h)   % [10 20 30 40]
+Reference: https://www.mathworks.com/help/images/ref/imrect.html
+
+## imellipse
+Create a legacy draggable ellipse ROI object.
+Syntax: h = imellipse
+Syntax: h = imellipse(hparent)
+Syntax: h = imellipse(hparent, position)
+Syntax: h = imellipse(..., Name=Value)
+Creates a legacy imellipse ROI bounded by the rectangle [xmin ymin width height]. Supports getPosition, setPosition, setConstrainedPosition, getVertices, addNewPositionCallback, removeNewPositionCallback, getPositionConstraintFcn, setPositionConstraintFcn, setColor, getColor, setResizable, setFixedAspectRatioMode, createMask, wait, and delete. Without position, starts interactive drawing on a desktop figure (errors in headless and browser hosts).
+Example: h = imellipse(gca, [10 20 30 40]); getPosition(h)   % [10 20 30 40]
+Reference: https://www.mathworks.com/help/images/ref/imellipse.html
+
+## impoly
+Create a legacy draggable polygon ROI object.
+Syntax: h = impoly
+Syntax: h = impoly(hparent)
+Syntax: h = impoly(hparent, position)
+Syntax: h = impoly(..., 'Closed', tf, Name=Value)
+Creates a legacy impoly ROI from an N-by-2 matrix of [x y] vertex coordinates. Supports getPosition, setPosition, setConstrainedPosition, getClosed, setClosed, addNewPositionCallback, removeNewPositionCallback, getPositionConstraintFcn, setPositionConstraintFcn, setColor, getColor, setResizable, setFixedAspectRatioMode, createMask, wait, and delete. Without position, starts interactive drawing on a desktop figure (errors in headless and browser hosts).
+Example: h = impoly(gca, [1 1; 5 1; 5 5; 1 5]); getClosed(h)   % 1
+Reference: https://www.mathworks.com/help/images/ref/impoly.html
+
+## imline
+Create a legacy draggable line ROI object.
+Syntax: h = imline
+Syntax: h = imline(hparent)
+Syntax: h = imline(hparent, position)
+Syntax: h = imline(hparent, x, y)
+Syntax: h = imline(..., Name=Value)
+Creates a legacy imline ROI from a 2-by-2 matrix [x1 y1; x2 y2] or coordinate vectors x and y. Supports getPosition, setPosition, setConstrainedPosition, addNewPositionCallback, removeNewPositionCallback, getPositionConstraintFcn, setPositionConstraintFcn, setColor, getColor, setResizable, setFixedAspectRatioMode, createMask, wait, and delete. Without position, starts interactive drawing on a desktop figure (errors in headless and browser hosts).
+Example: h = imline(gca, [1 2; 4 6]); getPosition(h)   % [1 2; 4 6]
+Reference: https://www.mathworks.com/help/images/ref/imline.html
+
+## impoint
+Create a legacy draggable point ROI object.
+Syntax: h = impoint
+Syntax: h = impoint(hparent)
+Syntax: h = impoint(hparent, position)
+Syntax: h = impoint(hparent, x, y)
+Syntax: h = impoint(..., Name=Value)
+Creates a legacy impoint ROI at [x y]. Supports getPosition, setPosition, setConstrainedPosition, addNewPositionCallback, removeNewPositionCallback, getPositionConstraintFcn, setPositionConstraintFcn, setColor, getColor, wait, and delete. Without position, starts interactive drawing on a desktop figure (errors in headless and browser hosts).
+Example: h = impoint(gca, [3 4]); getPosition(h)   % [3 4]
+Reference: https://www.mathworks.com/help/images/ref/impoint.html
+
+## imfreehand
+Create a legacy freehand ROI object.
+Syntax: h = imfreehand
+Syntax: h = imfreehand(hparent)
+Syntax: h = imfreehand(hparent, position)
+Syntax: h = imfreehand(..., 'Closed', tf, Name=Value)
+Creates a legacy imfreehand ROI from an N-by-2 matrix of [x y] coordinates. Supports getPosition, setPosition, setConstrainedPosition, getClosed, setClosed, addNewPositionCallback, removeNewPositionCallback, getPositionConstraintFcn, setPositionConstraintFcn, setColor, getColor, setResizable, setFixedAspectRatioMode, createMask, wait, and delete. Without position, starts interactive drawing on a desktop figure (errors in headless and browser hosts).
+Example: h = imfreehand(gca, [1 1; 4 1; 4 4; 1 4]); size(getPosition(h))   % [4 2]
+Reference: https://www.mathworks.com/help/images/ref/imfreehand.html
+
+## imdistline
+Create a legacy interactive distance measurement line on an image.
+Syntax: h = imdistline
+Syntax: h = imdistline(hparent)
+Syntax: h = imdistline(hparent, x, y)
+Syntax: h = imdistline(hparent, position)
+Creates a legacy imdistline ROI with an attached distance label text object. Supports getDistance, getAngleFromHorizontal (degrees in [0, 180)), getLabelHandle, setLabelTextFormatter, setLabelVisible, plus all imline/imroi methods. Without position, starts interactive drawing on a desktop figure (errors in headless and browser hosts).
+Example: h = imdistline(gca, [0 3], [0 4]); getDistance(h)   % 5
+Reference: https://www.mathworks.com/help/images/ref/imdistline.html
+
+## getPosition
+Read the current coordinates of a legacy ROI.
+Syntax: pos = getPosition(h)
+Accepts one live imrect, imellipse, impoly, imline, impoint, imfreehand or imdistline handle. Returns a 1-by-4 row [xmin ymin width height] for imrect and the bounding rectangle of imellipse, a 1-by-2 row [x y] for impoint, a 2-by-2 matrix [x1 y1; x2 y2] for imline and imdistline, or an N-by-2 matrix of [x y] vertices for impoly and imfreehand. A deleted handle, handle array or non-legacy ROI is rejected.
+Example: h = imrect(gca, [1 2 3 4]); getPosition(h)   % [1 2 3 4]
+Reference: https://www.mathworks.com/help/images/ref/imroi-class.html
+Reference: https://www.mathworks.com/help/images/ref/imrect.html
+
+## setPosition
+Move or reshape a legacy ROI using explicit coordinates.
+Syntax: setPosition(h, pos)
+Syntax: setPosition(h, x, y)
+Accepts one live legacy ROI of any of the seven classes listed under getPosition. pos has the shape returned by getPosition; rectangle, ellipse and point inputs may also be column vectors. Coordinates must be real and finite, widths and heights nonnegative, and polygon or freehand positions must have 2 to 65536 rows and two columns. The x,y form is accepted only for impoint (two scalars), imline and imdistline (two elements each). Updates the distance label when present, then calls registered position callbacks with the new position. No value is returned. The position constraint function and interactive resizing flags do not restrict this call; use setConstrainedPosition to apply a constraint.
+Example: h = imline(gca, [0 0; 1 1]); setPosition(h, [2 5], [3 7]); getPosition(h)   % [2 3; 5 7]
+Reference: https://www.mathworks.com/help/images/ref/imline.html
+Reference: https://www.mathworks.com/help/images/ref/imrect.html
+
+## setConstrainedPosition
+Move a legacy ROI through its position constraint function.
+Syntax: setConstrainedPosition(h, pos)
+Syntax: setConstrainedPosition(h, x, y)
+Accepts one live legacy ROI of any class, with the same finite coordinate shapes, nonnegative sizes and vertex limits as setPosition. The x,y form is limited to impoint, imline and imdistline. Calls the installed constraint once with the candidate position, validates the returned geometry, then updates the ROI, distance label and position callbacks. Without an installed constraint, uses the candidate unchanged. Invalid constraint output raises an error. No value is returned.
+Example: h = impoint(gca, [1 2]); setPositionConstraintFcn(h, makeConstrainToRectFcn('impoint', [0 5], [0 5])); setConstrainedPosition(h, [8 -2]); getPosition(h)   % [5 0]
+Reference: https://www.mathworks.com/help/images/ref/imroi.setconstrainedposition.html
+Reference: https://www.mathworks.com/help/images/ref/imroi-class.html
+
+## addNewPositionCallback
+Register a function to call after a legacy ROI changes position.
+Syntax: id = addNewPositionCallback(h, fcn)
+Accepts one live legacy ROI of any class and a function handle fcn. Returns a numeric scalar callback identifier belonging to that ROI. Position setters call fcn(pos) with the new getPosition-shaped coordinates, in registration order, after updating the ROI. Callback return values are ignored; callback errors produce warnings. Each ROI can hold at most 64 callbacks; a non-function callback or a full callback list raises an error. Use removeNewPositionCallback(h,id) to unregister it.
+Example: h = imrect(gca, [1 2 3 4]); id = addNewPositionCallback(h, @(pos) []); id   % 1
+Reference: https://www.mathworks.com/help/images/ref/imroi-class.html
+Reference: https://www.mathworks.com/help/images/ref/imline.html
+
+## removeNewPositionCallback
+Unregister a position callback from a legacy ROI.
+Syntax: removeNewPositionCallback(h, id)
+Accepts one live legacy ROI of any class and the callback identifier returned by addNewPositionCallback. id must be a finite nonnegative integer scalar. Removes the matching callback from that ROI; an identifier that is not registered is ignored. No value is returned.
+Example: h = imrect(gca, [1 2 3 4]); id = addNewPositionCallback(h, @(pos) []); removeNewPositionCallback(h, id); setPosition(h, [2 3 3 4]); getPosition(h)   % [2 3 3 4]
+Reference: https://www.mathworks.com/help/images/ref/imroi-class.html
+
+## getPositionConstraintFcn
+Read the function used to constrain a legacy ROI's position.
+Syntax: fcn = getPositionConstraintFcn(h)
+Accepts one live legacy ROI of any class. Returns the installed function handle, which takes a candidate position and returns replacement coordinates in the same form. If no constraint is installed, returns an identity function handle that returns its input unchanged.
+Example: h = imrect(gca, [1 2 3 4]); fcn = getPositionConstraintFcn(h); fcn([9 8 7 6])   % [9 8 7 6]
+Reference: https://www.mathworks.com/help/images/ref/imroi-class.html
+
+## setPositionConstraintFcn
+Install or clear a legacy ROI's position constraint function.
+Syntax: setPositionConstraintFcn(h, fcn)
+Syntax: setPositionConstraintFcn(h, [])
+Accepts one live legacy ROI of any class. fcn must be a function handle taking one candidate position and returning valid coordinates of the form returned by getPosition. The empty numeric matrix [] clears the constraint; other inputs raise an error. Installing a function leaves the current position unchanged. setConstrainedPosition applies it to subsequent candidates; setPosition bypasses it. No value is returned.
+Example: h = impoint(gca, [1 2]); setPositionConstraintFcn(h, makeConstrainToRectFcn('impoint', [0 5], [0 5])); fcn = getPositionConstraintFcn(h); fcn([-2 8])   % [0 5]
+Reference: https://www.mathworks.com/help/images/ref/imroi-class.html
+Reference: https://www.mathworks.com/help/images/ref/imrect.html
+
+## setColor
+Change the drawing color of a legacy ROI.
+Syntax: setColor(h, color)
+Accepts one live legacy ROI of any class. color may be a finite RGB triplet in [0,1], one of red, green, blue, cyan, magenta, yellow, black or white (or its single-letter abbreviation), or a #RGB or #RRGGBB hex color. Text colors are case-insensitive. Invalid colors raise an error. No value is returned; getColor reads back a 1-by-3 RGB row. For imdistline, the separate label text object's Color is unchanged.
+Example: h = imrect(gca, [1 2 3 4]); setColor(h, 'red'); getColor(h)   % [1 0 0]
+Reference: https://www.mathworks.com/help/images/ref/imroi-class.html
+Reference: https://www.mathworks.com/help/images/ref/imdistline.html
+
+## getColor
+Read the RGB drawing color of a legacy ROI.
+Syntax: rgb = getColor(h)
+Accepts one live legacy ROI of any class. Returns a 1-by-3 numeric row [red green blue] with components in [0,1], even when the color was specified by name or hex code. A deleted handle, handle array or non-legacy ROI raises an error.
+Example: h = impoly(gca, [1 1; 4 1; 4 4]); setColor(h, [0.2 0.4 0.6]); getColor(h)   % [0.2 0.4 0.6]
+Reference: https://www.mathworks.com/help/images/ref/imroi-class.html
+
+## setResizable
+Control whether a legacy ROI can be resized interactively.
+Syntax: setResizable(h, tf)
+Accepts one live legacy ROI and a scalar true, false, 1 or 0, or case-insensitive 'on' or 'off'; other flags raise an error. Sets InteractionsAllowed to 'all' when enabled and 'translate' when disabled, allowing movement without reshaping. The default is enabled. Explicit setPosition and setConstrainedPosition calls can still change the geometry. No value is returned.
+Example: h = imrect(gca, [1 2 3 4]); setResizable(h, false); get(h, 'InteractionsAllowed')   % 'translate'
+Differences from MATLAB: the public method documents imrect and imellipse; MatRust accepts this setter on all legacy ROI classes, although a point has no size to change.
+Reference: https://www.mathworks.com/help/images/ref/imroi.setresizable.html
+
+## setFixedAspectRatioMode
+Control aspect ratio preservation during legacy ROI resizing.
+Syntax: setFixedAspectRatioMode(h, tf)
+Accepts one live legacy ROI and a scalar true, false, 1 or 0, or case-insensitive 'on' or 'off'; other flags raise an error. Stores the FixedAspectRatio flag, initially false. For imrect and imellipse, enabling it preserves the current width-to-height ratio during interactive resizing. Explicit position setters may still change that ratio. No value is returned.
+Example: h = imellipse(gca, [1 2 6 4]); setFixedAspectRatioMode(h, true); get(h, 'FixedAspectRatio')   % 1
+Differences from MATLAB: the public method documents imrect and imellipse; MatRust accepts the flag on all legacy ROI classes, but it affects resizing only for rectangles and ellipses.
+Reference: https://www.mathworks.com/help/images/ref/imrect.setfixedaspectratiomode.html
+
+## getVertices
+Read the outline vertices of a legacy ROI.
+Syntax: vertices = getVertices(h)
+Accepts one live imrect, imellipse, impoly or imfreehand handle and returns an N-by-2 matrix of [x y] coordinates. A rectangle returns its four corners, starting at [xmin ymin]; an ellipse returns 100 perimeter samples, starting at its rightmost point. Polygon and freehand objects return their stored vertices. The method does not append a closing copy of the first vertex. Other legacy classes raise an error.
+Example: h = imrect(gca, [1 2 3 4]); getVertices(h)   % [1 2; 4 2; 4 6; 1 6]
+Differences from MATLAB: the public method documents imellipse; MatRust also supports imrect, impoly and imfreehand and uses a fixed 100 samples for an ellipse.
+Reference: https://www.mathworks.com/help/images/ref/imroi.getvertices.html
+Reference: https://www.mathworks.com/help/images/ref/impoly.html
+
+## setClosed
+Choose whether a legacy polygon or freehand outline is closed.
+Syntax: setClosed(h, tf)
+Accepts one live impoly or imfreehand handle. tf must be a scalar true, false, 1 or 0, or case-insensitive 'on' or 'off'. When true, the outline connects the last vertex back to the first; when false, it remains open. Stored position coordinates are unchanged. Other ROI classes and invalid flags raise an error. No value is returned.
+Example: h = impoly(gca, [1 1; 4 1; 4 4]); setClosed(h, false); getClosed(h)   % 0
+Reference: https://www.mathworks.com/help/images/ref/imroi.setclosed.html
+Reference: https://www.mathworks.com/help/images/ref/impoly.html
+
+## getClosed
+Read whether a legacy polygon or freehand outline is closed.
+Syntax: tf = getClosed(h)
+Accepts one live impoly or imfreehand handle. Returns a logical scalar, true when the last vertex is connected to the first. Both classes are closed by default; the constructor's 'Closed' option or setClosed can change the flag. Other ROI classes raise an error.
+Example: h = imfreehand(gca, [1 1; 4 1; 4 4], 'Closed', false); getClosed(h)   % 0
+Reference: https://www.mathworks.com/help/images/ref/impoly.html
+Reference: https://www.mathworks.com/help/images/ref/imfreehand.html
+
+## getDistance
+Measure the length of a legacy distance line.
+Syntax: distance = getDistance(h)
+Accepts one live imdistline handle. Returns a numeric scalar equal to the Euclidean distance between its two endpoints, in the coordinate units of getPosition. Other ROI classes, including imline, raise an error.
+Example: h = imdistline(gca, [0 3], [0 4]); getDistance(h)   % 5
+Reference: https://www.mathworks.com/help/images/ref/imdistline.html
+
+## getAngleFromHorizontal
+Measure a legacy distance line's orientation relative to the horizontal.
+Syntax: angle = getAngleFromHorizontal(h)
+Accepts one live imdistline handle. Returns a numeric scalar in degrees, computed as atan2(y2-y1,x2-x1) reduced modulo 180 into [0,180). A horizontal line returns 0, a vertical line 90, and coincident endpoints 0. Other ROI classes, including imline, raise an error.
+Example: h = imdistline(gca, [0 4], [4 0]); getAngleFromHorizontal(h)   % 135
+Differences from MATLAB: the public documentation allows an angle of 180 degrees; MatRust maps it to 0.
+Reference: https://www.mathworks.com/help/images/ref/imdistline.getanglefromhorizontal.html
+Reference: https://www.mathworks.com/help/images/ref/imdistline.html
+
+## getLabelHandle
+Access the text label attached to a legacy distance line.
+Syntax: label = getLabelHandle(h)
+Accepts one live imdistline handle. Returns a scalar text graphics handle for its distance label, which can be inspected or changed with get and set. Position setters move the label to the line's midpoint and refresh its text; deleting the distance line deletes its label. Other ROI classes raise an error, as does a distance line whose label is unavailable.
+Example: h = imdistline(gca, [0 3], [0 4]); label = getLabelHandle(h); isgraphics(label)   % 1
+Reference: https://www.mathworks.com/help/images/ref/imdistline.html
+
+## setLabelTextFormatter
+Set the numeric text format of a legacy distance label.
+Syntax: setLabelTextFormatter(h, fmt)
+Accepts one live imdistline handle and a character vector or string scalar fmt. Formats the current distance with sprintf(fmt,distance) and updates the label immediately; subsequent position changes reuse this format. The default format is '%0.2f'. Non-text formats and formats longer than 4096 UTF-8 bytes raise an error; sprintf formatting errors propagate to the caller. Other ROI classes raise an error. No value is returned.
+Example: h = imdistline(gca, [0 3], [0 4]); setLabelTextFormatter(h, '%.1f px'); get(getLabelHandle(h), 'String')   % '5.0 px'
+Reference: https://www.mathworks.com/help/images/ref/imdistline.setlabeltextformatter.html
+Reference: https://www.mathworks.com/help/images/ref/imdistline.html
+
+## setLabelVisible
+Show or hide the text label of a legacy distance line.
+Syntax: setLabelVisible(h, tf)
+Accepts one live imdistline handle and a scalar true, false, 1 or 0, or case-insensitive 'on' or 'off'. The label is enabled by default. Disabling it hides the label without hiding the line; enabling it shows the label only if the ROI is also visible. Other ROI classes and invalid flags raise an error. No value is returned.
+Example: h = imdistline(gca, [0 3], [0 4]); setLabelVisible(h, false); get(getLabelHandle(h), 'Visible')   % 'off'
+Reference: https://www.mathworks.com/help/images/ref/imdistline.html
+
+## makeConstrainToRectFcn
+Create a rectangular position constraint function for legacy ROI objects.
+Syntax: fcn = makeConstrainToRectFcn(type, xlim, ylim)
+Returns a function handle that constrains ROI positions of the given type ('imrect', 'imellipse', 'impoly', 'imline', 'impoint', 'imfreehand') to stay within the rectangle defined by xlim = [xmin xmax] and ylim = [ymin ymax].
+Example: fcn = makeConstrainToRectFcn('impoint', [0 10], [0 10]); fcn([-2 15])   % [0 10]
+Reference: https://www.mathworks.com/help/images/ref/makeconstraintorectfcn.html
+
+## impixelinfo
+Create a Pixel Information tool panel displaying coordinates and pixel value.
+Syntax: hpanel = impixelinfo
+Syntax: hpanel = impixelinfo(h)
+Syntax: hpanel = impixelinfo(hparent, himage)
+Creates a uipanel containing a "Pixel info:" label and an impixelinfoval readout for the target image(s). When the pointer moves over an image, the readout shows "(X, Y) value" for grayscale, "[r g b]" for RGB, or "<idx> [r g b]" for indexed images, and "(X, Y) value" outside the image.
+Example: f = figure; h = imshow(uint8(magic(4))); p = impixelinfo(f,h); isgraphics(p)   % 1
+Reference: https://www.mathworks.com/help/images/ref/impixelinfo.html
+
+## impixelinfoval
+Create a Pixel Information text readout control without a surrounding panel.
+Syntax: h = impixelinfoval(hparent, himage)
+Creates a text uicontrol inside hparent whose String shows "(X, Y) value" for the target image(s) as the pointer moves over the image.
+Example: f = figure; h = imshow(uint8(magic(4))); v = impixelinfoval(f,h); strcmp(get(v,'String'),'(X, Y) value')   % 1
+Reference: https://www.mathworks.com/help/images/ref/impixelinfoval.html
+
+## impixelregion
+Open a Pixel Region tool figure showing pixel values in a neighbourhood.
+Syntax: hfig = impixelregion
+Syntax: hfig = impixelregion(h)
+Opens a figure containing an impixelregionpanel displaying formatted pixel values for the region around the pointer over the target image.
+Example: f = figure; h = imshow(uint8(magic(5))); r = impixelregion(h); isgraphics(r)   % 1
+Reference: https://www.mathworks.com/help/images/ref/impixelregion.html
+
+## impixelregionpanel
+Embed a Pixel Region panel showing formatted pixel values in a container.
+Syntax: hpanel = impixelregionpanel(hparent, himage)
+Creates a panel containing one text uicontrol per pixel in the visible neighbourhood around the pointer over himage, formatted per image class.
+Example: f = figure; h = imshow(uint8(magic(5))); p = impixelregionpanel(f,h); isgraphics(p)   % 1
+Reference: https://www.mathworks.com/help/images/ref/impixelregionpanel.html
+
+## immagbox
+Create a Magnification Box edit control linked to a scroll panel.
+Syntax: h = immagbox(hparent, hScrollpanel)
+Creates an edit uicontrol inside hparent showing the scroll panel magnification as a percentage. Typing a positive percentage updates the scroll panel magnification, and scroll panel magnification changes update the box text.
+Example: f = figure('Position',[0 0 80 80]); h = imshow(zeros(100,100)); sp = imscrollpanel(f,h); mb = immagbox(f,sp); strcmp(get(mb,'String'),'100%')   % 1
+Reference: https://www.mathworks.com/help/images/ref/immagbox.html
+
+## improfile
+Sample intensity values along one or more line segments in an image.
+Syntax: c = improfile(I, xi, yi)
+Syntax: c = improfile(I, xi, yi, n)
+Syntax: [cx, cy, c] = improfile(...)
+Syntax: [cx, cy, c, xi, yi] = improfile(...)
+Syntax: improfile(x, y, I, xi, yi)
+Syntax: improfile(..., method)
+Syntax: improfile
+Syntax: improfile(n)
+Syntax: improfile(I)
+Samples n points equally spaced by arc length along the polyline (xi, yi), including the first and last vertices. When n is omitted, it defaults to ceil(L) + 1 where L is the total path length in pixel units. Supported interpolation methods are 'nearest' (default), 'bilinear', and 'bicubic'; samples outside the image return NaN. With no output arguments, plots the profile in the current figure (2-D plot against distance for a single segment, plot3 for multiple segments). Interactive forms without vertices prompt for a polyline in the desktop figure.
+Example: I = reshape(1:25, 5, 5); c = improfile(I, [1 5], [1 5], 3, 'bilinear'); c'   % [1 13 25]
+Reference: https://www.mathworks.com/help/images/ref/improfile.html
+## cpselect
+Start the interactive Control Point Selection Tool for image registration.
+Syntax: h = cpselect(moving, fixed)
+Syntax: h = cpselect(moving, fixed, cpstruct)
+Syntax: h = cpselect(moving, fixed, movingPoints, fixedPoints)
+Syntax: [movingPoints, fixedPoints] = cpselect(..., 'Wait', true)
+Opens a figure with moving and fixed image axes where control point pairs are displayed as labelled point ROIs, supports preloading points or a cpstruct, exporting points to the base workspace, and blocking with 'Wait', true in the desktop app until closed.
+Example: h = cpselect(zeros(16), zeros(16), [3 4; 10 12], [5 6; 11 13]); isgraphics(h)   % 1
+Reference: https://www.mathworks.com/help/images/ref/cpselect.html
+
+## new_system
+Create an empty model.
+Syntax: new_system(name)
+Syntax: new_system(name, 'Model')
+Syntax: new_system
+Syntax: h = new_system(...)
+Creates an empty model named name, loads it and makes it the current system (gcs). Without a name the model is called untitled (then untitled1, ...). The name must be a valid MATLAB identifier and no loaded model may have it. h is the model handle. The model has the default configuration: StartTime '0.0', StopTime '10.0', Solver 'auto', RelTol '1e-3', SaveFormat 'Dataset' and the other parameters get_param(name, 'ObjectParameters') lists.
+Example: new_system('m'); get_param('m','StopTime')   % '10.0'
+Example: h = new_system('m'); isequal(h, get_param('m','Handle'))   % 1
+Differences from MATLAB: models are not opened in an editor window, and the 'Library', 'Subsystem' and 'FromTemplate' forms are not supported yet. The model is the current system after new_system.
+Reference: https://www.mathworks.com/help/simulink/slref/new_system.html
+
+## close_system
+Close a model.
+Syntax: close_system
+Syntax: close_system(sys)
+Syntax: close_system(sys, 0)
+Syntax: close_system(sys, 1)
+Syntax: close_system(sys, newName)
+Closes the model sys (a name, handle or cell array of names); without arguments the current system. A model with unsaved changes is not closed: close_system raises an error unless the second argument is 0, which discards the changes, or 1, which saves the model first as save_system(sys) does. A name or file as second argument saves the model under that name first, as save_system(sys, newName). Closing a block path closes nothing.
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c'); close_system('m',0); numel(find_system)   % 0
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c'); f = fullfile(tempname, 'm'); mkdir(fileparts(f)); close_system('m', f); h = load_system(f); get_param('m/c','Value')   % '1'
+Differences from MATLAB: the name-value options (ErrorIfShadowed, OverwriteIfChangedOnDisk, SaveDirtyReferencedModels) are not supported yet.
+Reference: https://www.mathworks.com/help/simulink/slref/close_system.html
+
+## bdclose
+Close models without saving.
+Syntax: bdclose
+Syntax: bdclose(sys)
+Syntax: bdclose('all')
+Closes the current system's model, the model sys (name, handle or cell array of names), or every loaded model. Unsaved changes are discarded.
+Example: new_system('a'); new_system('b'); bdclose('all'); numel(find_system)   % 0
+Reference: https://www.mathworks.com/help/simulink/slref/bdclose.html
+
+## add_block
+Add a block to a model.
+Syntax: h = add_block(source, dest)
+Syntax: h = add_block(source, dest, Name, Value, ...)
+Copies the library block source, for example 'simulink/Continuous/Integrator', 'simulink/Commonly Used Blocks/Gain' or 'built-in/Gain', or a block of a loaded model such as 'm/Gain', to the path dest ('model/Block name'; '//' is a slash inside a name). Name-value pairs set block parameters as set_param does. 'MakeNameUnique','on' renames the copy when dest is taken (Gain becomes Gain1); otherwise a taken name is an error. 'Position' sets [left top right bottom]. The new block becomes the current block (gcb). h is the block handle.
+Library blocks: Sources (Constant, Clock, Step, Ramp, Sine Wave, Pulse Generator, From Workspace, Ground, In1), Sinks (Out1, Scope, To Workspace, Terminator), Continuous (Integrator, Integrator Limited, Derivative, Transfer Fcn, State-Space, Zero-Pole, Transport Delay, PID Controller), Discontinuities (Saturation, Relay, Hit Crossing), Discrete (Unit Delay, Discrete PID Controller), Math Operations (Gain, Sum, Product, Abs, Sign, Trigonometric Function, Algebraic Constraint) and Signal Routing (Switch).
+Example: new_system('m'); h = add_block('simulink/Math Operations/Gain','m/Gain','Gain','2.5'); get_param(h,'Gain')   % '2.5'
+Example: new_system('m'); add_block('simulink/Math Operations/Gain','m/Gain'); add_block('m/Gain','m/Gain','MakeNameUnique','on'); find_system('m','BlockType','Gain')   % {'m/Gain'; 'm/Gain1'}
+Differences from MATLAB: subsystems and the other library blocks are not supported yet.
+Reference: https://www.mathworks.com/help/simulink/slref/add_block.html
+
+## delete_block
+Delete blocks from a model.
+Syntax: delete_block(block)
+Deletes the block named by a path, a handle, a cell array of paths or an array of handles. Lines to and from the block are deleted with it, and root In1/Out1 blocks keep port numbers 1 to n.
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c'); delete_block('m/c'); numel(find_system('m'))   % 1
+Reference: https://www.mathworks.com/help/simulink/slref/delete_block.html
+
+## add_line
+Connect block ports with a line.
+Syntax: h = add_line(sys, 'Out/1', 'In/2')
+Syntax: h = add_line(sys, outPort, inPort)
+Syntax: h = add_line(sys, ..., 'autorouting', value)
+Connects output port 1 of block Out to input port 2 of block In inside model sys, or the ports with handles outPort and inPort (from get_param(block,'PortHandles')). 'Block/State' names an Integrator state port. Cell arrays of port names add several lines. An input port takes one line: connecting it twice is an error. Connecting an output that already feeds a line adds a branch to that line, and h is that line's handle. 'autorouting' is accepted and has no effect.
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','y/1'); pc = get_param('m/y','PortConnectivity'); pc.SrcBlock == get_param('m/c','Handle')   % 1
+Differences from MATLAB: line points (add_line(sys, points)) are not supported yet.
+Reference: https://www.mathworks.com/help/simulink/slref/add_line.html
+
+## delete_line
+Delete a line or one branch of a line.
+Syntax: delete_line(sys, 'Out/1', 'In/2')
+Syntax: delete_line(sys, outPort, inPort)
+Syntax: delete_line(h)
+Removes the connection from output port 1 of block Out to input port 2 of block In (or between the port handles), or the whole line with handle h. A line left without destinations is deleted.
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c'); add_block('simulink/Sinks/Out1','m/y'); h = add_line('m','c/1','y/1'); delete_line(h); numel(find_system('m','FindAll','on','Type','line'))   % 0
+Reference: https://www.mathworks.com/help/simulink/slref/delete_line.html
+
+## set_param
+Set model and block parameters.
+Syntax: set_param(object, name, value)
+Syntax: set_param(object, name1, value1, name2, value2, ...)
+object is a model or block path or handle. Block dialog parameters take character vectors or strings, stored as written and evaluated when the model runs. Name renames a block, Position takes [left top right bottom]. Model configuration parameters (StopTime, Solver, RelTol, ...) take text; Dirty takes 'on' or 'off'. Parameter names are not case sensitive. Changing a parameter that sets the number of ports (Sum or Product Inputs, Scope NumInputPorts, Integrator ExternalReset, InitialConditionSource, ShowStatePort, ShowSaturationPort) adds or removes ports; lines on removed ports are deleted. An output port handle (from get_param(block,'PortHandles')) takes DataLogging 'on' or 'off' (log the signal to logsout) and Name (the signal name); a line handle takes Name, the name of its signal. An unknown or read-only parameter is an error that names the object and the parameter. A block that is set becomes the current block.
+Example: new_system('m'); add_block('simulink/Math Operations/Sum','m/Sum'); set_param('m/Sum','Inputs','|+++'); p = get_param('m/Sum','PortHandles'); numel(p.Inport)   % 3
+Example: new_system('m'); set_param('m','StopTime','5'); get_param('m','StopTime')   % '5'
+Reference: https://www.mathworks.com/help/simulink/slref/set_param.html
+
+## get_param
+Get model, block, line or port parameters.
+Syntax: value = get_param(object, name)
+object is a path, a handle, a cell array of paths or an array of handles; for a cell array or several handles the result is a cell array of the same size. Block dialog parameters return their text. Other block parameters: Name, Parent, Path (the parent), BlockType, Handle, Position, Type ('block'), MaskType, Ports, PortHandles (struct of row vectors Inport, Outport, Enable, Trigger, State, LConn, RConn, Ifaction, Reset, Event), LineHandles, PortConnectivity (one struct per port: Type, Position, SrcBlock, SrcPort, DstBlock, DstPort; port numbers count from 0, -1 means unconnected), DialogParameters and ObjectParameters. Model parameters: Name, Handle, Type ('block_diagram'), Dirty, Blocks, ObjectParameters and the configuration parameters. Lines answer Name (the signal name), SrcBlockHandle, SrcPortHandle, DstBlockHandle, DstPortHandle; ports answer PortType, PortNumber, Parent, Line, Name (the signal name) and DataLogging.
+Example: new_system('m'); add_block('simulink/Math Operations/Sum','m/Sum'); get_param('m/Sum','Inputs')   % '|++'
+Example: new_system('m'); add_block('simulink/Math Operations/Gain','m/Gain'); get_param({'m/Gain'},'BlockType')   % {'Gain'}
+Differences from MATLAB: DialogParameters prompts are the parameter names.
+Reference: https://www.mathworks.com/help/simulink/slref/get_param.html
+
+## bdroot
+Top-level model of a system or block.
+Syntax: name = bdroot
+Syntax: name = bdroot(object)
+Returns the name of the model holding object (a path or cell array of paths), or the model handle when object is a handle. Without an argument, the model of the current system; '' when no model is loaded.
+Example: new_system('m'); add_block('simulink/Sources/Step','m/Step'); bdroot('m/Step')   % 'm'
+Reference: https://www.mathworks.com/help/simulink/slref/bdroot.html
+
+## gcs
+Path of the current system.
+Syntax: path = gcs
+Returns the current system: the model created last by new_system, or the model of the block last added or set. '' when no model is loaded.
+Example: new_system('m'); gcs   % 'm'
+Reference: https://www.mathworks.com/help/simulink/slref/gcs.html
+
+## gcb
+Path of the current block.
+Syntax: path = gcb
+Syntax: path = gcb(sys)
+Returns the full path of the block last added with add_block or changed with set_param; with sys, only when that block is in sys. '' when there is none.
+Example: new_system('m'); add_block('simulink/Math Operations/Gain','m/Gain'); gcb   % 'm/Gain'
+Reference: https://www.mathworks.com/help/simulink/slref/gcb.html
+
+## gcbh
+Handle of the current block.
+Syntax: h = gcbh
+Returns the handle of the block last added with add_block or changed with set_param (the block gcb names), or -1 when there is none.
+Example: new_system('m'); h = add_block('simulink/Math Operations/Gain','m/Gain'); gcbh == h   % true
+Reference: https://www.mathworks.com/help/simulink/slref/gcbh.html
+
+## replace_block
+Replace blocks of a model with a library block.
+Syntax: rBlocks = replace_block(sys, current, new)
+Syntax: rBlocks = replace_block(sys, name, value, ..., new)
+Syntax: rBlocks = replace_block(..., 'noprompt')
+Replaces every block in the model or subsystem sys (all levels) whose BlockType or MaskType is current, or a library path of its kind, or whose parameters match all name-value pairs (for example 'Name','Gain1'), with a fresh copy of the library block new (its dialog defaults). Each replaced block keeps its name, position, handle and the lines on the ports the new block also has; lines on ports it lacks are deleted. Returns a column cell array of the replaced block paths. Either every block is replaced or none.
+Example: new_system('m'); add_block('simulink/Math Operations/Gain','m/G'); r = replace_block('m','Gain','simulink/Math Operations/Abs','noprompt')   % {'m/G'}
+Differences from MATLAB: no selection dialog is shown (as with 'noprompt'); subsystems and port blocks cannot be replaced or put in place yet.
+Reference: https://www.mathworks.com/help/simulink/slref/replace_block.html
+
+## Simulink.Parameter
+Parameter data object whose Value block dialogs use.
+Syntax: p = Simulink.Parameter
+Syntax: p = Simulink.Parameter(value)
+A handle object with the properties Value, DataType ('auto'), Min, Max, Unit, Description, and Complexity and Dimensions (both follow Value). A block parameter that names the object (or an expression of it, such as '2*K') uses its Value when the model runs, from the base workspace, a model workspace (assignin keeps the object and getVariable gives it back) or a Simulink.SimulationInput variable; a Value outside [Min, Max] stops the run.
+Example: K = Simulink.Parameter(4); K.Max = 10; K.Value   % 4
+Differences from MATLAB: CoderInfo and code generation settings are not supported; DataType is stored and the class of Value is used.
+Reference: https://www.mathworks.com/help/simulink/slref/simulink.parameter.html
+
+## Simulink.Signal
+Signal data object named like a signal line.
+Syntax: s = Simulink.Signal
+A handle object with the properties DataType, Min, Max, Unit, Description, Dimensions (-1), DimensionsMode, Complexity, SampleTime (-1) and InitialValue. When a signal line has the name of a Simulink.Signal in the base workspace, its Dimensions (unless -1) must match the line's dimensions or the run stops; the line logs under that name.
+Example: s = Simulink.Signal; s.Dimensions = 3; s.Dimensions   % 3
+Differences from MATLAB: only Dimensions is checked against the signal; InitialValue, DataType, Min and Max are stored; objects in a model workspace are not supported yet.
+Reference: https://www.mathworks.com/help/simulink/slref/simulink.signal.html
+
+## find_system
+Find models, blocks and lines.
+Syntax: paths = find_system
+Syntax: paths = find_system(sys)
+Syntax: paths = find_system(sys, option, value, ..., name, value, ...)
+Syntax: paths = find_system(name, value, ...)
+Returns a column cell array with the full paths of sys (all loaded models when sys is omitted) and its blocks, model first, blocks in the order they were added. With no loaded model the result is a 0-by-1 cell array. Name-value pairs keep the objects whose parameter matches, for example 'BlockType','Gain', 'Name','Sum' or 'Type','block'; objects without the parameter are left out. Options: 'SearchDepth' (0 = the system only), 'RegExp','on' (values are regular expressions), 'CaseSensitive','off', and 'FindAll','on', which also searches lines and returns handles. When sys is a handle the result holds handles. Other options (LookUnderMasks, FollowLinks, ...) are accepted and have no effect.
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c'); find_system('m')   % {'m'; 'm/c'}
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c'); find_system('m','SearchDepth',0)   % {'m'}
+Differences from MATLAB: MatchFilter is not supported yet; ports are not returned by FindAll.
+Reference: https://www.mathworks.com/help/simulink/slref/find_system.html
+
+## Simulink.SimulationOutput
+Results of one simulation run, as returned by sim.
+Syntax: out = sim(model)
+Syntax: value = out.name
+Syntax: value = out.get(name)
+Syntax: names = out.who
+Holds the variables a run logged as properties: the time vector (tout, a column), the root Outport signals (yout, when the model has Outport blocks; a Simulink.SimulationData.Dataset by default), the states (xout, with SaveState 'on'), the logged signals (logsout, when a signal has DataLogging 'on') and one variable per To Workspace block (simout by default, a timeseries). The names come from the model parameters TimeSaveName, OutputSaveName, StateSaveName and SignalLoggingName and from each block's VariableName. out.name, out.get(name) and out.find(name) read one variable; out.who returns the variable names as a sorted column cell array; properties(out) lists the variables in the order they were logged, then ErrorMessage (always empty: a run that fails raises an error instead). Displaying the object lists each property with its size and class. The object is read-only.
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c','Value','2'); add_block('simulink/Continuous/Integrator','m/x','InitialCondition','1'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','x/1'); add_line('m','x/1','y/1'); out = sim('m','SaveFormat','Array','StopTime','1'); class(out)   % 'Simulink.SimulationOutput'
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c','Value','2'); add_block('simulink/Continuous/Integrator','m/x','InitialCondition','1'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','x/1'); add_line('m','x/1','y/1'); out = sim('m','SaveFormat','Array','StopTime','1'); out.who   % {'tout'; 'yout'}
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c','Value','2'); add_block('simulink/Continuous/Integrator','m/x','InitialCondition','1'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','x/1'); add_line('m','x/1','y/1'); out = sim('m','SaveFormat','Array','StopTime','1'); y = out.get('yout'); y(1)   % 1
+Differences from MATLAB: SimulationMetadata and the plot, setUserData and removeProperty methods are not supported yet. out.who returns the names instead of printing them, as names = who(out) does; who(out) without an output is not supported. get of a name that was not logged is an error.
+Reference: https://www.mathworks.com/help/simulink/slref/simulink.simulationoutput.html
+
+## timeseries
+Samples of a signal over a time vector.
+Syntax: ts = timeseries(data)
+Syntax: ts = timeseries(data, time)
+Syntax: ts = timeseries(data, time, 'Name', name)
+Syntax: value = ts.Property
+Syntax: value = get(ts, 'Property')
+Syntax: ts.Name = name
+Syntax: plot(ts)
+Syntax: ts2 = resample(ts, newtime)
+Syntax: ts2 = resample(ts, newtime, 'zoh')
+Syntax: ts2 = getsampleusingtime(ts, t1, t2)
+Syntax: n = length(ts)
+Syntax: tf = isempty(ts)
+Holds the samples of one signal and their times. data has one row per sample for a scalar or vector signal: a column, or a Length-by-n matrix (a row vector is taken as a row of samples, unless time has one value). A matrix signal has its samples along the last dimension: rows-by-cols-by-Length. time is a vector of finite, increasing values with one entry per sample; without it the samples are at 0, 1, 2, ... seconds. 'Name', name names the series (default 'unnamed'). sim returns timeseries objects in its datasets and for To Workspace blocks.
+Properties: Data, Time (a column), Name, Length (the number of samples), TimeInfo (a structure with Units 'seconds', Start, End and Increment, the spacing of uniformly sampled data and NaN otherwise), DataInfo (a structure with Units '') and IsTimeFirst (true when the samples are the rows of Data, false when they are stacked along the last dimension). ts.Property and get(ts, 'Property') read one; ts.Name = name renames the series. A timeseries is a value object: a copy does not change when the original is renamed.
+plot(ts) draws Data against Time, one line per column, with the x axis labelled 'Time (seconds)' and the title 'Time Series Plot:' followed by the name; more arguments go to plot. resample(ts, newtime) returns the series at the times in newtime by linear interpolation between the two samples around each time, or with 'zoh' by holding the sample at or before it; a time outside the series gives NaN. getsampleusingtime(ts, t1, t2) returns the samples with t1 <= time <= t2. length(ts) is the number of samples and isempty(ts) is true without samples. Displaying a timeseries lists its name and the sizes of Time and Data.
+Example: ts = timeseries([1 2 4], [0 0.5 1]); ts.Data'   % [1 2 4]
+Example: ts = timeseries([3;4;5]); [ts.Length ts.TimeInfo.End ts.TimeInfo.Increment]   % [3 2 1]
+Example: ts = timeseries([0 10 30], [0 1 3], 'Name', 'speed'); r = resample(ts, [0.5 2]); r.Data'   % [5 20]
+Example: ts = timeseries([0 10 30], [0 1 3]); z = resample(ts, [0.5 2], 'zoh'); z.Data'   % [0 10]
+Example: ts = timeseries((10:14)', 0:4); part = getsampleusingtime(ts, 1, 3); part.Time'   % [1 2 3]
+Example: a = timeseries([1 2 3]); b = a; b.Name = 'copy'; a.Name   % 'unnamed'
+Example: ts = timeseries(reshape(1:12, 2, 2, 3), [0 1 2]); [size(ts.Data) ts.IsTimeFirst]   % [2 2 3 0]
+Differences from MATLAB: only Name can be set, and only the functions listed here work on a timeseries (no arithmetic, statistics, events, quality codes, addsample or synchronize). Data is real double (logical data is converted). The time must be numeric and already in increasing order; date strings are not supported. A 2-D data array must have one row per time value (a row vector excepted). TimeInfo and DataInfo are plain structures. plot always draws lines, also for zero-order-hold data. size(ts) is [1 1]. The calculation is cancellable and the data is limited by the workspace memory budget.
+Reference: https://www.mathworks.com/help/matlab/ref/timeseries.html
+Reference: https://www.mathworks.com/help/matlab/ref/timeseries.resample.html
+Reference: https://www.mathworks.com/help/matlab/ref/timeseries.getsampleusingtime.html
+
+## Simulink.SimulationData.Dataset
+Logged signals or states of a simulation run.
+Syntax: n = ds.numElements
+Syntax: element = ds{index}
+Syntax: element = ds.getElement(index)
+Syntax: element = ds.getElement(name)
+Syntax: element = ds.get(index)
+Syntax: names = ds.getElementNames
+Syntax: part = ds.find('Name', name)
+Syntax: name = ds.Name
+sim returns its logged data in datasets: out.yout (the root Outport blocks, with SaveFormat 'Dataset'), out.xout (the continuous states, with SaveState 'on') and out.logsout (the signals with DataLogging 'on'). Name is the name of the variable the dataset was logged as and numElements the number of its elements.
+ds{index}, ds.getElement(index) and ds.get(index) return element index (ds{end} is the last one); ds.getElement(name) returns the element of that name, or a dataset of them when several elements have it. ds.getElementNames returns the names as a column cell array, and ds.find('Name', name) or ds.find('BlockPath', path) a dataset of the matching elements. The functions can also be called as numElements(ds), getElement(ds, index), and so on.
+An element of yout or logsout is a Simulink.SimulationData.Signal with Name (the signal name; for an Outport block without one, the block name), BlockPath (the path of the Outport block, or of the block whose output is logged, as text), PortType ('inport' for an Outport block, 'outport' for a logged signal), PortIndex and Values, a timeseries with Time and Data. An element of xout is a Simulink.SimulationData.State with Name, Label ('CSTATE'), BlockPath and Values (one column per state of the block). Displaying a dataset lists its elements with their names and block paths. Datasets and their elements are read-only value objects.
+Example: new_system('m'); add_block('simulink/Sources/Clock','m/t'); add_block('simulink/Math Operations/Gain','m/g','Gain','2'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','t/1','g/1'); add_line('m','g/1','y/1'); out = sim('m','StopTime','1','FixedStep','0.5'); out.yout{1}.Values.Data'   % [0 1 2]
+Example: new_system('m'); add_block('simulink/Sources/Clock','m/t'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','t/1','y/1'); out = sim('m','StopTime','1'); [out.yout.numElements numel(out.yout.getElementNames)]   % [1 1]
+Example: new_system('m'); add_block('simulink/Sources/Clock','m/t'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','t/1','y/1'); out = sim('m','StopTime','1'); el = out.yout.getElement('y'); el.BlockPath   % 'm/y'
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c'); add_block('simulink/Continuous/Integrator','m/x'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','x/1'); add_line('m','x/1','y/1'); out = sim('m','SaveState','on','StopTime','2'); out.xout{1}.Values.Data(end)   % 2
+Differences from MATLAB: datasets are read-only (no addElement, setElement, concat, or assignment with braces); BlockPath is a character vector, not a Simulink.SimulationData.BlockPath object; elements have no PropagatedName; getElement of a name that is not in the dataset is an error; find searches Name and BlockPath by exact text; a dataset cannot be created by calling the class name.
+Reference: https://www.mathworks.com/help/simulink/slref/simulink.simulationdata.dataset.html
+Reference: https://www.mathworks.com/help/simulink/slref/simulink.simulationdata.signal.html
+
+## save_system
+Save a model to a file.
+Syntax: save_system
+Syntax: save_system(sys)
+Syntax: save_system(sys, newName)
+Syntax: filename = save_system(...)
+Writes the loaded model sys (a name or handle; without arguments the current system) to its file: the file it was loaded from or last saved to, or name.mrsim in the current folder for a model that has none. newName saves under another name: a model name ('m2', saved in the current folder), a file path with or without the .mrsim extension, or an existing folder (the file is then name.mrsim in it). The file name must be a valid model name; when it differs from the model's name the loaded model is renamed to it, as MATLAB does. After saving the model has no unsaved changes (Dirty 'off') and FileName is the file. filename is the full path of the file.
+The file is JSON text with the header fields "format": "matrust-blocksim" and "version": 2, followed by the model name, the model parameters, the blocks with their parameters, positions and signal names and logging flags, and the lines. Handles are not saved.
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c','Value','4'); d = tempname; mkdir(d); f = save_system('m', fullfile(d, 'm')); [~, name, ext] = fileparts(f); [name ext]   % 'm.mrsim'
+Example: new_system('m'); d = tempname; mkdir(d); save_system('m', fullfile(d, 'm')); get_param('m','Dirty')   % 'off'
+Differences from MATLAB: models are saved as .mrsim files; .slx and .mdl files cannot be written. The name-value options (SaveDirtyReferencedModels, OverwriteIfChangedOnDisk, ExportToXML and the others) and cell arrays of models are not supported yet. A file of the desktop Model editor has the same extension and another format; save_system does not write it.
+Reference: https://www.mathworks.com/help/simulink/slref/save_system.html
+
+## load_system
+Load a model from a file without opening a window.
+Syntax: load_system(sys)
+Syntax: h = load_system(sys)
+Loads the model sys and makes it the current system. sys is a model name ('m': the file m.mrsim in the current folder, then on the search path) or a file path with or without the .mrsim extension. A model that is already loaded is not read again. The model is named after the file, and it has no unsaved changes. h is the handle of the model. sim(name) loads a model that is not loaded in the same way.
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c','Value','4'); d = tempname; mkdir(d); f = save_system('m', fullfile(d, 'm')); close_system('m'); load_system(f); get_param('m/c','Value')   % '4'
+Example: new_system('m'); d = tempname; mkdir(d); f = save_system('m', fullfile(d, 'm')); bdclose('m'); h = load_system(f); h == get_param('m','Handle')   % 1
+Differences from MATLAB: only .mrsim files written by save_system are read; .slx and .mdl files are not. A .mrsim file saved by the desktop Model editor is refused with the message "saved by the desktop Model editor; open it there". Libraries and the name-value options are not supported yet.
+Reference: https://www.mathworks.com/help/simulink/slref/load_system.html
+
+## open_system
+Open a model.
+Syntax: open_system(sys)
+Syntax: h = open_system(sys)
+Loads the model sys as load_system does and makes it the current system; a loaded model stays as it is. Nothing is displayed: in the command line a model has no window. Opening the path of a block of a loaded model does nothing.
+Example: new_system('m'); d = tempname; mkdir(d); f = save_system('m', fullfile(d, 'm')); bdclose('m'); open_system(f); gcs   % 'm'
+Differences from MATLAB: no window or block dialog box is opened, and the options ('force', 'parameter', 'mask', 'OpenFcn', 'window', 'tab') are not supported yet.
+Reference: https://www.mathworks.com/help/simulink/slref/open_system.html
+
+## Simulink.SimulationInput
+Changes to a model for one simulation run.
+Syntax: simIn = Simulink.SimulationInput(model)
+Syntax: simIn = setVariable(simIn, name, value)
+Syntax: simIn = setBlockParameter(simIn, blockPath, name, value, ...)
+Syntax: simIn = setModelParameter(simIn, name, value, ...)
+Syntax: simIn = setExternalInput(simIn, input)
+Syntax: simIn = removeVariable(simIn, name)
+Syntax: out = sim(simIn)
+A simulation input holds what one run of the model named model changes; the model and the base workspace stay as they are. setVariable gives a variable that is visible to this run only and shadows a base workspace variable of the same name while the block and model parameters are evaluated. setBlockParameter sets a dialog parameter of the block blockPath ('model/Block') and setModelParameter a model parameter such as 'StopTime'; values are text as in set_param, or numeric scalars. setExternalInput gives the data of the root Inport blocks: a matrix [t, u], a timeseries, a structure with time, a Simulink.SimulationData.Dataset, or an expression as text that is evaluated when the run starts; the model's LoadExternalInput need not be 'on'. Every function returns the changed object, also when called as simIn.setVariable(name, value). The properties ModelName, Variables, BlockParameters, ModelParameters (structures with Name and Value; BlockPath for a block parameter) and ExternalInput show what is set, and displaying the object lists it.
+sim(simIn) runs the model with these changes and returns a Simulink.SimulationOutput. sim([simIn1 simIn2]) runs an array of inputs one after the other and returns an array of outputs of the same size.
+Example: new_system('m'); add_block('simulink/Sources/Clock','m/t'); add_block('simulink/Math Operations/Gain','m/g','Gain','K'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','t/1','g/1'); add_line('m','g/1','y/1'); K = 1; in = Simulink.SimulationInput('m'); in = in.setVariable('K', 3); in = in.setModelParameter('StopTime','2','SaveFormat','Array'); out = sim(in); [out.yout(end) K]   % [6 1]
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','y/1'); in = Simulink.SimulationInput('m'); in = setBlockParameter(in, 'm/c', 'Value', '5'); out = sim(in); {out.yout{1}.Values.Data(end), get_param('m/c','Value')}   % {5, '1'}
+Example: new_system('m'); add_block('simulink/Sources/Constant','m/c','Value','K'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','y/1'); set_param('m','SaveFormat','Array','StopTime','1'); a = Simulink.SimulationInput('m'); a = a.setVariable('K', 2); b = a.setVariable('K', 7); outs = sim([a b]); [outs(1).yout(end) outs(2).yout(end)]   % [2 7]
+Differences from MATLAB: the runs of an array are made one after the other (no parsim, no ShowProgress or other sim options). setVariable has no Workspace option (model workspaces are not supported yet). InitialState, PreSimFcn, PostSimFcn, UserString, variant configurations, applyToModel, validate, showContents and loadVariablesFromMATFile are not supported yet. The properties are read-only structures, not Simulink.Simulation.Variable, BlockParameter and ModelParameter objects; change them with the set functions. A block parameter is checked when the run starts.
+Reference: https://www.mathworks.com/help/simulink/slref/simulink.simulationinput.html
+
+## Simulink.ModelWorkspace
+Access the variables owned by a loaded block simulation model.
+Syntax: mws = get_param(model, 'ModelWorkspace')
+Syntax: assignin(mws, name, value); value = getVariable(mws, name); tf = hasVariable(mws, name)
+Syntax: value = evalin(mws, expression); clear(mws); clear(mws, name, ...)
+Handles of the same loaded model share variables. evalin evaluates in a separate model workspace: assignments and clear affect that workspace. Block parameter expressions resolve SimulationInput setVariable overrides first, then model variables, then base variables; simulation restores base variables even after compilation errors. save_system stores model variables in .mrsim files; load_system restores them. close_system invalidates the handles.
+Example: new_system('mws_help'); w=get_param('mws_help','ModelWorkspace'); assignin(w,'K',3); evalin(w,'K=K+2;'); getVariable(w,'K')   % 5
+Example: new_system('mws_clear'); w=get_param('mws_clear','ModelWorkspace'); assignin(w,'K',3); clear(w,'K'); hasVariable(w,'K')   % false
+Differences from MATLAB: Numeric, logical, character and struct arrays only, at most 10000 variables and 64 MiB per model (also subject to the session memory budget), 16 nested struct levels and 65536 bytes per evalin expression. External workspace data sources, workspace properties and whos(mws) are not supported yet. An evalin result containing an unsupported value or exceeding the workspace limit is rejected without replacing the stored workspace. Files use .mrsim, not .slx.
+Reference: https://www.mathworks.com/help/simulink/slref/simulink.modelworkspace.html
+Reference: https://www.mathworks.com/help/simulink/slref/simulink.modelworkspace.evalin.html
+Reference: https://www.mathworks.com/help/simulink/slref/simulink.modelworkspace.clear.html
+
+## getVariable
+Return a named variable from a model workspace; a missing name is an error.
+Syntax: value = getVariable(mws, name)
+Example: new_system('getvar_help'); w=get_param('getvar_help','ModelWorkspace'); assignin(w,'K',7); getVariable(w,'K')   % 7
+Reference: https://www.mathworks.com/help/simulink/slref/simulink.modelworkspace.getvariable.html
+
+## hasVariable
+Test whether a named variable exists in a model workspace.
+Syntax: tf = hasVariable(mws, name)
+Example: new_system('hasvar_help'); w=get_param('hasvar_help','ModelWorkspace'); hasVariable(w,'missing')   % false
+Reference: https://www.mathworks.com/help/simulink/slref/simulink.modelworkspace.hasvariable.html
+
+## sfnew
+Create a new Simulink model with an empty Stateflow chart.
+Syntax: sfnew
+Syntax: sfnew(name)
+Syntax: h = sfnew(...)
+Creates a new block-simulation model containing one Stateflow Chart block named 'Chart' and opens it as the current system. When name is omitted, an unused name ('untitled', 'untitled1', ...) is chosen. With an output argument, returns the model handle.
+Example: bdclose('all'); sfnew('sfnew_ex'); get_param('sfnew_ex/Chart', 'SFBlockType')   % 'Chart'
+Differences from MATLAB: chart action language is always 'MATLAB' (C action language is not supported); optional chart-type flags are not supported yet.
+See also: sfroot, sfclose, Stateflow.Chart, new_system
+Reference: https://www.mathworks.com/help/stateflow/ref/sfnew.html
+
+## sfroot
+Return the Stateflow root handle object.
+Syntax: rt = sfroot
+Returns the singleton Stateflow.Root handle object, the top of the Stateflow API containment tree (Stateflow.Root -> Stateflow.Machine -> Stateflow.Chart -> Stateflow.State/Transition/Junction/Data/Event/Function/EMFunction). Use rt.find(...) or find(rt, ...) with '-isa', '-depth', and property/value pairs to locate loaded Stateflow objects.
+Example: bdclose('all'); sfnew('sfroot_ex'); rt = sfroot; ch = rt.find('-isa', 'Stateflow.Chart', 'Path', 'sfroot_ex/Chart'); ch.Name   % 'Chart'
+Differences from MATLAB: returns loaded block-simulation models as Stateflow.Machine handles without a Simulink GUI hierarchy; graphical clipboard and MATLAB-only DAStudio methods are not supported.
+See also: sfnew, sfclose, Stateflow.Chart
+Reference: https://www.mathworks.com/help/stateflow/api/sfroot.html
+
+## sfclose
+Close open Stateflow models.
+Syntax: sfclose
+Syntax: sfclose(name)
+Syntax: sfclose(name, saveFlag)
+Syntax: sfclose('all')
+Closes the current model, the named model (like close_system), or all loaded models ('all'). Passing saveFlag = 0 discards unsaved changes; saveFlag = 1 saves before closing. Handles belonging to a closed model become invalid.
+Example: bdclose('all'); sfnew('sfclose_ex'); sfclose('sfclose_ex'); isempty(sfroot().find('-isa', 'Stateflow.Machine', 'Name', 'sfclose_ex'))   % true
+Differences from MATLAB: closes the owning block-simulation model like close_system rather than only closing a chart editor window.
+See also: sfnew, sfroot, close_system, bdclose
+Reference: https://www.mathworks.com/help/stateflow/ref/sfclose.html
+
+## Stateflow.Chart
+Handle object representing a Stateflow Chart block inside a loaded model.
+Syntax: ch = sfroot().find('-isa', 'Stateflow.Chart')
+Syntax: ch = rt.find('-isa', 'Stateflow.Chart', 'Path', 'model/Chart')
+Represents a Stateflow Chart block (sflib/Chart) inside a loaded model. Properties include Name, Path, Id, Chart, Machine, Decomposition ('EXCLUSIVE_OR' or 'PARALLEL_AND'), ActionLanguage ('MATLAB'), ChartUpdate ('INHERITED', 'DISCRETE', or 'CONTINUOUS'), SampleTime, ExecuteAtInitialization, EnableZeroCrossing, EnableNonTerminalStates, NonTerminalMaxIterations, NonTerminalUnstableBehavior, and Position. Edits synchronize immediately with get_param and persist in .mrsim files.
+Example: bdclose('all'); sfnew('sfch_ex'); ch = sfroot().find('-isa', 'Stateflow.Chart'); ch.ChartUpdate = 'DISCRETE'; ch.SampleTime = '0.1'; get_param('sfch_ex/Chart', 'ChartUpdate')   % 'Discrete'
+Differences from MATLAB: cannot be constructed directly (use sfnew or add_block('sflib/Chart', ...)); ActionLanguage is limited to 'MATLAB'; code-generation and view-zoom properties are not supported.
+See also: sfnew, sfroot, Stateflow.State, Stateflow.Data
+Reference: https://www.mathworks.com/help/stateflow/api/stateflow.chart.html
+
+## Stateflow.State
+Create a Stateflow state handle inside a chart or parent superstate.
+Syntax: s = Stateflow.State(parent)
+Creates a new state inside parent (a Stateflow.Chart or Stateflow.State handle) and returns its handle. Properties include Name, LabelString (validated with the Stateflow label parser), Position ([x y w h]), ExecutionOrder, Decomposition ('EXCLUSIVE_OR' or 'PARALLEL_AND'), Path, Id, Chart, and Machine. Calling delete(s) removes the state, any nested descendants, and its incident transitions.
+Example: bdclose('all'); sfnew('sfst_ex'); ch = sfroot().find('-isa', 'Stateflow.Chart'); s = Stateflow.State(ch); s.Name = 'Idle'; s.Position = [10 20 100 60]; s.Name   % 'Idle'
+Differences from MATLAB: supports MATLAB action language labels only; graphical font, color, and subchart properties are not supported.
+See also: Stateflow.Chart, Stateflow.Transition, Stateflow.Junction
+Reference: https://www.mathworks.com/help/stateflow/api/stateflow.state.html
+
+## Stateflow.Transition
+Create a Stateflow transition handle inside a chart, state, or graphical function.
+Syntax: t = Stateflow.Transition(parent)
+Creates a new transition inside parent (a Stateflow.Chart, Stateflow.State, or Stateflow.Function handle). Set Source and Destination to Stateflow.State or Stateflow.Junction handles in the same chart, or set Source to [] for a default transition. Properties include LabelString (E[C]{c}/t validated by the label parser), Source, Destination, ExecutionOrder, SourceOClock, DestinationOClock, MidPoint, LabelPosition, Path, Id, Chart, and Machine.
+Example: bdclose('all'); sfnew('sftr_ex'); ch = sfroot().find('-isa', 'Stateflow.Chart'); s = Stateflow.State(ch); s.Name = 'A'; t = Stateflow.Transition(ch); t.Source = []; t.Destination = s; t.Destination.Name   % 'A'
+Differences from MATLAB: SourceEndpoint, DestinationEndpoint, and spline routing properties are not supported; use SourceOClock, DestinationOClock, and MidPoint.
+See also: Stateflow.State, Stateflow.Junction, Stateflow.Chart
+Reference: https://www.mathworks.com/help/stateflow/api/stateflow.transition.html
+
+## Stateflow.Junction
+Create a Stateflow connective or shallow history junction handle.
+Syntax: j = Stateflow.Junction(parent)
+Creates a new junction inside parent (a Stateflow.Chart, Stateflow.State, or Stateflow.Function handle). Properties include Type ('CONNECTIVE' or 'HISTORY'), Position ([cx cy r]), Path, Id, Chart, and Machine. Deleting a junction also removes transitions connected to it.
+Example: bdclose('all'); sfnew('sfjn_ex'); ch = sfroot().find('-isa', 'Stateflow.Chart'); j = Stateflow.Junction(ch); j.Type = 'HISTORY'; j.Type   % 'HISTORY'
+Differences from MATLAB: only 'CONNECTIVE' and shallow 'HISTORY' junctions are supported.
+See also: Stateflow.Transition, Stateflow.State, Stateflow.Chart
+Reference: https://www.mathworks.com/help/stateflow/api/stateflow.junction.html
+
+## Stateflow.Data
+Create a Stateflow data item handle inside a chart, state, or function.
+Syntax: d = Stateflow.Data(parent)
+Creates a new data item inside parent (a Stateflow.Chart, Stateflow.State, Stateflow.Function, or Stateflow.EMFunction handle). Properties include Name, Scope ('Input', 'Output', 'Local', 'Parameter', 'Constant', or 'Temporary'), Port, DataType, Size, InitialValue, Props.InitialValue, Props.Array.Size, Props.Type.Method, UpdateMethod ('DISCRETE' or 'CONTINUOUS'), Path, Id, Chart, and Machine. Adding, deleting, or changing chart-level Input/Output data synchronizes the Chart block's Simulink ports immediately.
+Example: bdclose('all'); sfnew('sfdt_ex'); ch = sfroot().find('-isa', 'Stateflow.Chart'); d = Stateflow.Data(ch); d.Name = 'u'; d.Scope = 'Input'; d.Port   % 1
+Differences from MATLAB: fixed-point, bus, and code-generation Props sub-properties are not supported; InitialValue is also accessible directly on the data handle.
+See also: Stateflow.Event, Stateflow.Chart, Stateflow.State
+Reference: https://www.mathworks.com/help/stateflow/api/stateflow.data.html
+
+## Stateflow.Event
+Create a Stateflow event handle inside a chart or state.
+Syntax: ev = Stateflow.Event(parent)
+Creates a new event inside parent (a Stateflow.Chart or Stateflow.State handle). Properties include Name, Scope ('Input', 'Output', or 'Local'), Trigger ('Rising', 'Falling', 'Either', or 'Function call'), Port, Path, Id, Chart, and Machine. Chart-level Input and Output events synchronize the Chart block's Simulink ports.
+Example: bdclose('all'); sfnew('sfev_ex'); ch = sfroot().find('-isa', 'Stateflow.Chart'); ev = Stateflow.Event(ch); ev.Name = 'go'; ev.Scope = 'Input'; ev.Trigger = 'Rising'; ev.Port   % 1
+Differences from MATLAB: only 'Input', 'Output', and 'Local' scopes and edge or function-call triggers are supported.
+See also: Stateflow.Data, Stateflow.Chart, Stateflow.State
+Reference: https://www.mathworks.com/help/stateflow/api/stateflow.event.html
+
+## Stateflow.Function
+Create a Stateflow graphical function handle inside a chart or state.
+Syntax: f = Stateflow.Function(parent)
+Creates a new graphical function inside parent (a Stateflow.Chart or Stateflow.State handle). Properties include Name, LabelString (function prototype such as 'y = f(x)'), Position ([x y w h]), Path, Id, Chart, and Machine. Graphical functions can contain Stateflow.Data, Stateflow.Junction, and Stateflow.Transition child handles.
+Example: bdclose('all'); sfnew('sffn_ex'); ch = sfroot().find('-isa', 'Stateflow.Chart'); f = Stateflow.Function(ch); f.LabelString = 'y = dbl(x)'; f.Name   % 'dbl'
+Differences from MATLAB: graphical box styling and inline-generation properties are not supported.
+See also: Stateflow.EMFunction, Stateflow.Junction, Stateflow.Chart
+Reference: https://www.mathworks.com/help/stateflow/api/stateflow.function.html
+
+## Stateflow.EMFunction
+Create an embedded MATLAB function handle inside a Stateflow chart or state.
+Syntax: f = Stateflow.EMFunction(parent)
+Creates a new MATLAB function inside parent (a Stateflow.Chart or Stateflow.State handle). Properties include Name, Script (MATLAB function source text), Position ([x y w h]), Path, Id, Chart, and Machine. Setting Script with a MATLAB function header updates Name automatically.
+Example: bdclose('all'); sfnew('sfem_ex'); ch = sfroot().find('-isa', 'Stateflow.Chart'); f = Stateflow.EMFunction(ch); f.Script = sprintf('function y = inc(x)\ny = x + 1;\nend'); f.Name   % 'inc'
+Differences from MATLAB: code-generation and fimath properties are not supported.
+See also: Stateflow.Function, Stateflow.Chart, Stateflow.Data
+Reference: https://www.mathworks.com/help/stateflow/api/stateflow.emfunction.html

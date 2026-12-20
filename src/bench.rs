@@ -14,7 +14,6 @@ pub mod share;
 
 use crate::{Array, Engine};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -113,12 +112,7 @@ impl ErrorKind {
     }
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
+pub use crate::files::sha256_hex;
 
 /// SHA-256 of `setup + "\0" + op + "\0" + check`, exactly as given.
 pub fn case_sha256(setup: &str, op: &str, check: &str) -> String {
