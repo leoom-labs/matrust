@@ -240,6 +240,153 @@ fn step_limits_and_cancellation_stop_fast_loops() {
     assert!(error.contains("cancelled"), "{error}");
 }
 
+/// Loops whose bodies stay in the slot form, with every kind of step it has.
+const QUICK_LOOPS: &[&str] = &[
+    "for k=1:6; s=s+mod(k,4); end;",
+    "for k=1:6; s=s+f(k); end;",
+    "for k=1:4; s=f(f(s)-k)/f(k); t=-s; end;",
+    "for k=1:4; s=f(k)+k+k+k+k+k; end;",
+    "for k=1:6; if k>2 && s<20, s=s+k; elseif k==1, s=s-1; else, t=k; end; end;",
+    "k=0; while k<6, k=k+1; if k==2, continue; end; if k==5, break; end; s=s+k; end;",
+    "for k=1:3; for j=k:-1:1; s=s+j*k; end; t=s; end;",
+    "for k=[3 1 2]; s=s+k; end;",
+    "for k=1:4; s=s+sqrt(2-k); end;",
+    "for k=1:5; t=s; s=k; k=t*2; s=s+k; end;",
+    "for k=1:5; s=s+k; t=sqrt(3-k); s=s+1; end;",
+    "for k=1:6; s=s+v(k); t=v(k)*2; end;",
+];
+
+#[test]
+fn quick_loops_match_general_limits_at_every_step() {
+    for code in QUICK_LOOPS {
+        let run = |steps, units| {
+            let mut engine = Engine::with_limits(Limits::local());
+            engine
+                .execute("s=0; t=0; v=[4 3 2 1]; f=@(v) v*v+1;")
+                .unwrap();
+            engine.limits.steps = steps;
+            engine.limits.evaluation_units = units;
+            let error = engine.execute(code).err();
+            let value = |n: &str| {
+                engine
+                    .variables
+                    .get(n)
+                    .map(|m| m.data().iter().map(|v| v.to_bits()).collect::<Vec<_>>())
+            };
+            (error, engine.control_steps, ["s", "t", "k", "j"].map(value))
+        };
+        for limit in (1..60).map(Some).chain([None]) {
+            assert_eq!(
+                run(limit, None),
+                general(|| run(limit, None)),
+                "{code} steps {limit:?}"
+            );
+            assert_eq!(
+                run(None, limit),
+                general(|| run(None, limit)),
+                "{code} units {limit:?}"
+            );
+        }
+    }
+}
+
+/// `for` bodies of assignments only run as one program, and give what the
+/// general path gives when the slots change class or a guard fires in it.
+#[test]
+fn assignment_bodies_run_as_one_program() {
+    use super::super::slot_loops::BODY_ITERATIONS;
+    let setup = "s=0; t=1; u=true; x=[1 2;3 4]; w=[7]; f=@(v) v*v+1; a=2; g=@(v) a*v;";
+    // (loop, complete iterations before a guard); the first one may run by
+    // statement, to replace the 1x1 matrices the slots were loaded with.
+    for (code, expected) in [
+        ("for k=1:50; s=s+mod(k,7); end;", 50usize),
+        ("for k=1:50; s=s+f(k); end;", 50),
+        ("for k=1:50; s=s+g(f(k)-t); t=k; end;", 50),
+        ("for k=1:9; s=f(f(s/1e3)-k)/f(k); t=-s; end;", 9),
+        ("for k=1:0; s=s+k; end;", 0),
+        ("for k=1:20; s=k; t=s; end;", 20),
+        ("for k=5:-0.5:1; s=min(s,k)-max(k,2)^2; end;", 9),
+        ("for i=1:4; for k=1:10; s=s+i*k; end; end;", 40),
+        (
+            "for i=1:2; for k=1:2; s=s+x(i,k); t=x(k+0)-x(3); end; end;",
+            4,
+        ),
+        // The class of the first read is not that of the later ones.
+        ("for k=1:9; u=u+k; end;", 9),
+        ("for k=1:9; s=u; end;", 0),
+        ("for k=1:9; u=k>4; end;", 0),
+        // A 1x1 matrix is replaced by the first statement.
+        ("for k=1:9; w=w+k; end;", 9),
+        ("for k=1:9; k=k*2; s=s+k; end;", 9),
+        // Guards in the first, a middle and the last statement.
+        ("for k=1:9; s=sqrt(5-k); t=t+1; end;", 5),
+        ("for k=1:9; t=t+1; s=s+log(5-k); t=t*2; end;", 5),
+        ("for k=1:9; t=t+1; s=x(k); end;", 4),
+        ("for k=1:9; s=nosuchname+k; end;", 0),
+        ("for k=1:9; s=s+k/0; t=mod(k,s); end;", 9),
+    ] {
+        BODY_ITERATIONS.set(0);
+        same_both_ways(setup, code, &["s", "t", "u", "w", "k"]);
+        let done = BODY_ITERATIONS.get();
+        assert!(
+            done <= expected && (expected == 0 || done > 0),
+            "{code}: {} of {expected}",
+            done
+        );
+    }
+}
+
+#[test]
+fn a_running_body_can_be_cancelled() {
+    let mut engine = Engine::with_limits(Limits::local());
+    engine.limits.steps = None;
+    let cancel = engine.cancel.clone();
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let error = engine
+        .execute("s = 0; t = 0; for j = 1:1e6; for k = 1:1e6; s = s + 1; t = t + 1; end; end")
+        .unwrap_err();
+    stop.join().unwrap();
+    assert!(error.contains("cancelled"), "{error}");
+    // Whole iterations only, and the slots went back to the workspace.
+    let value = |n: &str| engine.variables[n].data()[0];
+    assert!(value("s") > 0.);
+    assert_eq!(value("s"), value("t"));
+}
+
+#[test]
+fn a_running_quick_loop_can_be_cancelled() {
+    let mut engine = Engine::with_limits(Limits::local());
+    engine.limits.steps = None;
+    let cancel = engine.cancel.clone();
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let error = engine
+        .execute("s = 0; while s >= 0, s = s + 1; end")
+        .unwrap_err();
+    stop.join().unwrap();
+    assert!(error.contains("cancelled"), "{error}");
+    // The slots went back to the workspace.
+    assert!(engine.variables["s"].data()[0] > 0.);
+}
+
+#[test]
+fn loop_remainders_match_the_general_path_bit_for_bit() {
+    same_both_ways(
+        "x = [0 -0 1 -1 6 7 -7 14 -14 2.5 -7.25 0.3 5e-324 1e308 NaN Inf -Inf \
+         2^52-1 1-2^52 2^52 2^53-1 -(2^53) 2^51+1 4503599627370493 3002399751580331]; \
+         y = [x 3 -3 0.1 0.7 10 2^26+1 67108859]; \
+         m = zeros(numel(x), numel(y)); r = m;",
+        "for i=1:numel(x); for j=1:numel(y); \
+         m(i,j)=mod(x(i),y(j)); r(i,j)=rem(x(i),y(j)); end; end;",
+        &["m", "r"],
+    );
+}
+
 #[test]
 fn workspace_queries_see_fast_assignments() {
     let mut engine = Engine::with_limits(Limits::local());
@@ -290,6 +437,38 @@ const MATRICES: &str = "a = [1 2 3; 4 5 6]; v = [10 20 30 40]; i = 2; j = 3; \
     s = struct('x', 1); f = @(x) x + 1; h = 0.5; z = 0; q = NaN;";
 
 #[test]
+fn scalar_format_lengths_charge_text_and_preserve_step_limits() {
+    let code = "n=0; for k=1:8; n=n+numel(num2str(0.1*k,20))+length(int2str(k)); end;";
+    let execute = |limit| {
+        let mut limits = Limits::local();
+        limits.evaluation_units = limit;
+        let mut engine = Engine::with_limits(limits);
+        let error = engine.execute(code).err();
+        (
+            error,
+            engine.control_steps,
+            engine.variables.get("n").map(|m| m.data()[0]),
+        )
+    };
+    for limit in [
+        None,
+        Some(7),
+        Some(12),
+        Some(13),
+        Some(14),
+        Some(15),
+        Some(16),
+    ] {
+        assert_eq!(execute(limit), general(|| execute(limit)), "{limit:?}");
+    }
+    same_both_ways(
+        "a=2; f=@(x) a*x; a=9;",
+        "n=0; for k=1:6; n=n+numel(num2str(f(k),k)); end;",
+        &["n", "k"],
+    );
+}
+
+#[test]
 fn indexed_loads_match_the_general_path() {
     for statement in [
         "r = a(2,3) + 1;",
@@ -334,6 +513,59 @@ fn indexed_loads_match_the_general_path() {
     let mut engine = Engine::with_limits(Limits::local());
     engine.execute("sin = [5 6 7]; r = sin(2) + 1;").unwrap();
     assert_eq!(engine.variables["r"].data()[0], 7.);
+}
+
+#[test]
+fn scalar_struct_updates_reuse_storage_and_preserve_aliases() {
+    let mut engine = Engine::with_limits(Limits::local());
+    engine.execute("s.a=0; s.b=2;").unwrap();
+    let ptr = |engine: &Engine| {
+        let crate::Array::Struct(s) = &engine.container_variables["s"] else {
+            unreachable!()
+        };
+        let crate::Array::Numeric(m) = s.get(0, 0).unwrap().as_ref() else {
+            unreachable!()
+        };
+        m.data().as_ptr()
+    };
+    let before = ptr(&engine);
+    let body = "t=0; for k=1:100; s.a=s.a+k; t=t+s.b; end; v=s.a;";
+    engine.execute(body).unwrap();
+    assert_eq!(before, ptr(&engine));
+    assert_eq!(engine.variables["v"].data(), &[5050.]);
+    assert_eq!(engine.variables["t"].data(), &[200.]);
+
+    same_both_ways(
+        "s.a=0; s.b=2; copy=s; old=s.a;",
+        &format!("{body} saved=copy.a;"),
+        &["v", "t", "old", "saved"],
+    );
+    same_both_ways("s.a=1; old=s.a;", "s.a=s.a+1; v=s.a;", &["old", "v"]);
+    same_both_ways("s.a=[1 2];", "s.a=s.a+1; v=s.a;", &["v"]);
+    same_both_ways("s(1).a=1; s(2).a=2;", "v=s.a+1;", &["v"]);
+    same_both_ways("s.a=1;", "v=s.missing+1;", &["v"]);
+}
+
+#[test]
+fn scalar_struct_updates_match_general_evaluation_budget() {
+    for alias in ["", "copy=s;"] {
+        let threshold = |general_only: bool| {
+            (1..40)
+                .find(|units| {
+                    let mut engine = Engine::with_limits(Limits::local());
+                    engine.execute(&format!("s.a=0; s.b=2; {alias}")).unwrap();
+                    engine.limits.evaluation_units = Some(*units);
+                    let statement = "s.a=s.a+1; t=s.a+s.b;";
+                    if general_only {
+                        general(|| engine.execute(statement)).is_ok()
+                    } else {
+                        engine.execute(statement).is_ok()
+                    }
+                })
+                .unwrap()
+        };
+        assert_eq!(threshold(false), threshold(true));
+    }
 }
 
 #[test]
@@ -592,4 +824,113 @@ fn store_budget_and_cancellation_are_unchanged() {
         .cancel
         .store(false, std::sync::atomic::Ordering::Relaxed);
     assert!(engine.variables["a"].data().iter().all(|v| *v == 0.));
+}
+
+#[test]
+fn field_bodies_bind_only_unshared_plain_numeric_targets() {
+    use super::super::slot_loops::BODY_ITERATIONS;
+    let code =
+        "for i=20:-0.5:0; p.x=p.x+i; i=-i; p.y=(p.x+p.y)/2; total=total+p.y.*i; end; a=p.x; b=p.y;";
+    let setup = "p.x=-0; p.y=3; total=0;";
+    let mut engine = Engine::with_limits(Limits::local());
+    engine.execute(setup).unwrap();
+    BODY_ITERATIONS.set(0);
+    engine.execute(code).unwrap();
+    assert_eq!(BODY_ITERATIONS.get(), 41);
+    assert_eq!(engine.variables["a"].data(), &[410.]);
+    same_both_ways(setup, code, &["i", "a", "b", "total"]);
+    for extra in ["alias=p;", "alias=p.x;", "p.MatRustTag=1;", "p.x=[1 2];"] {
+        let mut engine = Engine::with_limits(Limits::local());
+        engine.execute(&format!("{setup} {extra}")).unwrap();
+        BODY_ITERATIONS.set(0);
+        let _ = engine.execute(code);
+        assert_eq!(BODY_ITERATIONS.get(), 0, "{extra}");
+        same_both_ways(&format!("{setup} {extra}"), code, &["i", "a", "b", "total"]);
+    }
+}
+
+#[test]
+fn field_bodies_preserve_budgets_and_partial_progress() {
+    for (steps, units) in [
+        (73, 100),
+        (120, 100),
+        (121, 100),
+        (150, 2),
+        (150, 3),
+        (150, 5),
+    ] {
+        let run = |slow| {
+            let mut engine = Engine::with_limits(Limits::local());
+            engine.execute("s.x=3; t=1;").unwrap();
+            engine.limits.steps = Some(steps);
+            engine.limits.evaluation_units = Some(units);
+            let mut exec = || engine.execute("for i=1:40; s.x=s.x+i; t=t+s.x*2; end;");
+            let result = if slow { general(exec) } else { exec() };
+            // Inspect the stored result directly. The ordinary evaluator may
+            // retain a coordinate proof that disqualifies it from fast binding.
+            let crate::Array::Struct(s) = &engine.container_variables["s"] else {
+                panic!("expected scalar struct");
+            };
+            let crate::Array::Numeric(x) = s.get(0, 0).unwrap().as_ref() else {
+                panic!("expected numeric field");
+            };
+            (
+                result.err(),
+                engine.control_steps,
+                x.data()[0],
+                engine.variables["t"].data()[0],
+            )
+        };
+        assert_eq!(run(false), run(true), "{steps} {units}");
+    }
+}
+
+#[test]
+fn temporary_cleanup_in_range_runs_after_first_statement() {
+    for target in ["total", "s.x"] {
+        let mut engine = Engine::with_limits(Limits::local());
+        engine.execute(&format!(
+            "x=0; {target}=0; for k=1:(31+numel(onCleanup(@() assignin('base','x',100)))); {target}={target}+x; end; result={target};"
+        )).unwrap();
+        assert_eq!(engine.variables["result"].data(), &[3100.], "{target}");
+    }
+}
+
+#[test]
+fn slot_calls_and_size_match_general_evaluation_budgets() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("slot_increment.m"),
+        "function y=slot_increment(x)\ny=x+1;\nend\n",
+    )
+    .unwrap();
+    for (statement, minimum) in [
+        ("x=h(h(i));", 5),
+        ("x=f(h(i));", 24),
+        ("x=f(f(i));", 24),
+        ("x=q(q(i));", 5),
+        ("x=size(A,1)+size(A,2);", 5),
+        ("x=size(i,1)+size(i,2);", 7),
+        ("x=f(size(A,1));", 23),
+        ("A(f(i))=i+i+i+i+i;", 31),
+    ] {
+        let code = format!("while i<3; {statement} i=i+1; end");
+        for units in [minimum - 1, minimum] {
+            let run = || {
+                let mut engine = Engine::with_limits(Limits::local());
+                engine.set_function_directory(dir.path()).unwrap();
+                engine
+                    .execute(
+                        "i=1; A=zeros(3,3); f=@(a)a+1-1+1-1+1-1+1-1+1-1; \
+                     h=@slot_increment; q=@(a)slot_increment(a);",
+                    )
+                    .unwrap();
+                engine.limits.evaluation_units = Some(units);
+                engine.execute(&code).err()
+            };
+            let expected = general(run);
+            assert_eq!(expected.is_none(), units == minimum, "{code} {units}");
+            assert_eq!(run(), expected, "{code} {units}");
+        }
+    }
 }

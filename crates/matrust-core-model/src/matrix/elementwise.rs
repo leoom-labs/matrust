@@ -1,7 +1,7 @@
 //! Specialized element-wise kernels: portable vector math with accurate fallbacks.
 use super::{Matrix, PAR_ELEMENTS};
 use rayon::prelude::*;
-use wide::f64x4;
+use wide::{CmpLe, f64x4};
 
 const CHUNK: usize = 8192;
 
@@ -9,6 +9,8 @@ const CHUNK: usize = 8192;
 /// accept only inputs where they agree with it). Also used by slot loops so
 /// a scalar result is bit-identical to the 1x1 matrix result.
 pub mod kernel {
+    use super::{ANGLE_LIMIT, EXP_LIMIT, f64x4, vector_group};
+
     pub fn sin(x: f64) -> f64 {
         libm::sin(x)
     }
@@ -39,22 +41,67 @@ pub mod kernel {
     pub fn round(x: f64) -> f64 {
         x.round()
     }
+
+    // Chunks start at a multiple of four in a large matrix. Even when the
+    // last chunk is shorter than 32, its complete groups still use SIMD.
+    fn transform(
+        data: &mut [f64],
+        scalar: impl Fn(f64) -> f64 + Copy,
+        vector: impl Fn(f64x4) -> f64x4 + Copy,
+        limit: f64,
+    ) {
+        let (groups, tail) = data.as_chunks_mut::<4>();
+        for group in groups {
+            *group = vector_group(*group, scalar, vector, limit);
+        }
+        for x in tail {
+            *x = scalar(*x);
+        }
+    }
+
+    pub fn sin_chunk(data: &mut [f64]) {
+        transform(data, sin, f64x4::sin, ANGLE_LIMIT);
+    }
+    pub fn cos_chunk(data: &mut [f64]) {
+        transform(data, cos, f64x4::cos, ANGLE_LIMIT);
+    }
+    pub fn exp_chunk(data: &mut [f64]) {
+        transform(data, exp, f64x4::exp, EXP_LIMIT);
+    }
+}
+
+const ANGLE_LIMIT: f64 = 8192.;
+// wide's exp clamps outside its approximation range. The narrower guard
+// ensures overflow, underflow and subnormal outputs use full scalar libm.
+const EXP_LIMIT: f64 = 700.;
+
+#[inline]
+fn vector_group(
+    group: [f64; 4],
+    scalar: impl Fn(f64) -> f64,
+    vector: impl Fn(f64x4) -> f64x4,
+    limit: f64,
+) -> [f64; 4] {
+    let x = f64x4::from(group);
+    if x.abs().cmp_le(f64x4::splat(limit)).all() {
+        vector(x).to_array()
+    } else {
+        group.map(scalar)
+    }
 }
 
 impl Matrix {
     pub fn sin(&self) -> Self {
-        self.vector_map(kernel::sin, f64x4::sin, |x| x.abs() <= 8192.)
+        self.vector_map(kernel::sin, f64x4::sin, ANGLE_LIMIT)
     }
     pub fn cos(&self) -> Self {
-        self.vector_map(kernel::cos, f64x4::cos, |x| x.abs() <= 8192.)
+        self.vector_map(kernel::cos, f64x4::cos, ANGLE_LIMIT)
     }
     pub fn tan(&self) -> Self {
-        self.vector_map(kernel::tan, vector_tan, |x| x.abs() <= 8192.)
+        self.vector_map(kernel::tan, vector_tan, ANGLE_LIMIT)
     }
     pub fn exp(&self) -> Self {
-        // wide's exp clamps outside its approximation range. The narrower guard
-        // ensures overflow, underflow and subnormal outputs use full scalar libm.
-        self.vector_map(kernel::exp, f64x4::exp, |x| x.abs() <= 700.)
+        self.vector_map(kernel::exp, f64x4::exp, EXP_LIMIT)
     }
     pub fn ln(&self) -> Self {
         // wide 0.7's logarithm loses precision on ordinary finite inputs.
@@ -78,18 +125,17 @@ impl Matrix {
         self.chunk_map(kernel::round, PAR_ELEMENTS)
     }
 
-    fn chunk_map(&self, scalar: impl Fn(f64) -> f64 + Send + Sync, parallel_at: usize) -> Self {
+    pub(super) fn chunk_map(
+        &self,
+        scalar: impl Fn(f64) -> f64 + Send + Sync,
+        parallel_at: usize,
+    ) -> Self {
         let output = if self.len() >= parallel_at && rayon::current_num_threads() > 1 {
-            let mut output = vec![0.; self.len()];
-            output
-                .par_chunks_mut(CHUNK)
-                .zip(self.data().par_chunks(CHUNK))
-                .for_each(|(output, input)| {
-                    for (output, &x) in output.iter_mut().zip(input) {
-                        *output = scalar(x);
-                    }
-                });
-            output
+            self.data()
+                .par_iter()
+                .with_min_len(CHUNK)
+                .map(|&x| scalar(x))
+                .collect()
         } else {
             // Exact-size collection initializes each output once, without a zeroing pass.
             self.data().iter().map(|&x| scalar(x)).collect()
@@ -97,24 +143,31 @@ impl Matrix {
         Self::from_column_vec(self.rows(), self.cols(), output).expect("validated input shape")
     }
 
-    fn vector_map<S, V, A>(&self, scalar: S, vector: V, accepts: A) -> Self
+    fn vector_map<S, V>(&self, scalar: S, vector: V, limit: f64) -> Self
     where
         S: Fn(f64) -> f64 + Copy + Send + Sync,
         V: Fn(f64x4) -> f64x4 + Copy + Send + Sync,
-        A: Fn(f64) -> bool + Copy + Send + Sync,
     {
         if self.len() < 32 {
             return self.map(scalar);
         }
-        let mut output = vec![0.; self.len()];
-        if self.len() >= PAR_ELEMENTS {
-            output
-                .par_chunks_mut(CHUNK)
-                .zip(self.data().par_chunks(CHUNK))
-                .for_each(|(output, input)| vector_chunk(input, output, scalar, vector, accepts));
+        // Keep four-lane groups intact across worker splits. One exceptional
+        // lane sends the entire group to libm, as does the final partial group.
+        let (groups, tail) = self.data().as_chunks::<4>();
+        let apply = |&group: &[f64; 4]| vector_group(group, scalar, vector, limit);
+        // Reserve room for the scalar tail before flattening in place.
+        let mut output = Vec::with_capacity(self.len().div_ceil(4));
+        if self.len() >= PAR_ELEMENTS && rayon::current_num_threads() > 1 {
+            groups
+                .par_iter()
+                .with_min_len(CHUNK / 4)
+                .map(apply)
+                .collect_into_vec(&mut output);
         } else {
-            vector_chunk(self.data(), &mut output, scalar, vector, accepts);
+            output.extend(groups.iter().map(apply));
         }
+        let mut output = output.into_flattened();
+        output.extend(tail.iter().copied().map(scalar));
         Self::from_column_vec(self.rows(), self.cols(), output).expect("validated input shape")
     }
 }
@@ -129,26 +182,4 @@ fn vector_tan(input: f64x4) -> f64x4 {
         }
     }
     f64x4::from(output)
-}
-
-fn vector_chunk<S, V, A>(input: &[f64], output: &mut [f64], scalar: S, vector: V, accepts: A)
-where
-    S: Fn(f64) -> f64,
-    V: Fn(f64x4) -> f64x4,
-    A: Fn(f64) -> bool,
-{
-    let (input_chunks, input_tail) = input.as_chunks::<4>();
-    let (output_chunks, output_tail) = output.as_chunks_mut::<4>();
-    for (input, output) in input_chunks.iter().zip(output_chunks.iter_mut()) {
-        if input.iter().all(|&x| accepts(x)) {
-            output.copy_from_slice(&vector(f64x4::from(*input)).to_array());
-        } else {
-            for (output, &input) in output.iter_mut().zip(input) {
-                *output = scalar(input);
-            }
-        }
-    }
-    for (output, &input) in output_tail.iter_mut().zip(input_tail) {
-        *output = scalar(input);
-    }
 }

@@ -1,5 +1,6 @@
 //! Deterministic convex optimisation of mean loss plus lambda penalty.
 use super::*;
+use crate::engine::classifier_objects::SvmKernel;
 use nalgebra::DVector;
 fn soft(x: f64, t: f64) -> f64 {
     x.signum() * (x.abs() - t).max(0.)
@@ -11,17 +12,23 @@ pub(super) fn fit(
     logistic: bool,
     lasso: bool,
     lambda: f64,
-) -> Result<(Vec<f64>, f64)> {
+) -> Result<(Vec<f64>, f64, bool)> {
     if !logistic && !lasso {
         let c = 1. / (lambda * x.rows() as f64);
         if !c.is_finite() || c <= 0. {
             return Err("fitclinear: Lambda is outside the solver numerical range".into());
         }
-        let (a, b) = super::classifiers::smo(e, x, codes, c, "linear", 1.)?;
+        let kernel = SvmKernel {
+            name: "linear".into(),
+            scale: 1.,
+            order: 1,
+        };
+        let s = super::classifiers::smo(e, x, codes, c, &kernel)?;
         return Ok((
             (0..x.cols())
                 .map(|j| {
-                    a.iter()
+                    s.alpha
+                        .iter()
                         .enumerate()
                         .map(|(i, a)| {
                             a * if codes[i] == 1 { 1. } else { -1. } * x.data()[i + j * x.rows()]
@@ -29,11 +36,12 @@ pub(super) fn fit(
                         .sum()
                 })
                 .collect(),
-            b,
+            s.bias,
+            s.converged,
         ));
     }
     if !logistic {
-        return hinge_lasso(e, x, codes, lambda);
+        return hinge_lasso(e, x, codes, lambda).map(|(beta, bias)| (beta, bias, true));
     }
     let n = x.rows();
     let p = x.cols();
@@ -83,7 +91,7 @@ pub(super) fn fit(
             .fold(0., f64::max);
         if residual < 1e-10 {
             let bias = next.pop().unwrap();
-            return Ok((next, bias));
+            return Ok((next, bias, true));
         }
         if (iteration as u128 + 1) * (x.len() as u128) > 300_000_000 {
             return Err("fitclinear: optimisation work limit exceeded before convergence".into());

@@ -179,6 +179,18 @@ fn server() -> String {
                     "h\u{e9}llo\n".as_bytes().to_vec(),
                 ),
                 "/latin" => ("200 OK", "text/plain; charset=iso-8859-1", vec![b'h', 0xE9]),
+                "/cp1252" => (
+                    "200 OK",
+                    "text/plain; charset=windows-1252",
+                    vec![0x80, 0xE9],
+                ),
+                "/sjis" => ("200 OK", "text/plain; charset=shift_jis", vec![0x82, 0xA0]),
+                "/long" => ("200 OK", "text/plain", vec![b'a'; 70_000]),
+                "/longjson" => (
+                    "200 OK",
+                    "application/json",
+                    format!("{{\"s\":\"{}\",\"n\":[1,2]}}", "a".repeat(70_000)).into_bytes(),
+                ),
                 "/bin" => ("200 OK", "application/octet-stream", vec![0, 1, 255]),
                 "/echo" => ("200 OK", "text/plain", head.clone().into_bytes()),
                 "/moved" => ("302 Found", "text/plain", Vec::new()),
@@ -237,6 +249,48 @@ fn webread_decodes_json_text_and_bytes() {
     // A huge Content-Type header does not stall the pipes.
     run(&mut e, &format!("w = webread('{url}/longtype');"));
     check(&mut e, "isequal(w, 'ok')");
+}
+
+#[test]
+fn webread_returns_text_longer_than_a_normal_row() {
+    if !have_curl() {
+        return;
+    }
+    let url = server();
+    let (mut e, _dir) = engine();
+    run(&mut e, &format!("t = webread('{url}/long');"));
+    check(&mut e, "ischar(t) && isequal(size(t), [1 70000])");
+    check(&mut e, "isequal(t(69999:end), 'aa')");
+    run(&mut e, &format!("d = webread('{url}/longjson');"));
+    check(&mut e, "ischar(d.s) && numel(d.s) == 70000");
+    check(&mut e, "isequal(d.n, [1; 2])");
+}
+
+#[test]
+fn webread_decodes_known_character_sets_and_rejects_others() {
+    if !have_curl() {
+        return;
+    }
+    let url = server();
+    let (mut e, _dir) = engine();
+    run(&mut e, &format!("t = webread('{url}/cp1252');"));
+    check(&mut e, "isequal(double(t), [8364 233])");
+    let message = fails(&mut e, &format!("webread('{url}/sjis')"));
+    assert!(
+        message.contains("'shift_jis' is not supported"),
+        "{message}"
+    );
+    // The bytes stay available, and the option overrides the server's charset.
+    run(
+        &mut e,
+        &format!("b = webread('{url}/sjis', weboptions('ContentType', 'binary'));"),
+    );
+    check(&mut e, "isequal(b, uint8([130; 160]))");
+    run(
+        &mut e,
+        &format!("t = webread('{url}/sjis', weboptions('CharacterEncoding', 'windows-1252'));"),
+    );
+    check(&mut e, "isequal(double(t), [8218 160])");
 }
 
 #[test]

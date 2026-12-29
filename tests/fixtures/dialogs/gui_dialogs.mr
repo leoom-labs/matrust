@@ -1,0 +1,34 @@
+% GUI dialogs demo: run once in the MatRust desktop app (Run script button or Ctrl+Enter).
+% Each step prints what you chose; pressing Cancel anywhere is fine too.
+disp('1/7 uigetfile: pick any file (or Cancel)')
+[f, p, k] = uigetfile({'*.m;*.mr', 'Scripts'; '*.csv', 'CSV files'; '*.*', 'All files'}, 'Pick a file');
+if isequal(f, 0), disp('  cancelled'), else, fprintf('  picked %s in %s (filter %d)\n', f, p, k); end
+
+disp('2/7 uiputfile: choose a name to save (nothing is written)')
+[f, p] = uiputfile('*.txt', 'Save as', 'demo-output.txt');
+if isequal(f, 0), disp('  cancelled'), else, fprintf('  would save %s%s\n', p, f); end
+
+disp('3/7 uigetdir: pick a folder')
+d = uigetdir(pwd, 'Pick a folder');
+if isequal(d, 0), disp('  cancelled'), else, fprintf('  folder %s\n', d); end
+
+disp('4/7 inputdlg: type two values')
+a = inputdlg({'Your name:', 'A number:'}, 'Two questions', 1, {'Ada', '42'});
+if isempty(a), disp('  cancelled'), else, fprintf('  name %s, number %g\n', a{1}, str2double(a{2})); end
+
+disp('5/7 questdlg: pick a button')
+b = questdlg('Do you like this dialog?', 'Question', 'Yes', 'Not yet', 'Yes');
+fprintf('  answer "%s"\n', b);
+
+disp('6/7 waitbar: watch the bar fill (about 2 s)')
+h = waitbar(0, 'Working...', 'Name', 'Progress');
+for i = 1:40
+    pause(0.05);
+    waitbar(i/40, h, sprintf('Step %d of 40', i));
+end
+close(h);
+disp('  done');
+
+disp('7/7 msgbox: click OK to finish')
+uiwait(msgbox({'All seven dialogs ran.', 'Click OK to end the demo.'}, 'Demo finished', 'help'));
+disp('Demo complete.')

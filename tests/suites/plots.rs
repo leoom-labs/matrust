@@ -11,6 +11,8 @@ mod automatic_series_palette;
 mod axes_color_rendering;
 #[path = "../axes_position.rs"]
 mod axes_position;
+#[path = "../axis_limits.rs"]
+mod axis_limits;
 #[path = "../bar_gscatter.rs"]
 mod bar_gscatter;
 #[path = "../bar_patch_outlines.rs"]
@@ -37,6 +39,10 @@ mod export_latex_subtitle;
 mod fig_layouts;
 #[path = "../figure_conflicts.rs"]
 mod figure_conflicts;
+#[path = "../figure_files_keep_look.rs"]
+mod figure_files_keep_look;
+#[path = "../figure_look.rs"]
+mod figure_look;
 #[path = "../figure_pointer.rs"]
 mod figure_pointer;
 #[path = "../figure_props.rs"]

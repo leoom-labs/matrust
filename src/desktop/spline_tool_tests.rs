@@ -303,6 +303,51 @@ mod spline_tool_tests {
     }
 
     #[test]
+    fn spline_tool_export_leaves_only_the_spline_and_its_values() {
+        let size = egui::vec2(1440., 900.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run("x=0:4; y=[1 3 2 5 4];".into());
+        finish(&mut app);
+        app.toolkits.open_tool(Tool::App(AppKind::SplineTool));
+        let wait = |app: &mut Workspace| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let output = frame_at(app, &ctx, size, vec![]);
+                let host = &app.toolkits.apps.spline;
+                if !host.running() && !host.app.current.is_empty() {
+                    return output;
+                }
+                assert!(Instant::now() < deadline, "{:?}", host.status());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let f = &mut app.toolkits.apps.spline.app.fits[0];
+        (f.x, f.y) = ("x".into(), "y".into());
+        (f.spline_name, f.values_name) = ("track".into(), "track_y".into());
+        wait(&mut app);
+        click_label_at(&mut app, &ctx, size, "Export to workspace");
+        finish(&mut app);
+        let names: Vec<&str> = app.variables.keys().map(String::as_str).collect();
+        assert_eq!(names, ["track", "track_y", "x", "y"], "{}", app.status);
+        assert!(app.figure.is_none(), "Export draws nothing");
+        // Its own variables are no surprise to anybody ...
+        let warns = |output: &egui::FullOutput| {
+            clear_panes_texts(output)
+                .iter()
+                .filter(|t| t.text.starts_with("Replaces the workspace variable"))
+                .count()
+        };
+        wait(&mut app);
+        assert_eq!(warns(&wait(&mut app)), 0);
+        // ... until a value comes from somewhere else.
+        app.run("track_y = 7;".into());
+        finish(&mut app);
+        wait(&mut app);
+        assert_eq!(warns(&wait(&mut app)), 1);
+    }
+
+    #[test]
     fn spline_tool_names_expression_parser_limits_and_last_good() {
         let ws = fixture();
         let mut h = host();
@@ -454,11 +499,7 @@ mod spline_tool_tests {
                 },
             ],
         );
-        // Cross egui's drag threshold while still near the knot, then drag.
-        frame(
-            &mut h.app,
-            vec![egui::Event::PointerMoved(start + egui::vec2(8., 0.))],
-        );
+        // A quick pull: the next place is far away from the knot.
         frame(&mut h.app, vec![egui::Event::PointerMoved(at(1.5))]);
         close(
             &parse_knots(&h.app.fits[0].knots).unwrap(),
@@ -589,6 +630,36 @@ mod spline_tool_tests {
                 }
                 desktop.close_tool_tab(Tool::App(kind));
             }
+        }
+    }
+
+    /// Three rows of data: a colour each, shared by a curve and its points.
+    #[test]
+    fn spline_tool_rows_have_a_colour_each() {
+        use crate::response_plot::series_color;
+        let ws = workspace("x=0:6; y=[sin(x);cos(x);x/6];");
+        let ctx = egui::Context::default();
+        let mut h = host();
+        compute(&mut h, &ws).unwrap();
+        h.app.view = View::Spline;
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = crate::headless::run(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| h.app.main_ui(ui),
+            );
+        }
+        let (lines, markers) = plot_colors(&out);
+        for row in 0..3 {
+            assert!(lines.contains(&series_color(row)), "row {row}: {lines:?}");
+            assert!(markers.iter().any(|(color, _)| *color == series_color(row)), "row {row}: {markers:?}");
         }
     }
 

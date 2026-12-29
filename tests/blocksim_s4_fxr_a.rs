@@ -831,3 +831,66 @@ fn fxra_item17_diagram_insert_block_fills_port_gap() {
         1
     );
 }
+
+// Fault 348: a file with blocks that the library does not have was
+// refused with inner names (SID, SourceBlock), the path twice, and only the
+// first such block.
+#[test]
+fn a_model_file_with_unknown_blocks_names_them_all_in_words() {
+    let dir = std::env::temp_dir().join(format!("matrust-foreign-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let load = |name: &str, blocks: &str| {
+        let xml = format!(
+            r#"<ModelInformation Version="0.9"><Model><System>{blocks}</System></Model></ModelInformation>"#
+        );
+        let file = dir.join(format!("{name}.slx"));
+        fs::write(&file, minimal_slx_bytes(xml.as_bytes())).unwrap();
+        let mut e = Engine::default();
+        let err = error(&mut e, &format!("load_system('{}');", quoted(&file)));
+        holds(&mut e, "isempty(find_system)");
+        let path = file.display().to_string();
+        assert_eq!(err.matches(&path).count(), 1, "{err}");
+        err.split_once(&format!("{path}: ")).unwrap().1.to_string()
+    };
+    let gain = |sid: usize| format!(r#"<Block BlockType="Gain" Name="G{sid}" SID="{sid}"/>"#);
+    let from = |sid: usize, name: &str, source: &str| {
+        let kind = source.rsplit('/').next().unwrap();
+        format!(
+            r#"<Block BlockType="Reference" Name="{name}" SID="{sid}"><P Name="SourceBlock">{source}</P><P Name="SourceType">{kind}</P></Block>"#
+        )
+    };
+    let shaft = from(2, "Shaft", "fl_lib/Mechanical/Rotational Elements/Inertia");
+    let line = r#"<Line><P Name="Src">1#out:1</P><P Name="Dst">2#in:1</P></Line>"#;
+    assert_eq!(
+        load("one", &format!("{}{shaft}{line}", gain(1))),
+        "it has a block that MatRust does not have.\n\
+         'Shaft' (Inertia) comes from Simscape. MatRust has no physical blocks.\n\
+         Remove this block from the model, or ask for a version of the model without it."
+    );
+    let inside = format!(
+        r#"<Block BlockType="SubSystem" Name="Drive" SID="3"><System>{}{}</System></Block>"#,
+        from(4, "Solver&#10;setup", "nesl_utility/Solver Configuration"),
+        gain(5)
+    );
+    let own = from(6, "Pump", "plant_parts/Pump") + &from(7, "Old", "plant_parts/Valve");
+    let kind = r#"<Block BlockType="WarpDrive" Name="Hyper" SID="8"/>"#;
+    assert_eq!(
+        load("many", &format!("{shaft}{inside}{own}{kind}{}", gain(1))),
+        "it has blocks that MatRust does not have.\n\
+         'Shaft' (Inertia) and 'Drive/Solver setup' (Solver Configuration) come from Simscape. \
+         MatRust has no physical blocks.\n\
+         'Pump' and 'Old' (Valve) come from the library 'plant_parts'.\n\
+         'Hyper' (WarpDrive) is not in the block library.\n\
+         Remove these blocks from the model, or ask for a version of the model without them."
+    );
+    // A long list stays readable.
+    let many: String = (1..=12)
+        .map(|i| from(i, &format!("B{i}"), "fl_lib/Mass"))
+        .collect();
+    let long = load("long", &many);
+    assert!(
+        long.contains("'B8' (Mass) and 4 more come from Simscape."),
+        "{long}"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}

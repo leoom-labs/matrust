@@ -6,6 +6,20 @@ use rayon::prelude::*;
 
 const CHUNK: usize = 8192;
 
+/// An in-place overwrite skips assign_workspace_array. Fall back to that
+/// publisher when a workspace needs cleanup or its limits have been lowered.
+/// The caller must check that the original binding and shape still match and
+/// that the write cannot increase its retained bytes.
+pub(super) fn unchanged_write_fits(engine: &mut Engine, name: &str) -> bool {
+    Engine::validate_workspace_name(name).is_ok()
+        && engine.workspace_count() <= 10_000
+        && !engine.logical_variables.contains_key(name)
+        && !engine.complex_variables.contains_key(name)
+        && (engine.variables.contains_key(name) != engine.container_variables.contains_key(name))
+        && (engine.workspace_bytes_upper(0).is_some()
+            || engine.workspace_bytes_exact() <= super::limits::memory_bytes(&engine.limits))
+}
+
 struct Promotion<'a, E> {
     source: &'a Array,
     element: fn(&Array, usize) -> E,

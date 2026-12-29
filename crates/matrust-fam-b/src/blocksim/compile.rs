@@ -12,7 +12,7 @@ use super::diagram::{Diagram, PortKind};
 use super::registry::valid_model_name;
 use super::signal::{DType, Dims, Quantize, Rounding};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 /// Upper bound on the major steps of one run.
@@ -1077,7 +1077,8 @@ pub fn loop_names(nodes: &[Node], l: &Loop) -> String {
     name_list(&names)
 }
 
-/// The warning that names the algebraic loops of a model.
+/// The warning that names the algebraic loops of a model, in lines that fit
+/// into the Command Window.
 fn loops_warning(model: &str, nodes: &[Node], loops: &[Loop]) -> String {
     let mut text = format!(
         "Block diagram '{model}' contains {} algebraic loop(s).",
@@ -1097,12 +1098,16 @@ fn loops_warning(model: &str, nodes: &[Node], loops: &[Loop]) -> String {
             })
             .collect();
         text.push_str(&format!(
-            " Found algebraic loop containing: {}.",
+            "\nFound algebraic loop containing: {}.",
             name_list(&names)
         ));
     }
     text.push_str(
-        " Each loop is solved by Newton's method in every step. To eliminate this message, set the model parameter AlgebraicLoopMsg to 'none'.",
+        "\nIn such a loop the blocks need each other's outputs in the same step.\n\
+         To open it, put a block with a state or a delay into the loop,\n\
+         for example a Transfer Fcn, a Unit Delay or a Memory block.\n\
+         As it is, the loop is solved by Newton's method in every step;\n\
+         if that is intended, set the model parameter AlgebraicLoopMsg to 'none'.",
     );
     text
 }
@@ -1687,13 +1692,18 @@ pub fn compile_scoped(
             }
         }
     }
-    for (node, connected) in nodes.iter().zip(&connected) {
+    // An open input inside a subsystem (or at its border) is reported where it
+    // is open, once, and not at each block that reads it.
+    let mut reported = BTreeSet::new();
+    for (i, (node, connected)) in nodes.iter().zip(&connected).enumerate() {
         for (k, on) in connected.iter().enumerate() {
-            if !on {
+            let (path, port) = match d.borders.open.get(&(i, k + 1)) {
+                Some((path, port)) => (path.as_str(), *port),
+                None => (node.path.as_str(), k + 1),
+            };
+            if !on && reported.insert((path.to_string(), port)) {
                 warnings.push(format!(
-                    "Input port {} of '{}' is not connected; it reads 0.",
-                    k + 1,
-                    node.path
+                    "Input port {port} of '{path}' is not connected; it reads 0."
                 ));
                 warning_ids.push(WARN_UNCONNECTED_INPUT);
             }
@@ -2135,7 +2145,7 @@ mod tests {
         assert_eq!(
             out.warnings,
             [
-                "Block diagram 'm' contains 1 algebraic loop(s). Found algebraic loop containing: 'm/Sum' (algebraic variable) and 'm/Gain'. Each loop is solved by Newton's method in every step. To eliminate this message, set the model parameter AlgebraicLoopMsg to 'none'."
+                "Block diagram 'm' contains 1 algebraic loop(s).\nFound algebraic loop containing: 'm/Sum' (algebraic variable) and 'm/Gain'.\nIn such a loop the blocks need each other's outputs in the same step.\nTo open it, put a block with a state or a delay into the loop,\nfor example a Transfer Fcn, a Unit Delay or a Memory block.\nAs it is, the loop is solved by Newton's method in every step;\nif that is intended, set the model parameter AlgebraicLoopMsg to 'none'."
             ]
         );
         // The loop takes its rate from what drives it: nothing but a

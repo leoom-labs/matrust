@@ -92,6 +92,16 @@ Exit status:
   130  a second Ctrl+C within 2 s";
 
 /// Returns the exit status: 0, or the one `exit(n)`/`quit(n)` asked for.
+/// Print and flush one of the program's own texts. A closed pipe (`matrust --help | head`)
+/// is recorded for `main` instead of ending in a panic.
+fn say(output_error: &Mutex<Option<io::Error>>, text: std::fmt::Arguments) -> Result<(), Failure> {
+    let mut stdout = io::stdout().lock();
+    if let Err(error) = stdout.write_fmt(text).and_then(|()| stdout.flush()) {
+        output_error.lock().unwrap().get_or_insert(error);
+        return Err("Standard output failed".into());
+    }
+    Ok(())
+}
 fn run(output_error: Arc<Mutex<Option<io::Error>>>) -> Result<u8, Failure> {
     let mut args = std::env::args().skip(1);
     let mut source = None;
@@ -112,11 +122,16 @@ fn run(output_error: Arc<Mutex<Option<io::Error>>>) -> Result<u8, Failure> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => {
-                println!("MatRust {VERSION} — Rust numerical workspace\n\n{USAGE}\n\n{HELP}");
+                say(
+                    &output_error,
+                    format_args!(
+                        "MatRust {VERSION} — Rust numerical workspace\n\n{USAGE}\n\n{HELP}\n"
+                    ),
+                )?;
                 return Ok(0);
             }
             "--version" | "-V" => {
-                println!("MatRust {VERSION}");
+                say(&output_error, format_args!("MatRust {VERSION}\n"))?;
                 return Ok(0);
             }
             // -batch runs like --eval: a source given means the console is
@@ -201,12 +216,14 @@ fn run(output_error: Arc<Mutex<Option<io::Error>>>) -> Result<u8, Failure> {
         let stdin = io::stdin();
         let interactive = stdin.is_terminal();
         if interactive {
-            println!("MatRust {VERSION}\nType help for commands; exit to quit.");
+            say(
+                &output_error,
+                format_args!("MatRust {VERSION}\nType help for commands; exit to quit.\n"),
+            )?;
         }
         loop {
             if interactive {
-                print!(">> ");
-                io::stdout().flush().map_err(|e| e.to_string())?;
+                say(&output_error, format_args!(">> "))?;
             }
             // The lock is released between commands: `input` reads stdin too.
             let line = if interactive {
@@ -256,7 +273,7 @@ fn run(output_error: Arc<Mutex<Option<io::Error>>>) -> Result<u8, Failure> {
             .as_ref()
             .ok_or("No plot to export; call plot(x,y) first")?;
         std::fs::write(&path, figure.svg()).map_err(|e| format!("{path}: {e}"))?;
-        println!("Saved {path}");
+        say(&output_error, format_args!("Saved {path}\n"))?;
     }
     Ok(0)
 }
@@ -322,7 +339,8 @@ impl HostIo for ConsoleHost {
         self.reading_debug.store(false, Ordering::SeqCst);
         if self.debug_interrupt.swap(false, Ordering::SeqCst) {
             if terminal {
-                println!();
+                let result = writeln!(io::stdout());
+                self.record_error(result);
             }
             Some("dbquit".into())
         } else {

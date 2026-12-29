@@ -1413,3 +1413,201 @@ fn real_cutoff_selects_serial_for_trivial_body_and_threaded_for_heavy_body() {
         assert_eq!(parfor_last_path(), Some(ParforPath::Threaded));
     });
 }
+
+/// `fer` and the same script with `parfor` in place of `for k`: the path the
+/// parfor took and both engines, after comparing `names` bit by bit.
+fn functions_match_for(folder: &std::path::Path, script: &str, names: &[&str]) -> ParforPath {
+    let engine = || {
+        let mut e = Engine::default();
+        e.set_function_directory(folder).unwrap();
+        e
+    };
+    let mut e_for = engine();
+    e_for
+        .execute(&script.replace("PAR", "for"))
+        .unwrap_or_else(|err| panic!("{script}: {err}"));
+    let (e_par, path) = run_in_pool(4, || {
+        let _cutoff = parfor_test_cutoff_override(ParforCutoffOverride::Threaded);
+        reset_parfor_test_stats();
+        let mut e = engine();
+        e.execute(&script.replace("PAR", "parfor"))
+            .unwrap_or_else(|err| panic!("{script}: {err}"));
+        (e, parfor_last_path().unwrap())
+    });
+    for name in names {
+        equal_values(&e_par, &e_for, name);
+    }
+    path
+}
+
+/// Functions of the user run on the threads: local ones, files, files with
+/// local functions of their own, recursion, structs as arguments.
+#[test]
+fn user_functions_run_on_the_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("energy.m"),
+        "function [e, n] = energy(speed, load)\n\
+         % a local variable named like the output of the loop\n\
+         r = zeros(1, 3);\n\
+         for j = 1:3\n    r(j) = scaled(speed, j);\nend\n\
+         e = sum(r) + load; n = nargin;\nend\n\
+         function y = scaled(x, j)\nif j == 2\n    y = x; return\nend\ny = j*x^2;\nend\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("steps.m"),
+        "function n = steps(x)\nn = 0;\nwhile x > 1\n    switch mod(x, 2)\n    case 0\n        x = x/2;\n\
+         otherwise\n        x = 3*x + 1;\n    end\n    n = n + 1;\nend\nend\n",
+    )
+    .unwrap();
+    for script in [
+        "r = zeros(1, 40); q = r; PAR k = 1:40, [e, n] = energy(k/7, 2); r(k) = e; q(k) = n; end",
+        "r = zeros(1, 40); q = 0; PAR k = 1:40, r(k) = steps(k); q = q + steps(k); end",
+        "r = zeros(1, 9); q = 1; PAR k = 1:9, r(k) = fact(k); end\n\
+         function y = fact(n), if n < 2, y = 1; else, y = n*fact(n - 1); end, end",
+        "p.gain = 3; p.part = struct('off', {{1, [2 5]}}); r = zeros(1, 9); q = 1;\n\
+         PAR k = 1:9, r(k) = line(p, k); end\n\
+         function y = line(p, x), y = p.gain*x + p.part.off{2}(2); end",
+    ] {
+        let path = functions_match_for(dir.path(), script, &["r", "q"]);
+        assert_eq!(path, ParforPath::Threaded, "{script}");
+    }
+}
+
+/// A function that keeps or shares state, or can reach another workspace,
+/// keeps the loop serial.
+#[test]
+fn functions_with_state_stay_serial() {
+    let dir = tempfile::tempdir().unwrap();
+    for body in [
+        "persistent n; if isempty(n), n = 0; end; n = n + x; y = n;",
+        "global total; total = x; y = total;",
+        "eval('y = 2*x;');",
+        "f = @(t) 2*t; y = f(x);",
+        "try, y = 2*x; catch, y = 0; end",
+        "y = 2*evalin('caller', 'k');",
+        "y = 2*x; assignin('base', 'q', 1);",
+        // Without a value `path` is a function, so it must have one first.
+        "if x > 100, path = 1; end; y = x + isempty(path);",
+    ] {
+        let script = format!(
+            "r = zeros(1, 9); PAR k = 1:9, r(k) = f(k); end\nfunction y = f(x), {body}\nend"
+        );
+        let path = functions_match_for(dir.path(), &script, &["r"]);
+        assert_ne!(path, ParforPath::Threaded, "{body}");
+    }
+}
+
+/// The error of a function names the function and place as in `for`, and the
+/// iterations before it are stored.
+#[test]
+fn function_errors_equal_those_of_for() {
+    let script = "r = zeros(1, 12); PAR k = 1:12, r(k) = f(k); end\n\
+                  function y = f(x)\n  if x == 7, error('my:id', 'no %d', x); end\n  y = x;\nend";
+    let mut e_for = Engine::default();
+    let for_error = e_for.execute(&script.replace("PAR", "for")).unwrap_err();
+    let (e_par, par_error, path) = run_in_pool(4, || {
+        let _cutoff = parfor_test_cutoff_override(ParforCutoffOverride::Threaded);
+        reset_parfor_test_stats();
+        let mut e = Engine::default();
+        let error = e.execute(&script.replace("PAR", "parfor")).unwrap_err();
+        (e, error, parfor_last_path())
+    });
+    assert_eq!(path, Some(ParforPath::SerialFallbackNonScalar));
+    assert_eq!(par_error, for_error.replace("for k", "parfor k"));
+    equal_values(&e_par, &e_for, "r");
+}
+
+/// Random numbers drawn inside a function: the same for every number of
+/// workers and on the serial path, and the next number after the loop too.
+#[test]
+fn random_functions_repeat_for_any_number_of_workers() {
+    let run = |threads: usize, header: &str| {
+        run_in_pool(threads, || {
+            let _cutoff = parfor_test_cutoff_override(ParforCutoffOverride::Threaded);
+            reset_parfor_test_stats();
+            let mut e = Engine::default();
+            e.execute(&format!(
+                "rng(7); r = zeros(1, 40); parfor {header}, r(k) = outer(k); end; nxt = rand;\n\
+                 function y = outer(k), y = k + noise(); end\n\
+                 function y = noise(), y = sum(rand(1, 3)); end"
+            ))
+            .unwrap();
+            (e, parfor_last_path())
+        })
+    };
+    let (e4, path) = run(4, "k = 1:40");
+    assert_eq!(path, Some(ParforPath::Threaded));
+    let (e1, _) = run(1, "k = 1:40");
+    let (e0, path) = run(4, "(k = 1:40, 0)");
+    assert_eq!(path, Some(ParforPath::Ineligible));
+    for other in [&e1, &e0] {
+        equal_values(&e4, other, "r");
+        equal_values(&e4, other, "nxt");
+    }
+    let r = e4.variables["r"].data();
+    assert!((0..40).all(|i| r[i] - (i + 1) as f64 != r[0] - 1.0 || i == 0));
+}
+
+/// The timing alone decides between threads and the serial loop here.
+#[test]
+fn inner_loops_give_the_same_values_on_either_path() {
+    let mut e_for = Engine::with_limits(Limits::local());
+    let body = "s = 0; for j = 1:300, s = s + sqrt(k*j); end, b(k) = s; end";
+    e_for
+        .execute(&format!("b = zeros(1, 500); for k = 1:500, {body}"))
+        .unwrap();
+    run_in_pool(4, || {
+        let mut e = Engine::with_limits(Limits::local());
+        e.execute(&format!("b = zeros(1, 500); parfor k = 1:500, {body}"))
+            .unwrap();
+        equal_values(&e, &e_for, "b");
+    });
+    let body = "for j = 1:40, b(k, j) = k*j; end, end";
+    e_for
+        .execute(&format!("b = zeros(300, 40); for k = 1:300, {body}"))
+        .unwrap();
+    run_in_pool(4, || {
+        let mut e = Engine::with_limits(Limits::local());
+        e.execute(&format!("b = zeros(300, 40); parfor k = 1:300, {body}"))
+            .unwrap();
+        equal_values(&e, &e_for, "b");
+    });
+}
+
+/// Temporaries of an inner loop or branch keep the compiled serial path, so a
+/// short loop is not slower than `for`.
+#[test]
+fn temporaries_of_inner_blocks_keep_the_compiled_serial_path() {
+    let run = |keyword: &str, body: &str| {
+        run_in_pool(4, || {
+            let _cutoff = parfor_test_cutoff_override(ParforCutoffOverride::Serial);
+            reset_parfor_test_stats();
+            let mut e = Engine::with_limits(Limits::local());
+            let result = e.execute(&format!(
+                "r = zeros(1, 200); {keyword} k = 1:200, {body}\nend"
+            ));
+            (e, result.map(|_| parfor_last_path()))
+        })
+    };
+    for body in [
+        "s = 0; for j = 1:3, u = k*j; s = s + u; end, r(k) = s;",
+        "if k > 50, t = 2*k; r(k) = t; else, t = k; r(k) = t + 1; end",
+    ] {
+        let (e_par, path) = run("parfor", body);
+        assert_eq!(path.unwrap(), Some(ParforPath::SerialSlot), "{body}");
+        equal_values(&e_par, &run("for", body).0, "r");
+        assert!(!e_par.contains_array("t") && !e_par.contains_array("j"));
+    }
+    let empty = "for j = 1:0, end, r(k) = numel(j) + k;";
+    equal_values(&run("parfor", empty).0, &run("for", empty).0, "r");
+    // Set in one branch or one iteration only: a later read finds no value.
+    for body in [
+        "if k == 1, t = 1; end, r(k) = t;",
+        "for j = 1:2, if k*j == 1, t = 1; end, r(k) = t; end",
+    ] {
+        let error = run("parfor", body).1.unwrap_err();
+        assert!(error.contains("'t'"), "{body}: {error}");
+    }
+}

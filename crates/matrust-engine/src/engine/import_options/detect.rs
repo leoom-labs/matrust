@@ -39,6 +39,101 @@ pub(super) struct Record {
     pub(super) fields: Option<Vec<Field>>,
 }
 
+/// The LineEnding texts of a file.
+pub(super) struct LineBreaks {
+    /// Unescaped endings, longest first; None for the usual \n, \r and \r\n.
+    custom: Option<Vec<String>>,
+}
+
+impl LineBreaks {
+    pub(super) fn new(escaped: &[String]) -> Self {
+        let mut list: Vec<String> = escaped.iter().map(|t| unescape(t)).collect();
+        let has = |list: &[String], t: &str| list.iter().any(|x| x == t);
+        // With both \n and \r listed, \r\n is one line end, not two.
+        if has(&list, "\n") && has(&list, "\r") {
+            list.push("\r\n".into());
+        }
+        list.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        list.dedup();
+        let usual = list == ["\r\n", "\n", "\r"];
+        Self {
+            custom: (!usual).then_some(list),
+        }
+    }
+    /// Length of the line end at the start of `rest` (0 when there is none).
+    #[inline]
+    fn at(&self, rest: &str) -> usize {
+        match &self.custom {
+            None => match rest.as_bytes() {
+                [b'\r', b'\n', ..] => 2,
+                [b'\n' | b'\r', ..] => 1,
+                _ => 0,
+            },
+            Some(list) => list
+                .iter()
+                .find(|t| rest.starts_with(t.as_str()))
+                .map_or(0, String::len),
+        }
+    }
+    /// Offset of the first line end in `rest`, or its length.
+    fn next(&self, rest: &str) -> usize {
+        match &self.custom {
+            None => rest.find(['\n', '\r']),
+            Some(list) if list.len() == 1 => rest.find(list[0].as_str()),
+            // Stop at the first match. Searching the full remaining file for
+            // every absent alternative at every line would be quadratic.
+            Some(_) => rest
+                .char_indices()
+                .find_map(|(i, _)| (self.at(&rest[i..]) != 0).then_some(i)),
+        }
+        .unwrap_or(rest.len())
+    }
+    /// The physical lines of `text`, for delimiter detection.
+    fn lines<'a>(&'a self, text: &'a str) -> Box<dyn Iterator<Item = &'a str> + 'a> {
+        if self.custom.is_none() {
+            return Box::new(text.lines());
+        }
+        let mut rest = text;
+        Box::new(std::iter::from_fn(move || {
+            if rest.is_empty() {
+                return None;
+            }
+            let end = self.next(rest);
+            let line = &rest[..end];
+            rest = &rest[end + self.at(&rest[end..])..];
+            Some(line)
+        }))
+    }
+}
+
+/// A LineEnding option value: escaped texts such as '\n' or '|'.
+pub(super) fn line_ending_value(who: &str, value: &Value) -> Result<Vec<String>> {
+    let list = text_list(value).ok_or_else(|| {
+        format!("{who}: LineEnding must be text, a cell array of text or a string array")
+    })?;
+    if list.is_empty() || list.iter().any(String::is_empty) {
+        return Err(format!("{who}: LineEnding cannot be empty"));
+    }
+    if list.iter().any(|t| t.contains('"')) {
+        return Err(format!("{who}: LineEnding cannot contain a double quote"));
+    }
+    Ok(list.iter().map(|t| escape(&unescape(t))).collect())
+}
+
+/// A text that both ends lines and separates fields leaves no fields to read.
+pub(super) fn check_line_ending(who: &str, o: &ImportOpts) -> Result<()> {
+    match o
+        .line_ending
+        .iter()
+        .find(|t| o.delimiter.iter().any(|d| unescape(d) == unescape(t)))
+    {
+        Some(t) => Err(format!(
+            "{who}: '{t}' is both a LineEnding and a Delimiter; change one of them"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// How a text is split into records and fields.
 pub(super) struct Splitter {
     /// Unescaped delimiters, longest first.
@@ -48,13 +143,15 @@ pub(super) struct Splitter {
     pub(super) leading: String,
     pub(super) trailing: String,
     pub(super) comments: Vec<String>,
+    breaks: LineBreaks,
 }
 
 impl Splitter {
     pub(super) fn from_opts(o: &ImportOpts) -> Self {
         let mut delimiters: Vec<String> = o.delimiter.iter().map(|d| unescape(d)).collect();
         delimiters.sort_by_key(|d| std::cmp::Reverse(d.len()));
-        let whitespace = unescape(&o.whitespace)
+        let breaks = LineBreaks::new(&o.line_ending);
+        let mut whitespace: Vec<char> = unescape(&o.whitespace)
             .chars()
             .filter(|c| {
                 !(*c == '\t' && delimiters.iter().any(|d| d == " "))
@@ -63,6 +160,11 @@ impl Splitter {
                         .any(|d| d.chars().count() == 1 && d.starts_with(*c))
             })
             .collect();
+        // Newline characters that do not end lines (a file with '|' line ends
+        // and one newline at its end) surround fields like spaces.
+        if breaks.custom.is_some() {
+            whitespace.extend(['\n', '\r']);
+        }
         Self {
             delimiters,
             whitespace,
@@ -70,6 +172,7 @@ impl Splitter {
             leading: o.leading_rule.clone(),
             trailing: o.trailing_rule.clone(),
             comments: o.comment_style.clone(),
+            breaks,
         }
     }
     fn delimiter_at(&self, rest: &str) -> Option<usize> {
@@ -83,6 +186,17 @@ impl Splitter {
     }
     fn is_space(&self, c: char) -> bool {
         self.whitespace.contains(&c)
+    }
+    /// Bytes of whitespace at the start of `rest`, up to a line end.
+    fn skip_space(&self, rest: &str) -> usize {
+        let mut at = 0;
+        for c in rest.chars() {
+            if self.breaks.at(&rest[at..]) > 0 || !self.is_space(c) {
+                break;
+            }
+            at += c.len_utf8();
+        }
+        at
     }
 }
 
@@ -134,14 +248,13 @@ pub(super) fn split_each(
         let start_line = line;
         // Comment lines are skipped (they still count as lines).
         let rest = &text[at..];
-        let body = rest.trim_start_matches(|c: char| c != '\n' && c != '\r' && s.is_space(c));
+        let body = &rest[s.skip_space(rest)..];
         if s.comments
             .iter()
             .any(|c| !c.is_empty() && body.starts_with(c.as_str()))
         {
-            let end = rest.find(['\n', '\r']).unwrap_or(rest.len());
-            at += end;
-            at += line_break(&text[at..]);
+            at += s.breaks.next(rest);
+            at += s.breaks.at(&text[at..]);
             line += 1;
             continue;
         }
@@ -161,7 +274,7 @@ pub(super) fn split_each(
         loop {
             let rest = &text[at..];
             let Some(c) = rest.chars().next() else { break };
-            if c == '\n' || c == '\r' {
+            if s.breaks.at(rest) > 0 {
                 break;
             }
             if c == '"' && !quoted && field.chars().all(|c| s.is_space(c)) {
@@ -173,6 +286,13 @@ pub(super) fn split_each(
                 loop {
                     let rest = &text[at..];
                     let Some(q) = rest.chars().next() else { break };
+                    let ending = s.breaks.at(rest);
+                    if ending > 0 {
+                        field.push_str(&rest[..ending]);
+                        at += ending;
+                        line += 1;
+                        continue;
+                    }
                     at += q.len_utf8();
                     if q == '"' {
                         if text[at..].starts_with('"') {
@@ -182,14 +302,11 @@ pub(super) fn split_each(
                         }
                         break;
                     }
-                    if q == '\n' || (q == '\r' && !text[at..].starts_with('\n')) {
-                        line += 1;
-                    }
                     field.push(q);
                 }
                 // Text after the closing quote, before the delimiter, is dropped.
                 while let Some(c) = text[at..].chars().next() {
-                    if c == '\n' || c == '\r' || s.delimiter_at(&text[at..]).is_some() {
+                    if s.breaks.at(&text[at..]) > 0 || s.delimiter_at(&text[at..]).is_some() {
                         break;
                     }
                     at += c.len_utf8();
@@ -221,11 +338,10 @@ pub(super) fn split_each(
                     let mut joined = false;
                     loop {
                         let r = &text[probe..];
-                        let skip = r.len()
-                            - r.trim_start_matches(|c: char| {
-                                c != '\n' && c != '\r' && s.is_space(c)
-                            })
-                            .len();
+                        let skip = s.skip_space(r);
+                        if s.breaks.at(&r[skip..]) > 0 {
+                            break;
+                        }
                         match s.delimiter_at(&r[skip..]) {
                             Some(l) => {
                                 probe += skip + l;
@@ -267,7 +383,7 @@ pub(super) fn split_each(
             field.push(c);
             at += c.len_utf8();
         }
-        at += line_break(&text[at..]);
+        at += s.breaks.at(&text[at..]);
         line += 1;
         if !content && !delimited {
             emitted += 1;
@@ -302,17 +418,6 @@ pub(super) fn split_each(
     Ok(())
 }
 
-/// Length of the line break at the start of `rest` (0, 1 or 2 bytes).
-fn line_break(rest: &str) -> usize {
-    if rest.starts_with("\r\n") {
-        2
-    } else if rest.starts_with(['\n', '\r']) {
-        1
-    } else {
-        0
-    }
-}
-
 /// A Delimiter option value as the delimiter text: names (comma, tab,
 /// semi, space, bar) or the text with escapes replaced.
 pub(super) fn delimiter_text(d: &str) -> String {
@@ -326,13 +431,11 @@ pub(super) fn delimiter_text(d: &str) -> String {
     }
 }
 
-/// The delimiter of `text`: among comma, tab, semicolon and bar, the one
+/// The delimiter of `lines`: among comma, tab, semicolon and bar, the one
 /// splitting the most of the first lines into the same number (two or
 /// more) of fields; space only when none of them does.
-pub(super) fn detect_delimiter(text: &str, skip: usize) -> &'static str {
-    let lines: Vec<&str> = text
-        .lines()
-        .skip(skip)
+pub(super) fn detect_delimiter<'a>(lines: impl Iterator<Item = &'a str>) -> &'static str {
+    let lines: Vec<&str> = lines
         .filter(|l| !l.trim().is_empty())
         .take(DELIMITER_LINES)
         .collect();
@@ -500,10 +603,12 @@ enum Detected {
 }
 
 /// Column class from its data cells; `missing` lists texts that count as
-/// empty, `thousands` is a given ThousandsSeparator.
+/// empty, `thousands` is a given ThousandsSeparator. 'NaT' among dates and
+/// 'NaN' among durations are the missing values writetable writes.
 fn column_class(cells: &[&Cell], missing: &[String], thousands: Option<char>) -> Detected {
     let (mut total, mut dot, mut comma, mut with_comma) = (0usize, 0usize, 0usize, 0usize);
     let (mut text_count, mut bools, mut durations, mut dates) = (0usize, 0usize, 0usize, 0usize);
+    let (mut nats, mut nans) = (0usize, 0usize);
     let mut mask = u32::MAX;
     for cell in cells {
         match cell {
@@ -522,6 +627,8 @@ fn column_class(cells: &[&Cell], missing: &[String], thousands: Option<char>) ->
                     continue;
                 }
                 total += 1;
+                nats += usize::from(t == "NaT");
+                nans += usize::from(t == "NaN");
                 let as_dot = parse_number(t, '.', grouped(thousands, '.'), "eEdD", false).is_some();
                 let as_comma =
                     parse_number(t, ',', grouped(thousands, ','), "eEdD", false).is_some();
@@ -560,10 +667,10 @@ fn column_class(cells: &[&Cell], missing: &[String], thousands: Option<char>) ->
     if comma + bools == total && with_comma > 0 {
         return Detected::Number { comma: true };
     }
-    if dates == total && mask != 0 {
+    if dates > 0 && dates + nats == total && mask != 0 {
         return Detected::Datetime;
     }
-    if durations == total {
+    if durations > 0 && durations + nans == total {
         return Detected::Duration;
     }
     // Mostly numbers: the other texts become import errors (filled).
@@ -574,6 +681,38 @@ fn column_class(cells: &[&Cell], missing: &[String], thousands: Option<char>) ->
         };
     }
     Detected::Text
+}
+
+/// The type of a column whose nonempty texts are all dates in one form or
+/// all durations; None for any other column. Stops at the first other text.
+pub(super) fn time_kind<'a>(texts: impl Iterator<Item = &'a str>) -> Option<VarType> {
+    let (mut mask, mut dates, mut durations) = (u32::MAX, false, false);
+    let (mut nats, mut nans) = (false, false);
+    for t in texts.filter(|t| !t.is_empty()) {
+        match t {
+            "NaT" => nats = true,
+            "NaN" => nans = true,
+            _ => {
+                let forms = date_mask(t);
+                if forms != 0 {
+                    dates = true;
+                    mask &= forms;
+                } else if duration_ms(t, ':').is_some() {
+                    durations = true;
+                } else {
+                    return None;
+                }
+            }
+        }
+        if (dates || nats) && (durations || nans) || mask == 0 {
+            return None;
+        }
+    }
+    if dates {
+        Some(VarType::Datetime)
+    } else {
+        durations.then_some(VarType::Duration)
+    }
 }
 
 /// The thousands separator a number with `decimal` can use.
@@ -629,6 +768,8 @@ pub(super) struct DetectArgs {
     pub(super) trailing: Option<String>,
     pub(super) names_line: Option<usize>,
     pub(super) units_line: Option<usize>,
+    pub(super) descriptions_line: Option<usize>,
+    pub(super) line_ending: Option<Vec<String>>,
     pub(super) data_lines: Option<Vec<[f64; 2]>>,
     pub(super) selected: Option<Value>,
     pub(super) row_names_column: Option<usize>,
@@ -786,6 +927,10 @@ impl DetectArgs {
             "variableunitsline" => {
                 self.units_line = Some(count_value(who, "VariableUnitsLine", value)?);
             }
+            "variabledescriptionsline" => {
+                self.descriptions_line = Some(count_value(who, "VariableDescriptionsLine", value)?);
+            }
+            "lineending" => self.line_ending = Some(line_ending_value(who, value)?),
             "datalines" => {
                 self.data_lines = Some(super::data_lines_value(who, value)?);
             }
@@ -870,13 +1015,21 @@ pub(super) fn detect(e: &Engine, who: &str, file: &Value, d: &DetectArgs) -> Res
         if d.delimiter.is_some() {
             return Err(format!("{who}: Delimiter applies to text files only"));
         }
+        if d.line_ending.is_some() {
+            return Err(format!("{who}: LineEnding applies to text files only"));
+        }
+        if d.descriptions_line.is_some() {
+            return Err(format!(
+                "{who}: VariableDescriptionsLine applies to text files only; set VariableDescriptionsRange in the import options of a spreadsheet"
+            ));
+        }
         detect_sheet(e, &path, d)?
     } else {
         if d.sheet.is_some() {
             return Err(format!("{who}: Sheet applies to spreadsheet files only"));
         }
         let text = file_text(e, &filename, &path)?;
-        detect_text(e, &text, d)?
+        detect_text(e, who, &text, d)?
     };
     apply_after(who, &mut opts, d)?;
     Ok(opts)
@@ -990,7 +1143,11 @@ fn layout(
     if let Some(&first) = table.first() {
         let is_names = match read_names {
             Some(flag) => flag,
-            None => table.len() > 1 && text_row(cells(first), thousands),
+            // A given units or descriptions line counts as a second row.
+            None => {
+                (table.len() > 1 || d.units_line.max(d.descriptions_line) > Some(0))
+                    && text_row(cells(first), thousands)
+            }
         };
         if is_names {
             names = Some(first);
@@ -1076,12 +1233,19 @@ fn cell_of(f: &Field, whitespace: &[char]) -> Cell {
 
 /// Text options that determine how records are tokenized.
 pub(super) fn text_options(text: &str, d: &DetectArgs) -> ImportOpts {
+    let mut opts = ImportOpts::new(false, Vec::new());
+    if let Some(list) = &d.line_ending {
+        opts.line_ending = list.clone();
+    }
     let delimiters: Vec<String> = match &d.delimiter {
         Some(list) => list.clone(),
-        None => vec![detect_delimiter(text, d.header_lines.unwrap_or(0)).to_owned()],
+        None => {
+            let breaks = LineBreaks::new(&opts.line_ending);
+            let lines = breaks.lines(text).skip(d.header_lines.unwrap_or(0));
+            vec![detect_delimiter(lines).to_owned()]
+        }
     };
     let space = delimiters.iter().any(|d| d == " ");
-    let mut opts = ImportOpts::new(false, Vec::new());
     opts.delimiter = delimiters.iter().map(|x| escape(x)).collect();
     let whitespace: String = match &d.whitespace {
         Some(w) => w.clone(),
@@ -1115,8 +1279,9 @@ pub(super) fn text_options(text: &str, d: &DetectArgs) -> ImportOpts {
 }
 
 /// Detection on delimited text.
-fn detect_text(e: &Engine, text: &str, d: &DetectArgs) -> Result<ImportOpts> {
+fn detect_text(e: &Engine, who: &str, text: &str, d: &DetectArgs) -> Result<ImportOpts> {
     let mut opts = text_options(text, d);
+    check_line_ending(who, &opts)?;
     if let Some(p) = d.preserve {
         opts.preserve_names = p;
     }
@@ -1132,9 +1297,16 @@ fn detect_text(e: &Engine, text: &str, d: &DetectArgs) -> Result<ImportOpts> {
     let records = split(text, &splitter, Some(wanted), &e.cancel)?;
     let last_line = d.range.and_then(|r| r.last_row.map(|l| l + 1));
     let col0 = d.range.map_or(0, |r| r.col);
+    // Given units and descriptions lines are neither names nor data.
+    let metadata = |line: usize| {
+        d.names_line != Some(line)
+            && (d.units_line == Some(line) || d.descriptions_line == Some(line))
+    };
     let rows: Vec<(usize, Option<Vec<Cell>>)> = records
         .iter()
-        .filter(|r| r.line >= first_line && last_line.is_none_or(|l| r.line <= l))
+        .filter(|r| {
+            r.line >= first_line && last_line.is_none_or(|l| r.line <= l) && !metadata(r.line)
+        })
         .map(|r| {
             (
                 r.line,
@@ -1201,6 +1373,7 @@ fn detect_text(e: &Engine, text: &str, d: &DetectArgs) -> Result<ImportOpts> {
         Some(n) => n,
         None => lay.units.map_or(0, line_of),
     };
+    opts.descriptions_line = d.descriptions_line.unwrap_or(0);
     if let Some(n) = d.names_line {
         opts.names_line = n;
     }
@@ -1210,7 +1383,11 @@ fn detect_text(e: &Engine, text: &str, d: &DetectArgs) -> Result<ImportOpts> {
             let first = if lay.data < rows.len() {
                 rows[lay.data].0
             } else {
-                opts.names_line.max(opts.units_line).max(first_line - 1) + 1
+                opts.names_line
+                    .max(opts.units_line)
+                    .max(opts.descriptions_line)
+                    .max(first_line - 1)
+                    + 1
             };
             vec![[first as f64, last_line.map_or(f64::INFINITY, |l| l as f64)]]
         }

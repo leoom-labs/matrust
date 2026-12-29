@@ -8,7 +8,7 @@
 //! workspace data for From Workspace and root Inport blocks) and model files
 //! (save_system, load_system, open_system) are in `blocksim_input.rs`.
 use super::{Engine, Execution, Value};
-use crate::blocksim::diagram::{BlockRec, Diagram, PortKind, PortRef};
+use crate::blocksim::diagram::{BlockRec, BlockTree, Diagram, PortKind, PortRef};
 use crate::blocksim::library;
 use crate::blocksim::output::{self, ElementKind, Logged, SimulationOutput};
 use crate::blocksim::registry::{Obj, Registry, invalid_name, split_path};
@@ -22,6 +22,7 @@ pub(super) const NAMES: &[&str] = &[
     "new_system",
     "close_system",
     "bdclose",
+    "bdIsLoaded",
     "add_block",
     "delete_block",
     "add_line",
@@ -51,6 +52,9 @@ pub fn statement(name: &str) -> bool {
             | "sfnew"
     )
 }
+
+/// Largest place of a value in MaskValueString (the dialog has the same limit).
+const MAX_MASK_SLOTS: usize = 65_536;
 
 /// Upper bound on objects named in one call.
 const MAX_OBJECTS: usize = 65_536;
@@ -303,10 +307,11 @@ impl BlocksimExt for Engine {
     /// the newly adopted handle is rolled back so no hidden model remains.
     fn blocksim_adopt_loaded(
         &mut self,
-        diagram: crate::blocksim::Diagram,
+        mut diagram: crate::blocksim::Diagram,
         note_open: bool,
     ) -> Result<(usize, f64)> {
         self.check_cancel()?;
+        super::blocksim_input::refresh_model_block_ports(self, &mut diagram, None)?;
         let name = diagram.name.clone();
         let preload = diagram
             .config
@@ -554,6 +559,7 @@ impl BlocksimOpsExt for Engine {
             "new_system" => self.bs_new_system(args, nargout)?,
             "close_system" => self.bs_close_system(args, out)?,
             "bdclose" => self.bs_bdclose(args, out)?,
+            "bdIsLoaded" => bd_is_loaded(self, args)?,
             "add_block" => self.bs_add_block(args, nargout)?,
             "delete_block" => self.bs_delete_block(args)?,
             "add_line" => self.bs_add_line(args, nargout)?,
@@ -749,6 +755,99 @@ impl BlocksimOpsExt for Engine {
     }
 }
 
+/// The masked subsystems `find_system` looks into (LookUnderMasks).
+#[derive(Clone, Copy, PartialEq)]
+enum LookUnderMasks {
+    None,
+    /// Masks that only draw an icon (the default).
+    Graphical,
+    /// Those, and masks that only run initialization commands.
+    Functional,
+    All,
+}
+
+impl LookUnderMasks {
+    fn from_text(text: &str) -> Result<Self> {
+        Ok(match text.to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "graphical" | "off" => Self::Graphical,
+            "functional" => Self::Functional,
+            "all" | "on" => Self::All,
+            _ => {
+                return Err(format!(
+                    "find_system: LookUnderMasks must be 'none', 'graphical', 'functional' or 'all', not '{text}'."
+                ));
+            }
+        })
+    }
+    /// Whether the search goes into the subsystem `b`.
+    fn opens(self, b: &BlockRec) -> bool {
+        let text = |name: &str| b.param(name).unwrap_or("").trim();
+        if !text("Mask").eq_ignore_ascii_case("on") {
+            return true;
+        }
+        let dialog = !text("MaskVariables").is_empty() || !text("MaskPromptString").is_empty();
+        let commands = !text("MaskInitialization").is_empty();
+        match self {
+            Self::None => false,
+            Self::Graphical => !dialog && !commands,
+            Self::Functional => !dialog,
+            Self::All => true,
+        }
+    }
+}
+
+/// Appends what lies below `root`, down to `depth` levels (the blocks of a
+/// system are one level below it): the blocks in the order of the diagram,
+/// then the lines of the same systems if `lines` is set.
+fn objects_below(
+    reg: &Registry,
+    root: Obj,
+    depth: usize,
+    masks: LookUnderMasks,
+    lines: bool,
+    found: &mut Vec<Obj>,
+) {
+    let opens = |b: &BlockRec| crate::blocksim::blocks::p1::is_subsystem(b) && masks.opens(b);
+    let (m, start) = match root {
+        Obj::Model(m) => (m, String::new()),
+        Obj::Block(m, b) if opens(&reg.diagrams[m].blocks[b]) => (m, reg.diagrams[m].inner_path(b)),
+        _ => return,
+    };
+    let d = &reg.diagrams[m];
+    let mut children: std::collections::HashMap<&str, Vec<usize>> = Default::default();
+    for (b, block) in d.blocks.iter().enumerate() {
+        children.entry(&block.parent).or_default().push(b);
+    }
+    let mut inside = vec![false; d.blocks.len()];
+    let mut systems = vec![start];
+    for _ in 0..depth {
+        let mut next = Vec::new();
+        for system in &systems {
+            // Taken out, so no system is visited twice.
+            for b in children.remove(system.as_str()).unwrap_or_default() {
+                inside[b] = true;
+                if opens(&d.blocks[b]) {
+                    next.push(d.inner_path(b));
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        systems = next;
+    }
+    found.extend(
+        (0..d.blocks.len())
+            .filter(|&b| inside[b])
+            .map(|b| Obj::Block(m, b)),
+    );
+    if lines {
+        let shown = |l: &usize| inside[d.lines[*l].src.block];
+        found.extend((0..d.lines.len()).filter(shown).map(|l| Obj::Line(m, l)));
+    }
+}
+
 impl BlocksimPrivateExt for Engine {
     /// Objects named by a path, a cell array of paths or an array of handles,
     /// with the shape of the argument.
@@ -910,17 +1009,17 @@ impl BlocksimPrivateExt for Engine {
         }
         // The source: a library path, a block in a loaded model, or its handle.
         let mut from_row = None;
-        let template = if let Some(src) = self.bs_text(&args[0]) {
+        let mut copy = if let Some(src) = self.bs_text(&args[0]) {
             if src.starts_with("simulink/")
                 || src.starts_with("built-in/")
                 || src.starts_with("sflib/")
             {
                 let row = library::lookup(&src)?;
                 from_row = Some(row.name);
-                BlockRec::from_library(row, row.name)
+                BlockTree::from(BlockRec::from_library(row, row.name))
             } else {
                 match self.blocksim_reg().resolve_path(&src) {
-                    Ok(Obj::Block(m, b)) => self.blocksim_reg().diagrams[m].blocks[b].clone(),
+                    Ok(Obj::Block(m, b)) => self.blocksim_reg().diagrams[m].copy_tree(b),
                     Ok(_) => return Err(format!("add_block: the source '{src}' is not a block.")),
                     Err(_) => {
                         return Err(format!(
@@ -931,7 +1030,7 @@ impl BlocksimPrivateExt for Engine {
             }
         } else {
             match self.bs_object("add_block", &args[0])? {
-                Obj::Block(m, b) => self.blocksim_reg().diagrams[m].blocks[b].clone(),
+                Obj::Block(m, b) => self.blocksim_reg().diagrams[m].copy_tree(b),
                 _ => return Err("add_block: the source handle is not a block.".into()),
             }
         };
@@ -988,14 +1087,14 @@ impl BlocksimPrivateExt for Engine {
             leaf
         };
         let was_dirty = d.dirty;
-        let mut rec = template;
+        let rec = copy.top_mut();
         rec.name = name;
         rec.parent = scope;
         if let Some(p) = position {
             rec.position = p;
         }
         let reg = self.blocksim_reg_mut();
-        let b = reg.diagrams[m].insert_block(rec, &mut reg.handles)?;
+        let b = reg.diagrams[m].insert_tree(copy, &mut reg.handles)?;
         if let Some(row) = from_row {
             let h = reg.diagrams[m].blocks[b].handle;
             if let Err(e) = crate::blocksim::blocks::p1::populate(
@@ -1439,6 +1538,32 @@ impl BlocksimPrivateExt for Engine {
                 {
                     return Err(format!("'{}' of block '{path}' is read-only.", k.0));
                 }
+                if let Some((name, slot)) = mask_slot(block, key) {
+                    let mut values: Vec<String> = block
+                        .param("MaskValueString")
+                        .unwrap_or("")
+                        .split('|')
+                        .map(str::to_string)
+                        .collect();
+                    let v = text(self, &name)?;
+                    if v.contains('|') {
+                        return Err(format!(
+                            "Invalid setting for '{name}' of '{path}': the value of a mask parameter cannot contain '|', which separates the values in MaskValueString."
+                        ));
+                    }
+                    if values.len() < slot {
+                        values.resize(slot, String::new());
+                    }
+                    values[slot - 1] = v;
+                    let reg = self.blocksim_reg_mut();
+                    reg.diagrams[m].set_block_param(
+                        b,
+                        "MaskValueString",
+                        &values.join("|"),
+                        &mut reg.handles,
+                    )?;
+                    return Ok(());
+                }
                 Err(format!(
                     "'{path}' ({} block) does not have a parameter named '{key}'.",
                     block.block_type
@@ -1549,6 +1674,7 @@ impl BlocksimPrivateExt for Engine {
         let mut regexp = false;
         let mut case = true;
         let mut find_all = false;
+        let mut masks = LookUnderMasks::Graphical;
         let mut filters = Vec::new();
         for pair in pairs.chunks(2) {
             let key = self.bs_text_arg("find_system", "a parameter name", &pair[0])?;
@@ -1572,8 +1698,11 @@ impl BlocksimPrivateExt for Engine {
                 "regexp" => regexp = self.bs_on_off("find_system", &key, &pair[1])?,
                 "casesensitive" => case = self.bs_on_off("find_system", &key, &pair[1])?,
                 "findall" => find_all = self.bs_on_off("find_system", &key, &pair[1])?,
-                "lookundermasks"
-                | "followlinks"
+                "lookundermasks" => {
+                    let text = self.bs_text_arg("find_system", &key, &pair[1])?;
+                    masks = LookUnderMasks::from_text(&text)?;
+                }
+                "followlinks"
                 | "includecommented"
                 | "loadfullyifneeded"
                 | "variants"
@@ -1608,15 +1737,7 @@ impl BlocksimPrivateExt for Engine {
         let mut found = Vec::new();
         for root in roots {
             found.push(root);
-            if let Obj::Model(m) = root
-                && depth >= 1
-            {
-                let d = &reg.diagrams[m];
-                found.extend((0..d.blocks.len()).map(|b| Obj::Block(m, b)));
-                if find_all {
-                    found.extend((0..d.lines.len()).map(|l| Obj::Line(m, l)));
-                }
-            }
+            objects_below(reg, root, depth, masks, find_all, &mut found);
         }
         let mut kept = Vec::new();
         for obj in found {
@@ -2138,8 +2259,7 @@ impl BlocksimPrivateExt for Engine {
                 if l.trace_budget() > total_budget {
                     l.set_trace_budget(total_budget);
                 }
-                let specs =
-                    crate::blocksim::live::trace_specs(&compiled, &diagram, &setup.probes.signals);
+                let specs = crate::blocksim::live::trace_specs(&compiled, &diagram, setup.logged());
                 l.begin(specs, compiled.config.start);
                 self.blocksim_reg_mut()
                     .live
@@ -3428,12 +3548,85 @@ fn block_value(
             if let Some(k) = block.attr_index(key) {
                 return chars(&block.attrs[k].1, cancel);
             }
+            if let Some((_, slot)) = mask_slot(block, key) {
+                let values = block.param("MaskValueString").unwrap_or("");
+                return chars(values.split('|').nth(slot - 1).unwrap_or(""), cancel);
+            }
             return Err(format!(
                 "'{path}' ({} block) does not have a parameter named '{key}'.",
                 block.block_type
             ));
         }
     })
+}
+
+/// The parameter `key` that the mask of `block` defines: its name and its
+/// place (from 1) in MaskValueString.
+fn mask_slot(block: &crate::blocksim::diagram::BlockRec, key: &str) -> Option<(String, usize)> {
+    if !block
+        .param("Mask")
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case("on"))
+    {
+        return None;
+    }
+    block
+        .param("MaskVariables")
+        .unwrap_or("")
+        .split(';')
+        .find_map(|item| {
+            let (name, place) = item.split_once('=')?;
+            let name = name.trim();
+            if !name.eq_ignore_ascii_case(key) {
+                return None;
+            }
+            let slot = place.trim().strip_prefix(['@', '&'])?.parse().ok()?;
+            (1..=MAX_MASK_SLOTS)
+                .contains(&slot)
+                .then(|| (name.to_string(), slot))
+        })
+}
+
+/// `bdIsLoaded(names)`: for each name, whether a model of that name is loaded.
+fn bd_is_loaded(e: &Engine, args: &[Value]) -> Result<Value> {
+    Engine::arity_check("bdIsLoaded", args, &[1])?;
+    let bad = || {
+        "bdIsLoaded: the input must be the name of a block diagram, or a cell array or string array of names."
+            .to_string()
+    };
+    let reg = e.blocksim_reg();
+    let loaded = |name: &str| reg.model_index(name).is_some();
+    let list = match &args[0] {
+        Value::Container(Array::Cell(c)) => {
+            let mut names = Vec::with_capacity(c.len());
+            for i in 0..c.len() {
+                names.push(text_of_array(c.get_linear(i)?, &e.cancel).ok_or_else(bad)?);
+            }
+            Some((c.rows(), c.cols(), names))
+        }
+        Value::Container(Array::Str(s)) if s.len() != 1 => {
+            let names = s
+                .data()
+                .iter()
+                .map(|t| t.as_deref().unwrap_or("").to_string())
+                .collect();
+            Some((s.rows(), s.cols(), names))
+        }
+        _ => None,
+    };
+    match list {
+        Some((r, c, names)) => {
+            let answers = names.iter().map(|n| u8::from(loaded(n))).collect();
+            Ok(Value::Logical(crate::LogicalMatrix::from_canonical_vec(
+                r, c, answers,
+            )?))
+        }
+        None => {
+            let name = e
+                .bs_text_arg("bdIsLoaded", "the name", &args[0])
+                .map_err(|_| bad())?;
+            Ok(Value::Logical(crate::LogicalMatrix::scalar(loaded(&name))))
+        }
+    }
 }
 
 fn model_value(reg: &Registry, m: usize, key: &str, cancel: &AtomicBool) -> Result<Array> {

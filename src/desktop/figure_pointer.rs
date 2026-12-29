@@ -11,6 +11,7 @@ pub(super) struct Pending {
     request: FigurePointerRequest,
     reply: Sender<DialogReply>,
     points: Vec<[f64; 3]>,
+    control_picks: Vec<(usize, [f64; 3])>,
     frame: Option<(egui::ViewportId, u64)>,
     dragging: bool,
 }
@@ -40,6 +41,7 @@ impl Pointer {
             request,
             reply,
             points: anchor.map(|p| vec![[p[0], p[1], 1.]]).unwrap_or_default(),
+            control_picks: Vec::new(),
             frame: None,
             dragging: anchor.is_some(),
         });
@@ -106,6 +108,30 @@ pub(super) fn active_in_figure(ctx: &egui::Context, figure: &matrust::plot::Figu
     })
 }
 
+/// The two images paint separately. Reply once, in input order, after both
+/// have had a chance to map the presses with their own plot transforms.
+pub(super) fn finish_control_points(ctx: &egui::Context, figure: u32) {
+    if !ctx.input(|i| i.pointer.any_pressed()) {
+        return;
+    }
+    let Some(shared) = state(ctx) else {
+        return;
+    };
+    let pass = (ctx.viewport_id(), ctx.cumulative_pass_nr());
+    let mut slot = shared.0.lock().unwrap();
+    let Some(mut pending) = slot.take_if(|p| {
+        p.request.figure == figure && p.frame == Some(pass) && !p.control_picks.is_empty()
+    }) else {
+        return;
+    };
+    drop(slot);
+    pending.control_picks.sort_by_key(|&(index, _)| index);
+    pending.control_picks.dedup_by_key(|(index, _)| *index);
+    let points = pending.control_picks.into_iter().map(|(_, p)| p).collect();
+    let _ = pending.reply.send(DialogReply::FigurePoints(points));
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
+}
+
 /// Called only for the requested axes, using exactly the transform used to
 /// paint the image. PlotTransform already incorporates XDir and YDir.
 pub(super) fn hook(
@@ -160,53 +186,53 @@ pub(super) fn hook(
         return;
     }
     if matches!(pending.request.mode, FigurePointerMode::ControlPoint { .. }) {
+        let pass = (ui.ctx().viewport_id(), ui.ctx().cumulative_pass_nr());
         #[cfg(test)]
-        {
-            let key_name = if side == 0 {
-                "figure_pointer_transform_moving"
-            } else {
-                "figure_pointer_transform_fixed"
-            };
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::new(key_name), *plot));
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(egui::Id::new(("cpselect", pass.0, side)), *plot);
+        });
+        if pending.frame != Some(pass) {
+            pending.frame = Some(pass);
+            pending.control_picks.clear();
         }
-        let reply = pending.reply.clone();
-        drop(slot);
         let rect = *plot.frame();
         if ui.rect_contains_pointer(rect) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
-        let mut picked = None;
-        let events = ui.input(|i| i.events.clone());
-        for ev in events {
-            if let egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                ..
-            } = ev
-                && rect.contains(pos)
-                && axes
-                    .extras
-                    .rois
-                    .iter()
-                    .rev()
-                    .all(|r| hit(r, pos, transforms, plot).is_none())
-            {
-                let p = plot.value_from_position(pos);
-                let xy = [transforms[0].inverse(p.x), transforms[1].inverse(p.y)];
-                if xy[0].is_finite() && xy[1].is_finite() {
-                    picked = Some([xy[0], xy[1], f64::from(side)]);
+        ui.input(|input| {
+            for (index, ev) in input.events.iter().enumerate() {
+                if pending.control_picks.len() >= MAX_FIGURE_POINTS {
                     break;
                 }
+                if let egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } = *ev
+                    && rect.contains(pos)
+                    && axes
+                        .extras
+                        .rois
+                        .iter()
+                        .rev()
+                        .all(|r| hit(r, pos, transforms, plot).is_none())
+                {
+                    let p = plot.value_from_position(pos);
+                    let xy = [transforms[0].inverse(p.x), transforms[1].inverse(p.y)];
+                    if xy[0].is_finite() && xy[1].is_finite() {
+                        pending
+                            .control_picks
+                            .push((index, [xy[0], xy[1], f64::from(side)]));
+                    }
+                }
             }
-        }
-        if let Some(pt) = picked {
-            let _ = reply.send(DialogReply::FigurePoints(vec![pt]));
-            *shared.0.lock().unwrap() = None;
-            ui.ctx().request_repaint();
+        });
+        if !pending.control_picks.is_empty() {
             return;
         }
+        let reply = pending.reply.clone();
+        drop(slot);
         shared.1.lock().unwrap().enabled = true;
         idle_hook(ui, axes, transforms, plot, &shared, areas);
         let actions: Vec<_> = shared.1.lock().unwrap().queue.drain(..).collect();

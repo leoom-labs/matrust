@@ -5,6 +5,7 @@ use matrust::engine::app_designer_model::{
     AppCallback, AppComponent, AppComponentKind, AppGridLayout, AppGridTrack, AppLoadResult,
     AppModel, AppPrivateProperty, AppPropertyValue, AppValue, GridSpanSpec, generate_m,
     is_valid_identifier, load_m_source, open_app_file, open_mlapp, parse_generated_m,
+    placement::{format_track_list, parse_track_list, track_sizes},
 };
 use std::io::Write;
 use std::path::Path;
@@ -559,4 +560,252 @@ fn body_marker_injection_round_trips_or_is_refused() {
         load_m_source(&stray),
         AppLoadResult::ReadOnlyCode { .. }
     ));
+}
+
+/// Runs the app of `model` with the program itself and returns what `commands` print.
+fn run_app(model: &AppModel, commands: &str) -> String {
+    let code = model.generate_m().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let name = &model.class_name;
+    std::fs::write(dir.path().join(format!("{name}.m")), &code).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_matrust"))
+        .current_dir(dir.path())
+        .args(["-batch", &format!("app = {name}; {commands} delete(app);")])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}\n{code}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout
+}
+
+fn codes(model: &AppModel) -> Vec<&'static str> {
+    model.validate().iter().map(|p| p.code).collect()
+}
+
+fn words(items: &[&str]) -> AppPropertyValue {
+    AppPropertyValue::Lines(items.iter().map(|s| s.to_string()).collect())
+}
+
+#[test]
+fn a_value_follows_new_items_and_limits_so_the_app_starts() {
+    let mut model = AppModel::new("ValueApp");
+    for (name, kind, column) in [
+        ("Choice", AppComponentKind::DropDown, 1),
+        ("Level", AppComponentKind::Slider, 2),
+    ] {
+        model
+            .add_component(AppComponent::new(name, kind).in_grid(1, column))
+            .unwrap();
+    }
+    let text = |s: &str| AppPropertyValue::Text(s.into());
+    model
+        .set_property("Choice", "Items", words(&["Option 1", "Option 2"]))
+        .unwrap();
+    model
+        .set_property("Choice", "Value", text("Option 1"))
+        .unwrap();
+
+    // Other items: the first one is chosen.
+    model
+        .set_property("Choice", "Items", words(&["Low", "High"]))
+        .unwrap();
+    assert_eq!(model.get_property("Choice", "Value"), Some(text("Low")));
+    // A new name for the chosen item keeps the choice; so does another order.
+    model.set_property("Choice", "Value", text("High")).unwrap();
+    model
+        .set_property("Choice", "Items", words(&["Low", "Top"]))
+        .unwrap();
+    assert_eq!(model.get_property("Choice", "Value"), Some(text("Top")));
+    model
+        .set_property("Choice", "Items", words(&["Top", "Low"]))
+        .unwrap();
+    assert_eq!(model.get_property("Choice", "Value"), Some(text("Top")));
+
+    // A number outside new limits goes to the nearest one.
+    model
+        .set_property("Level", "Value", AppPropertyValue::Number(50.))
+        .unwrap();
+    model
+        .set_property("Level", "Limits", AppPropertyValue::Limits([0., 10.]))
+        .unwrap();
+    assert_eq!(
+        model.get_property("Level", "Value"),
+        Some(AppPropertyValue::Number(10.))
+    );
+    assert!(model.validate().is_empty(), "{:?}", model.validate());
+    let out = run_app(
+        &model,
+        "fprintf('%s %g\\n', app.Choice.Value, app.Level.Value);",
+    );
+    assert!(out.contains("Top 10"), "{out}");
+
+    // A value typed by hand that does not fit is told before the app starts.
+    model
+        .set_property("Choice", "Value", text("Lower"))
+        .unwrap();
+    model
+        .set_property("Level", "Value", AppPropertyValue::Number(-1.))
+        .unwrap();
+    assert_eq!(
+        codes(&model),
+        ["value_not_in_items", "value_outside_limits"]
+    );
+    assert_eq!(
+        model.validate()[0].message,
+        "Component 'Choice' has the Value 'Lower', which is not one of its Items (Top, Low)."
+    );
+    assert!(model.generate_m().is_err());
+}
+
+#[test]
+fn tabs_and_radio_buttons_are_only_placed_in_their_group() {
+    let mut model = AppModel::new("TabApp");
+    let err = model
+        .add_component(AppComponent::new("Tab", AppComponentKind::Tab).in_grid(1, 1))
+        .unwrap_err();
+    assert_eq!(
+        err,
+        "Tab 'Tab' must be in a Tab Group. Place a Tab Group, then add the Tab to it."
+    );
+    // A file from before can still hold one: it opens, and says so.
+    model
+        .components
+        .push(AppComponent::new("Tab", AppComponentKind::Tab).in_grid(1, 1));
+    model
+        .components
+        .push(AppComponent::new("RadioButton", AppComponentKind::RadioButton).in_grid(1, 2));
+    assert_eq!(codes(&model), ["wrong_parent", "wrong_parent"]);
+    assert!(model.generate_m().is_err());
+    model.components.clear();
+
+    for (name, kind, column) in [
+        ("Pages", AppComponentKind::TabGroup, 1),
+        ("Speed", AppComponentKind::ButtonGroup, 2),
+    ] {
+        model
+            .add_component(AppComponent::new(name, kind).in_grid(1, column))
+            .unwrap();
+    }
+    let err = model
+        .add_component(AppComponent::new("Button", AppComponentKind::Button).with_parent("Pages"))
+        .unwrap_err();
+    assert!(err.contains("only in one of its tabs"), "{err}");
+    for (name, kind, parent) in [
+        ("First", AppComponentKind::Tab, "Pages"),
+        ("Second", AppComponentKind::Tab, "Pages"),
+        ("Button", AppComponentKind::Button, "Second"),
+        ("Slow", AppComponentKind::RadioButton, "Speed"),
+        ("Fast", AppComponentKind::RadioButton, "Speed"),
+    ] {
+        let position = model.position_in(model.component(parent).unwrap(), kind, [0.5, 0.5]);
+        model
+            .add_component(
+                AppComponent::new(name, kind)
+                    .with_parent(parent)
+                    .with_position(position),
+            )
+            .unwrap();
+    }
+    // A radio button is as wide as its group, so that its text is not cut.
+    let speed = model.opening_inner_size(model.component("Speed").unwrap());
+    let slow = model.component("Slow").unwrap().position;
+    assert!(slow[0] >= 0. && slow[0] + slow[2] <= speed[0], "{slow:?}");
+    assert!(slow[2] >= speed[0] - 20., "{slow:?} in {speed:?}");
+    let label = AppComponentKind::Label;
+    let label = model.position_in(model.component("Second").unwrap(), label, [0.5, 0.5]);
+    assert_eq!(label[2], 120.);
+    // The buttons stand below each other, the first one on top.
+    let bottom = |name: &str| model.component(name).unwrap().position[1];
+    assert!(
+        bottom("Slow") >= bottom("Fast") + 22.,
+        "{:?}",
+        model.components
+    );
+    assert!(model.validate().is_empty(), "{:?}", model.validate());
+    let out = run_app(
+        &model,
+        "fprintf('%d %d %d\\n', numel(app.Pages.Children), numel(app.Speed.Children), \
+         isequal(app.Button.Parent, app.Second));",
+    );
+    assert!(out.contains("2 2 1"), "{out}");
+
+    // The file keeps the containers, and a container goes with everything in it.
+    let mut again = parse_generated_m(&model.generate_m().unwrap()).unwrap();
+    assert_eq!(
+        again.component("Button").unwrap().parent.as_deref(),
+        Some("Second")
+    );
+    again.remove_component("Pages").unwrap();
+    let left: Vec<&str> = again.components.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(left, ["Speed", "Slow", "Fast"]);
+}
+
+#[test]
+fn a_new_callback_does_not_say_a_word_twice() {
+    let mut model = AppModel::new("NameApp");
+    for (component, event, method) in [
+        ("LoadButton", "ButtonPushedFcn", "LoadButtonPushed"),
+        ("Button", "ButtonPushedFcn", "ButtonPushed"),
+        ("Button2", "ButtonPushedFcn", "Button2Pushed"),
+        ("Go", "ButtonPushedFcn", "GoButtonPushed"),
+        ("Buttons", "ButtonPushedFcn", "ButtonsButtonPushed"),
+        ("TimeSlider", "ValueChangingFcn", "TimeSliderValueChanging"),
+        ("UIFigure", "CloseRequestFcn", "UIFigureCloseRequest"),
+        ("UITable", "CellEditCallback", "UITableCellEditCallback"),
+    ] {
+        assert_eq!(model.default_callback_method_name(component, event), method);
+    }
+
+    // An app saved with the old name keeps it.
+    model
+        .add_component(AppComponent::new("LoadButton", AppComponentKind::Button).in_grid(1, 1))
+        .unwrap();
+    model
+        .add_callback(AppCallback {
+            component: "LoadButton".into(),
+            event: "ButtonPushedFcn".into(),
+            method_name: "LoadButtonButtonPushed".into(),
+            body: "disp('loaded')".into(),
+        })
+        .unwrap();
+    let again = parse_generated_m(&model.generate_m().unwrap()).unwrap();
+    assert_eq!(again.callbacks, model.callbacks);
+    let out = run_app(&again, "mrUiFire(app.LoadButton, 'press');");
+    assert!(out.contains("loaded"), "{out}");
+}
+
+#[test]
+fn row_heights_and_column_widths_are_typed_and_kept() {
+    let tracks = parse_track_list("1x, 40, fit , 2.5x").unwrap();
+    assert_eq!(
+        tracks,
+        [
+            AppGridTrack::Weight(1.),
+            AppGridTrack::Pixels(40.),
+            AppGridTrack::Fit,
+            AppGridTrack::Weight(2.5)
+        ]
+    );
+    assert_eq!(format_track_list(&tracks), "1x, 40, fit, 2.5x");
+    assert_eq!(parse_track_list("{'1x', 40}").unwrap().len(), 2);
+    for wrong in ["", "x", "-5", "0x", "wide", "1x, nan"] {
+        assert!(parse_track_list(wrong).is_err(), "{wrong:?}");
+    }
+    // 200 - 40 - 25 for the content - 3 gaps of 10 = 105, shared 1 : 2.5.
+    let sizes = track_sizes(&tracks, 200., 10., 25.);
+    assert_eq!(sizes, [30., 40., 25., 75.]);
+
+    let mut model = AppModel::new("GridApp");
+    model.grid.as_mut().unwrap().row_height = tracks.clone();
+    let again = parse_generated_m(&model.generate_m().unwrap()).unwrap();
+    assert_eq!(again.grid.unwrap().row_height, tracks);
+    let out = run_app(&model, "disp(app.GridLayout.RowHeight);");
+    assert!(
+        out.contains("40") && out.contains("fit") && out.contains("2.5x"),
+        "{out}"
+    );
 }

@@ -1,6 +1,7 @@
 //! Native Stateflow canvas and property inspector.
 use super::{bd_edit::EditPlan, bd_sf_edit, tokens};
-use eframe::egui::{self, Rect, Stroke, StrokeKind, Vec2};
+use crate::egui::{self, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use crate::theme::ThemedScrollArea;
 use matrust::blocksim::stateflow::label::parse_state_label;
 use matrust::blocksim::stateflow::model::*;
 
@@ -13,6 +14,16 @@ pub(super) struct Editor {
     pub(super) error: String,
     drag: Option<[f64; 4]>,
     confirm_discard: bool,
+    /// From the last frame, in chart coordinates: the part of the chart in
+    /// view, and what is drawn there (states, junctions, arrows, labels).
+    view: Rect,
+    taken: Vec<Rect>,
+    /// A new state or junction may lie outside the view: scroll to it.
+    reveal: bool,
+    /// Height of the properties under the list of objects in the last frame.
+    below: f32,
+    /// The object and the height with which the list was scrolled last.
+    listed: (Option<SfId>, f32),
 }
 
 pub(super) enum Reply {
@@ -32,13 +43,48 @@ impl Editor {
             error: String::new(),
             drag: None,
             confirm_discard: false,
+            view: Rect::ZERO,
+            taken: Vec::new(),
+            reveal: false,
+            below: 0.,
+            listed: (None, 0.),
         }
     }
 
+    /// The first free place for a new object of `size` in the part of the chart
+    /// in view: `first` from its corner, then in steps of `step`, up to
+    /// `columns` side by side as long as there are free rows. Where nothing is
+    /// free, the object goes below all others.
+    fn free_place(&self, size: Vec2, first: Vec2, step: Vec2, columns: usize) -> Pos2 {
+        /// The gap to every other object.
+        const GAP: f32 = 16.;
+        let count = |room: f32, first: f32, size: f32, step: f32| {
+            ((room - first - size) / step).floor().max(0.) as usize + 1
+        };
+        let all = count(self.view.width(), first.x, size.x, step.x);
+        let rows = count(self.view.height(), first.y, size.y, step.y);
+        let near = all.min(columns);
+        [0..near, near..all]
+            .into_iter()
+            .flat_map(|columns| {
+                (0..rows).flat_map(move |j| columns.clone().map(move |i| (i as f32, j as f32)))
+            })
+            .map(|(i, j)| self.view.min.round() + first + Vec2::new(i * step.x, j * step.y))
+            .find(|at| {
+                let place = Rect::from_min_size(*at, size).expand(GAP - 1.);
+                !self.taken.iter().any(|other| other.intersects(place))
+            })
+            .unwrap_or_else(|| {
+                let bottom = self.taken.iter().map(|r| r.bottom()).fold(0., f32::max);
+                egui::pos2(first.x, bottom.ceil() + step.y - size.y)
+            })
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui) -> Result<(), String> {
-        let c = &mut self.draft;
         if ui.button("+ State").clicked() {
-            let n = c.states.len();
+            let size = Vec2::new(152., 88.);
+            let at = self.free_place(size, Vec2::new(32., 48.), Vec2::new(192., 128.), 3);
+            let c = &mut self.draft;
             let name = (1..)
                 .map(|i| format!("State{i}"))
                 .find(|name| !c.states.iter().any(|s| s.name == *name))
@@ -50,22 +96,27 @@ impl Editor {
                 name,
                 decomposition: Decomposition::ExclusiveOr,
                 execution_order: 0,
-                position: [
-                    32. + 192. * (n % 3) as f64,
-                    48. + 128. * (n / 3) as f64,
-                    152.,
-                    88.,
-                ],
+                position: [at.x, at.y, size.x, size.y].map(f64::from),
             })?);
+            self.reveal = true;
         }
         if ui.button("+ Junction").clicked() {
-            self.selected = Some(c.add_junction(SfJunction {
+            const RADIUS: f32 = 8.;
+            let at = self.free_place(
+                Vec2::splat(2. * RADIUS),
+                Vec2::new(96., 176.),
+                Vec2::splat(48.),
+                usize::MAX,
+            ) + Vec2::splat(RADIUS);
+            self.selected = Some(self.draft.add_junction(SfJunction {
                 id: 0,
                 parent_id: None,
                 kind: JunctionType::Connective,
-                position: [104. + 48. * c.junctions.len() as f64, 184., 8.],
+                position: [at.x, at.y, RADIUS].map(f64::from),
             })?);
+            self.reveal = true;
         }
+        let c = &mut self.draft;
         if ui
             .add_enabled(
                 !c.states.is_empty() || !c.junctions.is_empty(),
@@ -119,13 +170,20 @@ impl Editor {
         Ok(())
     }
 
-    fn inspector(&mut self, ui: &mut egui::Ui) {
-        let c = &mut self.draft;
+    /// The list of objects, as high as the properties below it leave in a panel
+    /// of height `room`. Its bar shows when there are more; the chosen object
+    /// is always in sight.
+    fn objects(&mut self, ui: &mut egui::Ui, room: f32) {
+        let c = &self.draft;
         ui.strong("Chart objects");
+        let above = ui.cursor().top() - ui.min_rect().top();
+        let height = (room - above - self.below - 1.).max(152.);
+        let moved = self.listed != (self.selected, height);
         egui::ScrollArea::vertical()
-            .max_height(152.)
+            .max_height(height)
+            .auto_shrink([false, true])
             .id_salt("objects")
-            .show(ui, |ui| {
+            .show_themed(ui, |ui| {
                 for (id, text) in c
                     .states
                     .iter()
@@ -147,9 +205,17 @@ impl Editor {
                             .map(|e| (e.id, format!("Event   {}", e.name))),
                     )
                 {
-                    ui.selectable_value(&mut self.selected, Some(id), text);
+                    let row = ui.selectable_value(&mut self.selected, Some(id), text);
+                    if moved && self.selected == Some(id) {
+                        row.scroll_to_me(None);
+                    }
                 }
             });
+        self.listed = (self.selected, height);
+    }
+
+    fn inspector(&mut self, ui: &mut egui::Ui) {
+        let c = &mut self.draft;
         ui.separator();
         let Some(id) = self.selected else {
             ui.label("Select an object to edit its properties.");
@@ -332,6 +398,10 @@ impl Editor {
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         painter.rect_filled(rect, 0., p.surface_sunken);
         let point = |x: f64, y: f64| rect.min + Vec2::new(x as f32, y as f32);
+        self.view = rect
+            .intersect(ui.clip_rect())
+            .translate(-rect.min.to_vec2());
+        let mut taken = Vec::new();
         let font = egui::FontId::proportional(14.);
         let mut nodes = std::collections::BTreeMap::new();
         for s in &self.draft.states {
@@ -361,7 +431,11 @@ impl Editor {
                 p.text_muted
             };
             let stroke = Stroke::new(1.5, color);
-            let mut label = start + dir * 0.5;
+            let galley = painter.layout_no_wrap(edge.label_string.clone(), font.clone(), color);
+            // Where the label stands: over this point, unless the arrow is
+            // straight and the label has a place of its own beside it.
+            let mut label = start;
+            let mut beside = None;
             if dir.length_sq() < 1. {
                 let from = dst.center_top();
                 let pts = [
@@ -371,6 +445,7 @@ impl Editor {
                     dst.right_center() + Vec2::new(16., 0.),
                 ];
                 label = pts[1];
+                taken.extend(pts.windows(2).map(|p| Rect::from_two_pos(p[0], p[1])));
                 painter.line(pts.to_vec(), stroke);
                 painter.arrow(pts[3], Vec2::new(-16., 0.), stroke);
             } else if let Some(from) = src
@@ -394,6 +469,7 @@ impl Editor {
                     a.y.max(b.y)
                 } + offset;
                 let bend = egui::pos2(b.x, y);
+                taken.extend([Rect::from_two_pos(a, bend), Rect::from_two_pos(bend, b)]);
                 painter.line(vec![a, egui::pos2(a.x, y), bend], stroke);
                 painter.arrow(bend, b - bend, stroke);
                 label = egui::pos2((a.x + b.x) * 0.5, y - 2.);
@@ -406,18 +482,33 @@ impl Editor {
                 painter.line_segment([start, to], stroke);
                 let tip = dir.normalized() * (to - start).length().min(28.);
                 painter.arrow(to - tip, tip, stroke);
+                taken.push(Rect::from_two_pos(start, to));
                 if src.is_none() {
-                    label = start;
+                    // Clear of the dot.
+                    label.y -= 4.;
+                } else {
+                    // The line begins at the edge of its state, not in the middle.
+                    let from = src.map_or(start, |s| {
+                        start
+                            + dir * (0.5 * (s.width() / dir.x.abs()).min(s.height() / dir.y.abs()))
+                    });
+                    // Of two arrows between the same two objects the labels
+                    // stand on both sides.
+                    let second = self.draft.transitions.iter().any(|other| {
+                        other.id < edge.id
+                            && other.source == edge.destination
+                            && other.destination == edge.source
+                    });
+                    beside = Some(beside_line(from, to, galley.size(), rect, second));
                 }
             }
 
-            let r = painter.text(
-                label,
-                egui::Align2::CENTER_BOTTOM,
-                &edge.label_string,
-                font.clone(),
-                color,
-            );
+            let r = beside
+                .unwrap_or_else(|| egui::Align2::CENTER_BOTTOM.anchor_size(label, galley.size()));
+            painter.galley(r.min, galley, color);
+            if !edge.label_string.is_empty() {
+                taken.push(r);
+            }
             if ui
                 .interact(
                     r.expand(6.).intersect(rect),
@@ -436,6 +527,16 @@ impl Editor {
             .map(|s| (s.id, s.parent_id))
             .chain(self.draft.junctions.iter().map(|j| (j.id, j.parent_id)))
             .collect();
+        taken.extend(nodes.values().copied());
+        self.taken = taken
+            .into_iter()
+            .map(|r: Rect| r.translate(-rect.min.to_vec2()))
+            .collect();
+        if std::mem::take(&mut self.reveal)
+            && let Some(new) = self.selected.and_then(|id| nodes.get(&id))
+        {
+            ui.scroll_to_rect(new.expand(16.), None);
+        }
         let mut ordered: Vec<_> = nodes.into_iter().collect();
         ordered.sort_by_key(|(id, _)| {
             std::iter::successors(Some(*id), |id| parents.get(id).copied().flatten())
@@ -533,50 +634,59 @@ impl Editor {
         editable: bool,
     ) -> Reply {
         let mut reply = Reply::Stay;
-        ui.horizontal_wrapped(|ui| {
-            if ui.link(&self.model).clicked() {
-                if self.draft == self.original {
-                    reply = Reply::Back;
-                } else {
-                    self.confirm_discard = true;
-                }
-            }
-            ui.label("›");
-            ui.strong(&self.draft.name);
-            ui.separator();
-            ui.add_enabled_ui(editable, |ui| {
-                if let Err(e) = self.toolbar(ui) {
-                    self.error = e;
-                }
-                if ui
-                    .add_enabled(self.draft != self.original, egui::Button::new("Apply"))
-                    .clicked()
-                {
-                    self.draft.renumber_ports();
-                    match bd_sf_edit::plan(&self.model, self.handle, &self.original, &self.draft) {
-                        Ok(plan) => {
-                            self.error.clear();
-                            reply = Reply::Apply(plan);
-                        }
-                        Err(e) => self.error = e,
+        // As far from the edge as the bar of the diagram.
+        let margin = egui::Margin::symmetric(tokens::S as i8, 0);
+        egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.link(&self.model).clicked() {
+                    if self.draft == self.original {
+                        reply = Reply::Back;
+                    } else {
+                        self.confirm_discard = true;
                     }
                 }
+                ui.label("›");
+                ui.strong(&self.draft.name);
+                ui.separator();
+                ui.add_enabled_ui(editable, |ui| {
+                    if let Err(e) = self.toolbar(ui) {
+                        self.error = e;
+                    }
+                    if ui
+                        .add_enabled(self.draft != self.original, egui::Button::new("Apply"))
+                        .clicked()
+                    {
+                        self.draft.renumber_ports();
+                        match bd_sf_edit::plan(
+                            &self.model,
+                            self.handle,
+                            &self.original,
+                            &self.draft,
+                        ) {
+                            Ok(plan) => {
+                                self.error.clear();
+                                reply = Reply::Apply(plan);
+                            }
+                            Err(e) => self.error = e,
+                        }
+                    }
+                });
             });
+            if self.confirm_discard {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Leave without applying chart changes?");
+                    if ui.button("Keep editing").clicked() {
+                        self.confirm_discard = false;
+                    }
+                    if ui.button("Discard changes").clicked() {
+                        reply = Reply::Back;
+                    }
+                });
+            }
+            if !self.error.is_empty() {
+                ui.colored_label(ui.visuals().error_fg_color, &self.error);
+            }
         });
-        if self.confirm_discard {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Leave without applying chart changes?");
-                if ui.button("Keep editing").clicked() {
-                    self.confirm_discard = false;
-                }
-                if ui.button("Discard changes").clicked() {
-                    reply = Reply::Back;
-                }
-            });
-        }
-        if !self.error.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, &self.error);
-        }
         ui.separator();
         ui.horizontal_top(|ui| {
             let size = ui.available_size();
@@ -587,7 +697,7 @@ impl Editor {
                     egui::ScrollArea::both()
                         .id_salt("chart_canvas")
                         .auto_shrink([false, false])
-                        .show(ui, |ui| {
+                        .show_themed(ui, |ui| {
                             ui.add_enabled_ui(editable, |ui| self.canvas(ui, p, active));
                         });
                 },
@@ -595,10 +705,295 @@ impl Editor {
             ui.vertical(|ui| {
                 ui.set_width(208.);
                 ui.add_enabled_ui(editable, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
+                    let room = ui.available_height();
+                    egui::ScrollArea::vertical().show_themed(ui, |ui| {
+                        self.objects(ui, room);
+                        let top = ui.min_rect().bottom();
+                        self.inspector(ui);
+                        let below = ui.min_rect().bottom() - top;
+                        if (below - self.below).abs() > 0.5 {
+                            self.below = below;
+                            ui.ctx().request_repaint();
+                        }
+                    });
                 });
             });
         });
         reply
+    }
+}
+
+/// The place of a label of `size` beside the middle of the line from `from` to
+/// `to`: over a flat line, right of a steep one, and on the opposite side for
+/// `other_side` or where the label would leave `area`.
+fn beside_line(from: Pos2, to: Pos2, size: Vec2, area: Rect, other_side: bool) -> Rect {
+    /// The gap between the line and the nearest corner of the label.
+    const GAP: f32 = 4.;
+    let along = (to - from).normalized();
+    let mut side = Vec2::new(along.y, -along.x);
+    let under_or_left = if along.x.abs() > along.y.abs() {
+        side.y > 0.
+    } else {
+        side.x < 0.
+    };
+    if under_or_left {
+        side = -side;
+    }
+    let far = 0.5 * (size.x * side.x.abs() + size.y * side.y.abs()) + GAP;
+    let place = |side: Vec2| Rect::from_center_size(from + (to - from) * 0.5 + side * far, size);
+    let [first, second] = if other_side {
+        [-side, side]
+    } else {
+        [side, -side]
+    }
+    .map(place);
+    if area.contains_rect(first) || !area.contains_rect(second) {
+        first
+    } else {
+        second
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(c: &mut ChartModel, name: &str, position: [f64; 4]) -> SfId {
+        c.add_state(SfState {
+            id: 0,
+            parent_id: None,
+            label_string: name.into(),
+            name: name.into(),
+            decomposition: Decomposition::ExclusiveOr,
+            execution_order: 0,
+            position,
+        })
+        .unwrap()
+    }
+
+    fn arrow(c: &mut ChartModel, from: Option<SfId>, to: SfId, label: &str) -> SfId {
+        c.add_transition(SfTransition {
+            id: 0,
+            parent_id: None,
+            source: from,
+            destination: Some(to),
+            label_string: label.into(),
+            execution_order: 0,
+            source_o_clock: 0.,
+            destination_o_clock: 0.,
+            mid_point: [0.; 2],
+            label_position: [0.; 4],
+        })
+        .unwrap()
+    }
+
+    /// Texts with their places and the part of the window they are drawn in.
+    type Texts = Vec<(String, Rect, Rect)>;
+
+    struct Host {
+        ctx: egui::Context,
+        size: Vec2,
+        editor: Editor,
+    }
+    impl Host {
+        fn new(size: Vec2, chart: &ChartModel) -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                size,
+                editor: Editor::new("m", 1., chart),
+            }
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) -> Texts {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+                events,
+                ..Default::default()
+            };
+            let editor = &mut self.editor;
+            let out = self.ctx.run_ui(input, |root| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(root, |ui| {
+                        let p = tokens::palette(ui.ctx());
+                        editor.show(ui, p, &[], true);
+                    });
+            });
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some((
+                        t.galley.text().to_owned(),
+                        t.galley.rect.translate(t.pos.to_vec2()),
+                        s.clip_rect,
+                    )),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn settled(&mut self) -> Texts {
+            for _ in 0..5 {
+                self.frame(vec![]);
+            }
+            self.frame(vec![])
+        }
+        fn click(&mut self, label: &str) {
+            let at = place(&self.settled(), label).center();
+            for pressed in [true, false] {
+                self.frame(vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        }
+    }
+
+    fn place(texts: &Texts, label: &str) -> Rect {
+        texts
+            .iter()
+            .find(|(text, ..)| text == label)
+            .unwrap_or_else(|| panic!("{label} in {texts:?}"))
+            .1
+    }
+
+    /// Fault 349: the line ran through the label of an arrow that is not level.
+    #[test]
+    fn the_label_of_a_steep_arrow_stands_beside_it() {
+        let mut c = ChartModel::default();
+        let stop = state(&mut c, "Stop", [100., 48., 152., 88.]);
+        let back = state(&mut c, "Back", [100., 300., 152., 88.]);
+        let drive = state(&mut c, "Drive", [400., 48., 152., 88.]);
+        arrow(&mut c, Some(stop), back, "after(3,sec)");
+        arrow(&mut c, Some(back), stop, "[u > 1]");
+        arrow(&mut c, Some(drive), stop, "[left]");
+        let mut host = Host::new(egui::vec2(1000., 700.), &c);
+        let texts = host.settled();
+        let state = place(&texts, "Stop").min - Vec2::splat(8.);
+        let line = state.x + 76.;
+        let down = place(&texts, "after(3,sec)");
+        assert!(
+            (3.0..12.).contains(&(down.left() - line)),
+            "{down:?} at {line}"
+        );
+        // The arrow back runs on the same line and has its label on the left.
+        let up = place(&texts, "[u > 1]");
+        assert!(
+            (3.0..12.).contains(&(line - up.right())),
+            "{up:?} at {line}"
+        );
+        // Between the states, not between their middles.
+        assert!(
+            (down.center().y - (state.y + 88. + 82.)).abs() < 1.,
+            "{down:?}"
+        );
+        // A level arrow keeps its label over the line.
+        let level = place(&texts, "[left]");
+        let lane = state.y + 88. + 44.;
+        assert!(
+            (0.0..4.).contains(&(lane - level.bottom())),
+            "{level:?} at {lane}"
+        );
+    }
+
+    #[test]
+    fn a_label_keeps_clear_of_a_line_in_any_direction() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.));
+        let size = egui::vec2(90., 18.);
+        let middle = egui::pos2(500., 500.);
+        for k in 0..24 {
+            let (sin, cos) = (std::f32::consts::TAU * k as f32 / 24.).sin_cos();
+            let half = 200. * Vec2::new(cos, sin);
+            for other_side in [false, true] {
+                let label = beside_line(middle - half, middle + half, size, area, other_side);
+                let near = (0..=400)
+                    .map(|i| label.distance_to_pos(middle - half + half * (i as f32 / 200.)))
+                    .fold(f32::MAX, f32::min);
+                assert!((3.9..5.).contains(&near), "{k} {other_side}: {near}");
+            }
+        }
+        // At the right edge there is only room on the left.
+        let [from, to] = [100., 400.].map(|y| egui::pos2(960., y));
+        assert!(beside_line(from, to, size, area, false).right() < 960.);
+    }
+
+    /// Fault 350: the list ended after five rows, with room below it.
+    #[test]
+    fn the_list_of_chart_objects_uses_the_free_height_and_shows_the_chosen_one() {
+        let mut c = ChartModel::default();
+        let ids: Vec<_> = (0..12)
+            .map(|k| {
+                let (row, column) = (k / 4, k % 4);
+                let at = [f64::from(column) * 170., f64::from(row) * 120., 152., 88.];
+                state(&mut c, &format!("S{k}"), at)
+            })
+            .collect();
+        let in_list = |texts: &Texts, k: usize| {
+            texts
+                .iter()
+                .filter(|(text, place, _)| *text == format!("S{k}") && place.left() > 780.)
+                .any(|(_, place, clip)| clip.contains_rect(place.shrink(1.)))
+        };
+        let mut host = Host::new(egui::vec2(1000., 700.), &c);
+        let texts = host.settled();
+        assert!((0..12).all(|k| in_list(&texts, k)), "{texts:?}");
+        // A chosen object, with its properties, in a low window.
+        host.size.y = 460.;
+        for k in [11, 0, 6] {
+            host.editor.selected = Some(ids[k]);
+            let texts = host.settled();
+            assert!(in_list(&texts, k), "{k}: {texts:?}");
+            assert!((0..12).any(|k| !in_list(&texts, k)));
+        }
+    }
+
+    /// Fault 351: the place of a new state came from the number of states.
+    #[test]
+    fn a_new_state_takes_a_free_place_in_view() {
+        let rect = |s: &SfState| {
+            let [x, y, w, h] = s.position.map(|v| v as f32);
+            Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+        };
+        let mut host = Host::new(egui::vec2(1000., 700.), &ChartModel::default());
+        for _ in 0..3 {
+            host.click("+ State");
+        }
+        let corners = |host: &Host| -> Vec<[f64; 2]> {
+            let states = &host.editor.draft.states;
+            states
+                .iter()
+                .map(|s| [s.position[0], s.position[1]])
+                .collect()
+        };
+        assert_eq!(corners(&host), [[32., 48.], [224., 48.], [416., 48.]]);
+        // One state gone, another one moved to where the next would come.
+        host.editor.draft.states.remove(0);
+        host.editor.draft.states[1].position = [40., 190., 152., 88.];
+        for _ in 0..14 {
+            host.click("+ State");
+            host.click("+ Junction");
+        }
+        let states: Vec<_> = host.editor.draft.states.iter().map(rect).collect();
+        assert_eq!(corners(&host)[2], [32., 48.]);
+        for (i, a) in states.iter().enumerate() {
+            assert!(states[..i].iter().all(|b| !a.intersects(*b)), "{states:?}");
+        }
+        for j in &host.editor.draft.junctions {
+            let at = egui::pos2(j.position[0] as f32, j.position[1] as f32);
+            assert!(states.iter().all(|s| s.distance_to_pos(at) > 8.), "{at:?}");
+        }
+        // The last one has no free place in view: it is scrolled to.
+        let view = host.editor.view;
+        assert!(view.top() > 0. && view.contains_rect(*states.last().unwrap()));
+    }
+
+    /// Fault 359: the path began at the very edge of the window.
+    #[test]
+    fn the_path_of_the_chart_window_has_a_margin() {
+        let mut host = Host::new(egui::vec2(1000., 700.), &ChartModel::default());
+        assert_eq!(place(&host.settled(), "m").left(), tokens::S);
     }
 }

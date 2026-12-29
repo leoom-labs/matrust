@@ -43,6 +43,8 @@ mod sort_rows_functions;
 #[allow(clippy::duplicate_mod)]
 #[path = "../sort_rows_oracle.rs"]
 mod sort_rows_oracle;
+#[path = "../string_calls.rs"]
+mod string_calls;
 #[path = "../string_class.rs"]
 mod string_class;
 #[path = "../strings2.rs"]
@@ -56,6 +58,8 @@ mod tables_part1;
 mod tables_part2;
 #[path = "../text_setup_forms.rs"]
 mod text_setup_forms;
+#[path = "../top_k_and_grids.rs"]
+mod top_k_and_grids;
 #[allow(clippy::duplicate_mod)]
 #[path = "../unique.rs"]
 mod unique;

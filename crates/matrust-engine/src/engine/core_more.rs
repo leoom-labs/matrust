@@ -11,6 +11,91 @@ use std::sync::Arc;
 /// Largest permutation table perms builds (rows times columns).
 const MAX_PERMS_ELEMENTS: usize = 8 * 1024 * 1024;
 
+/// orderfields(s, order): the fields in ASCII order, in the order of another
+/// structure or a list of names, or by position; the second output has the
+/// positions the fields came from.
+pub(super) fn orderfields(engine: &Engine, args: &[Value], count: usize) -> Result<Vec<Value>> {
+    Engine::arity_check("orderfields", args, &[1, 2])?;
+    if count > 2 {
+        return Err("Too many output arguments.".into());
+    }
+    let Value::Container(Array::Struct(s)) = &args[0] else {
+        return Err("orderfields: the first input must be a structure".into());
+    };
+    let names = s.field_names();
+    let mut order: Vec<usize> = (0..names.len()).collect();
+    match args.get(1) {
+        None => order.sort_by(|&a, &b| names[a].cmp(&names[b])),
+        Some(Value::Matrix(positions)) => {
+            order = positions
+                .data()
+                .iter()
+                .map(|&k| {
+                    if k >= 1. && k.fract() == 0. {
+                        k as usize - 1
+                    } else {
+                        usize::MAX
+                    }
+                })
+                .collect();
+        }
+        Some(wanted) => {
+            let wanted: Vec<String> = match wanted {
+                Value::Container(Array::Struct(other)) => {
+                    other.field_names().iter().map(|n| n.to_string()).collect()
+                }
+                Value::Text(name) => vec![name.clone()],
+                Value::Container(Array::Cell(list)) => (0..list.len())
+                    .map(|k| match list.get_linear(k)?.as_ref() {
+                        Array::Character(name) => Ok(name.to_utf8(&engine.cancel)?),
+                        _ => Err("orderfields: the list must hold field names".into()),
+                    })
+                    .collect::<Result<_>>()?,
+                _ => {
+                    return Err("orderfields: the second input must be a structure, a list of field names or a permutation".into());
+                }
+            };
+            let places: std::collections::HashMap<&str, usize> = names
+                .iter()
+                .enumerate()
+                .map(|(k, n)| (n.as_ref(), k))
+                .collect();
+            order = wanted
+                .iter()
+                .map(|name| places.get(name.as_str()).copied().unwrap_or(usize::MAX))
+                .collect();
+        }
+    }
+    let mut seen = vec![false; names.len()];
+    let complete = order.len() == names.len()
+        && order.iter().all(|&k| {
+            seen.get_mut(k)
+                .is_some_and(|seen| !std::mem::replace(seen, true))
+        });
+    if !complete {
+        return Err(
+            "orderfields: the second input must name every field of the structure exactly once"
+                .into(),
+        );
+    }
+    let mut slots = Vec::with_capacity(s.len() * names.len());
+    for element in 0..s.len() {
+        engine.check_cancel()?;
+        for &field in &order {
+            slots.push(s.get(field, element)?.clone());
+        }
+    }
+    let sorted = order.iter().map(|&k| names[k].clone()).collect();
+    let ordered = StructArray::from_slots(s.rows(), s.cols(), sorted, slots, &engine.cancel)?;
+    let positions = order.iter().map(|&k| k as f64 + 1.).collect();
+    let mut outputs = vec![
+        Value::Container(Array::Struct(ordered)),
+        Value::Matrix(Matrix::from_column_vec(names.len(), 1, positions)?),
+    ];
+    outputs.truncate(count.max(1));
+    Ok(outputs)
+}
+
 pub(super) fn elementwise_operator(name: &str) -> Option<(Token, &'static str)> {
     Some(match name {
         "plus" => (Token::Plus, "@(a,b)a+b"),
@@ -192,7 +277,7 @@ impl Engine {
             "unwrap" => self.core_more_unwrap(args)?,
             "hankel" => self.core_more_hankel(args)?,
             "cplxpair" => self.core_more_cplxpair(args)?,
-            "orderfields" => self.core_more_orderfields(args)?,
+            "orderfields" => orderfields(self, args, 1)?.remove(0),
             "narginchk" => self.core_more_narginchk(args)?,
             "optimset" => self.core_more_optimset(args)?,
             "optimget" => core_more_optimget(self, args)?,
@@ -507,32 +592,6 @@ impl Engine {
             out,
             &self.cancel,
         )?))
-    }
-
-    /// orderfields(s): fields in ASCII order.
-    fn core_more_orderfields(&self, args: &[Value]) -> Result<Value> {
-        Self::arity_check("orderfields", args, &[1])?;
-        let Value::Container(Array::Struct(s)) = &args[0] else {
-            return Err("orderfields: the first input must be a structure".into());
-        };
-        let names = s.field_names();
-        let mut order: Vec<usize> = (0..names.len()).collect();
-        order.sort_by(|&a, &b| names[a].cmp(&names[b]));
-        let mut slots = Vec::with_capacity(s.len() * names.len());
-        for element in 0..s.len() {
-            self.check_cancel()?;
-            for &field in &order {
-                slots.push(s.get(field, element)?.clone());
-            }
-        }
-        let sorted = order.iter().map(|&k| names[k].clone()).collect();
-        Ok(Value::Container(Array::Struct(StructArray::from_slots(
-            s.rows(),
-            s.cols(),
-            sorted,
-            slots,
-            &self.cancel,
-        )?)))
     }
 
     /// narginchk(minArgs, maxArgs) against the calling function's nargin.

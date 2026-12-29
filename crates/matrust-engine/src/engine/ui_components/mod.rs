@@ -203,7 +203,7 @@ impl UiKind {
         }
     }
 
-    fn default_bg(self) -> [f64; 3] {
+    pub(crate) fn default_bg(self) -> [f64; 3] {
         match self {
             Self::EditField
             | Self::NumericEditField
@@ -215,6 +215,9 @@ impl UiKind {
         }
     }
 }
+
+/// `FontSize` of a component until a program sets another one.
+pub(crate) const DEFAULT_FONT_SIZE: f64 = 12.0;
 
 #[derive(Clone, Debug)]
 pub(crate) enum UiCallback {
@@ -509,7 +512,7 @@ impl UiNode {
             position: kind.default_position(),
             units: None,
             layout: None,
-            font_size: 12.0,
+            font_size: DEFAULT_FONT_SIZE,
             background_color: kind.default_bg(),
             tooltip: String::new(),
             classic: None,
@@ -553,6 +556,9 @@ pub struct UiState {
     pub(crate) pending_alert_figs: BTreeMap<u32, usize>,
     /// Active blocking `uiconfirm` sheet counts per parent figure key (`fig_key -> count`).
     pub(crate) active_confirm_figs: BTreeMap<usize, usize>,
+    /// Components whose value is changing step by step while a callback of that change runs,
+    /// with the events of the same component that arrived meanwhile.
+    pub(crate) changing: BTreeMap<usize, std::collections::VecDeque<snapshot::UiEvent>>,
     /// Apps registered via `matlab.apps.AppBase.registerApp(app, fig)`, keyed by
     /// the UIFigure's `ObjectIdentity::recovery_key()`. Keeps the app handle alive
     /// across `clear app` in `nargout == 0` constructors and links figure deletion to app deletion.
@@ -1046,7 +1052,12 @@ pub fn dispatch_ui_event_or_warn(
     ev: snapshot::UiEvent,
     out: &mut Execution,
 ) -> Result<()> {
-    if let Err(err) = snapshot::dispatch_ui_event(e, ev, out) {
+    let result = snapshot::dispatch_ui_event(e, ev, out);
+    warn_callback_error(e, result, out)
+}
+
+fn warn_callback_error(e: &mut Engine, result: Result<()>, out: &mut Execution) -> Result<()> {
+    if let Err(err) = result {
         e.check_cancel()?;
         e.clear_raised_error();
         let msg = format!("Error executing UI callback: {err}");
@@ -1077,8 +1088,10 @@ pub(in crate::engine) fn drain_ui_events(e: &mut Engine, out: &mut Execution) ->
     Ok(())
 }
 
-/// Handle `uiwait` for UI figures (and classic figures with UI controls).
-/// Returns `Ok(Some(()))` if handled, `Ok(None)` to fall back to dialogs.
+/// Handle `uiwait` for UI figures and classic plot figures.
+/// Plain classic figures (with no UI controls or open alert/confirm) return
+/// immediately without blocking. Returns `Ok(Some(()))` if handled, `Ok(None)`
+/// to fall back to dialogs.
 pub(in crate::engine) fn uiwait(
     e: &mut Engine,
     args: &[Value],
@@ -1128,7 +1141,10 @@ pub(in crate::engine) fn uiwait(
                 if e.ui.has_classic_ui(k) {
                     (k, true)
                 } else {
-                    return Ok(None);
+                    // Classic figures with neither uicontrols nor an open
+                    // uialert/uiconfirm are not blocked by uiwait.
+                    e.ui.waiting.remove(&k);
+                    return Ok(Some(()));
                 }
             }
             _ => return Ok(None),

@@ -134,25 +134,43 @@ fn output_window_virtual_rows_preserve_multiline_text_and_scroll_to_notice() {
 #[test]
 #[ignore = "release CPU frame-time measurement; run explicitly with --nocapture"]
 fn output_window_frame_time_20000_entries() {
-    let ctx = egui::Context::default();
-    let mut app = Workspace::with_context(ctx.clone(), true);
-    app.console = (0..20_000).map(|i| format!("     {i}\n")).collect();
-    for _ in 0..30 {
-        frame(&mut app, &ctx, vec![]);
+    for (label, entries) in [
+        (
+            "20,000 entries",
+            (0..20_000)
+                .map(|i| format!("     {i}\n"))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "200,000 lines in one entry",
+            vec!["123456\n".repeat(200_000)],
+        ),
+        (
+            "one million characters in one line",
+            vec!["A".repeat(1_000_000)],
+        ),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        let count = entries.len();
+        app.console = entries;
+        for _ in 0..30 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let mut timings = Vec::with_capacity(300);
+        for _ in 0..300 {
+            let start = Instant::now();
+            std::hint::black_box(frame(&mut app, &ctx, vec![]));
+            timings.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        timings.sort_by(f64::total_cmp);
+        eprintln!(
+            "{label}, 1440x900, 30 warmup + 300 frames: CPU mean {:.3} ms, median {:.3} ms, p95 {:.3} ms, max {:.3} ms; headless, no GPU/presentation",
+            timings.iter().sum::<f64>() / timings.len() as f64,
+            timings[150],
+            timings[284],
+            timings[299],
+        );
+        assert_eq!(app.console.len(), count);
     }
-    let mut timings = Vec::with_capacity(300);
-    for _ in 0..300 {
-        let start = Instant::now();
-        std::hint::black_box(frame(&mut app, &ctx, vec![]));
-        timings.push(start.elapsed().as_secs_f64() * 1000.);
-    }
-    timings.sort_by(f64::total_cmp);
-    eprintln!(
-        "20,000 entries, 1440x900, 30 warmup + 300 frames: CPU mean {:.3} ms, median {:.3} ms, p95 {:.3} ms, max {:.3} ms; headless, no GPU/presentation",
-        timings.iter().sum::<f64>() / timings.len() as f64,
-        timings[150],
-        timings[284],
-        timings[299],
-    );
-    assert_eq!(app.console.len(), 20_000);
 }

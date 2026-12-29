@@ -250,7 +250,10 @@ struct RawData {
     rows: Vec<(usize, Vec<Raw>)>,
     names: Option<Vec<String>>,
     units: Option<Vec<String>>,
+    descriptions: Option<Vec<String>>,
     row_names: Option<Vec<String>>,
+    /// Extra fields follow the selected variables in every delimited reader.
+    extra_columns: std::ops::Range<usize>,
 }
 
 fn raw_text(raw: &Raw) -> Option<String> {
@@ -274,11 +277,13 @@ fn number_text(x: f64) -> String {
 
 fn text_data(
     e: &Engine,
+    who: &str,
     filename: &str,
     path: &std::path::Path,
     o: &ImportOpts,
     limit: Option<usize>,
 ) -> Result<RawData> {
+    detect::check_line_ending(who, o)?;
     let text = detect::file_text(e, filename, path)?;
     let splitter = Splitter::from_opts(o);
     let records = detect::split(&text, &splitter, None, &e.cancel)?;
@@ -307,7 +312,8 @@ fn text_data(
     };
     let names = texts(o.names_line);
     let units = texts(o.units_line);
-    let width = o.vars.len().max(1);
+    let descriptions = texts(o.descriptions_line);
+    let mut width = o.vars.len();
     let mut rows = Vec::new();
     // The records move into the rows: fields are not copied.
     for record in records {
@@ -329,12 +335,31 @@ fn text_data(
                 }
                 _ => {}
             },
-            Some(f) => rows.push((
-                record.line,
-                f.into_iter().map(|x| Raw::Text(x.text, x.quoted)).collect(),
-            )),
+            Some(f) => {
+                if o.extra_columns_rule == "addvars" {
+                    // A single wide line pads every other row to its width.
+                    width = width.max(f.len());
+                }
+                let extra = !o.vars.is_empty() && f.len() > o.vars.len();
+                if extra && o.extra_columns_rule == "error" {
+                    return Err(format!(
+                        "{who}: line {} has more fields than the {} variables (ExtraColumnsRule is 'error')",
+                        record.line,
+                        o.vars.len()
+                    ));
+                }
+                let mut fields = f.into_iter().map(|x| Raw::Text(x.text, x.quoted));
+                if extra && o.extra_columns_rule == "wrap" {
+                    // The extra fields fill further rows of the same width.
+                    while fields.len() > 0 && limit.is_none_or(|l| rows.len() < l) {
+                        rows.push((record.line, fields.by_ref().take(o.vars.len()).collect()));
+                    }
+                } else {
+                    rows.push((record.line, fields.collect()));
+                }
+            }
         }
-        if rows.len().saturating_mul(width) > MAX_TABLE_CELLS {
+        if rows.len().saturating_mul(width.max(1)) > MAX_TABLE_CELLS {
             return Err(format!(
                 "The data has more than {MAX_TABLE_CELLS} fields; read fewer DataLines"
             ));
@@ -344,7 +369,9 @@ fn text_data(
         rows,
         names,
         units,
+        descriptions,
         row_names: None,
+        extra_columns: o.vars.len()..width,
     })
 }
 
@@ -401,9 +428,12 @@ fn sheet_data(
     }
     let line_texts = |range: &str| -> Option<Vec<String>> {
         let r = parse_range(range)?;
+        // A row range such as '2:2' covers the data's columns.
+        let rows_only = !r.start_cell && r.last_row.is_some() && r.last_col.is_none();
+        let col = if rows_only { data.col } else { r.col };
         Some(
             (0..width)
-                .map(|k| raw_text(&at(r.row, r.col + k)).unwrap_or_default())
+                .map(|k| raw_text(&at(r.row, col + k)).unwrap_or_default())
                 .collect(),
         )
     };
@@ -411,7 +441,9 @@ fn sheet_data(
         rows,
         names: line_texts(&o.names_range),
         units: line_texts(&o.units_range),
+        descriptions: line_texts(&o.descriptions_range),
         row_names: row_names_col.map(|_| row_names),
+        extra_columns: 0..0,
     })
 }
 
@@ -577,6 +609,52 @@ fn prepare(raw: &Raw, v: &VarOpts, whitespace: &[char]) -> Cv {
     }
 }
 
+/// Milliseconds of duration text whose fields are divided by `separator` and
+/// whose fraction follows `decimal`, in `format` or (None) the usual forms.
+fn duration_text(
+    text: &str,
+    format: Option<crate::engine::datetime_fns::dur_text::DurFormat>,
+    separator: char,
+    decimal: char,
+) -> Option<f64> {
+    use crate::engine::datetime_fns::dur_text::{self, DurFormat};
+    let parse = |t: &str| match format {
+        Some(f) => dur_text::parse(f, t),
+        None => detect::duration_ms(t, ':'),
+    };
+    if separator == ':' && decimal == '.' {
+        return parse(text);
+    }
+    let text = text.trim();
+    // A leading minus is the sign even when '-' separates the fields.
+    let (sign, body) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text),
+    };
+    let mut plain = String::with_capacity(text.len());
+    plain.push_str(sign);
+    for c in body.chars() {
+        plain.push(match c {
+            c if c == separator => ':',
+            c if c == decimal => '.',
+            // Not the separator of this variable.
+            ':' => return None,
+            c => c,
+        });
+    }
+    // One character for both: with a fraction in the format, a separator
+    // after its last field starts the fraction.
+    if separator == decimal
+        && let Some(DurFormat::Digital { fields, frac, .. }) = format
+        && frac > 0
+        && plain.matches(':').count() == fields
+        && let Some(last) = plain.rfind(':')
+    {
+        plain.replace_range(last..=last, ".");
+    }
+    parse(&plain)
+}
+
 fn this_year() -> i64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -692,15 +770,27 @@ fn convert_column(
                     }
                 })
             };
+            let number = |t: &str| parse_number(t, '.', None, "eE", false).filter(|x| !x.is_nan());
+            let values =
+                |list: &[String]| -> Vec<f64> { list.iter().filter_map(|s| number(s)).collect() };
+            let true_numbers = values(&v.true_symbols);
+            let false_numbers = values(&v.false_symbols);
             for c in &mut cells {
                 *c = match std::mem::replace(c, Cv::Missing) {
                     Cv::Text(t) if matches(&v.true_symbols, &t) => Cv::Bool(true),
                     Cv::Text(t) if matches(&v.false_symbols, &t) => Cv::Bool(false),
-                    Cv::Text(t) => match parse_number(&t, '.', None, "eE", false) {
-                        Some(x) if !x.is_nan() => Cv::Bool(x != 0.),
+                    // Other number text counts only as a listed number
+                    // written differently ('1.0' for '1').
+                    Cv::Text(t) => match number(&t) {
+                        Some(x) if true_numbers.contains(&x) => Cv::Bool(true),
+                        Some(x) if false_numbers.contains(&x) => Cv::Bool(false),
+                        Some(x) if v.logical_numbers => Cv::Bool(x != 0.),
                         _ => Cv::Error,
                     },
+                    // Spreadsheet numbers: listed ones, else nonzero is true.
                     Cv::Num(x) if x.is_nan() => Cv::Error,
+                    Cv::Num(x) if true_numbers.contains(&x) => Cv::Bool(true),
+                    Cv::Num(x) if false_numbers.contains(&x) => Cv::Bool(false),
                     Cv::Num(x) => Cv::Bool(x != 0.),
                     other => other,
                 };
@@ -789,17 +879,9 @@ fn convert_column(
             let decimal = v.decimal.chars().next().unwrap_or('.');
             for c in &mut cells {
                 *c = match std::mem::replace(c, Cv::Missing) {
+                    Cv::Text(t) if t == "NaN" => Cv::Missing,
                     Cv::Text(t) => {
-                        let t = if decimal == '.' {
-                            t
-                        } else {
-                            t.replace(decimal, ".")
-                        };
-                        let ms = match given {
-                            Some(f) => dur_text::parse(f, &t),
-                            None => detect::duration_ms(&t, separator),
-                        };
-                        ms.map_or(Cv::Error, Cv::Dur)
+                        duration_text(&t, given, separator, decimal).map_or(Cv::Error, Cv::Dur)
                     }
                     Cv::Num(x) => Cv::Dur(x * 86_400_000.),
                     Cv::Bool(_) => Cv::Error,
@@ -938,7 +1020,17 @@ fn build_column(e: &Engine, v: &VarOpts, cells: &[Cv], fill: &Cv, format: &str) 
             } else {
                 format
             };
-            Array::Datetime(DatetimeArray::new(n, 1, data, format, zone)?)
+            let array = DatetimeArray::new(n, 1, data, format, zone)?;
+            // A chosen format stays; only the default one gains a time part
+            // when the values have one.
+            let chosen = !["preserveinput", "default"]
+                .iter()
+                .any(|f| v.datetime_format.eq_ignore_ascii_case(f));
+            Array::Datetime(if chosen {
+                array.with_format(format)
+            } else {
+                array
+            })
         }
         VarType::Duration => {
             let data = cells
@@ -984,15 +1076,36 @@ fn build_column(e: &Engine, v: &VarOpts, cells: &[Cv], fill: &Cv, format: &str) 
                     })
                 })
                 .collect();
-            Array::Categorical(crate::CategoricalArray::new(
-                n,
-                1,
-                codes,
-                Arc::new(categories),
-                v.ordinal,
-            )?)
+            Array::Categorical(
+                crate::CategoricalArray::new(n, 1, codes, Arc::new(categories), v.ordinal)?
+                    .with_protected(v.protected),
+            )
         }
     })
+}
+
+/// The datetime or duration column of `texts` when detection gives it one of
+/// those types (readtable's default DatetimeType and DurationType); None
+/// leaves the column to the caller.
+pub(in crate::engine) fn time_column(
+    e: &Engine,
+    name: &str,
+    texts: &[Option<String>],
+) -> Result<Option<Array>> {
+    let Some(kind) = detect::time_kind(texts.iter().flatten().map(String::as_str)) else {
+        return Ok(None);
+    };
+    let v = VarOpts::new(name.to_owned(), kind);
+    let raws: Vec<Raw> = texts
+        .iter()
+        .map(|t| match t {
+            Some(t) if !t.is_empty() => Raw::Text(t.clone(), false),
+            _ => Raw::Empty,
+        })
+        .collect();
+    let raws: Vec<&Raw> = raws.iter().collect();
+    let (cells, format) = convert_column(e, &v, &raws, &[' ', '\t'])?;
+    build_column(e, &v, &cells, &fill_cv(e, &v)?, &format).map(Some)
 }
 
 /// A converted read: the output variables and their properties.
@@ -1002,6 +1115,7 @@ struct Imported {
     height: usize,
     row_names: Option<Vec<String>>,
     units: Vec<String>,
+    descriptions: Vec<String>,
 }
 
 fn rule_message(who: &str, missing: bool, v: &VarOpts, line: usize, raw: &Raw) -> String {
@@ -1079,6 +1193,12 @@ fn convert(
     let mut names = Vec::new();
     let mut columns = Vec::new();
     let mut units = Vec::new();
+    let mut descriptions = Vec::new();
+    let text_at = |list: &Option<Vec<String>>, j: usize| {
+        list.as_ref()
+            .and_then(|l| l.get(j).cloned())
+            .unwrap_or_default()
+    };
     let file_names = if read_names {
         data.names.as_ref()
     } else {
@@ -1098,57 +1218,29 @@ fn convert(
                 .and_then(|f| f.get(j).filter(|t| !t.is_empty()).cloned())
                 .unwrap_or_else(|| v.name.clone()),
         ));
-        units.push(
-            data.units
-                .as_ref()
-                .and_then(|u| u.get(j).cloned())
-                .unwrap_or_default(),
-        );
+        units.push(text_at(&data.units, j));
+        descriptions.push(text_at(&data.descriptions, j));
     }
-    // Fields beyond the last variable (text files).
-    if !o.sheet {
-        let width = data.rows.iter().map(|(_, f)| f.len()).max().unwrap_or(0);
-        if width > o.vars.len() {
-            match o.extra_columns_rule.as_str() {
-                "error" => {
-                    let line = data
-                        .rows
-                        .iter()
-                        .find(|(_, f)| f.len() > o.vars.len())
-                        .map_or(0, |r| r.0);
-                    return Err(format!(
-                        "{who}: line {line} has more fields than the {} variables (ExtraColumnsRule is 'error')",
-                        o.vars.len()
-                    ));
-                }
-                "wrap" => {
-                    return Err(format!(
-                        "{who}: ExtraColumnsRule 'wrap' is not supported; use 'addvars', 'ignore' or 'error'"
-                    ));
-                }
-                "addvars" => {
-                    for (extra, c) in (o.vars.len()..width).enumerate() {
-                        let v = VarOpts::new(format!("ExtraVar{}", extra + 1), VarType::Char);
-                        let raws: Vec<&Raw> = keep
-                            .iter()
-                            .map(|&r| data.rows[r].1.get(c).unwrap_or(&empty))
-                            .collect();
-                        let (cells, _) = convert_column(e, &v, &raws, &whitespace)?;
-                        let cells: Vec<Cv> = cells
-                            .into_iter()
-                            .map(|c| match c {
-                                Cv::Missing | Cv::Error => Cv::Fill,
-                                other => other,
-                            })
-                            .collect();
-                        columns.push(build_column(e, &v, &cells, &Cv::Text(String::new()), "")?);
-                        names.push(Some(v.name));
-                        units.push(String::new());
-                    }
-                }
-                _ => {}
-            }
-        }
+    // Fields beyond the last variable (text files); text_data applies the
+    // 'wrap' and 'error' rules.
+    for (extra, c) in data.extra_columns.clone().enumerate() {
+        let v = VarOpts::new(format!("ExtraVar{}", extra + 1), VarType::Char);
+        let raws: Vec<&Raw> = keep
+            .iter()
+            .map(|&r| data.rows[r].1.get(c).unwrap_or(&empty))
+            .collect();
+        let (cells, _) = convert_column(e, &v, &raws, &whitespace)?;
+        let cells: Vec<Cv> = cells
+            .into_iter()
+            .map(|c| match c {
+                Cv::Missing | Cv::Error => Cv::Fill,
+                other => other,
+            })
+            .collect();
+        columns.push(build_column(e, &v, &cells, &Cv::Text(String::new()), "")?);
+        names.push(Some(v.name));
+        units.push(String::new());
+        descriptions.push(String::new());
     }
     let row_names = match (row_names_column, &data.row_names) {
         (Some(c), _) => Some(
@@ -1160,13 +1252,20 @@ fn convert(
         _ => None,
     };
     let names = crate::engine::table_fns::csv::variable_names(names);
-    let has_units = units.iter().any(|u| !u.is_empty());
+    let unless_blank = |list: Vec<String>| {
+        if list.iter().any(|t| !t.is_empty()) {
+            list
+        } else {
+            Vec::new()
+        }
+    };
     Ok(Imported {
         names,
         columns,
         height: keep.len(),
         row_names,
-        units: if has_units { units } else { Vec::new() },
+        units: unless_blank(units),
+        descriptions: unless_blank(descriptions),
     })
 }
 
@@ -1181,7 +1280,7 @@ fn raw_data(
     if o.sheet {
         sheet_data(e, &path, o, limit)
     } else {
-        text_data(e, &filename, &path, o, limit)
+        text_data(e, who, &filename, &path, o, limit)
     }
 }
 
@@ -1199,6 +1298,7 @@ fn read_table(
     let mut parts = TableParts::new(imported.names, imported.columns, imported.height);
     parts.row_names = imported.row_names;
     parts.units = imported.units;
+    parts.descriptions = imported.descriptions;
     TableArray::new(parts)
 }
 
@@ -1230,6 +1330,21 @@ pub fn readtable_takes_over(e: &Engine, args: &[Value]) -> bool {
     })
 }
 
+/// ReadRowNames for spreadsheet options: true takes the row names from
+/// RowNamesRange, or else from the first data column, which then is no
+/// variable; false reads none.
+fn sheet_row_names(o: &mut ImportOpts, flag: bool) -> Result<()> {
+    if !flag {
+        o.row_names_range = String::new();
+    } else if o.row_names_range.is_empty() {
+        let data = parse_range(&o.data_range)
+            .ok_or_else(|| format!("DataRange '{}' is not a valid range", o.data_range))?;
+        o.row_names_range = cell_name(data.row, data.col);
+        o.selected.retain(|&j| j != 0);
+    }
+    Ok(())
+}
+
 /// Options for a read: the given object (with ReadVariableNames after it)
 /// or detection with the name/value options.
 fn read_options(
@@ -1257,7 +1372,9 @@ fn read_options(
                 }
                 "readrownames" => {
                     let flag = super::flag_value(who, "ReadRowNames", &pair[1])?;
-                    if !opts.sheet {
+                    if opts.sheet {
+                        sheet_row_names(&mut opts, flag)?;
+                    } else {
                         opts.row_names_column = if flag {
                             opts.row_names_column.max(1)
                         } else {
@@ -1346,10 +1463,10 @@ fn matrix_text_delimiter(e: &Engine, text: &str) -> Result<&'static str> {
                     .all(|field| field.is_empty() || field.parse::<f64>().is_ok())
             })
         {
-            return Ok(detect::detect_delimiter(text, index));
+            return Ok(detect::detect_delimiter(text.lines().skip(index)));
         }
     }
-    Ok(detect::detect_delimiter(text, 0))
+    Ok(detect::detect_delimiter(text.lines()))
 }
 
 /// Find the data start after leading records with at least one text field.
@@ -1526,7 +1643,9 @@ fn read_grid(e: &Engine, who: &str, args: &[Value]) -> Result<(Vec<Column>, usiz
     if who == "readmatrix" {
         let kind = output.unwrap_or(VarType::Double);
         for v in &mut opts.vars {
+            let was_logical = v.kind == VarType::Logical;
             *v = v.retyped(kind);
+            v.logical_numbers = !was_logical;
         }
     }
     let data = raw_data(e, who, file, &opts, None)?;
@@ -1540,8 +1659,34 @@ fn read_grid(e: &Engine, who: &str, args: &[Value]) -> Result<(Vec<Column>, usiz
     let mut drop_row = vec![false; n];
     let mut columns = Vec::new();
     let mut drop_var = Vec::new();
-    for &j in &opts.selected {
-        let v = &opts.vars[j];
+    if !data.extra_columns.is_empty() {
+        let width = opts.selected.len() + data.extra_columns.len();
+        let bytes = size_of::<Column>() + n * size_of::<Cv>();
+        if width.saturating_mul(bytes) > e.limits.memory_bytes {
+            return Err(format!("{who}: extra columns exceed memory budget"));
+        }
+    }
+    for j in opts
+        .selected
+        .iter()
+        .copied()
+        .chain(data.extra_columns.clone())
+    {
+        let extra;
+        let v = if let Some(v) = opts.vars.get(j) {
+            v
+        } else {
+            let kind = if who == "readmatrix" {
+                output.unwrap_or(VarType::Double)
+            } else {
+                VarType::Char
+            };
+            extra = VarOpts {
+                logical_numbers: kind == VarType::Logical,
+                ..VarOpts::new(format!("ExtraVar{}", j - opts.vars.len() + 1), kind)
+            };
+            &extra
+        };
         let raws: Vec<&Raw> = data
             .rows
             .iter()
@@ -1628,7 +1773,7 @@ pub fn readmatrix(e: &Engine, args: &[Value], strict_error: Option<String>) -> R
                 .iter()
                 .map(|&x| u8::from(x != 0. && !x.is_nan()))
                 .collect();
-            Value::Container(LogicalMatrix::from_column_vec(rows, cols, bits, &e.cancel)?.into())
+            Value::Logical(LogicalMatrix::from_column_vec(rows, cols, bits, &e.cancel)?)
         }
         _ => Value::Matrix(matrix),
     })

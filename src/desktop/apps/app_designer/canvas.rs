@@ -1,11 +1,27 @@
 //! Design View canvas (9a widget previews + grid placement/drag) and Code View
 //! (read-only generated `.m` with editable callback/startup bodies).
-use super::{AppDesigner, DesignerView, Selection};
+use super::{AppDesigner, DesignerView, Selection, containers};
 use crate::{theme::ThemedScrollArea, tokens};
 use eframe::egui::{self, Color32, RichText, Stroke};
 use matrust::engine::app_designer_model::{
-    AppComponent, AppComponentKind, AppValue, GridSpanSpec, codegen,
+    AppComponent, AppComponentKind, AppGridTrack, AppValue, GridSpanSpec, codegen,
+    placement::track_sizes,
 };
+
+/// Start and size of every row or column on the canvas, in the ratio they have in
+/// the app.
+fn track_spans(tracks: &[AppGridTrack], start: f32, room: f32, fit: f32) -> Vec<(f32, f32)> {
+    let mut at = start;
+    track_sizes(tracks, room.into(), tokens::S.into(), fit.into())
+        .into_iter()
+        .map(|size| {
+            let size = (size as f32).max(24.0);
+            let span = (at, size);
+            at += size + tokens::S;
+            span
+        })
+        .collect()
+}
 
 pub(super) fn show(designer: &mut AppDesigner, ui: &mut egui::Ui) {
     match designer.view {
@@ -79,8 +95,13 @@ fn show_design_canvas(designer: &mut AppDesigner, ui: &mut egui::Ui) {
             egui::pos2(title_rect.right() - tokens::S, title_rect.center().y),
             egui::Align2::RIGHT_CENTER,
             format!(
-                "Placing: {} (click an empty cell, Esc to cancel)",
-                kind.display_name()
+                "Placing: {} (click {}, Esc to cancel)",
+                kind.display_name(),
+                match kind {
+                    AppComponentKind::Tab => "a Tab Group",
+                    AppComponentKind::RadioButton => "a Button Group",
+                    _ => "an empty cell",
+                }
             ),
             egui::FontId::proportional(tokens::CAPTION),
             p.accent,
@@ -97,18 +118,27 @@ fn show_design_canvas(designer: &mut AppDesigner, ui: &mut egui::Ui) {
         return;
     };
 
-    let rows = grid.rows().max(1);
-    let cols = grid.cols().max(1);
-    let gap = tokens::S;
-    let cell_w =
-        ((body_rect.width() - gap * (cols.saturating_sub(1)) as f32) / cols as f32).max(24.0);
-    let cell_h =
-        ((body_rect.height() - gap * (rows.saturating_sub(1)) as f32) / rows as f32).max(24.0);
-
+    let rows = grid.rows();
+    let cols = grid.cols();
+    if rows == 0 || cols == 0 {
+        return;
+    }
+    let col_spans = track_spans(
+        &grid.column_width,
+        body_rect.left(),
+        body_rect.width(),
+        80.0,
+    );
+    let row_spans = track_spans(
+        &grid.row_height,
+        body_rect.top(),
+        body_rect.height(),
+        tokens::CONTROL,
+    );
     let cell_rect = |r: usize, c: usize| -> egui::Rect {
-        let x = body_rect.left() + (c - 1) as f32 * (cell_w + gap);
-        let y = body_rect.top() + (r - 1) as f32 * (cell_h + gap);
-        egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(cell_w, cell_h))
+        let (x, w) = col_spans[c - 1];
+        let (y, h) = row_spans[r - 1];
+        egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
     };
 
     let pointer_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
@@ -118,14 +148,20 @@ fn show_design_canvas(designer: &mut AppDesigner, ui: &mut egui::Ui) {
     let mut pending_place: Option<(usize, usize)> = None;
     let mut pending_drop: Option<(usize, usize)> = None;
     let mut pending_select: Option<String> = None;
+    let mut pending_put: Option<(String, [f64; 2])> = None;
     let mut cancel_placing = false;
+    // These two only go into a group.
+    let fits_cell = !matches!(
+        designer.placing,
+        Some(AppComponentKind::Tab | AppComponentKind::RadioButton)
+    );
 
     for r in 1..=rows {
         for c in 1..=cols {
             let rect = cell_rect(r, c);
             let hovered = pointer_pos.is_some_and(|pos| rect.contains(pos));
             let is_target = !read_only
-                && (designer.placing.is_some() || designer.dragging.is_some())
+                && ((designer.placing.is_some() && fits_cell) || designer.dragging.is_some())
                 && hovered;
             let fill = if is_target {
                 p.accent_soft
@@ -202,20 +238,15 @@ fn show_design_canvas(designer: &mut AppDesigner, ui: &mut egui::Ui) {
         let inner = rect.shrink(tokens::XS);
 
         // Draw widget preview matching 9a ui_windows look
-        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-            ui.set_clip_rect(inner.intersect(ui.clip_rect()));
-            draw_widget_preview(ui, inner, comp);
-        });
-
-        let selected = designer.selection == Selection::Component(comp.name.clone());
-        if selected {
-            ui.painter().rect_stroke(
-                rect,
-                tokens::CONTROL_RADIUS,
-                Stroke::new(2.0, p.accent),
-                egui::StrokeKind::Inside,
-            );
+        let mut drawn = Vec::new();
+        containers::draw(ui, designer, comp, inner, &mut drawn);
+        if let Some(kind) = designer.placing
+            && let Some(pos) = pointer_pos
+        {
+            containers::mark_landing(ui, designer, &drawn, kind, pos);
         }
+
+        containers::mark_selected(ui, designer, &comp.name, rect);
 
         let resp = ui.interact(
             rect,
@@ -227,9 +258,14 @@ fn show_design_canvas(designer: &mut AppDesigner, ui: &mut egui::Ui) {
             },
         );
         if resp.clicked() {
-            pending_select = Some(comp.name.clone());
-            if designer.placing.is_some() {
-                cancel_placing = true;
+            let pos = resp.interact_pointer_pos().unwrap_or(rect.center());
+            pending_put = designer
+                .placing
+                .and_then(|kind| containers::landing(designer, &drawn, kind, pos));
+            if pending_put.is_none() {
+                let name = containers::at(&drawn, pos).unwrap_or(&comp.name);
+                pending_select = Some(name.to_string());
+                cancel_placing = designer.placing.is_some();
             }
         }
         if !read_only
@@ -256,7 +292,12 @@ fn show_design_canvas(designer: &mut AppDesigner, ui: &mut egui::Ui) {
         && let Some(kind) = designer.placing
     {
         designer.place_component_in_cell(kind, r, c);
+    } else if let Some((container, at)) = pending_put
+        && let Some(kind) = designer.placing
+    {
+        designer.place_component_in(kind, &container, at);
     }
+    containers::remember_tab(designer);
     if let Some((r, c)) = pending_drop
         && let Some(drag_name) = designer.dragging.take()
     {
@@ -286,10 +327,12 @@ fn show_design_canvas(designer: &mut AppDesigner, ui: &mut egui::Ui) {
 }
 
 fn show_position_canvas(designer: &mut AppDesigner, ui: &mut egui::Ui, body_rect: egui::Rect) {
-    let p = tokens::palette(ui.ctx());
     let comps = designer.model.components.clone();
     let mut pending_select = None;
     for comp in &comps {
+        if designer.model.container_of(comp).is_some() {
+            continue;
+        }
         let [left, bottom, w, h] = comp.position;
         let x = body_rect.left() + left as f32;
         let y = body_rect.bottom() - (bottom + h) as f32;
@@ -298,27 +341,18 @@ fn show_position_canvas(designer: &mut AppDesigner, ui: &mut egui::Ui, body_rect
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             continue;
         }
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-            draw_widget_preview(ui, rect, comp);
-        });
-        if designer.selection == Selection::Component(comp.name.clone()) {
-            ui.painter().rect_stroke(
-                rect,
-                tokens::CONTROL_RADIUS,
-                Stroke::new(2.0, p.accent),
-                egui::StrokeKind::Inside,
-            );
-        }
-        if ui
-            .interact(
-                rect,
-                egui::Id::new(("app_designer_pos_comp", &comp.name)),
-                egui::Sense::click(),
-            )
-            .clicked()
-        {
-            pending_select = Some(comp.name.clone());
+        let mut drawn = Vec::new();
+        containers::draw(ui, designer, comp, rect, &mut drawn);
+        containers::mark_selected(ui, designer, &comp.name, rect);
+        let resp = ui.interact(
+            rect,
+            egui::Id::new(("app_designer_pos_comp", &comp.name)),
+            egui::Sense::click(),
+        );
+        if resp.clicked() {
+            let pos = resp.interact_pointer_pos().unwrap_or(rect.center());
+            let name = containers::at(&drawn, pos).unwrap_or(&comp.name);
+            pending_select = Some(name.to_string());
         }
     }
     if let Some(name) = pending_select {
@@ -328,7 +362,7 @@ fn show_position_canvas(designer: &mut AppDesigner, ui: &mut egui::Ui, body_rect
 }
 
 /// Renders a non-interactive preview of `comp` styled identically to `src/desktop/ui_windows.rs`.
-fn draw_widget_preview(ui: &mut egui::Ui, rect: egui::Rect, comp: &AppComponent) {
+pub(super) fn draw_widget_preview(ui: &mut egui::Ui, rect: egui::Rect, comp: &AppComponent) {
     let p = tokens::palette(ui.ctx());
     match comp.kind {
         AppComponentKind::Button => {
@@ -693,6 +727,10 @@ fn draw_widget_preview(ui: &mut egui::Ui, rect: egui::Rect, comp: &AppComponent)
                 Stroke::new(1.0, p.border),
                 egui::StrokeKind::Inside,
             );
+            if comp.kind == AppComponentKind::TabGroup {
+                // Its tabs are named there.
+                return;
+            }
             let title = comp.props.title.as_deref().unwrap_or(&comp.name);
             ui.painter().text(
                 egui::pos2(rect.left() + tokens::S, rect.top() + tokens::XS),

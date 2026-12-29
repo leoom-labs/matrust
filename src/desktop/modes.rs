@@ -303,6 +303,7 @@ impl Workspace {
         self.navigation.drawer_collapsed = true;
         if self.toolkits.is_open(tool) {
             self.select_tool_tab(tool);
+            self.toolkits.raise_window = true;
         } else {
             self.toolkits.open_tool(tool);
         }

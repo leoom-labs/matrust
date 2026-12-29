@@ -324,10 +324,14 @@ fn fq_nichols_plot(
             Ok(ctr_polar(r))
         })
         .collect::<Result<_>>()?;
+    e.replace_picture(out)?;
     let host = ctr_host_cell(e, p, m);
+    let names = names::names("nichols");
+    let mut all_axes = Vec::new();
     for i in 0..p {
         for j in 0..m {
             let ax = ctr_select_axes(e, p, m, i * m + j + 1, host, out)?;
+            all_axes.extend(ctr_axes_identity(&ax)?);
             let old_hold = e.figure.as_ref().is_some_and(|f| f.hold);
             let trace = i + p * j;
             for (system, ((r, spec), (mag, phase))) in data.iter().zip(&polar).enumerate() {
@@ -339,23 +343,19 @@ fn fq_nichols_plot(
                 ctr_draw_line(e, &ax, &phase[range], gain, false, *spec, out)?;
             }
             ctr_hold(e, &ax, old_hold, out)?;
-            e.call(
-                "xlabel",
-                vec![ax.clone(), Value::Text("Open-loop phase (deg)".into())],
-                out,
-            )?;
-            e.call(
-                "ylabel",
-                vec![ax.clone(), Value::Text("Open-loop gain (dB)".into())],
-                out,
-            )?;
+            e.call("xlabel", vec![ax.clone(), Value::Text(names.x.into())], out)?;
+            e.call("ylabel", vec![ax.clone(), Value::Text(names.y.into())], out)?;
             let title = if p * m > 1 {
-                format!("Nichols chart: output {}, input {}", i + 1, j + 1)
+                format!("Output {}, input {}", i + 1, j + 1)
             } else {
-                "Nichols chart".into()
+                names.title.into()
             };
             e.call("title", vec![ax, Value::Text(title)], out)?;
         }
+    }
+    if p * m > 1 {
+        ctr_picture_title(e, names.title, host, out)?;
+        e.keep_picture(all_axes, host);
     }
     Ok(())
 }
@@ -376,6 +376,7 @@ fn fq_sigma_plot(
     if lines > 64 {
         return Err("sigma plot exceeds 64 singular-value lines".into());
     }
+    e.replace_picture(out)?;
     let ax = ctr_select_axes(e, 1, 1, 1, None, out)?;
     let old_hold = e.figure.as_ref().is_some_and(|f| f.hold);
     let mut first = true;
@@ -392,24 +393,14 @@ fn fq_sigma_plot(
         }
     }
     ctr_hold(e, &ax, old_hold, out)?;
-    e.call(
-        "xlabel",
-        vec![
-            ax.clone(),
-            Value::Text("Frequency (rad / time unit)".into()),
-        ],
-        out,
-    )?;
-    e.call(
-        "ylabel",
-        vec![ax.clone(), Value::Text("Singular values (dB)".into())],
-        out,
-    )?;
-    e.call(
-        "title",
-        vec![ax, Value::Text("Singular values".into())],
-        out,
-    )?;
+    let names = names::names("sigma");
+    for (command, text) in [
+        ("xlabel", names.x),
+        ("ylabel", names.y),
+        ("title", names.title),
+    ] {
+        e.call(command, vec![ax.clone(), Value::Text(text.into())], out)?;
+    }
     Ok(())
 }
 

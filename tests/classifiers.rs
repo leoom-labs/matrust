@@ -1,4 +1,5 @@
-//! scikit-learn references: tool/refs/classifiers/generate.py. Additional cases
+//! scikit-learn references: tool/refs/classifiers/generate.py and learners.py
+//! (kernels, votes, densities, node and binary learner properties). Additional cases
 //! use explicit hand-checkable neighbours, folds, counts and dual constraints.
 use matrust::{Array, Engine};
 use serde::Deserialize;
@@ -41,8 +42,10 @@ struct Expected {
     data: Vec<f64>,
 }
 fn reference(name: &str) {
-    let refs: References =
-        serde_json::from_str(include_str!("fixtures/classifiers/reference.json")).unwrap();
+    check(include_str!("fixtures/classifiers/reference.json"), name);
+}
+fn check(references: &str, name: &str) {
+    let refs: References = serde_json::from_str(references).unwrap();
     let case = refs.cases.into_iter().find(|c| c.name == name).unwrap();
     let mut e = Engine::default();
     run(&mut e, &case.code);
@@ -90,6 +93,131 @@ ref_test!(
     nb_unbiased_parameters_and_posterior_reference,
     "nb_gaussian"
 );
+macro_rules! learner_test {
+    ($test:ident, $case:literal) => {
+        #[test]
+        fn $test() {
+            check(include_str!("fixtures/classifiers/learners.json"), $case);
+        }
+    };
+}
+learner_test!(svm_quadratic_kernel_reference, "svm_polynomial_2");
+learner_test!(svm_cubic_kernel_scale_and_box_reference, "svm_polynomial_3");
+learner_test!(svm_automatic_kernel_scale_reference, "svm_automatic_scale");
+// The pair steps alone did not finish this one within their limit.
+learner_test!(
+    svm_predictors_of_different_size_reach_the_optimum,
+    "svm_different_sizes"
+);
+learner_test!(knn_cosine_reference, "knn_cosine");
+learner_test!(knn_inverse_distance_votes_reference, "knn_inverse");
+learner_test!(
+    knn_inverse_euclidean_votes_reference,
+    "knn_inverse_euclidean"
+);
+learner_test!(knn_squared_inverse_votes_reference, "knn_squared_inverse");
+learner_test!(
+    knn_squared_inverse_cosine_votes_reference,
+    "knn_squared_inverse_cosine"
+);
+learner_test!(nb_kernel_density_reference, "nb_kernel");
+learner_test!(tree_node_properties_reference, "tree_nodes");
+learner_test!(
+    ecoc_binary_scores_and_learners_reference,
+    "ecoc_binary_scores"
+);
+learner_test!(ecoc_logistic_binary_scores_reference, "ecoc_logistic");
+
+/// Two groups one apart with a spread of 0.4, times `size`, beside a predictor
+/// near zero. The best border is right in a share of Phi(0.5/0.4) = 0.894.
+fn uneven(size: &str) -> (Engine, String) {
+    let mut e = Engine::default();
+    let source = format!(
+        "rng(1);g=[ones(60,1);2*ones(60,1)];x=[{size}*(g+0.4*randn(120,1)) 1e-3*randn(120,1)];lastwarn('');m=fitcsvm(x,g);w=lastwarn;p=predict(m,x);r=mean(p==g);"
+    );
+    let shown = e.execute(&source).unwrap().output.concat();
+    (e, shown)
+}
+#[test]
+fn svm_separates_predictors_of_very_different_size_without_a_warning() {
+    for size in ["1", "1e3", "1e5"] {
+        let (e, shown) = uneven(size);
+        assert!(!shown.contains("Warning"), "{size}: {shown}");
+        let right = numbers(&e, "r")[0];
+        assert!((0.84..=0.95).contains(&right), "{size}: {right}");
+    }
+}
+#[test]
+fn svm_that_cannot_reach_its_tolerance_gives_a_model_with_a_warning() {
+    // The kernel values reach 1e14 and the multipliers 1: the margins, of size
+    // 1, have no correct digits left in double precision.
+    let (e, shown) = uneven("1e7");
+    let warning = "fitcsvm: the solver stopped before it reached its tolerance";
+    assert!(shown.contains(warning), "{shown}");
+    let workspace = e.workspace();
+    let Array::Character(last) = &workspace["w"] else {
+        panic!("lastwarn is text")
+    };
+    assert!(String::from_utf16_lossy(last.units()).starts_with(warning));
+    let labels = numbers(&e, "p");
+    assert!(labels.len() == 120 && labels.iter().all(|p| [1., 2.].contains(p)));
+}
+/// The sums of a long run gather rounding errors. Judged by them alone, a border
+/// that is right for 74 % of the rows once counted as the optimum at 1e6.
+#[test]
+fn svm_model_without_a_warning_is_the_optimum_at_every_size() {
+    for size in ["3e5", "1e6", "2e6", "1e7", "1e8", "1e9"] {
+        let (e, shown) = uneven(size);
+        let right = numbers(&e, "r")[0];
+        assert!(
+            shown.contains("Warning") || (0.84..=0.95).contains(&right),
+            "{size}: {right}"
+        );
+    }
+}
+#[test]
+fn models_inside_a_struct_or_cell_show_their_own_class() {
+    let mut e = Engine::default();
+    let shown = e
+        .execute(
+            "x=[0;1;4;5;8;9];y=[1;1;2;2;3;3];s=struct('ClassificationModel',fitcecoc(x,y))\nc={fitctree(x,y),fitlm(x,y),cvpartition(6,'KFold',2)}\nk=class(s.ClassificationModel);",
+        )
+        .unwrap()
+        .output
+        .concat();
+    for class in [
+        "[1x1 ClassificationECOC]",
+        "[1x1 ClassificationTree]",
+        "[1x1 LinearModel]",
+        "[1x1 cvpartition]",
+    ] {
+        assert!(shown.contains(class), "{class} missing in {shown}");
+    }
+    assert!(!shown.contains("inputParser"), "{shown}");
+    let error = e.execute("t=fitctree(x,y);[t;t]").unwrap_err();
+    assert!(
+        error.contains("Vertical concatenation is not supported by a ClassificationTree."),
+        "{error}"
+    );
+}
+#[test]
+fn model_properties_name_their_settings() {
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "T=table([0;1;4;5],[3;1;2;0],{'a';'a';'b';'b'},'VariableNames',{'speed','load','ground'});\
+         t=fitctree(T,'ground','MinParentSize',2);p=t.CutPredictor;c=t.NodeClass;\
+         a=strcmp(p,{'speed';'';''});b=strcmp(c,{'a';'a';'b'});\
+         k=fitcknn(T,'ground','NumNeighbors',2,'Distance','cityblock','DistanceWeight','inverse');\
+         d=strcmp({k.Distance k.DistanceWeight},{'cityblock','inverse'});\
+         n=fitcnb(T,'ground','DistributionNames','kernel');\
+         f=strcmp({n.DistributionNames n.Kernel},{'kernel','normal'});\
+         m=fitcecoc(T,'ground');l=m.BinaryLearners{1};g=strcmp(class(l),'ClassificationSVM');h=l.ClassNames;\
+         q=isequal(l.PredictorNames(:),{'speed';'load'});all=double([a;b;d(:);f(:);g;q]);",
+    );
+    assert_eq!(numbers(&e, "all"), vec![1.; 12]);
+    assert_eq!(numbers(&e, "h"), vec![-1., 1.]);
+}
 
 #[test]
 fn knn_ties_use_sorted_classes_and_training_rows() {
@@ -293,9 +421,39 @@ fn unsupported_options_sizes_and_invalid_forms_error() {
         ("fitcknn([0;1],[1;2],'NumNeighbors',3)", "exceed"),
         ("fitctree([0;1],[1;2],'SplitCriterion','deviance')", "gdi"),
         (
-            "fitcnb([0;1],[1;2],'DistributionNames','kernel')",
-            "Gaussian",
+            "fitcnb([0;1],[1;2],'DistributionNames','mn')",
+            "'normal' or 'kernel'",
         ),
+        (
+            "fitcknn([0;1],[1;2],'Distance','cosine')",
+            "nonzero predictor",
+        ),
+        (
+            "m=fitcknn([2;1],[1;2],'Distance','cosine');predict(m,0)",
+            "nonzero predictor",
+        ),
+        ("fitcknn([0;1],[1;2],'Distance','hamming')", "Distance"),
+        (
+            "fitcknn([0;1],[1;2],'DistanceWeight','near')",
+            "squaredinverse",
+        ),
+        (
+            "fitcsvm([0;1],[1;2],'KernelFunction','sigmoid')",
+            "polynomial",
+        ),
+        (
+            "fitcsvm([0;1],[1;2],'PolynomialOrder',2)",
+            "KernelFunction 'polynomial'",
+        ),
+        (
+            "fitcsvm([0;1],[1;2],'KernelFunction','polynomial','PolynomialOrder',17)",
+            "at most 16",
+        ),
+        (
+            "templateSVM('KernelFunction','sigmoid')",
+            "templateSVM: KernelFunction",
+        ),
+        ("m=fitcecoc([0;1],[1;2]);m.Nothing", "unknown property"),
         ("fitcnb([0;1],[1;2],'Prior','uniform')", "empirical"),
         ("fitcsvm([0;1],[1;2],'BoxConstraint',0)", "positive"),
         ("fitcsvm([0;1],[1;2],'KernelScale',0)", "positive"),

@@ -1194,8 +1194,8 @@ fn display_line(p: &Progress) -> String {
             p.iteration, p.value, p.gradient, p.step
         ),
         Some(stop) => format!(
-            "  stopped after {} iterations: {}",
-            p.iteration,
+            "  stopped after {}: {}",
+            crate::display_format::counted(p.iteration, "iteration"),
             stop.text()
         ),
     }

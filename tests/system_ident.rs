@@ -245,9 +245,14 @@ fn compare_fit_formula_and_initial_state() {
         .unwrap();
     assert!((scalar(&mut e, "fx") - 100.).abs() < 1e-8);
     // Prediction horizon 1 for an ARX model with noise-free data.
-    // (zero initial conditions: exact once the predictor has two past samples)
     e.execute("[y1,~]=compare(d,m,1);").unwrap();
-    assert!(scalar(&mut e, "max(abs(y1.OutputData(3:end)-d.OutputData(3:end)))") < 1e-12);
+    assert!(scalar(&mut e, "max(abs(y1.OutputData-d.OutputData))") < 1e-11);
+    // From rest it is exact once the predictor has two past samples.
+    e.execute("y0=compare(d,m,1,'InitialCondition','z');")
+        .unwrap();
+    assert!(scalar(&mut e, "max(abs(y0.OutputData(3:end)-d.OutputData(3:end)))") < 1e-12);
+    assert!(scalar(&mut e, "abs(y0.OutputData(1)-d.OutputData(1))") > 0.1);
+    assert!(error(&mut e, "compare(d,m,1,'InitialCondition',[0;0])").contains("horizon Inf"));
     let f1 = scalar(
         &mut e,
         "100*(1-norm(d.OutputData-y1.OutputData)/norm(d.OutputData-mean(d.OutputData)))",
@@ -265,7 +270,7 @@ fn resid_correlations_and_99_percent_bounds() {
     let cross = [-0.03560266833795662,0.017767872390355433,-0.007508653196368539,-0.06437541076975692,0.07986488361616723,0.045526023663094856,-0.09312658728941145,0.009173029742387009,-0.016617604331193,0.0723291356644588,-0.0881482930719991];
     let cross_bound = 0.14926875378744392;
     let z995 = 2.5758293035489004;
-    let mut e = run("y=filter(B,A,u)+filter(1,A,e); d=iddata(y,u,1); m=idpoly(A,B,1,1,1,0.03,1); [E,R,S]=resid(d,m,5);");
+    let mut e = run("y=filter(B,A,u)+filter(1,A,e); d=iddata(y,u,1); m=idpoly(A,B,1,1,1,0.03,1); [E,R,S]=resid(d,m,5,'InitialCondition','z');");
     assert!(scalar(&mut e, "max(abs(E.OutputData-e))") < 1e-12);
     close(&values(&mut e, "S.AutoCorr"), &auto, 1e-10, "auto");
     close(&values(&mut e, "S.CrossCorr"), &cross, 1e-10, "cross");
@@ -283,23 +288,59 @@ fn resid_correlations_and_99_percent_bounds() {
 }
 
 #[test]
+#[rustfmt::skip]
+fn resid_estimates_the_start_of_the_model() {
+    // Records cut out of a longer one: the model does not start at rest.
+    // First residuals, AutoCorr and CrossCorr by NumPy lstsq on x(0).
+    let cases = [
+        ("y=filter(B,A,u)+filter(1,A,e); d=iddata(y(51:300),u(51:300),1); m=idpoly(A,B);",
+         [0.0,0.0,0.15044098107630433,0.06156894944681268],
+         [1.0,-0.051432180244176576,-0.024163044391590345,0.0011134107063886962,0.0612765452178967,0.0012201900091272095],
+         [-0.06106928844715147,-0.010426503284236012,-0.041449251045941986,-0.05818938800673373,0.0772846576427565,0.060284320826422426,-0.09350624815416614,0.0026356679354925896,-0.007857680439069346,0.07426100956012485,-0.09213240221807002]),
+        ("C=[1 0.5]; y=filter(B,A,u)+filter(C,A,e); d=iddata(y(51:300),u(51:300),1); m=idpoly(A,B,C);",
+         [0.0,-0.022222975632312902,0.07082689148367516,0.10137599424312715],
+         [1.0,-0.0537285288883191,-0.021926008726773864,0.0012861033887948555,0.06393423436068082,0.003145452542588705],
+         [-0.061584843725490244,-0.006964675690616408,-0.042739491632797104,-0.0552006095717337,0.07445092143679433,0.06281535384652627,-0.09528202669675208,0.004419588948412846,-0.008750018271565744,0.07471123639406192,-0.09236068905019998]),
+        ("p=exp(-0.5/3); y=filter([0 2*(1-p)],[1 -p],u)+5*p.^((0:N-1)')+0.1*e; d=iddata(y,u,0.5); m=idproc('P1','Kp',2,'Tp1',3);",
+         [-0.017122366168123015,-0.007116486905089481,-0.014714088857486374,-0.00014147199747549521],
+         [1.0,-0.04653441829041307,-0.006548833608195377,0.013044523281031891,0.06481025208342378,0.015773780357004663],
+         [-0.0356147531915834,0.013914763071313653,-0.014624608103856806,-0.06691873676760016,0.08083789063957117,0.042992301594085555,-0.0956638569765943,0.0072876351129534,-0.01828624617229532,0.07117422674061501,-0.08957122049490666]),
+    ];
+    for (code, first, auto, cross) in cases {
+        let mut e = run(&format!("{code} [E,~,S]=resid(d,m,5);"));
+        close(&values(&mut e, "E.OutputData(1:4)"), &first, 1e-10, code);
+        close(&values(&mut e, "S.AutoCorr"), &auto, 1e-10, code);
+        close(&values(&mut e, "S.CrossCorr"), &cross, 1e-10, code);
+        // The one-step prediction has the same start, and 'e' is the default.
+        assert!(scalar(&mut e, "max(abs(d.OutputData-predict(m,d).OutputData-E.OutputData))") < 1e-12);
+        assert_eq!(scalar(&mut e, "isequal(E.OutputData,resid(d,m,'InitialCondition','e').OutputData)"), 1.);
+        // A start at rest leaves the transient in the first residual.
+        assert!(scalar(&mut e, "abs(resid(d,m,'InitialCondition','z').OutputData(1))") > 0.5, "{code}");
+    }
+    let mut e = run("d=iddata(u,u,1);");
+    assert!(error(&mut e, "resid(d,idpoly(A,B),'InitialCondition','q')").contains("'e' (estimate)"));
+}
+
+#[test]
 fn predict_and_sim() {
     let mut e = run(
         "C=[1 0.5]; y=filter(B,A,u)+filter(C,A,e); d=iddata(y,u,1); m=idpoly(A,B,C,[],[],0.03,1);",
     );
-    // One step: yhat = y - e; two steps: y - e(t) - h1 e(t-1), h1 = c1 - a1.
-    assert!(scalar(&mut e, "max(abs(predict(m,d,1).OutputData-(y-e)))") < 1e-12);
-    assert!(scalar(&mut e, "max(abs(predict(m,d).OutputData-(y-e)))") < 1e-12);
+    // From rest, as the data. One step: yhat = y - e; two steps:
+    // y - e(t) - h1 e(t-1), h1 = c1 - a1.
+    e.execute("rest={'InitialCondition','z'};").unwrap();
+    assert!(scalar(&mut e, "max(abs(predict(m,d,1,rest{:}).OutputData-(y-e)))") < 1e-12);
+    assert!(scalar(&mut e, "max(abs(predict(m,d,rest{:}).OutputData-(y-e)))") < 1e-12);
     assert!(
         scalar(
             &mut e,
-            "max(abs(predict(m,d,2).OutputData-(y-e-2*[0;e(1:end-1)])))"
+            "max(abs(predict(m,d,2,rest{:}).OutputData-(y-e-2*[0;e(1:end-1)])))"
         ) < 1e-12
     );
     assert!(
         scalar(
             &mut e,
-            "max(abs(predict(m,d,Inf).OutputData-filter(B,A,u)))"
+            "max(abs(predict(m,d,Inf,rest{:}).OutputData-filter(B,A,u)))"
         ) < 1e-12
     );
     assert!(scalar(&mut e, "max(abs(sim(m,d).OutputData-filter(B,A,u)))") < 1e-12);
@@ -439,9 +480,19 @@ fn review_b6_resid_lag_convention() {
 
 #[test]
 fn review_b6_idss_time_series_and_mimo_innovations() {
-    // x+ = 0.5 x + e, y = x + e: e = [1; 2-1; 3-1.5].
-    let mut e = run("m=idss(0.5,zeros(1,0),1,zeros(1,0),1,[],1); E=resid(iddata([1;2;3],[],1),m);");
-    close(&values(&mut e, "E.OutputData"), &[1., 1., 1.5], 1e-15, "E");
+    // x+ = 0.5 x + e, y = x + e, from x = 0: e = [1; 2-1; 3-1.5]. From x = s:
+    // e = [1-s; 1+s/2; 1.5-s/4], the smallest sum of squares is at s = 2/3.
+    let mut e = run(
+        "m=idss(0.5,zeros(1,0),1,zeros(1,0),1,[],1); d=iddata([1;2;3],[],1); \
+                     Z=resid(d,m,'InitialCondition','z'); E=resid(d,m);",
+    );
+    close(&values(&mut e, "Z.OutputData"), &[1., 1., 1.5], 1e-15, "Z");
+    close(
+        &values(&mut e, "E.OutputData"),
+        &[1. / 3., 4. / 3., 4. / 3.],
+        1e-14,
+        "E",
+    );
     let err = error(
         &mut e,
         "m2=idss(0.5,[1 1],1,[0 0],1,[],1); resid(iddata([1;2;3],[1;1;1],1),m2)",

@@ -356,9 +356,9 @@ fn queries_listings_struct_and_whos() {
     assert_eq!(scalar(&e, "k"), 7.);
     assert_eq!(output(&mut e, "disp(f)"), "x,label,k,C");
     let whos = output(&mut e, "whos");
-    let line = whos.lines().find(|l| l.starts_with("p ")).unwrap();
+    let line = whos.lines().find(|l| l.starts_with("  p ")).unwrap();
     assert!(line.trim_end().ends_with("Pt"), "{line}");
-    assert!(line.contains("1 x 1"), "{line}");
+    assert!(line.contains("1x1"), "{line}");
 }
 
 #[test]

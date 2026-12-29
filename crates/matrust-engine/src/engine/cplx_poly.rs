@@ -171,15 +171,26 @@ fn fill(
 /// Discrete-Time Signal Processing, 3rd ed., 2010, §2.3), each output summed
 /// over increasing j. An empty factor gives zeros of the other length.
 fn convolve(a: &[C], b: &[C], engine: &Engine) -> Result<Vec<C>> {
+    let len = if a.is_empty() || b.is_empty() {
+        a.len().max(b.len())
+    } else {
+        a.len() + b.len() - 1
+    };
+    convolve_window(a, b, 0, len, engine)
+}
+
+fn convolve_window(a: &[C], b: &[C], start: usize, len: usize, engine: &Engine) -> Result<Vec<C>> {
     if a.is_empty() || b.is_empty() {
-        return Ok(vec![ZERO; a.len().max(b.len())]);
+        return Ok(vec![ZERO; len]);
     }
     let cost = a.len() as u128 * b.len() as u128;
     if cost > MAX_WORK {
         return Err("Convolution is too large (more than 2^36 products)".into());
     }
-    let mut c = vec![ZERO; a.len() + b.len() - 1];
-    fill(&mut c, cost, engine, |k| {
+    let mut c = vec![ZERO; len];
+    let kept = cost.min(len as u128 * a.len().min(b.len()) as u128);
+    fill(&mut c, kept, engine, |index| {
+        let k = start + index;
         let first = k.saturating_sub(b.len() - 1);
         let last = k.min(a.len() - 1);
         (first..=last).fold(ZERO, |sum, j| sum + mul(a[j], b[k - j]))
@@ -570,7 +581,6 @@ impl Engine {
             return Err("A and B must be vectors.".into());
         }
         self.polyopt_admit((u.len() + v.len()).saturating_mul(2))?;
-        let full = convolve(&u, &v, self)?;
         let (data, column) = match shape.as_str() {
             "full" => {
                 let column = if u.len() > v.len() {
@@ -578,19 +588,20 @@ impl Engine {
                 } else {
                     is_column(vr, vc)
                 };
-                (full, column)
+                (convolve(&u, &v, self)?, column)
             }
-            "same" => {
-                let start = v.len() / 2;
-                (full[start..start + u.len()].to_vec(), is_column(ur, uc))
-            }
+            "same" => (
+                convolve_window(&u, &v, v.len() / 2, u.len(), self)?,
+                is_column(ur, uc),
+            ),
             _ => {
                 // An empty v leaves length(u) + 1 zeros, as the real conv.
                 let length = (u.len() + 1).saturating_sub(v.len());
                 let start = v.len().saturating_sub(1);
-                let mut part: Vec<C> = full.iter().skip(start).take(length).copied().collect();
-                part.resize(length, ZERO);
-                (part, is_column(ur, uc))
+                (
+                    convolve_window(&u, &v, start, length, self)?,
+                    is_column(ur, uc),
+                )
             }
         };
         let n = data.len();
@@ -842,22 +853,32 @@ impl Engine {
             return Err(COMPLEX_POINTS.into());
         }
         let v = numeric - 2;
-        if numeric == 3 {
-            let (vr, vc, _) = parts(&args[v], "interp1")?;
-            let (_, _, x) = parts(&args[0], "interp1")?;
-            let n = if is_vector(vr, vc) { vr * vc } else { vr };
-            if x.len() != n {
-                return Err(
-                    "The grid vectors do not define a grid of points that match the given values."
-                        .into(),
-                );
-            }
+        // Splitting samples into real matrices folds trailing dimensions.
+        if args[v].is_nd() {
+            return Err(super::nd::unsupported("interp1", args));
         }
-        if args.get(numeric).and_then(text_of).is_some_and(|m| {
-            m.strip_prefix('*')
-                .unwrap_or(m)
-                .eq_ignore_ascii_case("cubic")
-        }) {
+        let method = args.get(numeric).and_then(text_of).unwrap_or("linear");
+        let method = method.strip_prefix('*').unwrap_or(method);
+        let (vr, vc) = args[v].shape(&self.cancel)?;
+        // Match polyopt_interp1's sample axis for both explicit and implicit grids.
+        let n = if is_vector(vr, vc) {
+            vr * vc
+        } else if method.eq_ignore_ascii_case("makima") {
+            vc
+        } else {
+            vr
+        };
+        let grid = match (numeric, &args[0]) {
+            (3, Value::Matrix(x)) => Some(x.data()),
+            _ => None,
+        };
+        if grid.is_some_and(|x| x.len() != n) {
+            return Err(
+                "The grid vectors do not define a grid of points that match the given values."
+                    .into(),
+            );
+        }
+        if method.eq_ignore_ascii_case("cubic") {
             self.cxp_warning(
                 "MATLAB:interp1:UsePCHIP",
                 "INTERP1(...,'CUBIC') will change in a future release. Use INTERP1(...,'PCHIP') instead.",
@@ -873,30 +894,36 @@ impl Engine {
         if let Some(fill) = args.get(numeric + 1)
             && text_of(fill).is_none()
         {
+            if matches!(fill, Value::Logical(_)) || fill.shape(&self.cancel)? != (1, 1) {
+                return Err("interp1 outside-domain fill must be a numeric scalar".into());
+            }
             let (re, im) = split(fill, "interp1")?;
             re_args[numeric + 1] = re;
             im_args[numeric + 1] = im;
-            let grid = if numeric == 3 {
-                real_part(&parts(&args[0], "interp1")?.2)
-            } else {
-                let (vr, vc, _) = parts(&args[v], "interp1")?;
-                let n = if is_vector(vr, vc) { vr * vc } else { vr };
-                (1..=n).map(|i| i as f64).collect()
-            };
-            let low = grid.iter().copied().fold(f64::INFINITY, f64::min);
-            let high = grid.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            filled = parts(&args[numeric - 1], "interp1")?
-                .2
-                .iter()
-                .any(|q| q.re < low || q.re > high);
+            let (low, high) = grid.map_or((1., n as f64), |x| {
+                x.iter()
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &p| {
+                        (lo.min(p), hi.max(p))
+                    })
+            });
+            filled = matches!(&args[numeric - 1], Value::Matrix(q)
+                if q.data().iter().any(|&p| p < low || p > high));
         }
         let re = self.cxp_real_family("interp1", &re_args, out)?;
+        // A complex fill alone does not make in-domain real samples complex.
+        if !filled && !complex(&args[v]) {
+            return Ok(re);
+        }
         let im = self.cxp_real_family("interp1", &im_args, out)?;
+        if filled && matches!(&im, Value::Matrix(m) if m.data().iter().all(|&z| z == 0.)) {
+            return Ok(re);
+        }
         let (r, c, data) = joined(&re, &im)?;
-        if filled {
-            narrowed_value(self, r, c, data)
+        let result = complex_value(self, r, c, data)?;
+        if re.is_nd() {
+            result.with_dims(&re.dims())
         } else {
-            complex_value(self, r, c, data)
+            Ok(result)
         }
     }
 

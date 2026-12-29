@@ -17,22 +17,25 @@ pub(super) fn format_short(value: f64) -> String {
     .map_or_else(|| value.to_string(), |text| text.trim().to_owned())
 }
 
+fn nd_size(value: &matrust::Array) -> String {
+    value
+        .dims()
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join("x")
+}
+
 /// Bounded VALUE column text: a scalar's value, a vector of up to ten
 /// elements in `format short` (integer and single values add their class),
 /// otherwise `<rows>x<cols> <class>`. Reads at
-/// most ten elements or 32 characters.
-pub(super) fn value_preview(value: &matrust::Array) -> String {
+/// most ten elements or 32 characters plus a truncation check.
+pub(crate) fn value_preview(value: &matrust::Array) -> String {
+    if value.is_empty() {
+        return matrust::display_format::empty_caption(value.dims().as_ref(), value.class());
+    }
     if value.is_nd() {
-        let size = value
-            .dims()
-            .iter()
-            .map(usize::to_string)
-            .collect::<Vec<_>>()
-            .join("x");
-        return format!(
-            "{size} {}\nN-D array: use indexing, e.g. A(:,:,1)",
-            workspace_type_label(value)
-        );
+        return format!("{} {}", nd_size(value), workspace_type_label(value));
     }
     // A column vector reads as MATLAB writes it: [1;2;3].
     let separator = if value.cols() == 1 { ";" } else { " " };
@@ -77,13 +80,25 @@ pub(super) fn value_preview(value: &matrust::Array) -> String {
             )
         }
         matrust::Array::Character(c) if c.rows() <= 1 => {
-            let units = c.units();
-            let text = String::from_utf16_lossy(&units[..units.len().min(32)]);
-            format!("'{text}{}'", if units.len() > 32 { "..." } else { "" })
+            // Truncate decoded characters so a surrogate pair stays intact.
+            let mut chars = char::decode_utf16(c.units().iter().copied());
+            let text: String = chars
+                .by_ref()
+                .take(32)
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect();
+            format!(
+                "'{text}{}'",
+                if chars.next().is_some() { "..." } else { "" }
+            )
         }
-        _ if value.rows() == 0 || value.cols() == 0 => "[]".into(),
         matrust::Array::Complex(_) => {
-            format!("{}x{} double (complex)", value.rows(), value.cols())
+            format!(
+                "{}x{} {} (complex)",
+                value.rows(),
+                value.cols(),
+                value.class()
+            )
         }
         _ => format!(
             "{}x{} {}",
@@ -94,15 +109,15 @@ pub(super) fn value_preview(value: &matrust::Array) -> String {
     }
 }
 
+/// VALUE column text of an object: its class, never the struct it is stored in.
+pub(crate) fn object_preview(value: &matrust::Array, class: &str) -> String {
+    format!("{}x{} {class}", value.rows(), value.cols())
+}
+
 /// Row tooltip: full name, class, size and the untruncated value preview.
 pub(super) fn hover_text(name: &str, value: &matrust::Array) -> String {
     if value.is_nd() {
-        let size = value
-            .dims()
-            .iter()
-            .map(usize::to_string)
-            .collect::<Vec<_>>()
-            .join("x");
+        let size = nd_size(value);
         return format!(
             "{name}\n{size} {}\nN-D array: use indexing, e.g. {name}(:,:,1)",
             workspace_type_label(value)
@@ -292,20 +307,9 @@ impl Layout {
             ui.painter().rect_filled(rect, 0., fill);
             let [name_rect, value_rect, size_rect] = self.columns(rect);
             let body = ui.text_style_height(&egui::TextStyle::Body);
-            let chip_fits = self.show_size && {
-                let chip_width = (ui
-                    .painter()
-                    .layout_no_wrap(
-                        dimensions.clone(),
-                        egui::FontId::monospace(tokens::CAPTION),
-                        p.text_muted,
-                    )
-                    .size()
-                    .x
-                    + tokens::M)
-                    .max(tokens::SIZE_CHIP_MIN_WIDTH);
-                size_rect.right() - chip_width - tokens::S >= value_rect.left() + MIN_COLUMN
-            };
+            let chip_fits = self.show_size
+                && size_rect.right() - panels::chip_size(ui, &dimensions).x - tokens::S
+                    >= value_rect.left() + MIN_COLUMN;
             let chip_left = if chip_fits {
                 panels::chip(
                     ui,
@@ -322,7 +326,11 @@ impl Layout {
             let name_font = panels::semibold_font(ui, body.min(tokens::BODY));
             let shown = truncate_middle(ui, &var.name, &name_font, name_rect.width());
             Self::text(ui, &shown, name_rect, name_font, p.text);
-            let value_rect = value_rect.with_max_x(value_rect.right().min(chip_left));
+            let value_rect = if self.show_size && !chip_fits {
+                value_rect.with_max_x(size_rect.right())
+            } else {
+                value_rect.with_max_x(value_rect.right().min(chip_left))
+            };
             let class_text = if chip_fits {
                 var.class.clone()
             } else {
@@ -345,18 +353,22 @@ impl Layout {
         ui: &mut egui::Ui,
         name: &str,
         value: &matrust::Array,
+        object: Option<&str>,
         selected: bool,
     ) -> egui::Response {
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(self.width, self.height), egui::Sense::click());
-        let dimensions = format!("{}x{}", value.rows(), value.cols());
-        let description = format!(
-            "{name}, {} x {}, {}",
-            value.rows(),
-            value.cols(),
-            workspace_type_label(value)
-        );
+        let dimensions = if value.is_nd() {
+            nd_size(value)
+        } else {
+            format!("{}x{}", value.rows(), value.cols())
+        };
         response.widget_info(|| {
+            let description = format!(
+                "{name}, {}, {}",
+                dimensions.replace('x', " x "),
+                object.unwrap_or(workspace_type_label(value))
+            );
             egui::WidgetInfo::selected(
                 egui::WidgetType::Button,
                 ui.is_enabled(),
@@ -388,20 +400,9 @@ impl Layout {
             let name_color = p.text;
             // A large dimension label may exceed the usual SIZE column. Drop
             // that chip before it can take VALUE below its minimum.
-            let chip_fits = self.show_size && {
-                let chip_width = (ui
-                    .painter()
-                    .layout_no_wrap(
-                        dimensions.clone(),
-                        egui::FontId::monospace(tokens::CAPTION),
-                        p.text_muted,
-                    )
-                    .size()
-                    .x
-                    + tokens::M)
-                    .max(tokens::SIZE_CHIP_MIN_WIDTH);
-                size_rect.right() - chip_width - tokens::S >= value_rect.left() + MIN_COLUMN
-            };
+            let chip_fits = self.show_size
+                && size_rect.right() - panels::chip_size(ui, &dimensions).x - tokens::S
+                    >= value_rect.left() + MIN_COLUMN;
             let chip_left = if chip_fits {
                 panels::chip(
                     ui,
@@ -418,10 +419,17 @@ impl Layout {
             let name_font = panels::semibold_font(ui, body.min(tokens::BODY));
             let shown = truncate_middle(ui, name, &name_font, name_rect.width());
             Self::text(ui, &shown, name_rect, name_font, name_color);
-            let value_rect = value_rect.with_max_x(value_rect.right().min(chip_left));
+            let value_rect = if self.show_size && !chip_fits {
+                value_rect.with_max_x(size_rect.right())
+            } else {
+                value_rect.with_max_x(value_rect.right().min(chip_left))
+            };
             Self::text(
                 ui,
-                &value_preview(value),
+                &object.map_or_else(
+                    || value_preview(value),
+                    |class| object_preview(value, class),
+                ),
                 value_rect,
                 egui::FontId::monospace(tokens::SMALL_CODE),
                 if selected {
@@ -434,7 +442,10 @@ impl Layout {
         // The full name, class, size and the whole bounded preview; built
         // only while the tooltip is actually shown.
         response.on_hover_ui(|ui| {
-            ui.label(hover_text(name, value));
+            ui.label(match object {
+                Some(class) => format!("{name}\n{}", object_preview(value, class)),
+                None => hover_text(name, value),
+            });
         })
     }
 }

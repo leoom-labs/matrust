@@ -219,6 +219,31 @@ fn median_one_eight_worker_parity_crosses_parallel_threshold_in_both_layouts() {
     }
 }
 
+/// The value where the sorted weights reach half of their sum. The first line
+/// is the worked example of the published function description.
+#[test]
+fn median_with_weights() {
+    let mut e = Engine::default();
+    e.execute(
+        "a=median([1 1;7 9;1 9;1 9;6 2],Weights=[1 2 1 2 3]');\
+         b=median([10 20 30],'Weights',[1 1 1]); c=median([10 20 30 40],2,'Weights',[1 1 1 1]);\
+         d=median([10 20 30],'Weights',[2 1 1]); f=median([5 1 9],'Weights',[0 1 0]);\
+         g=median([1 NaN 3],'Weights',[1 5 2]); h=median([1 NaN 3],'omitnan','Weights',[1 5 2]);\
+         k=median([1 5;2 6;3 7],2,'Weights',[1 3]); m=median([1 5;2 6;3 7],'Weights',[5 1;1 1;1 5]);",
+    )
+    .unwrap();
+    expect(e.variables["a"].clone(), (1, 2), &[6., 9.]);
+    expect(e.variables["b"].clone(), (1, 1), &[20.]);
+    expect(e.variables["c"].clone(), (1, 1), &[25.]);
+    // Half of the weight is reached exactly between 10 and 20.
+    expect(e.variables["d"].clone(), (1, 1), &[15.]);
+    expect(e.variables["f"].clone(), (1, 1), &[1.]);
+    expect(e.variables["g"].clone(), (1, 1), &[f64::NAN]);
+    expect(e.variables["h"].clone(), (1, 1), &[3.]);
+    expect(e.variables["k"].clone(), (3, 1), &[5., 6., 7.]);
+    expect(e.variables["m"].clone(), (1, 2), &[1., 7.]);
+}
+
 #[test]
 fn median_script_options_rejections_and_precancel_are_atomic() {
     let mut e = Engine::default();
@@ -237,7 +262,9 @@ fn median_script_options_rejections_and_precancel_are_atomic() {
         "median(A,[1 1])",
         "median(A,'native')",
         "median(A,'omitnan',2,1)",
-        "median(A,'Weights',[1 1])",
+        "median(A,'Weights',[1 1 1 1])",
+        "median(A,'Weights',[1 -1])",
+        "median(A,'all','Weights',[1 1])",
         "median(A,'omitnan','omitnan')",
     ] {
         assert!(

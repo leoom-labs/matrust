@@ -795,7 +795,8 @@ pub(crate) fn solve_nonlinear_stationary(
     }
 
     Err(format!(
-        "solvepde: nonlinear solver did not converge in {} iterations (residual norm {res_norm:.3e} > ResidualTolerance {:.3e})",
-        opts.max_iterations, opts.residual_tolerance
+        "solvepde: nonlinear solver did not converge in {} (residual norm {res_norm:.3e} > ResidualTolerance {:.3e})",
+        crate::display_format::counted(opts.max_iterations, "iteration"),
+        opts.residual_tolerance
     ))
 }

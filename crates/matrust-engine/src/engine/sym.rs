@@ -757,6 +757,40 @@ fn cell2sym(engine: &mut Engine, args: &[Value], out: &mut Execution) -> Result<
     concatenate(engine, rows)
 }
 
+/// `str2sym(text)`: the value of one expression.
+fn str2sym(engine: &mut Engine, text: &str, out: &mut Execution) -> Result<Value> {
+    engine.sym_ctx.cancel = engine.cancel.clone();
+    let res = matsym::eval_str(text, &mut engine.sym_ctx)
+        .map(|s| Value::Container(Array::Sym(s)))
+        .map_err(sym_err);
+    match flush_warnings(engine, Some(out)) {
+        Ok(()) => res,
+        Err(e) => match res {
+            Err(primary) => Err(primary),
+            Ok(_) => Err(e),
+        },
+    }
+}
+
+/// `str2sym` of several texts: an array of the same shape.
+fn str2sym_list(engine: &mut Engine, list: &Value, out: &mut Execution) -> Result<Value> {
+    let texts = engine.str_convert(list)?;
+    let (r, k) = (texts.rows(), texts.cols());
+    let mut rows = Vec::with_capacity(r);
+    for i in 0..r {
+        let mut row = Vec::with_capacity(k);
+        for j in 0..k {
+            engine.check_cancel()?;
+            let text = texts.data()[i + j * r]
+                .as_deref()
+                .ok_or("str2sym: a missing string has no text to use")?;
+            row.push(str2sym(engine, text, out)?);
+        }
+        rows.push(row);
+    }
+    concatenate(engine, rows)
+}
+
 /// `sym2cell(s)`: a cell of the same shape holding the scalar elements.
 fn sym2cell(engine: &mut Engine, s: &SymArray) -> Result<Value> {
     let (r, c) = dims2(&s.dims);
@@ -854,20 +888,13 @@ pub(super) fn call_hook(
         "syms" => return Some(syms(engine, args, out, false)),
         "str2sym" => {
             return Some(match args {
+                [list @ Value::Container(Array::Cell(_) | Array::Str(_))]
+                    if text_of(list).is_none() =>
+                {
+                    str2sym_list(engine, list, out)
+                }
                 [a] => match text_of(a) {
-                    Some(t) => {
-                        engine.sym_ctx.cancel = engine.cancel.clone();
-                        let res = matsym::eval_str(&t, &mut engine.sym_ctx)
-                            .map(|s| Value::Container(Array::Sym(s)))
-                            .map_err(sym_err);
-                        match flush_warnings(engine, Some(out)) {
-                            Ok(()) => res,
-                            Err(e) => match res {
-                                Err(primary) => Err(primary),
-                                Ok(_) => Err(e),
-                            },
-                        }
-                    }
+                    Some(t) => str2sym(engine, &t, out),
                     None => one_or_err(engine, "sym", args, Some(out)),
                 },
                 _ => Err("str2sym requires one text argument".into()),

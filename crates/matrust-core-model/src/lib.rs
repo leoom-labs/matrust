@@ -10,6 +10,7 @@ pub mod array;
 pub mod broadcast2;
 pub mod categorical_array;
 pub mod clock;
+mod compensated;
 pub mod complex_matrix;
 pub mod containers;
 pub mod datetime_array;

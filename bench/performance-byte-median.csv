@@ -1,0 +1,6 @@
+id,setup,op,check
+byte3_256,"A=uint8(reshape(mod(mod((1:65536)*7919,100003),256),256,256));","y=medfilt2(A,[3 3],'symmetric');",sum(double(y(:)))
+byte3_512,"A=uint8(reshape(mod(mod((1:262144)*7919,100003),256),512,512));","y=medfilt2(A,[3 3],'symmetric');",sum(double(y(:)))
+byte3_1024,"A=uint8(reshape(mod(mod((1:1048576)*7919,100003),256),1024,1024));","y=medfilt2(A,[3 3],'symmetric');",sum(double(y(:)))
+byte3_1536,"A=uint8(reshape(mod(mod((1:2359296)*7919,100003),256),1536,1536));","y=medfilt2(A,[3 3],'symmetric');",sum(double(y(:)))
+byte3_2048,"A=uint8(reshape(mod(mod((1:4194304)*7919,100003),256),2048,2048));","y=medfilt2(A,[3 3],'symmetric');",sum(double(y(:)))

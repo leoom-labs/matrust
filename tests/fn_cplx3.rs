@@ -20,13 +20,83 @@ fn complex_interp1_uses_the_real_kernels_part_by_part() {
             .unwrap();
         assert_eq!(scalar(&e, "d"), 1., "{method}");
     }
-    // KNOWN 62: the real spline kernel alone prints the same real part.
+    // Case 62 also reproduces the exact extrapolation in the real kernel.
     let mut e = Engine::default();
-    e.execute("format long").unwrap();
-    let out = e
-        .execute("x = interp1([1 2 3 4], [0 2 3 0], 5, 'spline')")
+    e.execute("x = interp1([1 2 3 4], [0 2 3 0], 5, 'spline');")
         .unwrap();
-    assert!(out.output.concat().contains("-10.000000000000004"));
+    assert_eq!(scalar(&e, "x"), -10.);
+}
+
+#[test]
+fn complex_interp1_preserves_nd_queries_and_fill_narrowing() {
+    let mut e = Engine::default();
+    e.execute(
+        "q=reshape(1:8,2,2,2);
+         line=interp1([1 8],[1+1i 8+8i],q);
+         knots=reshape([0 1 2 3],1,2,2);
+         samples=interp1([10+2i 20-3i],knots,'linear',-7+4i);
+         filled=interp1([10 20],knots,'nearest',-7+4i);
+         narrowed=interp1([2 1],[20+3i 10],reshape([0 1 1 3],1,2,2),'linear',-7);
+         inside=interp1([10 20],reshape([1 2 2 1],1,2,2),'linear',-7+4i);",
+    )
+    .unwrap();
+    let line = e.array("line").unwrap();
+    assert_eq!(line.dims().as_ref(), &[2, 2, 2]);
+    for (i, z) in line.as_complex().unwrap().data().iter().enumerate() {
+        let expected = (i + 1) as f64;
+        assert!((z.re - expected).abs() < 1e-14 && (z.im - expected).abs() < 1e-14);
+    }
+    // Only exact knots and explicit fills, in column-major order.
+    for name in ["samples", "filled", "narrowed", "inside"] {
+        assert_eq!(e.array(name).unwrap().dims().as_ref(), &[1, 2, 2], "{name}");
+    }
+    for (name, a, b) in [("samples", 2., -3.), ("filled", 0., 0.)] {
+        let array = e.array(name).unwrap();
+        let values: Vec<_> = array
+            .as_complex()
+            .unwrap()
+            .data()
+            .iter()
+            .map(|z| (z.re, z.im))
+            .collect();
+        assert_eq!(values, [(-7., 4.), (10., a), (20., b), (-7., 4.)]);
+    }
+    assert_eq!(e.variables["narrowed"].data(), &[-7., 10., 10., -7.]);
+    assert_eq!(e.variables["inside"].data(), &[10., 20., 20., 10.]);
+}
+
+#[test]
+fn complex_interp1_checks_samples_and_fill_before_splitting() {
+    for call in [
+        "interp1([1 2],reshape((1:8)+1i,2,2,2),1)",
+        "interp1(reshape([1i 2 3 4],1,2,2),1)",
+        "interp1(reshape(1:4,1,2,2),1,'nearest',1i)",
+    ] {
+        assert!(error_of(call).contains("N-D"), "{call}");
+    }
+    for fill in ["true", "[1i 2]"] {
+        let call = format!("interp1([1i 2],0,'linear',{fill})");
+        assert!(error_of(&call).contains("scalar"), "{call}");
+    }
+}
+
+#[test]
+fn complex_interp1_makima_uses_columns_for_matrix_sample_locations() {
+    let mut e = Engine::default();
+    e.execute(
+        "v=[1+2i 2+1i 3;4+4i 5+2i 6];
+         explicit=interp1(1:3,v,[1 3],'makima');
+         implicit=interp1(v,3,'makima',-1);",
+    )
+    .unwrap();
+    let explicit = e.array("explicit").unwrap();
+    assert_eq!(explicit.dims().as_ref(), &[2, 2]);
+    let z = explicit.as_complex().unwrap().data();
+    assert_eq!((z[0].im, z[1].im, z[2].re, z[3].re), (2., 4., 3., 6.));
+    // The last knot is in range. An unused numeric fill must not narrow it.
+    let implicit = e.array("implicit").unwrap();
+    assert_eq!(implicit.dims().as_ref(), &[2, 1]);
+    assert!(implicit.as_complex().is_some());
 }
 
 #[test]
@@ -277,10 +347,6 @@ const TOTAL: usize = 115;
 /// Cases that cannot pass for a reason outside this task, with the reason.
 /// Each one still runs; a KNOWN case that starts to pass is reported as stale.
 const KNOWN: &[(usize, &str)] = &[
-    (
-        62,
-        "The real spline kernel (poly_interp, shared with real interp1) gives the real part -10.000000000000004 for MATLAB's -10.000000000000000; the imaginary part matches.",
-    ),
     (
         90,
         "eig of the complex companion matrix (the engine's zgeev port, shared with eig): the second root's real part is about -1e-17 here and >= 0 in MKL, so format long prints -0.000000000000000 for MATLAB's 0.000000000000000.",

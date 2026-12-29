@@ -75,7 +75,10 @@ mod pde_modeler_tests {
             vec![egui::Event::PointerMoved(pos), pointer(pos, true)],
         );
         let action = frame(h, ws, ctx, vec![pointer(pos, false)]).1;
-        frame(h, ws, ctx, vec![]);
+        // The next frame would already say how the script of an action ended.
+        if action.is_none() {
+            frame(h, ws, ctx, vec![]);
+        }
         action
     }
 
@@ -101,7 +104,7 @@ mod pde_modeler_tests {
         // Initial empty state reports no shape drawn.
         frame(&mut h, &ws, &ctx, vec![]);
         assert!(h.app.model.shapes.is_empty());
-        assert_eq!(h.status().1, toolkits::AppStatus::Error);
+        assert_eq!(h.status().1, toolkits::AppStatus::Plain);
         assert!(h.status().0.to_lowercase().contains("no shape"));
 
         // Click "Plate with a hole" sample button -> fills elliptic model & solves.
@@ -1571,7 +1574,7 @@ mod pde_modeler_tests {
             "second overlapping label must nudge down: first={first:?}, second={second:?}"
         );
 
-        // Decomposed-edge labels closer than 12 px: skip second, show on hover.
+        // The plate of E2 would cover that of E1: skip it, show it on hover.
         let e1_pt = [0.0, 0.5];
         let e2_pt = [0.005, 0.5]; // ~1 px apart in screen space
         h.app.canvas.decomposed_edges = vec![
@@ -1579,12 +1582,14 @@ mod pde_modeler_tests {
                 id: 1,
                 points: vec![[-0.5, 0.5], [0.5, 0.5]],
                 label_pos: e1_pt,
+                center: None,
                 boundary: true,
             },
             apps::pde_modeler::canvas::DecomposedEdge {
                 id: 2,
                 points: vec![[0.005, 0.2], [0.005, 0.8]],
                 label_pos: e2_pt,
+                center: None,
                 boundary: true,
             },
         ];
@@ -1592,7 +1597,7 @@ mod pde_modeler_tests {
         assert_eq!(
             h.app.canvas.last_drawn_edge_labels,
             vec![1],
-            "overlapping edge label E2 (< 12 px from E1) must be skipped"
+            "overlapping edge label E2 must be skipped"
         );
 
         // Hovering near edge E2 reveals its label.
@@ -1765,35 +1770,40 @@ mod pde_modeler_tests {
             h.app.info_message
         );
 
-        // Solve, export -> "Exported..." notice appears, then any model change clears it.
+        // Solve, export -> the notice appears, then any model change clears it.
         h.app.load_plate_with_hole();
         frame(&mut h, &ws, &ctx, vec![]);
         click(&mut h, &ws, &ctx, "Solve");
         wait_idle(&mut h, &ws, &ctx);
         let _ = click(&mut h, &ws, &ctx, "Export to workspace");
         assert!(
-            h.message.starts_with("Exported "),
-            "expected Exported notice, got {:?}",
+            h.message.starts_with("Writing "),
+            "expected the notice of the export, got {:?}",
             h.message
         );
         let (info_text, info_is_error) = h.app.info_line_state();
         assert!(
-            !info_is_error && info_text.starts_with("Exported "),
+            !info_is_error && info_text.starts_with("Writing "),
             "info line must show the export notice, got {info_text:?} error={info_is_error}"
         );
 
-        // Editing Hmax (a model change) clears the old Exported notice.
+        // The script has ended without its variables: the info line says so too.
+        frame(&mut h, &ws, &ctx, vec![]);
+        assert!(h.message.starts_with("The export failed"), "{}", h.message);
+        assert_eq!(h.app.info_line_state().0, h.message);
+
+        // Editing Hmax (a model change) clears the old notice.
         h.app.model.mesh.hmax = "0.4".into();
         frame(&mut h, &ws, &ctx, vec![]);
         assert!(
             h.message.is_empty(),
-            "old Exported notice must clear on model change, got {:?}",
+            "the old notice must clear on model change, got {:?}",
             h.message
         );
         let (info_after, _) = h.app.info_line_state();
         assert!(
-            !info_after.starts_with("Exported "),
-            "info line must drop the Exported notice after a model change, got {info_after:?}"
+            !info_after.contains("export"),
+            "info line must drop the notice after a model change, got {info_after:?}"
         );
 
         // While solving, info_line_state must not say "Ready".
@@ -2188,6 +2198,12 @@ mod pde_modeler_tests {
         let mut eng = matrust::Engine::default();
         eng.execute("gd = 11; sf = 'mine'; ns = [1 2 3]; tlist = 44;").unwrap();
         eng.execute(&code).expect("export runs");
+        assert!(eng.array("ans").is_none(), "Export must not leave `ans`");
+        assert!(eng.array("pdem_out").is_none(), "helpers must not stay behind");
+        eng.execute("ans = 7;").unwrap();
+        eng.execute(&code).expect("export runs again");
+        eng.execute("assert(isequal(ans, 7));")
+            .expect("the user's own `ans` survives Export");
         eng.execute(
             "kept = isequal(gd, 11) + isequal(sf, 'mine') + isequal(ns, [1 2 3]) + isequal(tlist, 44);\n\
              leftovers = exist('pdem_gd', 'var') + exist('pdem_sf', 'var') + exist('pdem_ns', 'var') + exist('pdem_tlist', 'var');\n\
@@ -2214,6 +2230,247 @@ mod pde_modeler_tests {
         let mut eng2 = matrust::Engine::default();
         eng2.execute(&script).expect("script with model named gd runs");
         assert!(eng2.array("gd").is_some() && eng2.array("tlist").is_some());
+    }
+
+    #[test]
+    fn coefficient_fields_are_as_wide_as_their_column() {
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        let mut h = Host::new(PdeModeler::default());
+        h.app.load_plate_heat();
+        frame_tall(&mut h, &ws, &ctx, vec![]);
+        frame_tall(&mut h, &ws, &ctx, vec![]);
+        let right = h.app.controls["Set formula"].right();
+        for key in ["PDE:c", "PDE:t0", "PDE:t1", "PDE:steps", "Mesh:Hmax"] {
+            let field = h.app.controls[key];
+            assert!(field.width() > 180., "{key}: {field:?}");
+            assert!((field.right() - right).abs() <= 2., "{key}: {field:?}");
+        }
+    }
+
+    #[test]
+    fn shape_and_edge_cards_line_up_with_the_fields_above() {
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        let mut h = Host::new(PdeModeler::default());
+        h.app.load_plate_with_hole();
+        frame_tall(&mut h, &ws, &ctx, vec![]);
+        decompose_tall(&mut h, &ws, &ctx);
+        let at = |name: &str| {
+            h.app
+                .controls
+                .get(name)
+                .copied()
+                .unwrap_or_else(|| panic!("no control {name}"))
+        };
+        let above = at("Set formula");
+        for card in ["Shape:0:card", "Shape:1:card", "Edge:1:card", "Edge:5:card"] {
+            let card = (card, at(card));
+            assert!((card.1.left() - above.left()).abs() <= 2., "{card:?}");
+            assert!((card.1.right() - above.right()).abs() <= 2., "{card:?}");
+        }
+        assert_eq!(at("Shape:0:delete").right(), at("Shape:1:delete").right());
+        // A rectangle: two equal columns of fields.
+        assert_eq!(at("Shape:0:x0").left(), at("Shape:0:w").left());
+        assert_eq!(at("Shape:0:y0").left(), at("Shape:0:h").left());
+        assert!((at("Shape:0:x0").width() - at("Shape:0:y0").width()).abs() <= 1.);
+        assert!(at("Shape:0:y0").right() <= at("Shape:0:card").right());
+        // The two fields of a Neumann edge share their row evenly.
+        click_tall(&mut h, &ws, &ctx, "Edge:1:Neumann");
+        frame_tall(&mut h, &ws, &ctx, vec![]);
+        let [g, q] = ["Edge:1:g", "Edge:1:q"].map(|key| h.app.controls[key]);
+        assert!(g.width() > 60. && (g.width() - q.width()).abs() <= 4., "{g:?} {q:?}");
+    }
+
+    #[test]
+    fn the_mesh_tab_and_the_mesh_button_have_different_names() {
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        let mut h = Host::new(PdeModeler::default());
+        frame(&mut h, &ws, &ctx, vec![]);
+        let out = frame(&mut h, &ws, &ctx, vec![]).0;
+        let left = h.app.controls["Tab:Geometry"].left() as i32;
+        let texts = texts_below(&out, 0.);
+        let count = |text: &str| {
+            let named = |(t, [x, _]): &&(String, [i32; 2])| t == text && *x > left;
+            texts.iter().filter(named).count()
+        };
+        assert_eq!(count("Generate mesh"), 1);
+        assert_eq!(count("Mesh"), 1, "the tab alone is called Mesh");
+    }
+
+    #[test]
+    fn fit_fills_the_view_with_a_small_plate() {
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        for side in [0.2, 0.004, 30.] {
+            let mut h = Host::new(PdeModeler::default());
+            h.app.model.add_rectangle(0., 0., side, side);
+            frame(&mut h, &ws, &ctx, vec![]);
+            frame(&mut h, &ws, &ctx, vec![]);
+            click(&mut h, &ws, &ctx, "Canvas:Fit");
+            let canvas = h.app.controls["Canvas"];
+            let drawn = side as f32 * h.app.canvas.view.scale() as f32;
+            let share = drawn / canvas.width().min(canvas.height());
+            assert!((0.7..0.95).contains(&share), "{side}: {share}");
+        }
+    }
+
+    /// The names drawn on the canvas, and the plates behind those of the edges.
+    fn names_and_plates(
+        output: &egui::FullOutput,
+        canvas: egui::Rect,
+    ) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect>) {
+        fn add(
+            shape: &egui::Shape,
+            names: &mut Vec<(String, egui::Rect)>,
+            plates: &mut Vec<egui::Rect>,
+        ) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| add(s, names, plates)),
+                egui::Shape::Text(t) => {
+                    names.push((t.galley.text().to_owned(), t.visual_bounding_rect()));
+                }
+                egui::Shape::Rect(r)
+                    if r.rect.size() == egui::vec2(tokens::XL, tokens::L)
+                        && !plates.contains(&r.rect) =>
+                {
+                    plates.push(r.rect);
+                }
+                _ => (),
+            }
+        }
+        let (mut names, mut plates) = (Vec::new(), Vec::new());
+        for s in output.shapes.iter().filter(|s| canvas.contains_rect(s.clip_rect)) {
+            add(&s.shape, &mut names, &mut plates);
+        }
+        (names, plates)
+    }
+
+    #[test]
+    fn the_names_around_a_small_hole_stand_clear_of_each_other() {
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        // Radius of the hole in points; its height as a share of its width.
+        for (radius, flat) in [(19.75, 1.), (10., 1.), (3., 1.), (60., 1.), (19.75, 0.3)] {
+            let case = format!("radius {radius}, height {flat}");
+            let mut h = Host::new(PdeModeler::default());
+            h.app.model.add_rectangle(-50., -50., 100., 100.);
+            h.app.model.add_rectangle(5., 6., 4., 4.);
+            let hole = if flat == 1. {
+                h.app.model.add_circle(7., 8., 1.)
+            } else {
+                h.app.model.add_ellipse(7., 8., 1., flat, 0.)
+            };
+            h.app.model.set_formula = format!("(R1+R2)-{hole}");
+            decompose_tall(&mut h, &ws, &ctx);
+            assert_eq!(h.app.model.edge_ids, [1, 2, 3, 4, 9, 10, 11, 12], "{case}");
+            let canvas = h.app.canvas.view.rect;
+            h.app.canvas.view.center = [7., 8.];
+            h.app.canvas.view.half_extent =
+                f64::from(canvas.width().min(canvas.height())) / 2. / radius;
+
+            let (output, _) = frame_tall(&mut h, &ws, &ctx, vec![]);
+            let (names, plates) = names_and_plates(&output, canvas);
+            for (i, a) in plates.iter().enumerate() {
+                for b in &plates[..i] {
+                    assert!(!a.intersects(*b), "{case}: plates {a:?} and {b:?}");
+                }
+            }
+            for edge in ["E9", "E10", "E11", "E12"] {
+                assert!(names.iter().any(|(n, _)| n == edge), "{case}: {edge} is missing");
+            }
+            for shape in ["R2", &hole] {
+                let (_, name) = names.iter().find(|(n, _)| n == shape).unwrap();
+                for plate in &plates {
+                    assert!(!plate.intersects(*name), "{case}: {shape} under a plate");
+                }
+            }
+
+            // A click on a plate takes the edge whose name it shows.
+            click_tall(&mut h, &ws, &ctx, "Tool:Select");
+            let (_, e10) = names.iter().find(|(n, _)| n == "E10").unwrap();
+            click_pos(&mut h, &ws, &ctx, e10.center());
+            assert_eq!(h.app.canvas.selected_edge, Some(10), "{case}");
+        }
+    }
+
+    /// The places of the words and numbers around the picture.
+    fn texts_below(output: &egui::FullOutput, top: f32) -> Vec<(String, [i32; 2])> {
+        fn add(shape: &egui::Shape, top: f32, found: &mut Vec<(String, [i32; 2])>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| add(s, top, found)),
+                egui::Shape::Text(t) if t.pos.y > top => found.push((
+                    t.galley.text().to_owned(),
+                    [t.pos.x.round() as i32, t.pos.y.round() as i32],
+                )),
+                _ => (),
+            }
+        }
+        let mut found = Vec::new();
+        for s in &output.shapes {
+            add(&s.shape, top, &mut found);
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn a_playing_solution_keeps_its_place_its_axes_and_its_view() {
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        let mut h = Host::new(PdeModeler::default());
+        frame(&mut h, &ws, &ctx, vec![]);
+        click(&mut h, &ws, &ctx, "Heat in a plate");
+        wait_idle(&mut h, &ws, &ctx);
+        for surface in [false, true] {
+            if surface {
+                click(&mut h, &ws, &ctx, "Solution:3D");
+                wait_idle(&mut h, &ws, &ctx);
+                let view = h.app.solution_view.as_mut().unwrap();
+                view.turn_to([-20., 50.]);
+            }
+            frame(&mut h, &ws, &ctx, vec![]);
+            let (first, _) = frame(&mut h, &ws, &ctx, vec![]);
+            // Between the tabs and the row with the time.
+            let tab = h.app.controls["Tab:Geometry"];
+            let bottom = h.app.controls["Solution:TimeLabel"].top();
+            let around = |out: &egui::FullOutput| {
+                texts_below(out, tab.bottom())
+                    .into_iter()
+                    .filter(|(_, [x, y])| *x as f32 >= tab.left() && (*y as f32) < bottom)
+                    .collect::<Vec<_>>()
+            };
+            let expected = around(&first);
+            assert!(expected.len() > 6, "{expected:?}");
+            for step in [1, 7, 20] {
+                h.app.set_time_index(step, &ctx);
+                let until = Instant::now() + Duration::from_secs(60);
+                let mut frames = 0;
+                loop {
+                    let running = h.app.plot_runner.running();
+                    let (out, _) = frame(&mut h, &ws, &ctx, vec![]);
+                    // A slow machine may say so; a quick replot stays silent.
+                    if !h.app.controls.contains_key("Loading") {
+                        assert!(!h.app.controls.contains_key("Cancel"));
+                    }
+                    assert_eq!(around(&out), expected, "3-D {surface}, step {step}");
+                    frames += 1;
+                    if !running && frames > 2 {
+                        break;
+                    }
+                    assert!(Instant::now() < until);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let axes = &h.app.solution_view.as_ref().unwrap().figure.axes;
+                if surface {
+                    assert_eq!(axes.view, [-20., 50.]);
+                    assert_eq!(axes.zlim, Some(axes.extras.color_limits()));
+                }
+            }
+            h.app.set_time_index(0, &ctx);
+            wait_idle(&mut h, &ws, &ctx);
+        }
     }
 
     #[test]

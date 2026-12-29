@@ -415,6 +415,7 @@ fn errors_options_and_registry() {
         "anova2",
         "kstest",
         "chi2gof",
+        "crosstab",
         "ranksum",
         "signrank",
         "trimmean",
@@ -632,4 +633,70 @@ fn review_1111_ttest2_vectors_ignore_orientation() {
     let mut e = Engine::default();
     let err = e.execute("ttest2([1 2;3 4],[1;2;3])").unwrap_err();
     assert!(err.contains("unreduced"), "{err}");
+}
+
+/// Counts and test values of SciPy, tool/refs/stats/crosstab.py.
+#[test]
+fn crosstab_counts_and_tests_independence_as_scipy_does() {
+    #[derive(Deserialize)]
+    struct Fixture {
+        cases: Vec<Table>,
+    }
+    #[derive(Deserialize)]
+    struct Table {
+        source: String,
+        size: Vec<f64>,
+        table: Vec<f64>,
+        chi2: f64,
+        p: f64,
+    }
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("fixtures/stats_tests/crosstab.json")).unwrap();
+    assert_eq!(fixture.cases.len(), 6);
+    for case in &fixture.cases {
+        let want = [&case.size[..], &case.table, &[case.chi2, case.p]].concat();
+        check(
+            &format!("[t,c,p]=crosstab({}); zz=[size(t) t(:)' c p];", case.source),
+            &want,
+        );
+    }
+}
+#[test]
+fn crosstab_names_its_groups() {
+    let mut e = Engine::default();
+    // Numbers sorted, categories in their order (also an unused one), text as
+    // it first appears; a shorter column ends in empty cells.
+    run(
+        &mut e,
+        "[t,~,~,l]=crosstab([10 2.5 10 -1],categorical({'low','high','low','low'},{'low','mid','high','top'}),[\"b\" \"a\" \"b\" \"b\"]);
+         zz=[size(t) size(l) isequal(l(:,1),{'-1';'2.5';'10';[]}) isequal(l(:,2),{'low';'mid';'high';'top'}) isequal(l(:,3),{'b';'a';[];[]})];",
+    );
+    assert_eq!(nums(&e, "zz"), [3., 4., 2., 4., 3., 1., 1., 1.]);
+    // Rows of a character matrix are names; an empty name, <missing> and an
+    // undefined category are not counted.
+    check(
+        "t=crosstab(['ab ';'c  ';'ab '],[1 1 2]); zz=t(:)';",
+        &[1., 1., 1., 0.],
+    );
+    check(
+        "t=crosstab([\"x\" missing \"\" \"x\"],categorical({'a','a','a','z'},{'a'})); zz=t;",
+        &[1.],
+    );
+    // Nothing counted: no statistic.
+    check(
+        "[t,c,p]=crosstab([NaN NaN],[1 2]); zz=[size(t) isnan(c) isnan(p)];",
+        &[0., 2., 1., 1.],
+    );
+    for (source, message) in [
+        ("crosstab([1 2 3])", "at least two grouping variables"),
+        (
+            "crosstab([1 2 3],[1 2])",
+            "3 observations and input 2 has 2",
+        ),
+        ("crosstab([1 2;3 4],[1 2])", "input 1 must be a vector"),
+        ("crosstab([1 2],{1,2})", "must hold character vectors"),
+    ] {
+        let error = e.execute(source).unwrap_err();
+        assert!(error.contains(message), "{source}: {error}");
+    }
 }

@@ -26,6 +26,16 @@ document.querySelector('#menu-toggle')?.addEventListener('click', () => menu.sho
 document.querySelector('#menu-close')?.addEventListener('click', () => menu.close());
 menu.querySelectorAll('a').forEach(link => link.addEventListener('click', () => menu.close()));
 menu.addEventListener('click', event => { if (event.target === menu) { const r = menu.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) menu.close(); } });
+// Rotation can hide the dialog's opener. Preserve the same navigation
+// destination when switching to the desktop header.
+matchMedia('(width > 50em)').addEventListener('change', event => {
+  if (!event.matches || !menu.open) return;
+  const active = document.activeElement;
+  const destination = active instanceof HTMLAnchorElement ? active.href : null;
+  menu.close();
+  const links = document.querySelectorAll<HTMLAnchorElement>('.header-nav a, .header-download');
+  ([...links].find(link => link.href === destination) ?? themeButton).focus({ preventScroll:true });
+});
 const os = visitorPlatform();
 const asset = release.assets.find(asset => asset.os === os);
 if (os && asset) document.querySelectorAll<HTMLAnchorElement>('[data-os-download]').forEach(link => {

@@ -430,3 +430,56 @@ fn paints_asynchronously_and_cancels_stale_volume_rasters() {
     assert_ne!(latest, old);
     assert!(paints(&ctx, frame, latest));
 }
+
+/// A volume that is being turned: each drawing in progress is finished and
+/// shown, then the newest view is drawn. Cancelled at each step of the
+/// pointer, a drawing slower than such a step would never be seen.
+#[test]
+fn a_volume_being_turned_shows_the_drawings_in_between() {
+    let upload = |frame: &egui::FullOutput| {
+        frame
+            .textures_delta
+            .set
+            .keys()
+            .copied()
+            .find(|id| *id != egui::TextureId::default())
+    };
+    let (ctx, wake) = repaint_channel();
+    let mut engine = black_mip();
+    let first = settled_frame(&ctx, engine.figure.as_ref().unwrap(), &wake);
+    let mut shown = upload(&first).expect("the first view");
+    let (mut worker, mut resume) = block_next_render();
+    engine.execute("view(5,60);").unwrap();
+    paint(&ctx, engine.figure.as_ref().unwrap());
+    for step in 2..6 {
+        let cancel = worker.recv_timeout(TIMEOUT).unwrap();
+        // Two more steps of the pointer while this drawing is held.
+        for part in [0, 5] {
+            engine
+                .execute(&format!("view({},60);", 10 * step + part))
+                .unwrap();
+            let frame = paint(&ctx, engine.figure.as_ref().unwrap());
+            assert!(upload(&frame).is_none());
+            assert!(paints(&ctx, frame, shown));
+        }
+        assert!(!cancel.load(Ordering::Relaxed), "step {step}");
+        drain_repaints(&ctx, engine.figure.as_ref().unwrap());
+        finish_render(resume, &wake);
+        (worker, resume) = block_next_render();
+        let frame = paint(&ctx, engine.figure.as_ref().unwrap());
+        let next = upload(&frame).expect("the finished drawing is shown");
+        assert_ne!(next, shown);
+        assert!(paints(&ctx, frame, next));
+        shown = next;
+    }
+    // The newest view is the last one drawn, and then nothing is left to do.
+    worker.recv_timeout(TIMEOUT).unwrap();
+    drain_repaints(&ctx, engine.figure.as_ref().unwrap());
+    finish_render(resume, &wake);
+    let frame = paint(&ctx, engine.figure.as_ref().unwrap());
+    assert!(upload(&frame).is_some_and(|id| id != shown));
+    let (worker, _resume) = block_next_render();
+    paint(&ctx, engine.figure.as_ref().unwrap());
+    assert!(worker.try_recv().is_err(), "nothing changed since");
+    BEFORE_RENDER.with(|hook| hook.borrow_mut().take());
+}

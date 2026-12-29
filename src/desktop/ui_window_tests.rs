@@ -729,6 +729,30 @@ fn ui_window_uialert_nonblocking_with_closefcn_uiresume_and_uiwait() {
     assert_eq!(var_scalar(&app, "afterWait"), Some(1.0));
 }
 
+/// Fault 360: a white rim stayed around the grey of an alert.
+#[test]
+fn ui_window_uialert_turns_the_whole_window_grey() {
+    use ui_window_helpers::*;
+
+    let ctx = egui::Context::default();
+    let harness = install_ui_viewport_backend(&ctx);
+    let mut app = Workspace::with_context(ctx.clone(), true);
+    app.run("fig = uifigure('Name', 'Grey'); uialert(fig, 'No drive', 'Wrong file');".into());
+    wait_idle(&mut app, &ctx);
+    step_frame(&mut app, &ctx);
+    let fig_key = app.ui_windows.snapshot().windows[0].fig_key;
+    let outputs = harness.outputs.borrow();
+    let shapes = &outputs[&viewport_for(&app, fig_key)].shapes;
+    let grey = shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.fill == egui::Color32::from_black_alpha(96) => {
+            Some(r.rect.intersect(s.clip_rect))
+        }
+        _ => None,
+    });
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(920., 680.));
+    assert_eq!(grey, Some(window));
+}
+
 #[test]
 fn ui_window_drawnow_dispatches_uiprogressdlg_cancel_during_loop() {
     use ui_window_helpers::*;
@@ -1329,6 +1353,7 @@ fn ui_window_deleted_figure_drops_pending_sheet_and_reused_key_is_clean() {
     let mut ui_wins = ui_windows::UiWindows::default();
     ui_wins.set_snapshot(make_snap("OldFig"));
     let leftover = ui_wins.receive_dialog(worker::DialogTicket {
+        window: None,
         request: matrust::engine::DialogRequest::UiAlert {
             id: 42,
             parent_fig: reused_key,

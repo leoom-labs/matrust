@@ -587,4 +587,47 @@ mod image_segmenter_tests {
             app.close_tool_tab(Tool::App(kind));
         }
     }
+
+    #[test]
+    fn image_segmenter_flood_fill_asks_for_its_click_without_an_error() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1600., 950.);
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run("Q = uint8(40*ones(60)); Q(20:40, 15:45) = 230;".into());
+        finish(&mut app);
+        app.toolkits.open_tool(Tool::App(AppKind::ImageSegmenter));
+        app.toolkits.apps.segmenter.app.variable = "Q".into();
+        app.toolkits.apps.segmenter.app.add(StepKind::Otsu).unwrap();
+        let settle = |app: &mut Workspace| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                frame_at(app, &ctx, size, vec![]);
+                let host = &app.toolkits.apps.segmenter;
+                if host.app.view.is_some() && !host.running() {
+                    return frame_at(app, &ctx, size, vec![]);
+                }
+                assert!(Instant::now() < deadline, "{:?}", host.status());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        settle(&mut app);
+        let before = view_mask(&app.toolkits.apps.segmenter);
+        assert_eq!(before.iter().filter(|b| **b).count(), 21 * 31);
+        // The new step waits for its click: said in gray, and the mask of
+        // the steps before it stays.
+        app.toolkits.apps.segmenter.app.add(StepKind::FloodFill).unwrap();
+        let output = settle(&mut app);
+        assert_eq!(app_framework_tests::red_texts(&ctx, &output), [""; 0]);
+        let (text, status) = app.toolkits.apps.segmenter.status();
+        assert!(text.contains("click the image"), "{text}");
+        assert_eq!(status, toolkits::AppStatus::Plain);
+        assert_eq!(view_mask(&app.toolkits.apps.segmenter), before);
+        // A wrong number is a mistake, with or without the click.
+        app.toolkits.apps.segmenter.app.steps[1].tolerance = "x".into();
+        let output = settle(&mut app);
+        assert!(!app_framework_tests::red_texts(&ctx, &output).is_empty());
+        let (text, status) = app.toolkits.apps.segmenter.status();
+        assert!(text.contains("Tolerance"), "{text}");
+        assert_eq!(status, toolkits::AppStatus::Error);
+    }
 }

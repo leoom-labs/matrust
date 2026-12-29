@@ -339,6 +339,43 @@ pub(super) fn sample(
     }
 }
 
+/// Bounds the least-squares problem for `n` unknowns of a start.
+fn check_start(n: usize, len: usize) -> Result<()> {
+    if n.saturating_mul(len) > super::est::WORK_LIMIT {
+        return Err(format!(
+            "Estimating the start of the model: samples times model states exceeds the work \
+             bound ({}); use 'InitialCondition','z'",
+            super::est::WORK_LIMIT
+        ));
+    }
+    Ok(())
+}
+/// `errors` from a zero start less the combination of the start's columns that
+/// leaves the smallest sum of squares.
+fn without_start(errors: Vec<f64>, starts: &DMatrix<f64>) -> Result<Vec<f64>> {
+    if starts.ncols() == 0 {
+        return Ok(errors);
+    }
+    let errors = DVector::from_vec(errors);
+    let x0 = super::num::lstsq(starts, &errors)?;
+    Ok((errors - starts * x0).as_slice().to_vec())
+}
+/// The k-term FIR filter `h` of the innovations, polling `cancel` every block
+/// of samples.
+fn noise_sum(h: &[f64], eps: &[f64], cancel: &dyn Fn() -> Result<()>) -> Result<Vec<f64>> {
+    let k = h.len();
+    let block = (1 << 20) / k.max(1) + 1;
+    let mut out = Vec::with_capacity(eps.len());
+    for i in 0..eps.len() {
+        if i % block == 0 {
+            cancel()?;
+        }
+        let lo = (i + 1).saturating_sub(k);
+        out.push((lo..=i).map(|j| h[i - j] * eps[j]).sum());
+    }
+    Ok(out)
+}
+
 impl Model {
     pub fn continuous(&self) -> bool {
         self.ts == 0.
@@ -477,6 +514,79 @@ impl Model {
         }
         Ok(self.dss(t)?.simulate(u, None))
     }
+    /// The unknowns in the start of the one-step predictor: for a polynomial
+    /// model the past samples its recursion C F e = F D A y - D B u needs, for
+    /// the others the states.
+    fn start_order(&self, t: f64) -> Result<usize> {
+        let degree = |p: &[f64]| p.iter().rposition(|v| *v != 0.).unwrap_or(0);
+        Ok(match &self.s {
+            Structure::Poly { a, b, c, d, f } if !self.continuous() => {
+                let past_y = degree(f) + degree(d) + degree(a);
+                past_y.max(degree(d) + degree(b)).max(degree(c) + degree(f))
+            }
+            Structure::Ss { a, .. } if !self.continuous() => a.nrows(),
+            _ => self.dss(t)?.order(),
+        })
+    }
+    /// What the start adds to the k-step prediction errors of `len` samples:
+    /// one column per unknown of `start_order`. An input delay of the model is
+    /// no unknown: the input before the data counts as zero, as in `Dss`.
+    fn start_errors(
+        &self,
+        len: usize,
+        t: f64,
+        k: usize,
+        cancel: &dyn Fn() -> Result<()>,
+    ) -> Result<DMatrix<f64>> {
+        let n = self.start_order(t)?;
+        check_start(n, len)?;
+        match &self.s {
+            Structure::Poly { c, f, .. } if !self.continuous() => {
+                // Unknown i enters C F e = ... at sample i: shifts of 1/(C F).
+                let mut delta = vec![0.; len];
+                if let Some(v) = delta.first_mut() {
+                    *v = 1.;
+                }
+                let one = lfilter(&[1.], &conv(c, f), &delta);
+                let column = if k > 1 {
+                    noise_sum(&self.noise_impulse(k), &one, cancel)?
+                } else {
+                    one
+                };
+                Ok(DMatrix::from_fn(len, n, |i, j| {
+                    if i >= j { column[i - j] } else { 0. }
+                }))
+            }
+            Structure::Ss { a, c, k: gain, .. }
+                if !self.continuous() && c.nrows() == 1 && gain.iter().any(|v| *v != 0.) =>
+            {
+                // C A^i up to the horizon, then the predictor matrix A - K C.
+                let closed = a - gain.column(0) * c.row(0);
+                let mut o = DMatrix::zeros(len, n);
+                let mut row = c.row(0).into_owned();
+                for i in 0..len {
+                    o.row_mut(i).copy_from(&row);
+                    row = &row * if i + 1 < k { a } else { &closed };
+                }
+                Ok(o)
+            }
+            _ => Ok(self.dss(t)?.free(len)),
+        }
+    }
+    /// One-step prediction errors with the start of the model that makes them
+    /// smallest (least squares).
+    pub fn residuals(
+        &self,
+        y: &[f64],
+        u: &[f64],
+        t: f64,
+        cancel: &dyn Fn() -> Result<()>,
+    ) -> Result<Vec<f64>> {
+        let eps = self.innovations(y, u, t)?;
+        let starts = self.start_errors(eps.len(), t, 1, cancel)?;
+        cancel()?;
+        without_start(eps, &starts)
+    }
     /// One-step prediction errors with zero initial conditions.
     pub fn innovations(&self, y: &[f64], u: &[f64], t: f64) -> Result<Vec<f64>> {
         match &self.s {
@@ -549,7 +659,8 @@ impl Model {
             _ => delta,
         }
     }
-    /// k-step-ahead prediction (k = usize::MAX: pure simulation). The
+    /// k-step-ahead prediction (k = usize::MAX: pure simulation), from a zero
+    /// start or from the one with the smallest prediction errors. The
     /// k-term FIR filter of the innovations costs N k operations: bounded by
     /// `PREDICT_WORK` and polling `cancel` every block of output samples.
     pub fn predict(
@@ -558,10 +669,18 @@ impl Model {
         u: &[f64],
         t: f64,
         k: usize,
+        estimate: bool,
         cancel: &dyn Fn() -> Result<()>,
     ) -> Result<Vec<f64>> {
+        let less = |x: &[f64]| y.iter().zip(x).map(|(y, x)| y - x).collect::<Vec<f64>>();
         if k >= y.len() {
-            return self.simulate(u, t);
+            let yhat = self.simulate(u, t)?;
+            if !estimate {
+                return Ok(yhat);
+            }
+            let dss = self.dss(t)?;
+            check_start(dss.order(), y.len())?;
+            return Ok(less(&without_start(less(&yhat), &dss.free(y.len()))?));
         }
         if (y.len() as u64).saturating_mul(k as u64) > PREDICT_WORK {
             return Err(format!(
@@ -569,18 +688,13 @@ impl Model {
             ));
         }
         let eps = self.innovations(y, u, t)?;
-        let h = self.noise_impulse(k);
-        let mut out = Vec::with_capacity(y.len());
-        let block = (1 << 20) / k.max(1) + 1;
-        for (i, yt) in y.iter().enumerate() {
-            if i % block == 0 {
-                cancel()?;
-            }
-            let lo = (i + 1).saturating_sub(k);
-            let s: f64 = (lo..=i).map(|j| h[i - j] * eps[j]).sum();
-            out.push(yt - s);
+        let errors = noise_sum(&self.noise_impulse(k), &eps, cancel)?;
+        if !estimate {
+            return Ok(less(&errors));
         }
-        Ok(out)
+        let starts = self.start_errors(y.len(), t, k, cancel)?;
+        cancel()?;
+        Ok(less(&without_start(errors, &starts)?))
     }
     /// Number of free parameters (for FPE/AIC).
     pub fn parameters(&self) -> usize {

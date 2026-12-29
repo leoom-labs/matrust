@@ -18,7 +18,8 @@ impl MpcDesigner {
                     for (name,class) in ws.lti_models() {ui.selectable_value(&mut self.source_text,name.to_owned(),format!("{name} ({class})"));}
                     for source in &self.catalogue {ui.selectable_value(&mut self.source_text,source.name.clone(),format!("{} (mpc)",source.name));}
                 });
-                if !self.source_text.is_empty() {super::super::expression_message(ui,self.source(ws).map(|_|()));}
+                let source=if self.source_text.is_empty() {Ok(())} else {self.source(ws).map(|_|())};
+                super::super::expression_message(ui,source);
             });
             if ui.button("Create controller").clicked() {self.command=Some(Command::Create);}
             ui.add_space(crate::tokens::S);
@@ -70,7 +71,8 @@ impl MpcDesigner {
                 for (kind,rows) in [("MV",&mut s.mv),("OV",&mut s.ov)] {
                     for (i,row) in rows.iter_mut().enumerate() {
                         ui.push_id((kind,i),|ui| {
-                            ui.label(format!("{kind} {}: {} {} (plant channel {})",i+1,row.name,row.units,row.channel+1));
+                            let signal=match results::signal(row) {text if text.is_empty() => text, text => format!(": {text}")};
+                            ui.label(format!("{kind} {}{signal} (plant channel {})",i+1,row.channel+1));
                             egui::Grid::new("bounds").num_columns(2).spacing(egui::vec2(8.,4.)).show(ui,|ui| {
                                 for (j,label) in BOUNDS.iter().enumerate() {
                                     if kind=="OV" && (j==2||j==3) {continue}
@@ -124,9 +126,7 @@ pub(super) fn show_compact(
         }
         clicked = super::super::output_buttons(ui, host.ready(ws, busy));
     });
-    if let Some(error) = &host.app.error {
-        super::super::expression_message(ui, Err(error.clone()));
-    }
+    super::super::expression_message(ui, host.app.error.clone().map_or(Ok(()), Err));
     egui::ScrollArea::vertical()
         .id_salt("mpc_compact")
         .auto_shrink([false, false])

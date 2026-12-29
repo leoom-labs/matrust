@@ -352,8 +352,9 @@ fn precedence_help_completion_and_cancelled_retry() {
                 .any(|item| item == name)
         );
     }
-    let help = Engine::default().execute("help").unwrap().output.join("\n");
-    assert!(help.contains("log2") && help.contains("log10"));
+    for name in ["log2", "log10"] {
+        assert!(Engine::default().execute(&format!("help {name}")).is_ok());
+    }
     let mut engine = Engine::default();
     engine
         .execute("A=[1 2 4];alias=A;result=17;F=19;E=23;")

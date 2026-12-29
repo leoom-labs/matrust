@@ -417,3 +417,109 @@ fn faer_triangular_2000_timing_bound_vs_hager() {
         t_hager / t_bound
     );
 }
+
+/// Row permutation leaves the NumPy solution unchanged. Force pivots across
+/// multiple columns and exercise a wide right-hand side.
+#[test]
+fn pivoted_lu_matches_numpy_with_one_and_many_rhs() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/linalg/dense_square_solve.json")).unwrap();
+    let case = fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "general-600")
+        .unwrap();
+    let n = case["n"].as_u64().unwrap() as usize;
+    let k = case["k"].as_u64().unwrap() as usize;
+    let (a, b) = fill(
+        n,
+        k,
+        case["seed"].as_u64().unwrap(),
+        case["kind"].as_str().unwrap(),
+    );
+    let permuted = |source: &Matrix, columns: usize| {
+        let mut result = Vec::with_capacity(n * columns);
+        for col in 0..columns {
+            let base = (col % source.cols()) * n;
+            for row in 0..n {
+                result.push(source.data()[base + (row * 137 + 317) % n]);
+            }
+        }
+        Matrix::from_column_vec(n, columns, result).unwrap()
+    };
+    let a = permuted(&a, n);
+    let expected: Vec<_> = case["x"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    for rhs in [1, 35] {
+        let b = permuted(&b, rhs);
+        pool.install(|| {
+            let mut engine = Engine::default();
+            engine.variables.insert("A".into(), a.clone());
+            engine.variables.insert("B".into(), b.clone());
+            let out = engine.execute(r"X=A\B;").unwrap();
+            assert!(out.output.is_empty(), "{:?}", out.output);
+            let x = &engine.variables["X"];
+            assert_eq!((x.rows(), x.cols()), (n, rhs));
+            for (got, want) in x.data().iter().zip(expected.iter().cycle()) {
+                assert!((got - want).abs() < 1e-14, "{got} vs {want}");
+            }
+            assert!(
+                residual(a.data(), x.data(), b.data(), n, rhs)
+                    .into_iter()
+                    .all(|v| v.abs() < 1e-13)
+            );
+        });
+    }
+}
+
+#[test]
+fn repeated_solve_rechecks_modified_inputs_warnings_and_output_budget() {
+    let mut e = Engine::default();
+    let out = e
+        .execute(r"A=eye(96); A(1,2)=2; A(2,1)=1; b=ones(96,1); x=A\b;")
+        .unwrap();
+    assert!(out.output.is_empty());
+    assert_eq!(&e.variables["x"].data()[..2], &[1., 0.]);
+    let out = e.execute(r"B=[b 2*b]; x=A\B;").unwrap();
+    assert!(out.output.is_empty());
+    assert_eq!(&e.variables["x"].data()[96..98], &[2., 0.]);
+    let mut limits = e.limits_active();
+    limits.evaluation_units = Some(191);
+    e.limits_set(limits);
+    let error = e.execute(r"y=A\B;").unwrap_err();
+    assert!(error.contains("evaluation budget"), "{error}");
+    assert!(!e.variables.contains_key("y"));
+    e.limits_set(Default::default());
+    let original = e.variables["A"].data().as_ptr();
+    let out = e.execute(r"A(1,2)=1; x=A\b;").unwrap();
+    assert_eq!(e.variables["A"].data().as_ptr(), original);
+    assert_eq!(out.output, [SINGULAR]);
+    let out = e.execute(r"A(1,2)=NaN; x=A\b;").unwrap();
+    assert_eq!(out.output, [NONFINITE]);
+}
+
+#[test]
+fn solve_then_reshape_preserves_unique_writes_and_shared_aliases() {
+    let mut e = Engine::default();
+    e.execute(r"A=eye(96); A(1,2)=2; A(2,1)=1; b=ones(96,1); x=A\b;")
+        .unwrap();
+    let original = e.variables["A"].data().as_ptr();
+    e.execute("A=reshape(A,1,96*96); A(1)=42;").unwrap();
+    assert_eq!(e.variables["A"].data().as_ptr(), original);
+    assert_eq!(e.variables["A"].data()[0], 42.);
+    e.execute(r"A(1)=1; A=reshape(A,96,96); x=A\b; C=A; A=reshape(A,1,96*96); A(1)=42; y=C\b;")
+        .unwrap();
+    assert_eq!(e.variables["C"].data().as_ptr(), original);
+    assert_eq!(e.variables["C"].data()[0], 1.);
+    assert_eq!(e.variables["A"].data()[0], 42.);
+    assert_eq!(e.variables["y"].data(), e.variables["x"].data());
+}

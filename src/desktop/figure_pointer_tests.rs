@@ -877,73 +877,47 @@ fn improfile_three_clicks_enter_and_escape() {
     }
 }
 
-fn wait_cpselect_ready(app: &mut Workspace, ctx: &egui::Context) {
+fn wait_cpselect_ready(app: &mut Workspace, ctx: &egui::Context, picks: usize) -> egui::ViewportId {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        frame(app, ctx, vec![]);
-        let ready = ctx.data(|d| {
-            d.get_temp::<PlotTransform>(egui::Id::new("figure_pointer_transform_moving"))
-                .is_some()
-                && d.get_temp::<PlotTransform>(egui::Id::new("figure_pointer_transform_fixed"))
-                    .is_some()
-        });
-        if ready {
-            break;
+        // Require both transforms from the live child, painted after the worker
+        // published the preceding picks. Root and child have different layouts.
+        let before = app.detached.viewport_of(app.current_figure);
+        if let Some(viewport) = before {
+            ctx.data_mut(|d| {
+                for side in [0u8, 1] {
+                    d.remove::<PlotTransform>(egui::Id::new(("cpselect", viewport, side)));
+                }
+            });
         }
-        assert!(
-            app.busy,
-            "worker ended before cpselect pointer request: {:?}",
-            app.console
-        );
+        frame(app, ctx, vec![]);
+        if let Some(viewport) = before
+            && app.detached.viewport_of(app.current_figure) == Some(viewport)
+            && ctx.data(|d| {
+                [0u8, 1].into_iter().all(|side| {
+                    d.get_temp::<PlotTransform>(egui::Id::new(("cpselect", viewport, side)))
+                        .is_some()
+                })
+            })
+        {
+            let count = app.all_figures[&app.current_figure]
+                .all_axes()
+                .map(|(_, axes)| axes.extras.rois.len())
+                .sum::<usize>();
+            assert_eq!(count, picks);
+            return viewport;
+        }
+        assert!(app.busy, "cpselect worker ended early: {:?}", app.console);
         assert!(
             Instant::now() < deadline,
-            "cpselect pointer request not painted: {:?}",
+            "cpselect pointer request not painted after {picks} picks: {:?}",
             app.console
         );
         std::thread::sleep(Duration::from_millis(2));
     }
-    for _ in 0..3 {
-        frame(app, ctx, vec![]);
-    }
 }
 
-fn click_cpselect(app: &mut Workspace, ctx: &egui::Context, side: &str, xy: [f64; 2]) {
-    let key_name = if side == "moving" {
-        "figure_pointer_transform_moving"
-    } else {
-        "figure_pointer_transform_fixed"
-    };
-    let t: PlotTransform = ctx.data(|d| d.get_temp(egui::Id::new(key_name))).unwrap();
-    let pos = t.position_from_point(&PlotPoint::new(xy[0], xy[1]));
-    let target = app
-        .detached
-        .viewport_of(app.current_figure)
-        .unwrap_or(egui::ViewportId::ROOT);
-    for pressed in [true, false] {
-        frame_viewport(
-            app,
-            ctx,
-            target,
-            vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-            false,
-        );
-    }
-    ctx.data_mut(|d| {
-        d.remove_by_type::<PlotTransform>();
-    });
-    wait_cpselect_ready(app, ctx);
-}
-
-#[test]
-fn cpselect_two_click_pairs_and_close_returns_exact_coords() {
+fn cpselect_pairs(batched: bool) {
     let ctx = egui::Context::default();
     ctx.set_embed_viewports(false);
     let dir = tempfile::tempdir().unwrap();
@@ -952,25 +926,61 @@ fn cpselect_two_click_pairs_and_close_returns_exact_coords() {
     app.run(
         "m = zeros(20, 20); f = zeros(20, 20); [mp, fp] = cpselect(m, f, 'Wait', true);".into(),
     );
-    wait_cpselect_ready(&mut app, &ctx);
+    let mut target = wait_cpselect_ready(&mut app, &ctx, 0);
+    let mut events = Vec::new();
+    let mut picks = [
+        (0u8, [4., 5.]),
+        (1, [14., 15.]),
+        (0, [8., 12.]),
+        (1, [18., 6.]),
+    ];
+    if batched {
+        // Fixed image first, opposite to paint order.
+        picks.swap(0, 1);
+        picks.swap(2, 3);
+    }
+    for (index, (side, xy)) in picks.into_iter().enumerate() {
+        let t: PlotTransform = ctx
+            .data(|d| d.get_temp(egui::Id::new(("cpselect", target, side))))
+            .unwrap();
+        let pos = t.position_from_point(&PlotPoint::new(xy[0], xy[1]));
+        events.push(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            if !batched {
+                frame_viewport(&mut app, &ctx, target, std::mem::take(&mut events), false);
+            }
+        }
+        if !batched {
+            target = wait_cpselect_ready(&mut app, &ctx, index + 1);
+        }
+    }
+    if batched {
+        frame_viewport(&mut app, &ctx, target, events, false);
+        target = wait_cpselect_ready(&mut app, &ctx, picks.len());
+    }
 
-    // Pick 2 pairs across moving and fixed axes
-    click_cpselect(&mut app, &ctx, "moving", [4.0, 5.0]);
-    click_cpselect(&mut app, &ctx, "fixed", [14.0, 15.0]);
-    click_cpselect(&mut app, &ctx, "moving", [8.0, 12.0]);
-    click_cpselect(&mut app, &ctx, "fixed", [18.0, 6.0]);
-
-    // Close the cpselect figure viewport to finish Wait
-    let target = app
-        .detached
-        .viewport_of(app.current_figure)
-        .unwrap_or(egui::ViewportId::ROOT);
     frame_viewport(&mut app, &ctx, target, vec![], true);
     finish(&mut app, &ctx);
 
     // Column-major 2x2: rows [4, 5; 8, 12] and [14, 15; 18, 6]
     near(&app, "mp", &[4.0, 8.0, 5.0, 12.0]);
     near(&app, "fp", &[14.0, 18.0, 15.0, 6.0]);
+}
+
+#[test]
+fn cpselect_two_click_pairs_and_close_returns_exact_coords() {
+    cpselect_pairs(false);
+}
+
+#[test]
+fn cpselect_four_clicks_in_one_frame_return_both_pairs() {
+    cpselect_pairs(true);
 }
 
 fn close_pointer_viewport(app: &mut Workspace, ctx: &egui::Context) {
@@ -1099,8 +1109,9 @@ fn regression_marker_only_line_skips_segments_and_unmarked_points() {
 fn regression_cpselect_default_mouse_pairs_export_and_return() {
     for preload in ["", ",[2 3],[4 5]"] {
         let ctx = egui::Context::default();
-        // The native desktop routes classic-ui figures (including cpselect) through
-        // detached viewports; frame_viewport renders them without global renderer state.
+        // Exercise the native deferred callback. Embedded mode reports the
+        // child unavailable, docking and recreating it between pointer frames.
+        ctx.set_embed_viewports(false);
         let (mut app, ctx, _dir) =
             idle_in_context(&format!("h=cpselect(zeros(20),zeros(20){preload});"), ctx);
         // Both images must fit in the visible canvas before injecting clicks.
@@ -1109,7 +1120,7 @@ fn regression_cpselect_default_mouse_pairs_export_and_return() {
         let target = app
             .detached
             .viewport_of(app.current_figure)
-            .unwrap_or(egui::ViewportId::ROOT);
+            .expect("cpselect should have a detached viewport");
         for (column, xy) in [(0, [8., 9.]), (1, [14., 15.])] {
             let axes = app
                 .figure
@@ -1120,24 +1131,33 @@ fn regression_cpselect_default_mouse_pairs_export_and_return() {
                 .unwrap()
                 .1;
             let axes_id = axes.identity.clone();
-            // Under load the figure layout can lag `settle`; repaint the target until the
-            // click point maps inside the 1440x900 test viewport.
+            // A worker publication may replace the scene while a detached
+            // viewport is preparing it. The previous transform can still be
+            // on screen even when the current frame has no interactive plot.
+            // Wait for two fresh paints at the same position before clicking.
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440., 900.));
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let key = egui::Id::new("figure_pointer_axes");
+            type AxisTransforms = Vec<(matrust::ObjectIdentity, PlotTransform)>;
+            let mut last = None;
             let pos = loop {
-                let pos = ctx
-                    .data(|d| {
-                        d.get_temp::<Vec<(matrust::ObjectIdentity, PlotTransform)>>(egui::Id::new(
-                            "figure_pointer_axes",
-                        ))
-                    })
-                    .and_then(|ts| ts.into_iter().find(|(id, _)| id.same_object(&axes_id)))
-                    .map(|(_, t)| t.position_from_point(&PlotPoint::new(xy[0], xy[1])));
-                match pos {
-                    Some(p) if screen.contains(p) => break p,
-                    _ => assert!(Instant::now() < deadline, "click must be visible: {pos:?}"),
-                }
+                ctx.data_mut(|d| d.remove::<AxisTransforms>(key));
                 frame_viewport(&mut app, &ctx, target, vec![], false);
+                let pos = ctx
+                    .data(|d| d.get_temp::<AxisTransforms>(key))
+                    .and_then(|ts| ts.into_iter().find(|(id, _)| id.same_object(&axes_id)))
+                    .map(|(_, t)| t.position_from_point(&PlotPoint::new(xy[0], xy[1])))
+                    .filter(|p| screen.contains(*p) && !app.busy && app.detached.capture_ready());
+                if let Some(p) = pos
+                    && last == Some(p)
+                {
+                    break p;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "click target did not settle: {pos:?}"
+                );
+                last = pos;
                 std::thread::sleep(Duration::from_millis(5));
             };
             for pressed in [true, false] {

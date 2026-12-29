@@ -647,25 +647,19 @@ fn resample_isotropic(
     let cols = dims[1];
     let samples = dims.get(2).copied().unwrap_or(1);
 
-    let mut dzs: Vec<f64> = projs
-        .windows(2)
-        .map(|w| (w[1] - w[0]).abs())
-        .filter(|&d| d.is_finite() && d > 0.0)
-        .collect();
-    if dzs.is_empty() {
-        return Ok((
-            volume.clone(),
-            positions.to_vec(),
-            spacings.to_vec(),
-            orientations.to_vec(),
-            num_slices,
-        ));
+    // These projections are sorted along the slice normal, which may point
+    // toward decreasing patient coordinates. Each plane needs a unique position.
+    let mut dzs: Vec<f64> = projs.windows(2).map(|w| w[1] - w[0]).collect();
+    if dzs.iter().any(|&d| !d.is_finite() || d <= 0.0) {
+        return Err(
+            "dicomreadVolume: MakeIsotropic requires finite, distinct slice positions".into(),
+        );
     }
     dzs.sort_by(f64::total_cmp);
     let dz = dzs[dzs.len() / 2];
     let dy = spacings[0][0];
     let dx = spacings[0][1];
-    if !(dx.is_finite() && dy.is_finite() && dz.is_finite() && dx > 0.0 && dy > 0.0 && dz > 0.0) {
+    if !(dx.is_finite() && dy.is_finite() && dx > 0.0 && dy > 0.0) {
         return Err(
             "dicomreadVolume: MakeIsotropic requires finite positive pixel and slice spacing"
                 .into(),
@@ -691,14 +685,16 @@ fn resample_isotropic(
             max_elements,
         )?
     };
-    let total_z = (projs[num_slices - 1] - projs[0]).abs();
-    let new_slices = if (dz - target).abs() <= 1e-9 * target {
-        num_slices
-    } else {
-        checked_scaled_dim(total_z / target, 1, max_elements)?
-    };
+    // The median gap helps select a resolution, but only the full physical
+    // extent determines how many intervals fit between the two end planes.
+    let total_z = projs[num_slices - 1] - projs[0];
+    let new_slices = checked_scaled_dim(total_z / target, 1, max_elements)?;
 
-    if new_rows == rows && new_cols == cols && new_slices == num_slices {
+    if new_rows == rows
+        && new_cols == cols
+        && new_slices == num_slices
+        && dzs.iter().all(|&d| (d - dz).abs() <= 1e-9 * dz)
+    {
         return Ok((
             volume.clone(),
             positions.to_vec(),
@@ -713,7 +709,8 @@ fn resample_isotropic(
         .and_then(|n| n.checked_mul(samples))
         .and_then(|n| n.checked_mul(new_slices))
         .ok_or("dicomreadVolume: isotropic volume dimensions overflow")?;
-    if total_elems > max_elements {
+    // Even one-pixel slices need 3 position, 2 spacing and 6 orientation values.
+    if total_elems > max_elements || new_slices > max_elements / 11 {
         return Err("dicomreadVolume: isotropic volume exceeds memory/output limit".into());
     }
     engine.charge(total_elems)?;
@@ -728,11 +725,7 @@ fn resample_isotropic(
         .try_reserve_exact(total_elems)
         .map_err(|_| "dicomreadVolume: unable to allocate isotropic volume")?;
 
-    let z_scale = if new_slices > 1 {
-        (num_slices - 1) as f64 / (new_slices - 1) as f64
-    } else {
-        0.0
-    };
+    let z_step = total_z / (new_slices - 1) as f64;
     let c_scale = if new_cols > 1 {
         (cols - 1) as f64 / (new_cols - 1) as f64
     } else {
@@ -744,12 +737,35 @@ fn resample_isotropic(
         0.0
     };
 
+    // Both grids advance in projection order. Walk the source intervals once
+    // and use the same local weights for the pixels and their patient origins.
+    let mut new_pos = Vec::with_capacity(new_slices);
+    let mut z0 = 0;
     for nz in 0..new_slices {
         crate::dsp::check_cancel(&engine.cancel)?;
-        let fz = (nz as f64) * z_scale;
-        let z0 = (fz.floor() as usize).min(num_slices - 1);
-        let z1 = (z0 + 1).min(num_slices - 1);
-        let wz = fz - (z0 as f64);
+        let projection = if nz == new_slices - 1 {
+            projs[num_slices - 1]
+        } else {
+            projs[0] + nz as f64 * z_step
+        };
+        while z0 + 2 < num_slices && projs[z0 + 1] < projection {
+            z0 += 1;
+        }
+        let z1 = z0 + 1;
+        let wz = ((projection - projs[z0]) / (projs[z1] - projs[z0])).clamp(0.0, 1.0);
+        new_pos.push(std::array::from_fn(|axis| {
+            positions[z0][axis] * (1.0 - wz) + positions[z1][axis] * wz
+        }));
+        if new_rows == rows && new_cols == cols {
+            let plane_len = rows * cols * samples;
+            let lower = &src[z0 * plane_len..z1 * plane_len];
+            let upper = &src[z1 * plane_len..(z1 + 1) * plane_len];
+            for (a, b) in lower.chunks(8192).zip(upper.chunks(8192)) {
+                crate::dsp::check_cancel(&engine.cancel)?;
+                out_vals.extend(a.iter().zip(b).map(|(x, y)| x * (1.0 - wz) + y * wz));
+            }
+            continue;
+        }
         for s in 0..samples {
             for nc in 0..new_cols {
                 let fc = (nc as f64) * c_scale;
@@ -757,6 +773,9 @@ fn resample_isotropic(
                 let c1 = (c0 + 1).min(cols - 1);
                 let wc = fc - (c0 as f64);
                 for nr in 0..new_rows {
+                    if nr.is_multiple_of(8192) {
+                        crate::dsp::check_cancel(&engine.cancel)?;
+                    }
                     let fr = (nr as f64) * r_scale;
                     let r0 = (fr.floor() as usize).min(rows - 1);
                     let r1 = (r0 + 1).min(rows - 1);
@@ -792,21 +811,6 @@ fn resample_isotropic(
     )?
     .with_dims(&[new_rows, new_cols, samples, new_slices])?;
 
-    let p0 = positions[0];
-    let p_last = positions[num_slices - 1];
-    let mut new_pos = Vec::with_capacity(new_slices);
-    for nz in 0..new_slices {
-        let t = if new_slices > 1 {
-            (nz as f64) / ((new_slices - 1) as f64)
-        } else {
-            0.0
-        };
-        new_pos.push([
-            p0[0] + t * (p_last[0] - p0[0]),
-            p0[1] + t * (p_last[1] - p0[1]),
-            p0[2] + t * (p_last[2] - p0[2]),
-        ]);
-    }
     let new_sp = vec![[target, target]; new_slices];
     let new_ori = vec![orientations[0]; new_slices];
 

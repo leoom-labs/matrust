@@ -468,8 +468,9 @@ fn plot_forms_create_axes_and_lines() {
     assert_eq!(axes_and_series(&e), vec![1]);
     {
         let a = &e.figure.as_ref().unwrap().axes;
-        assert_eq!(a.title, "Nichols chart");
-        assert!(a.xlabel.contains("phase") && a.ylabel.contains("dB"));
+        assert_eq!(a.title, "Nichols Chart");
+        assert_eq!(a.xlabel, "Open-Loop Phase (deg)");
+        assert_eq!(a.ylabel, "Open-Loop Gain (dB)");
         assert!(!a.xgrid && !a.ygrid, "grid is off by default");
     }
     assert!(e.array("ans").is_none());

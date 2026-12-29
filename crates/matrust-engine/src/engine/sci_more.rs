@@ -749,6 +749,27 @@ fn sc2_parabola_coefs(h: &[f64], del: &[f64], y: &[f64]) -> Vec<[f64; 4]> {
     vec![[0., curvature, start, y[0]], [0., curvature, middle, y[1]]]
 }
 
+/// With four points both interior knots disappear. Build the single cubic
+/// by Newton divided differences, avoiding a nearly singular slope system
+/// when the two middle abscissae nearly coincide. Expand around each piece's
+/// own left endpoint, preserving the original sample as its constant term.
+pub(super) fn four_point_spline(x: &[f64], y: &[f64]) -> Vec<[f64; 4]> {
+    let slope = |i: usize| (y[i + 1] - y[i]) / (x[i + 1] - x[i]);
+    let d = [slope(0), slope(1), slope(2)];
+    let left = (d[1] - d[0]) / (x[2] - x[0]);
+    let right = (d[2] - d[1]) / (x[3] - x[1]);
+    let cubic = (right - left) / (x[3] - x[0]);
+    [(left, 2), (left, 0), (right, 1)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (quadratic, other))| {
+            let h = x[i + 1] - x[i];
+            let curvature = quadratic - cubic * (x[other] - x[i]);
+            [cubic, curvature - cubic * h, d[i] - curvature * h, y[i]]
+        })
+        .collect()
+}
+
 /// Not-a-knot cubic spline pieces (de Boor, A Practical Guide to Splines,
 /// rev. ed. 2001, ch. IV). The knot slopes solve the tridiagonal system
 /// h[k] s[k-1] + 2(h[k-1] + h[k]) s[k] + h[k-1] s[k+1] = 3(h[k] d[k-1] + h[k-1] d[k]),
@@ -757,9 +778,14 @@ fn sc2_parabola_coefs(h: &[f64], del: &[f64], y: &[f64]) -> Vec<[f64; 4]> {
 /// three the parabola through them.
 pub(super) fn sc2_spline_coefs(engine: &Engine, x: &[f64], y: &[f64]) -> Result<Vec<[f64; 4]>> {
     let n = x.len();
+    if n == 4 {
+        engine.check_cancel()?;
+        return Ok(four_point_spline(x, y));
+    }
     let (h, del) = sc2_differences(engine, x, y)?;
     let s = match n {
         2 => vec![del[0]; 2],
+        _ if del[0].is_finite() && del.iter().all(|&s| s == del[0]) => vec![del[0]; n],
         3 => return Ok(sc2_parabola_coefs(&h, &del, y)),
         _ => {
             // Row k holds sub[k] s[k-1] + diag[k] s[k] + sup[k] s[k+1].
@@ -915,6 +941,12 @@ pub fn sc2_weights(x: &[f64], t: f64, method: Method, uniform: bool) -> Vec<(usi
         return vec![(0, 1.)];
     }
     let k = sc2_interval(x, t);
+    if t == x[k] {
+        return vec![(k, 1.)];
+    }
+    if t == x[k + 1] {
+        return vec![(k + 1, 1.)];
+    }
     let s = (t - x[k]) / (x[k + 1] - x[k]);
     match method {
         Method::Nearest => {
@@ -952,8 +984,10 @@ pub(super) fn sc2_uniform(x: &[f64]) -> bool {
         return true;
     }
     let h = x[1] - x[0];
-    x.windows(2)
-        .all(|w| ((w[1] - w[0]) - h).abs() <= 1e-10 * h.abs().max(x[x.len() - 1].abs()))
+    // A large origin must not hide a genuinely different interval.
+    let scale = h.abs().max(x[0].abs()).max(x[x.len() - 1].abs());
+    let tolerance = (1e-10 * scale).min(h.abs() * 1e-6);
+    h.is_finite() && x.windows(2).all(|w| ((w[1] - w[0]) - h).abs() <= tolerance)
 }
 
 /// Interpolates 1-D data along a grid with any method.

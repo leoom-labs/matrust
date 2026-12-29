@@ -115,14 +115,14 @@ pub(super) fn interconnect(
         }
     }
     let mut result = direct_sum(e, paths, ts)?;
-    result.input = if *op == Token::Star {
-        b.input.clone()
+    let inputs = if *op == Token::Star {
+        b.inputs()
     } else if *op == Token::Slash {
-        b.output.clone()
+        b.outputs()
     } else {
-        a.input.clone()
+        a.inputs()
     };
-    result.output = a.output.clone();
+    result.set_signals(inputs, a.outputs());
     copy_metadata(&mut result, a, b);
     Ok(result)
 }
@@ -169,6 +169,7 @@ pub(super) fn direct_sum(e: &Engine, mut paths: Vec<Lti>, ts: f64) -> Result<Lti
         path.props.user_data = None;
         path.input = empty_name.as_ref().clone();
         path.output = empty_name.as_ref().clone();
+        path.props.units = [None, None];
     }
     let model = ss_model(
         Matrix::from_column_vec(states, states, a)?,
@@ -191,8 +192,8 @@ pub(super) fn direct_sum(e: &Engine, mut paths: Vec<Lti>, ts: f64) -> Result<Lti
 }
 
 pub(super) fn keep_outer_properties(result: &mut Lti, original: &Lti) {
-    result.input = original.input.clone();
-    result.output = original.output.clone();
+    result.set_signals(original.inputs(), original.outputs());
+    result.props.time_unit = original.props.time_unit;
     result.props.name = original.props.name.clone();
     result.props.notes = original.props.notes.clone();
     result.props.user_data = original.props.user_data.clone();

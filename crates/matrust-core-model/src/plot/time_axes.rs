@@ -1,7 +1,9 @@
 //! Datetime, duration, and categorical axis coordinate, tick, and label helpers.
 
-use crate::datetime_array::{DEFAULT_DATE_FORMAT, DateTimeValue, NANOS_PER_DAY};
+use crate::datetime_array::{DEFAULT_DATE_FORMAT, DEFAULT_FORMAT, DateTimeValue, NANOS_PER_DAY};
 use crate::datetime_array::{calendar, dur_text, text};
+
+use super::RulerKind;
 
 /// Fixed serial-day epoch (1970-01-01) for datetime axis coordinates.
 pub const EPOCH_DAYS: i64 = 719_529;
@@ -38,6 +40,11 @@ pub fn duration_unit_ms(format: &str) -> f64 {
         _ => 1_000.0,
     }
 }
+
+/// Tick labels of an axis that spans days: the year stands once under the axis.
+const DAY_FORMAT: &str = "MMM dd";
+/// Shorter ranges have ticks within the day.
+const DAY_SPAN: f64 = 1.5;
 
 /// Nice calendar ticks for a datetime axis range in plot days.
 /// Returns `(ticks, step_days, default_format)`.
@@ -103,7 +110,7 @@ pub fn datetime_ticks(range: [f64; 2]) -> (Vec<f64>, f64, &'static str) {
         return (out, (step_m as f64) * 30.4375, "MMM yyyy");
     }
 
-    if span >= 1.5 {
+    if span >= DAY_SPAN {
         let step_d = [1_i64, 2, 3, 5, 7, 10, 14]
             .into_iter()
             .find(|&s| span / (s as f64) <= 9.0)
@@ -120,10 +127,11 @@ pub fn datetime_ticks(range: [f64; 2]) -> (Vec<f64>, f64, &'static str) {
             }
             day += step_d;
         }
-        return (out, step_d as f64, DEFAULT_DATE_FORMAT);
+        return (out, step_d as f64, DAY_FORMAT);
     }
 
-    if span >= 2.0 / 24.0 {
+    // Two hours and two minutes themselves keep the finer ticks.
+    if span > 2.0 / 24.0 + 1e-9 {
         let hours_span = span * 24.0;
         let step_h = [1_i64, 2, 3, 4, 6, 12]
             .into_iter()
@@ -132,7 +140,7 @@ pub fn datetime_ticks(range: [f64; 2]) -> (Vec<f64>, f64, &'static str) {
         return subday_ticks(lo, hi, (step_h as f64) / 24.0, "HH:mm");
     }
 
-    if span >= 2.0 / 1440.0 {
+    if span > 2.0 / 1440.0 + 1e-9 {
         let mins_span = span * 1440.0;
         let step_m = [1_i64, 2, 5, 10, 15, 30]
             .into_iter()
@@ -149,6 +157,85 @@ pub fn datetime_ticks(range: [f64; 2]) -> (Vec<f64>, f64, &'static str) {
         "HH:mm:ss"
     };
     subday_ticks(lo, hi, step_s / 86_400.0, fmt)
+}
+
+/// Automatic limits of a datetime or duration axis: on to the next tick on
+/// both sides. A range that would become much wider, such as two weeks between
+/// month numbers, stays as it is.
+pub fn tick_aligned_limits(range: [f64; 2], kind: &RulerKind, format: Option<&str>) -> [f64; 2] {
+    let mut limits = range;
+    // A wider range can have wider ticks: go on until both ends are ticks.
+    for _ in 0..4 {
+        let next = match kind {
+            RulerKind::Datetime { .. } => aligned_dates(limits),
+            RulerKind::Duration {
+                format: own,
+                unit_ms,
+            } => {
+                let format = format.unwrap_or(if own.is_empty() {
+                    crate::duration_array::DEFAULT_FORMAT
+                } else {
+                    own
+                });
+                around(limits, duration_ticks(limits, *unit_ms, format).1)
+            }
+            _ => limits,
+        };
+        if next == limits {
+            break;
+        }
+        limits = next;
+    }
+    let (wide, own) = (limits[1] - limits[0], range[1] - range[0]);
+    if wide.is_finite() && wide <= 1.5 * own {
+        limits
+    } else {
+        range
+    }
+}
+
+/// The multiples of `step` next to `range`, never inside it.
+fn around([low, high]: [f64; 2], step: f64) -> [f64; 2] {
+    // The slack covers the rounding of a day count near 20000.
+    let first = (low / step + 1e-3).floor() * step;
+    let last = (high / step - 1e-3).ceil() * step;
+    [first.min(low), last.max(high)]
+}
+
+fn aligned_dates([low, high]: [f64; 2]) -> [f64; 2] {
+    let (_, step, _) = datetime_ticks([low, high]);
+    let span = high - low;
+    if span < DAY_SPAN {
+        return around([low, high], step);
+    }
+    if span < 45. {
+        let first = (low + 1e-9).floor();
+        let last = first + ((high - first) / step - 1e-9).ceil() * step;
+        return [first.min(low), last.max(high)];
+    }
+    // Whole months or years, counted in months as `datetime_ticks` does.
+    let months = if span >= 540. {
+        (step / 365.2425).round() as i64 * 12
+    } else {
+        (step / 30.4375).round() as i64
+    };
+    let start = |month: i64| {
+        let (year, month) = (month.div_euclid(12), month.rem_euclid(12) + 1);
+        calendar::from_fields(i128::from(year), i128::from(month), 1, 0).map(datetime_to_plot)
+    };
+    let index = |day: f64| {
+        let parts = calendar::parts(plot_to_datetime(day));
+        (parts.y * 12 + parts.mo as i64 - 1).div_euclid(months) * months
+    };
+    let (first, last) = (index(low), index(high));
+    let end = match start(last) {
+        Ok(day) if day >= high => Ok(day),
+        _ => start(last + months),
+    };
+    match (start(first), end) {
+        (Ok(first), Ok(end)) => [first.min(low), end.max(high)],
+        _ => [low, high],
+    }
 }
 
 fn subday_ticks(lo: f64, hi: f64, step: f64, fmt: &'static str) -> (Vec<f64>, f64, &'static str) {
@@ -193,13 +280,37 @@ fn nice_sub_step(raw: f64) -> f64 {
     nice * base
 }
 
-pub fn secondary_date_label(range: [f64; 2]) -> Option<String> {
-    let [lo, hi] = range;
-    if lo.is_finite() && hi.is_finite() && lo < hi && (hi - lo) < 1.0 {
-        Some(format_datetime_tick(lo, DEFAULT_DATE_FORMAT))
+/// The format of automatic tick labels over `range`. `own` is the display
+/// format of the plotted dates: one the user chose is kept for whole days, the
+/// default ones say more than a tick has room for.
+pub fn date_tick_format(range: [f64; 2], own: &str) -> &str {
+    let auto = datetime_ticks(range).2;
+    if auto == DAY_FORMAT && !matches!(own, "" | DEFAULT_DATE_FORMAT | DEFAULT_FORMAT) {
+        own
     } else {
-        None
+        auto
     }
+}
+
+/// What the tick labels over `range` leave out: the date under times of day,
+/// the year under days.
+pub fn secondary_date_label(range: [f64; 2], own: &str) -> Option<String> {
+    let [lo, hi] = range;
+    if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+        return None;
+    }
+    if hi - lo < DAY_SPAN {
+        return Some(format_datetime_tick(lo, DEFAULT_DATE_FORMAT));
+    }
+    if date_tick_format(range, own) != DAY_FORMAT {
+        return None;
+    }
+    let [first, last] = [lo, hi].map(|day| calendar::parts(plot_to_datetime(day)).y);
+    Some(if first == last {
+        first.to_string()
+    } else {
+        format!("{first}-{last}")
+    })
 }
 
 pub fn format_datetime_tick(d: f64, format: &str) -> String {

@@ -4,7 +4,7 @@ use super::*;
 use std::{hint::black_box, time::Instant};
 
 fn control(figure: &Figure) -> Vec<Vec<PlotPoint>> {
-    let budget = 8192 / figure.series_count().max(1);
+    let budget = crate::figure_zoom::series_budget(figure.series_count());
     let mut result = Vec::new();
     for (_, axes) in figure.all_axes() {
         let transforms = axes.axis_transforms();

@@ -1,28 +1,136 @@
 ---
 import Base from '../layouts/Base.astro';
 import { examples } from '../try/examples';
+import { MAX_CODE_BYTES } from '../lib/share';
 ---
 <Base title="Try online" app>
+  <noscript><section class="container page-heading"><h1>Browser console</h1><p>Enable JavaScript to run scripts in this browser, or <a href="/download/">download MatRust</a> to work offline.</p></section></noscript>
   <div class="container wide console-app">
-    <div class="console-title"><div><h1>Browser console.</h1><p>Write a script. Run it here.</p></div><p id="editor-keys">Ctrl / ⌘ + Enter to run · Esc then Tab leaves the editor · 10 s per run</p></div>
+    <div class="console-title">
+      <div><h1>Browser console.</h1><p>Write a script. Run it here.</p></div>
+      <p id="editor-keys"><span>Ctrl / ⌘ + Enter to run</span> <span>Esc then Tab leaves the editor</span></p>
+    </div>
     <p class="preview-banner" id="preview-banner" role="status" hidden>Preview engine: results are canned</p>
-    <div class="loading" id="engine-loading" role="status" hidden><label id="loading-label" for="engine-progress">Loading MatRust…</label><progress id="engine-progress" aria-labelledby="loading-label"></progress></div>
     <div class="console-grid">
       <section aria-label="Script editor">
         <div class="editor-shell">
-          <div class="editor-toolbar"><label class="sr-only" for="example-picker">Example</label><select class="example-picker" id="example-picker">{examples.map((example,i)=><option value={i}>{example.name}</option>)}</select><button class="primary" type="button" id="run">Run</button><button type="button" id="stop" disabled>Stop</button><button type="button" id="reset">Reset</button><button type="button" id="share">Share</button></div>
-          <div class="editor-area"><pre class="line-numbers" id="line-numbers" aria-hidden="true">1</pre><label class="sr-only" for="editor">Script</label><textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-describedby="editor-keys editor-note" maxlength="65536">{examples[0].code}</textarea></div>
+          <div class="editor-toolbar">
+            <label class="sr-only" for="example-picker">Example</label>
+            <select class="example-picker" id="example-picker" autocomplete="off">{examples.map((example,i)=><option value={i}>{example.name}</option>)}<option value="shared" hidden disabled>Shared script</option></select>
+            <button class="primary" type="button" id="run" aria-keyshortcuts="Control+Enter Meta+Enter">Run</button>
+            <button type="button" id="stop" disabled>Stop</button>
+            <button type="button" id="reset">Reset</button>
+            <button type="button" id="share">Share</button>
+          </div>
+          <div class="loading" id="engine-loading" role="status" hidden><label id="loading-label" for="engine-progress">Loading MatRust…</label><progress id="engine-progress" aria-labelledby="loading-label"></progress></div>
+          <p id="editor-status" aria-hidden="true"></p>
+          {/* Some browsers clip text before beforeinput. Allow one extra Unicode
+              scalar so an oversized edit can be detected even after clipping. */}
+          <div class="editor-area"><pre class="line-numbers" id="line-numbers" aria-hidden="true">1</pre><label class="sr-only" for="editor">Script</label><textarea id="editor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-describedby="editor-keys editor-note" maxlength={MAX_CODE_BYTES + 2}>{examples[0].code}</textarea></div>
         </div>
-        <p class="editor-note" id="editor-note">Runs on your device. No files, no toolboxes; same functions as the desktop app.</p>
-        <p class="editor-note">64 KB of code per run. Unsupported syntax and engine limits return an error. Stopping a run clears its workspace. <a id="report" href="https://github.com/leoom-labs/matrust/issues/new?template=script.yml&amp;version=browser&amp;os=browser" target="_blank" rel="noopener">Report a problem with this script</a></p>
+        <div class="editor-actions"><button type="button" id="view-results" aria-controls="command-output" aria-describedby="run-status" hidden>View results</button>
+        <button type="button" id="restore-script" hidden>Restore previous script</button></div>
+        <p class="editor-note" id="editor-note">Runs on your device without access to your files. Limit of 64 KiB (UTF-8) and 10 seconds per run. Examples share variables and figures. Reset or Stop clears the session. This tab can recover one script after reload.</p>
+        <details class="editor-note report-options">
+          <summary>Report a problem on GitHub</summary>
+          <a id="report" href="https://github.com/leoom-labs/matrust/issues/new?template=script.yml&amp;version=browser&amp;os=browser" target="_blank" rel="noreferrer">Open a blank report</a>
+          <p id="report-notice">If you include your script and output, GitHub receives them when the form opens, before you submit it. Remove private information first.</p>
+          <button id="report-with-code" type="button" aria-describedby="report-notice">Send script and output to GitHub</button>
+        </details>
       </section>
       <section aria-label="Results">
-        <div class="output-panel"><h2 class="panel-heading"><span>Command Window</span><span class="muted" id="run-status" role="status">Ready</span></h2><div class="command-output" id="command-output" role="log" aria-live="polite" aria-relevant="additions"><p class="output-placeholder small">Run a script to see output here. The engine loads on your first run.</p></div></div>
-        <div class="output-panel figures-section"><h2>Figures</h2><p id="figure-placeholder" class="muted small figure-placeholder">Plots from your script appear here.</p><div class="figure-grid" id="figures" hidden></div></div>
+        <div class="output-panel">
+          <div class="panel-heading">
+            <h2 id="command-title">Command Window</h2>
+            <span class="muted" id="run-status" role="status">Ready</span>
+          </div>
+          <div id="output-pages" hidden>
+            <button type="button" id="output-previous" aria-label="Previous output page" aria-controls="command-output">
+              <span>Previous</span>
+              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M13 4l-6 6 6 6" stroke="currentColor" stroke-width="2" fill="none"/></svg>
+            </button>
+            <div class="output-choice">
+              <select aria-label="Output page" aria-controls="command-output" aria-describedby="output-total" autocomplete="off"></select>
+              <span id="output-total"></span>
+            </div>
+            <button type="button" id="output-next" aria-label="Next output page" aria-controls="command-output">
+              <span>Next</span>
+              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4l6 6-6 6" stroke="currentColor" stroke-width="2" fill="none"/></svg>
+            </button>
+            <a download="matrust-output.txt">Save output</a>
+          </div>
+          <span class="sr-only" id="output-position" role="status"></span>
+          <div class="command-output" id="command-output" role="log" tabindex="0" aria-labelledby="command-title" aria-describedby="run-status output-position" aria-live="polite" aria-relevant="additions">
+            <p class="output-placeholder small">Run a script to see output here. The engine loads on your first run.</p>
+          </div>
+          <button type="button" id="back-to-editor" aria-controls="editor" hidden>Back to editor</button>
+        </div>
+        <div class="output-panel figures-section"><h2>Figures</h2><p id="figure-placeholder" class="muted small figure-placeholder">Plots from your script appear here.</p><p id="figure-note" class="muted small" role="status" hidden></p><div class="figure-grid" id="figures" hidden></div></div>
       </section>
     </div>
-    <section class="workspace-panel" aria-labelledby="workspace-title"><h2 id="workspace-title">Workspace</h2><div class="table-scroll"><table><thead><tr><th scope="col">Name</th><th scope="col">Class</th><th scope="col">Size</th><th scope="col">Value</th></tr></thead><tbody id="workspace"><tr><td class="workspace-empty" colspan="4">Workspace is empty.</td></tr></tbody></table></div></section>
-    <dialog class="figure-dialog" id="figure-dialog" aria-label="Enlarged figure"><button class="dialog-close" type="button" id="figure-close">Close figure</button><img id="figure-large" alt="Enlarged plot from the script" /></dialog>
+    <div class="workspace-panel">
+      <div class="workspace-heading">
+        <h2 id="workspace-title">Workspace</h2>
+        <span id="workspace-count" class="muted" role="status"></span>
+        <input type="search" id="workspace-filter" autocomplete="off" placeholder="Filter by name or class" aria-label="Filter variables by name or class" aria-controls="workspace" hidden />
+        <div id="workspace-pages" hidden>
+          <button type="button" id="workspace-previous" aria-label="Previous variables" aria-controls="workspace">Previous</button>
+          <button type="button" id="workspace-next" aria-label="Next variables" aria-controls="workspace">Next</button>
+        </div>
+      </div>
+      <div class="table-scroll" role="region" tabindex="0" aria-labelledby="workspace-title">
+        <table><thead><tr><th scope="col">Name</th><th scope="col">Class</th><th scope="col">Size</th><th scope="col">Value</th></tr></thead><tbody id="workspace"><tr><td class="workspace-empty" colspan="4">Workspace is empty.</td></tr></tbody></table>
+      </div>
+    </div>
+    <dialog class="figure-dialog" id="figure-dialog" aria-labelledby="figure-name">
+      <div class="figure-tools">
+        <strong id="figure-name" aria-live="polite"></strong>
+        <button type="button" id="figure-previous" aria-label="Previous figure" aria-keyshortcuts="ArrowLeft" title="Previous figure (←)">←</button>
+        <button type="button" id="figure-next" aria-label="Next figure" aria-keyshortcuts="ArrowRight" title="Next figure (→)">→</button>
+        <a id="figure-download" download title="Download SVG">SVG ↓</a>
+        <button type="button" id="figure-close" aria-label="Close figure" title="Close figure (Esc)" autofocus>×</button>
+      </div>
+      <img id="figure-large" alt="Enlarged plot from the script" />
+    </dialog>
   </div>
   <script>import '../try/console';</script>
 </Base>
+
+<style>
+  #output-pages:not([hidden]) {
+    container-type: inline-size;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  #output-pages > * {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    min-height: 44px;
+    font-size: 0.875rem;
+  }
+  #output-pages svg { display: none; }
+  /* Match the select's line, vertical padding and borders even for icon buttons. */
+  #output-pages :is(button, select) { height: max(44px, calc(1.5em + 18px)); }
+  #output-pages a { margin-inline-start: auto; }
+  .output-choice { flex-wrap: wrap; justify-content: center; column-gap: 8px; }
+  #output-total { white-space: nowrap; }
+  @container (width < 25rem) {
+    #output-pages button span { display: none; }
+    #output-pages svg { display: block; }
+    #output-pages button { justify-content: center; width: 44px; padding: 0; }
+    .output-choice { flex: 1 1 0; min-width: 0; }
+    #output-pages select { flex: auto; padding-inline: 4px; }
+    #output-pages a { flex-basis: 100%; justify-content: center; }
+  }
+  /* Leave room for the wrapped pager and Back to editor after a phone run. */
+  @media (max-width: 30em) {
+    #output-pages:not([hidden]) ~ #command-output {
+      max-height: clamp(120px, calc(100svh - 128px - 4rem), 480px);
+    }
+  }
+</style>

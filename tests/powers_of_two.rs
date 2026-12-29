@@ -261,7 +261,7 @@ fn typed_calls_csl_precedence_failure_and_cancellation_preserve_workspace() {
         assert!(builtin.execute(&format!("a={name}(figure(10));")).is_err());
         assert_eq!(builtin.figure_ids(), vec![10]);
         assert!(matrust::session::FUNCTIONS.contains(&name));
-        assert!(matrust::engine::HELP.contains(name));
+        assert!(Engine::default().execute(&format!("help {name}")).is_ok());
     }
     let mut engine = Engine::default();
     engine

@@ -178,15 +178,17 @@ fn spath_open_in(
     name: &str,
     root: Option<&Path>,
 ) -> Result<Option<(PathBuf, File)>> {
+    let mut path = PathBuf::with_capacity(folder.as_os_str().len() + name.len() + 4);
+    path.push(folder);
+    path.push(name);
     for extension in ["mr", "m"] {
-        let filename = format!("{name}.{extension}");
-        let path = folder.join(&filename);
+        path.set_extension(extension);
         match File::open(&path) {
             Ok(_) if root.is_some_and(|r| !path.canonicalize().is_ok_and(|p| p.starts_with(r))) => {
             }
             Ok(file) => {
                 #[cfg(any(windows, target_os = "macos"))]
-                if !dir_has_exact_name(folder, &filename) {
+                if !dir_has_exact_name(folder, &format!("{name}.{extension}")) {
                     continue;
                 }
                 return Ok(Some((path, file)));
@@ -204,14 +206,14 @@ fn spath_open_in(
 /// `name`.mr, else `name`.m; the first folder with either wins (reference
 /// precedence since R2026a: path position decides, and within one folder
 /// the @folder class comes before a plain file of that name).
-fn spath_open(
-    folders: &[PathBuf],
+fn spath_open<'a>(
+    folders: impl Iterator<Item = &'a Path>,
     name: &str,
     current: Option<&Path>,
 ) -> Result<Option<(PathBuf, File)>> {
     let class_folder = format!("@{name}");
     for directory in folders {
-        let root = (current != Some(directory.as_path())).then_some(directory.as_path());
+        let root = (current != Some(directory)).then_some(directory);
         let folder = directory.join(&class_folder);
         crate::files::read_fallback::note_lookup_stat();
         // One stat per folder; a folder `@name` without `name.m` (methods
@@ -315,6 +317,44 @@ pub fn spath_unknown_function(engine: &Engine, name: &str) -> String {
         return msg;
     }
     crate::help::unknown_function(name)
+}
+/// Whether a call with `name` and these arguments reaches nothing at all: no
+/// function file, no built-in (listed or internal) and no method of an object.
+/// Only asked once a call has failed.
+fn reaches_nothing(engine: &mut Engine, name: &str, args: &[Value]) -> bool {
+    crate::files::valid_name(name)
+        && !crate::help::is_supported(name)
+        && !name.starts_with("matrust")
+        && super::builtin_claims::claims(name).0 == 0
+        && !args.iter().any(|v| engine.obj_value_id(v).is_some())
+        && matches!(engine.resolve_function(name), Ok(None))
+}
+/// The error of a call whose arguments were refused with `error`. When nothing
+/// has the name, the name is what is wrong. `feval` answers for its target.
+pub(super) fn refused_call(
+    engine: &mut Engine,
+    name: &str,
+    args: &[Value],
+    error: String,
+) -> String {
+    let target = match args.first() {
+        Some(Value::Text(s) | Value::QuotedString(s)) if name == "feval" => {
+            Some(s.trim().to_owned())
+        }
+        Some(Value::Container(Array::Handle(h))) if name == "feval" && h.scope().is_none() => {
+            Some(h.func2str().trim_start_matches('@').to_owned())
+        }
+        _ => None,
+    };
+    let (name, args) = match &target {
+        Some(target) => (target.as_str(), &args[1..]),
+        None => (name, args),
+    };
+    if !reaches_nothing(engine, name, args) {
+        return error;
+    }
+    let message = spath_unknown_function(engine, name);
+    engine.raise(message, "MATLAB:UndefinedFunction".into())
 }
 /// Install a lexical scope for the lifetime of a private Stateflow interpreter.
 /// Never execute chart helper source at registration time.
@@ -647,26 +687,22 @@ impl FunctionState {
             .collect()
     }
     pub fn reset_run(&mut self) {
-        let directory = self.directory.take();
-        let search_path = std::mem::take(&mut self.search_path);
-        let spath_loaded = self.spath_loaded;
-        let spath_userpath = self.spath_userpath.take();
-        let mut lng = std::mem::take(&mut self.lng);
-        lng.thrown_stack = None;
-        lng.thrown_object = None;
-        let classes = self.classes.after_run();
-        // The base workspace's import list lasts until `clear import`.
-        let imports = std::mem::take(&mut self.imports);
-        *self = Self {
-            imports,
-            directory,
-            search_path,
-            spath_loaded,
-            spath_userpath,
-            lng,
-            classes,
-            ..Self::default()
-        };
+        // Preserve session state (path, imports, globals and persistents).
+        // Clear transient state in place on entry and exit, including errors.
+        self.lng.thrown_stack = None;
+        self.lng.thrown_object = None;
+        self.classes = self.classes.after_run();
+        self.spath_forget_lookups();
+        self.scope = None;
+        self.anonymous_parent = None;
+        self.hosts.clear();
+        self.slot_misses.0 = None;
+        self.document_private = None;
+        self.depth = 0;
+        self.retained_bytes = 0;
+        self.current = None;
+        self.arguments = None;
+        self.failure = None;
     }
 }
 #[derive(Clone)]
@@ -685,6 +721,21 @@ impl ResolvedFunction {
     }
     pub(super) fn file(&self) -> Option<&Path> {
         self.program.path.as_deref()
+    }
+    /// The same for every lookup of one definition while its file is loaded.
+    pub(super) fn identity(&self) -> (usize, usize) {
+        (Arc::as_ptr(&self.program) as usize, self.index)
+    }
+    /// The definition of an ordinary function: no method or constructor, not
+    /// bound to a running frame and from a file without nested functions.
+    pub(super) fn plain_definition(&self) -> Option<&syntax::FunctionDefinition> {
+        let program = &self.program;
+        (self.parent.is_none()
+            && program.class.is_none()
+            && program.method_of.is_none()
+            && program.scopes.is_empty())
+        .then(|| program.function(self.index))
+        .flatten()
     }
     pub(super) fn input_count(&self) -> usize {
         match &self.program.statements[self.index].kind {
@@ -879,9 +930,14 @@ pub(super) struct HandleCaller {
 }
 impl HandleScope {
     /// The function `name` of the file `file` in this scope: what a handle
-    /// to a local function made there calls after its file returned.
+    /// to a local function made there calls after its file returned. The
+    /// text of a document runs without a file; its handles name the document.
     pub(super) fn ctx_function(&self, name: &str, file: &Path) -> Option<ResolvedFunction> {
-        self.lookup.ctx_function(name, Some(file))
+        self.lookup.ctx_function(name, Some(file)).or_else(|| {
+            (self.document.as_deref() == Some(file))
+                .then(|| self.lookup.ctx_function(name, None))
+                .flatten()
+        })
     }
     /// A file of the scope runs (a function or script file): it gives the
     /// private folder and `mfilename`, not the document.
@@ -986,18 +1042,21 @@ impl Engine {
     /// folder, then the user search path. The ONE lookup order shared by
     /// calls, feval, handles, run, which, exist and help.
     pub fn spath_folders(&self) -> Vec<PathBuf> {
+        self.spath_order(true).map(Path::to_path_buf).collect()
+    }
+    fn spath_order(&self, include_path: bool) -> impl Iterator<Item = &Path> {
         let current = self.spath_current();
-        current
-            .map(Path::to_path_buf)
-            .into_iter()
-            .chain(
-                self.functions
-                    .search_path
-                    .iter()
-                    .filter(|p| Some(p.as_path()) != current)
-                    .cloned(),
-            )
-            .collect()
+        let search = if include_path {
+            &self.functions.search_path[..]
+        } else {
+            &[]
+        };
+        current.into_iter().chain(
+            search
+                .iter()
+                .map(PathBuf::as_path)
+                .filter(move |&p| Some(p) != current),
+        )
     }
     /// Every existing .mr/.m file for `name` in lookup order (class folders
     /// `@name` first, then plain files; .mr before .m within a folder); the
@@ -1038,21 +1097,6 @@ impl Engine {
         byte: &mut usize,
         out: &mut Execution,
     ) -> Result<()> {
-        if !statements
-            .iter()
-            .any(|s| matches!(s.kind, StatementKind::Function(_)))
-        {
-            // Script text of a named document. A function file keeps only its
-            // function frame (the branch below).
-            let result = self.lg3_document_script(Arc::from(source), |engine| {
-                engine.execute_statements(&statements, byte, out)
-            });
-            // This statement Vec is about to be dropped. Its address-keyed
-            // plans may not survive and match a later allocation at that address.
-            self.slot_plans.clear_sourceless();
-            result?;
-            return Ok(());
-        }
         let program = Arc::new(Program::new(Arc::from(source), statements, None));
         self.functions.source_bytes = source.len();
         self.functions.scope = Some(program.clone());
@@ -1313,7 +1357,7 @@ impl Engine {
         }
         let folders = node.folders.clone();
         self.check_cancel()?;
-        let program = match spath_open(&folders, name, None)? {
+        let program = match spath_open(folders.iter().map(PathBuf::as_path), name, None)? {
             Some((path, file)) => {
                 let qualifier = package
                     .iter()
@@ -1646,16 +1690,8 @@ impl Engine {
         // Current folder, then search path for an unqualified lookup; native
         // .mr wins over .m within a folder. The per-run cache reset also makes a
         // newly added .mr visible on the next run.
-        let folders = if include_path {
-            self.spath_folders()
-        } else {
-            self.spath_current()
-                .map(Path::to_path_buf)
-                .into_iter()
-                .collect()
-        };
-        let current = self.spath_current().map(Path::to_path_buf);
-        let Some((path, file)) = spath_open(&folders, name, current.as_deref())? else {
+        let opened = spath_open(self.spath_order(include_path), name, self.spath_current())?;
+        let Some((path, file)) = opened else {
             // A folder-only miss must not hide a subsequent search-path lookup.
             if include_path {
                 self.functions.files.insert(name.into(), None);
@@ -2017,6 +2053,21 @@ impl Engine {
         Ok(())
     }
     pub fn invoke_function(
+        &mut self,
+        resolved: ResolvedFunction,
+        args: Vec<Value>,
+        requested: usize,
+        targets: Option<&[Option<String>]>,
+        out: &mut Execution,
+    ) -> Result<Vec<Value>> {
+        // The recorder of a parfor worker is about the names of the loop body.
+        // The function has its own.
+        let recorder = self.parfor_record.take();
+        let result = self.unrecorded_invoke_function(resolved, args, requested, targets, out);
+        self.parfor_record = recorder;
+        result
+    }
+    fn unrecorded_invoke_function(
         &mut self,
         resolved: ResolvedFunction,
         args: Vec<Value>,
@@ -2431,6 +2482,25 @@ impl Engine {
         self.note_wrapped(&raw);
         wrapped
     }
+}
+
+/// Run `check` with names looked up as the body of `function` does; the caller's
+/// lookup context is back afterwards. The function itself does not run.
+pub(super) fn in_function_scope<T>(
+    engine: &mut Engine,
+    function: &ResolvedFunction,
+    check: impl FnOnce(&mut Engine) -> T,
+) -> T {
+    let caller = engine.functions.ctx_replace(LookupContext {
+        scope: Some(function.program.clone()),
+        current: Some(function.index),
+        ..LookupContext::default()
+    });
+    let arguments = engine.functions.arguments.take();
+    let result = check(engine);
+    engine.functions.arguments = arguments;
+    engine.functions.ctx_replace(caller);
+    result
 }
 
 /// Conservative, read-only lowering check. Existing resolver caches and file

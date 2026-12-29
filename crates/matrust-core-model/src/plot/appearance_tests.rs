@@ -205,12 +205,12 @@ fn fig_static_light_and_dark_preserve_source_and_reject_unsupported_objects_atom
     assert!(
         crate::files::matlab_figure_export_restriction(&unsupported)
             .unwrap()
-            .contains("bar export")
+            .contains("bar charts")
     );
     assert!(
         crate::files::save_matlab_figure_with_theme(&path, &unsupported, BaseTheme::Light, &cancel)
             .unwrap_err()
-            .contains("bar export")
+            .contains("bar charts")
     );
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert!(snapshot.same_snapshot(&unsupported));

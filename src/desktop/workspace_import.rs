@@ -16,6 +16,8 @@ fn memory_size(bytes: u64) -> String {
 pub struct Import {
     catalog: MatCatalog,
     pub(super) selected: BTreeSet<String>,
+    /// Still the first selection, everything that can be loaded.
+    untouched: bool,
     pub loading: bool,
     pub error: Option<String>,
     query: String,
@@ -40,11 +42,18 @@ impl Import {
                 .to_lowercase()
             })
             .collect();
+        // Everything that can be loaded starts ticked, so Load works at once.
+        let selected = catalog
+            .variables()
+            .filter(|v| v.unavailable.is_none())
+            .map(|v| v.name.clone())
+            .collect();
         Self {
             visible,
             search,
             catalog,
-            selected: BTreeSet::new(),
+            selected,
+            untouched: true,
             loading: false,
             error: None,
             query: String::new(),
@@ -69,6 +78,10 @@ impl Import {
         true
     }
     fn select_matching(&mut self) {
+        // A search narrows the first selection, later ones add to the choice.
+        if std::mem::take(&mut self.untouched) && !self.query.trim().is_empty() {
+            self.selected.clear();
+        }
         for &index in &self.visible {
             if let Some(variable) = self
                 .catalog
@@ -97,7 +110,7 @@ impl Workspace {
                 });
                 ui.horizontal_wrapped(|ui| {
                     if ui.button(if import.query.trim().is_empty() { "Select supported" } else { "Select matches" }).on_hover_text("Add supported matching variables. Hidden selections stay selected.").clicked() { import.update_filter(); import.select_matching(); }
-                    if ui.button("Clear selection").clicked() { import.selected.clear(); }
+                    if ui.button("Clear selection").clicked() { import.selected.clear(); import.untouched = false; }
                 });
             });
             let reset_scroll = import.update_filter();
@@ -133,6 +146,7 @@ impl Workspace {
                         ui.push_id(index,|ui|ui.horizontal(|ui| {
                             let mut selected=import.selected.contains(&variable.name);
                             if ui.add_enabled(variable.unavailable.is_none(),egui::Checkbox::without_text(&mut selected)).changed() {
+                                import.untouched = false;
                                 if selected {import.selected.insert(variable.name.clone());} else {import.selected.remove(&variable.name);}
                             }
                             ui.add_sized([140.,20.],egui::Label::new(&variable.name).truncate()).on_hover_text(&variable.name);

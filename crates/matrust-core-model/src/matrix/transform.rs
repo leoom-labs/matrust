@@ -3,6 +3,7 @@
 use super::{MAX_ELEMENTS, Matrix};
 use crate::Result;
 use rayon::prelude::*;
+use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const CHUNK: usize = 8192;
@@ -60,20 +61,26 @@ fn build(
     Ok(output)
 }
 
-fn scan(input: &[f64], out: &mut [f64], product: bool, cancel: &AtomicBool) -> Result<()> {
+fn scan(
+    input: &[f64],
+    out: &mut [MaybeUninit<f64>],
+    product: bool,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    assert_eq!(input.len(), out.len());
     let mut acc = input[0];
-    out[0] = acc;
+    out[0].write(acc);
     for (input, out) in input[1..].chunks(CHUNK).zip(out[1..].chunks_mut(CHUNK)) {
         check(cancel)?;
         if product {
             for (&value, dst) in input.iter().zip(out) {
                 acc *= value;
-                *dst = acc;
+                dst.write(acc);
             }
         } else {
             for (&value, dst) in input.iter().zip(out) {
                 acc += value;
-                *dst = acc;
+                dst.write(acc);
             }
         }
     }
@@ -253,56 +260,68 @@ impl Matrix {
             return Ok(self.clone());
         }
         let source = self.data();
-        let mut output = vec![0.; self.len()];
-        let combine = |a, b| if product { a * b } else { a + b };
-        if dim == 1 {
-            // Group short columns so scheduling never creates one job per element.
-            let columns_per_chunk = CHUNK.div_ceil(rows);
-            let chunk_len = columns_per_chunk * rows;
-            let work = |(chunk, dst): (usize, &mut [f64])| -> Result<()> {
+        if dim == 1 || rows == 1 {
+            // A row vector has just one contiguous lane, as does a column vector.
+            let lane = if dim == 1 { rows } else { cols };
+            // The public storage handle can be replaced by a Rust caller.
+            // Validate the shape before relying on complete lanes below.
+            if rows.checked_mul(cols) != Some(source.len()) {
+                return Err("Data does not match matrix dimensions".into());
+            }
+            let mut output = Vec::new();
+            output
+                .try_reserve_exact(source.len())
+                .map_err(|_| "Cannot allocate transform output")?;
+            let dst = &mut output.spare_capacity_mut()[..source.len()];
+            let chunk_len = CHUNK.div_ceil(lane) * lane;
+            let work = |(from, to): (&[f64], &mut [MaybeUninit<f64>])| -> Result<()> {
                 check(cancel)?;
-                let start = chunk * chunk_len;
-                for (column, out) in dst.chunks_mut(rows).enumerate() {
-                    let input = &source[start + column * rows..start + (column + 1) * rows];
+                for (input, out) in from.chunks(lane).zip(to.chunks_mut(lane)) {
                     scan(input, out, product, cancel)?;
                 }
                 Ok(())
             };
-            if self.len() >= PAR_CUMULATIVE && cols > 1 && rayon::current_num_threads() > 1 {
-                output
-                    .par_chunks_mut(chunk_len)
-                    .enumerate()
+            if self.len() >= PAR_CUMULATIVE && self.len() > lane && rayon::current_num_threads() > 1
+            {
+                source
+                    .par_chunks(chunk_len)
+                    .zip(dst.par_chunks_mut(chunk_len))
                     .try_for_each(work)?;
             } else {
-                output
-                    .chunks_mut(chunk_len)
-                    .enumerate()
+                source
+                    .chunks(chunk_len)
+                    .zip(dst.chunks_mut(chunk_len))
                     .try_for_each(work)?;
             }
-        } else if rows == 1 {
-            scan(source, &mut output, product, cancel)?;
-        } else {
-            // Column-major contiguous row tiles: no strided copies or temporary transpose.
+            check(cancel)?;
+            // SAFETY: source and destination have equal lengths divisible by
+            // lane. Each chunk contains whole lanes. scan writes the first
+            // value and all subsequent prefixes before returning success.
+            unsafe { output.set_len(source.len()) };
+            return Self::from_column_vec(rows, cols, output);
+        }
+        let mut output = vec![0.; self.len()];
+        let combine = |a, b| if product { a * b } else { a + b };
+        // Column-major contiguous row tiles: no strided copies or temporary transpose.
+        for first in (0..rows).step_by(CHUNK) {
+            check(cancel)?;
+            let end = (first + CHUNK).min(rows);
+            output[first..end].copy_from_slice(&source[first..end]);
+        }
+        for col in 1..cols {
+            let start = col * rows;
+            let (previous, rest) = output.split_at_mut(start);
+            let previous = &previous[start - rows..];
+            let current = &mut rest[..rows];
             for first in (0..rows).step_by(CHUNK) {
                 check(cancel)?;
                 let end = (first + CHUNK).min(rows);
-                output[first..end].copy_from_slice(&source[first..end]);
-            }
-            for col in 1..cols {
-                let start = col * rows;
-                let (previous, rest) = output.split_at_mut(start);
-                let previous = &previous[start - rows..];
-                let current = &mut rest[..rows];
-                for first in (0..rows).step_by(CHUNK) {
-                    check(cancel)?;
-                    let end = (first + CHUNK).min(rows);
-                    for ((dst, &a), &b) in current[first..end]
-                        .iter_mut()
-                        .zip(&previous[first..end])
-                        .zip(&source[start + first..start + end])
-                    {
-                        *dst = combine(a, b);
-                    }
+                for ((dst, &a), &b) in current[first..end]
+                    .iter_mut()
+                    .zip(&previous[first..end])
+                    .zip(&source[start + first..start + end])
+                {
+                    *dst = combine(a, b);
                 }
             }
         }

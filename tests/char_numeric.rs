@@ -181,6 +181,23 @@ fn strvcat_stacks_and_pads_character_rows() {
 }
 
 #[test]
+fn char_stacks_several_inputs_and_keeps_empty_ones_as_blank_rows() {
+    let engine = run(
+        "a=char('a','bcd'); b=char(\"a\",\"bcd\"); c=char({'a'},[98 99 100]); d=char('a','','bcd'); e=char('a',[],{'bcd'}); f=char([\"a\" \"b\"],'c');",
+    );
+    for name in ["a", "b", "c"] {
+        character(&engine, name, 2, 3, &[97, 98, 32, 99, 32, 100]);
+    }
+    for name in ["d", "e"] {
+        character(&engine, name, 3, 3, &[97, 32, 98, 32, 32, 99, 32, 32, 100]);
+    }
+    character(&engine, "f", 3, 1, &[97, 98, 99]);
+    // The name table of decsg, as its help page writes it.
+    let engine = run("ns=char('R1','R2','C1')';");
+    character(&engine, "ns", 2, 3, &[82, 49, 82, 50, 67, 49]);
+}
+
+#[test]
 fn mixed_numeric_concatenation_selects_char_storage() {
     let engine = run("a=[65 'a']; b=['a' 65]; c=[65 66;'cd']; d=[char([97;98]) [65;66]];");
     character(&engine, "a", 1, 2, &[65, 97]);

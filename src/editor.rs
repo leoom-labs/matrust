@@ -14,6 +14,21 @@ pub enum Style {
     Operator,
 }
 
+/// Whether the word at `start..end` is a statement that opens a block:
+/// `methods`, `methods (Static)`, each perhaps with a comment behind it.
+fn opens_block(source: &str, start: usize, end: usize) -> bool {
+    let before = source[..start].rsplit(['\r', '\n']).next().unwrap_or("");
+    let after = source[end..].split(['\r', '\n']).next().unwrap_or("");
+    let after = match after.trim_start().strip_prefix('(') {
+        Some(options) => match options.rsplit_once(')') {
+            Some((_, rest)) => rest,
+            None => return false,
+        },
+        None => after,
+    };
+    before.trim().is_empty() && (after.trim().is_empty() || after.trim_start().starts_with('%'))
+}
+
 /// Tolerant highlighting also works while an expression is incomplete. This is
 /// presentation only; the execution parser remains the authority on syntax.
 pub fn highlights(source: &str) -> Vec<(Range<usize>, Style)> {
@@ -21,6 +36,9 @@ pub fn highlights(source: &str) -> Vec<(Range<usize>, Style)> {
     let mut spans: Vec<(Range<usize>, Style)> = Vec::new();
     let mut i = 0;
     let mut can_end = false;
+    // Whether a class or function definition has begun: the block words of
+    // those are ordinary names elsewhere.
+    let (mut in_class, mut in_function) = (false, false);
     while i < b.len() {
         let start = i;
         let style;
@@ -82,29 +100,40 @@ pub fn highlights(source: &str) -> Vec<(Range<usize>, Style)> {
                 i += 1;
             }
             let name = &source[start..i];
-            style = if matches!(
-                name,
-                "if" | "else"
-                    | "elseif"
-                    | "end"
-                    | "for"
-                    | "parfor"
-                    | "spmd"
-                    | "while"
-                    | "function"
-                    | "return"
-                    | "break"
-                    | "continue"
-                    | "switch"
-                    | "case"
-                    | "otherwise"
-                    | "try"
-                    | "catch"
-                    | "clear"
-                    | "clc"
-                    | "hold"
-                    | "grid"
-            ) {
+            in_class |= name == "classdef";
+            in_function |= name == "function";
+            let block = match name {
+                "properties" | "methods" | "events" | "enumeration" => in_class,
+                "arguments" => in_function,
+                _ => false,
+            } && opens_block(source, start, i);
+            style = if block
+                || matches!(
+                    name,
+                    "if" | "else"
+                        | "elseif"
+                        | "end"
+                        | "for"
+                        | "parfor"
+                        | "spmd"
+                        | "while"
+                        | "function"
+                        | "return"
+                        | "break"
+                        | "continue"
+                        | "switch"
+                        | "case"
+                        | "otherwise"
+                        | "try"
+                        | "catch"
+                        | "classdef"
+                        | "global"
+                        | "persistent"
+                        | "clear"
+                        | "clc"
+                        | "hold"
+                        | "grid"
+                ) {
                 Style::Keyword
             } else if source[i..].trim_start().starts_with('(') {
                 Style::Function
@@ -231,6 +260,47 @@ pub fn replace_all(text: &str, needle: &str, replacement: &str) -> Result<(Strin
     result.push_str(&text[previous..]);
     Ok((result, count))
 }
+/// Map a character selection in `text` to the output of `replace_all`. An edge
+/// inside a match moves outward, so a selection keeps the whole replacement
+/// and a bare caret lands after it.
+pub fn replace_all_selection(
+    text: &str,
+    needle: &str,
+    replacement: &str,
+    selection: Range<usize>,
+) -> Range<usize> {
+    if needle.is_empty() {
+        return selection;
+    }
+    let replacement_chars = replacement.chars().count();
+    let start = char_byte(text, selection.start);
+    let end = char_byte(text, selection.end);
+    let map = |edge: usize, after: bool| {
+        let (mut chars, mut previous) = (0, 0);
+        for (at, _) in text.match_indices(needle) {
+            let match_end = at + needle.len();
+            if at >= edge {
+                break;
+            }
+            chars += text[previous..at].chars().count();
+            if edge < match_end && !after {
+                return chars;
+            }
+            chars += replacement_chars;
+            previous = match_end;
+            if edge <= match_end {
+                return chars;
+            }
+        }
+        chars + text[previous..edge].chars().count()
+    };
+    let mapped_end = map(end, true);
+    if start == end {
+        mapped_end..mapped_end
+    } else {
+        map(start, false)..mapped_end
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -281,5 +351,25 @@ mod tests {
         assert_eq!(replace_all(text, "α.x", "β").unwrap(), ("β β".into(), 2));
         assert!(replace_all(&"x".repeat(MAX_BYTES), "x", "xx").is_err());
         assert!(replace_all(text, "", "x").is_err());
+    }
+    #[test]
+    fn replace_all_selection_follows_text_in_characters() {
+        let text = "α.x α.x β";
+        let map = |r| replace_all_selection(text, "α.x", "é", r);
+        assert_eq!(map(0..0), 0..0);
+        assert_eq!(map(3..3), 1..1);
+        assert_eq!(map(8..8), 4..4); // before β
+        assert_eq!(map(8..9), 4..5); // β stays selected
+        assert_eq!(map(4..7), 2..3); // selected match -> its replacement
+        assert_eq!(map(5..5), 3..3); // caret inside a match -> after it
+        assert_eq!(map(1..6), 0..3); // edges inside matches move outward
+        assert_eq!(map(99..99), 5..5);
+        assert_eq!(replace_all_selection(text, "α.x", "", 8..9), 2..3);
+        assert_eq!(replace_all_selection(text, "none", "x", 2..5), 2..5);
+        let long = "a=1;\n".repeat(100_000);
+        assert_eq!(
+            replace_all_selection(&long, "a", "βγ", 250_000..250_001),
+            300_000..300_002
+        );
     }
 }

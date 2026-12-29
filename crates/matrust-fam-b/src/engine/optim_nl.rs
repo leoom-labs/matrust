@@ -31,6 +31,7 @@ pub(super) use super::lang_utils::{
     polyopt_option_name,
 };
 use super::{Engine, Execution, Value};
+use crate::display_format::counted;
 use crate::{Array, CharacterRow, FunctionHandle, Matrix, Result, StructArray};
 use nalgebra::{DMatrix, DVector};
 use std::collections::BTreeSet;
@@ -104,9 +105,6 @@ pub(super) fn onl_outputs(
     engine.check_cancel()?;
     if count > max_outputs(name) {
         return Err(format!("{name} does not support {count} outputs"));
-    }
-    if args.iter().any(|v| matches!(v, Value::QuotedString(_))) {
-        return Err("String array storage is not implemented; use char(...) explicitly".into());
     }
     let args = engine.text_arguments(args.to_vec())?;
     let count = count.max(1);
@@ -1510,8 +1508,9 @@ fn onl_fminunc(
         }
     };
     let message = format!(
-        "fminunc stopped after {iterations} iterations and {} function evaluations because {reason}; exitflag {flag}.",
-        problem.evaluations
+        "fminunc stopped after {} and {} because {reason}; exitflag {flag}.",
+        counted(iterations, "iteration"),
+        counted(problem.evaluations as usize, "function evaluation")
     );
     onl_final(engine, &options, flag, &message, out)?;
     let mut outputs = vec![problem.x_value(&x)?];
@@ -1975,8 +1974,9 @@ fn onl_least_squares(
         ""
     };
     let message = format!(
-        "{who} stopped after {iterations} iterations and {} function evaluations because {reason}; exitflag {flag}.{projection_note}",
-        problem.evaluations
+        "{who} stopped after {} and {} because {reason}; exitflag {flag}.{projection_note}",
+        counted(iterations, "iteration"),
+        counted(problem.evaluations as usize, "function evaluation")
     );
     onl_final(engine, &options, flag, &message, out)?;
     let mut outputs = vec![problem.x_value(&x)?];
@@ -2285,8 +2285,9 @@ fn onl_fsolve(
         }
     };
     let message = format!(
-        "fsolve stopped after {iterations} iterations and {} function evaluations because {reason}; exitflag {flag}.",
-        problem.evaluations
+        "fsolve stopped after {} and {} because {reason}; exitflag {flag}.",
+        counted(iterations, "iteration"),
+        counted(problem.evaluations as usize, "function evaluation")
     );
     onl_final(engine, &options, flag, &message, out)?;
     let mut outputs = vec![problem.x_value(&x)?];

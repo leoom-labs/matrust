@@ -4,6 +4,7 @@ use crate::theme::ThemedScrollArea;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use egui_plot::{PlotBounds, PlotItem, PlotPoint, PlotPoints, PlotTransform, Points};
 use matrust::plot::{Axes, LinePattern, PlotKind, Series};
+use std::borrow::Cow;
 
 #[derive(Default)]
 pub(super) struct Response {
@@ -76,8 +77,72 @@ fn title_height(axes: &Axes) -> f32 {
         })
 }
 
+/// Room for the sample line in front of a label, and the gap behind it.
+const ICON_WIDTH: f32 = 38.;
+const ICON_GAP: f32 = 4.;
+/// Above this many entries the labels are not measured: such a legend scrolls
+/// and takes the widest column.
+const MEASURED_ENTRIES: usize = 64;
+
+/// Width of one column: the longest entry (or the title), never more than the
+/// room the axes can give to a legend.
+fn column_width(
+    ui: &egui::Ui,
+    axes: &Axes,
+    entries: &[(usize, Cow<'_, Series>)],
+    columns: usize,
+    available: f32,
+    outside: bool,
+) -> f32 {
+    let widest = (available * if outside { 1. } else { 0.65 }).clamp(100., 240.);
+    if entries.len() > MEASURED_ENTRIES {
+        return widest;
+    }
+    let inset = 4. + 2. * ui.visuals().window_stroke().width;
+    let measure = |text: &str, interpreter, font, emphasis| {
+        let job = super::super::graphics_overlay::markup_job_styled(
+            text,
+            interpreter,
+            font,
+            Color32::BLACK,
+            emphasis,
+        );
+        ui.painter().layout_job(job).size().x
+    };
+    let emphasis = super::super::graphics_overlay::TextEmphasis::from(axes.extras.legend_style);
+    let label = entries
+        .iter()
+        .map(|(_, series)| {
+            measure(
+                &series.label,
+                axes.extras.legend_interpreter,
+                legend_font(ui, axes),
+                emphasis,
+            )
+        })
+        .fold(0., f32::max);
+    // The last term keeps the text clear of the border on the right.
+    let mut width = ICON_WIDTH + ICON_GAP + label.ceil() + 6. + inset;
+    if title_height(axes) > 0.
+        && let Some(title) = &axes.extras.legend_title
+    {
+        let title = measure(
+            &title.string,
+            title.interpreter,
+            egui::FontId::proportional((title.font_size * 4. / 3.) as f32),
+            super::super::graphics_overlay::TextEmphasis {
+                bold: title.bold,
+                italic: title.italic,
+            },
+        );
+        width = width.max((title.ceil() + 8. + inset) / columns as f32);
+    }
+    width.min(widest)
+}
+
 pub(super) fn extent(ui: &egui::Ui, axes: &Axes, available: Rect, outside: bool) -> Option<Vec2> {
-    let count = axes.legend_entries().count();
+    let entries: Vec<_> = axes.legend_entries().collect();
+    let count = entries.len();
     if !axes.legend || count == 0 || available.width() < 48. || available.height() < 32. {
         return None;
     }
@@ -94,9 +159,9 @@ pub(super) fn extent(ui: &egui::Ui, axes: &Axes, available: Rect, outside: bool)
     let rows = (((max_height - inset - title_height + 2.) / pitch).floor() as usize)
         .max(1)
         .min(total_rows);
-    let base_w = (available.width() * if outside { 1. } else { 0.65 }).clamp(100., 240.);
+    let column = column_width(ui, axes, &entries, columns, available.width(), outside);
     Some(egui::vec2(
-        (base_w * columns as f32).min(available.width()),
+        (column * columns as f32).min(available.width()),
         rows as f32 * pitch - 2. + inset + title_height,
     ))
 }
@@ -132,12 +197,41 @@ pub(super) fn show_placed(
     let (columns, total_rows) = legend_grid(axes, entries.len());
     let row_height = legend_row_height(ui, axes);
     let title_height = title_height(axes);
-    let base_width =
-        (available.width() * if placement.is_some() { 1. } else { 0.65 }).clamp(100., 240.);
+    let inset = 4. + 2. * ui.visuals().window_stroke().width;
+    // A legend of usual length shows all its names if the axes have the room;
+    // a long one takes half the height and scrolls.
+    let full = total_rows as f32 * (row_height + 2.) - 2. + inset + title_height;
+    let max_height = if placement.is_some() || (total_rows <= 12 && full <= available.height()) {
+        available.height()
+    } else {
+        (available.height() * 0.5).max(row_height + inset)
+    };
+    let shown_rows = (((max_height - inset - title_height + 2.) / (row_height + 2.)).floor()
+        as usize)
+        .max(1)
+        .min(total_rows);
+    let height = shown_rows as f32 * (row_height + 2.) - 2. + inset + title_height;
+    // An outside legend was given exactly the room that `extent` asked for.
     let width = if placement.is_some() && columns > 1 {
         available.width()
     } else {
-        (base_width * columns as f32).min(available.width())
+        let column = column_width(
+            ui,
+            axes,
+            &entries,
+            columns,
+            available.width(),
+            placement.is_some(),
+        );
+        // The scroll bar takes nothing from the names.
+        let bar = if total_rows > shown_rows {
+            crate::theme::scroll_style().allocated_width()
+        } else {
+            0.
+        };
+        (column * columns as f32 + bar)
+            .min(240. * columns as f32)
+            .min(available.width())
     };
     let border = if axes.extras.legend_box.is_on() {
         ui.visuals().window_stroke()
@@ -149,17 +243,6 @@ pub(super) fn show_placed(
     } else {
         Color32::TRANSPARENT
     };
-    let inset = 4. + 2. * ui.visuals().window_stroke().width;
-    let max_height = if placement.is_some() {
-        available.height()
-    } else {
-        (available.height() * 0.5).max(row_height + inset)
-    };
-    let shown_rows = (((max_height - inset - title_height + 2.) / (row_height + 2.)).floor()
-        as usize)
-        .max(1)
-        .min(total_rows);
-    let height = shown_rows as f32 * (row_height + 2.) - 2. + inset + title_height;
     // Explicit isolated capture mode drives the same input path as the user.
     let capture_id = egui::Id::new("legend_keyboard_capture");
     if ui.is_enabled()
@@ -346,7 +429,8 @@ pub(super) fn show_placed(
                                 if row >= entries.len() {
                                     break;
                                 }
-                                let (index, series) = entries[row];
+                                let (index, series) = &entries[row];
+                                let (index, series) = (*index, series.as_ref());
                                 let w = if columns == 1 { ui.available_width() } else { cell_width };
                                 let (_, rect) = ui.allocate_space(egui::vec2(w, row_height));
                         let response =
@@ -387,14 +471,14 @@ pub(super) fn show_placed(
                                 );
                             }
                         }
-                        let icon_width = 38_f32.min(rect.width() * 0.45);
+                        let icon_width = ICON_WIDTH.min(rect.width() * 0.45);
                         let icon = Rect::from_min_max(
                             rect.min,
                             egui::pos2(rect.left() + icon_width, rect.bottom()),
                         );
                         draw_icon_in_appearance(ui, series, icon, &mut shapes, appearance);
                         let text_rect =
-                            Rect::from_min_max(egui::pos2(icon.right() + 4., rect.top()), rect.max);
+                            Rect::from_min_max(egui::pos2(icon.right() + ICON_GAP, rect.top()), rect.max);
                         let color = if series.visible {
                             ui.visuals().text_color()
                         } else {
@@ -453,7 +537,7 @@ pub(super) fn show_placed(
     }
     ui.ctx().data_mut(|d| d.insert_temp(focus_key, focus_state));
     if let Some(index) = clicked {
-        let mut visible: Vec<_> = axes.series.iter().map(|s| s.visible).collect();
+        let mut visible = axes.legend_visibility();
         if ui.input(|i| i.modifiers.alt) {
             let isolated = entries.iter().all(|(i, s)| *i == index || !s.visible);
             for (i, _) in entries {
@@ -717,6 +801,35 @@ mod tests {
         );
         assert!((samples).same_storage(&axes.series[2].points));
     }
+    /// A legend with short names covered a third of the curves.
+    #[test]
+    fn a_legend_is_as_wide_as_its_longest_entry() {
+        let width = |names: [&str; 2]| {
+            let ctx = egui::Context::default();
+            let mut axes = Axes {
+                legend: true,
+                ..Default::default()
+            };
+            for name in names {
+                let mut series = Series::new(vec![[0., 1.]], PlotKind::Line);
+                series.label = name.into();
+                axes.series.push(series);
+            }
+            for _ in 0..3 {
+                frame(&ctx, &axes, vec![], egui::Modifiers::NONE, true);
+            }
+            let (output, response) = frame(&ctx, &axes, vec![], egui::Modifiers::NONE, true);
+            let rect = response.rect.unwrap();
+            for text in texts(&output) {
+                assert!(!text.galley.elided, "{} is cut", text.galley.text());
+                assert!(rect.contains_rect(text.visual_bounding_rect()));
+            }
+            rect.width()
+        };
+        let (short, long) = (width(["a", "b"]), width(["Measured current", "Filtered"]));
+        assert!(short < 80., "{short}");
+        assert!(long > short + 60. && long < 220., "{short} {long}");
+    }
     #[test]
     fn native_legend_locations_anchor_inside_view_and_remain_clickable() {
         use matrust::plot::LegendLocation;
@@ -836,6 +949,31 @@ mod tests {
                 .is_none()
         );
         assert!((samples).same_storage(&axes.series[1].points));
+    }
+    #[test]
+    fn a_legend_shows_all_names_and_scrolls_only_when_it_is_long() {
+        for (count, scrolls) in [(6, false), (10, false), (20, true)] {
+            let ctx = egui::Context::default();
+            let mut axes = Axes {
+                legend: true,
+                ..Default::default()
+            };
+            for i in 0..count {
+                let mut series = Series::new(vec![[0., 1.]], PlotKind::Line);
+                series.label = format!("quadratic {i:02}");
+                axes.series.push(series);
+            }
+            for _ in 0..3 {
+                frame(&ctx, &axes, vec![], egui::Modifiers::NONE, true);
+            }
+            let (output, response) = frame(&ctx, &axes, vec![], egui::Modifiers::NONE, true);
+            let names = texts(&output);
+            for text in &names {
+                assert!(!text.galley.elided, "{} is cut", text.galley.text());
+            }
+            assert_eq!(names.len() < count, scrolls, "{} of {count}", names.len());
+            assert!(response.rect.unwrap().height() < if scrolls { 150. } else { 300. });
+        }
     }
     #[test]
     fn native_legend_long_labels_are_bounded_virtualized_and_last_row_scrolls_into_view() {

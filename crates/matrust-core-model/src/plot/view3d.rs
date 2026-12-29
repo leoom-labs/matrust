@@ -193,7 +193,7 @@ impl Axes {
             range[0] = range[0].min(vz[0]);
             range[1] = range[1].max(vz[1]);
         }
-        super::resolve_limits(self.zlim, range, AxisTransform::default())
+        self.limits(2, range, AxisTransform::default())
     }
 }
 
@@ -871,6 +871,7 @@ impl Projection {
                     text.rotation = 90.;
                 }
                 text.color = axes.colors.is_some().then(|| rgb(label_colors[axis]));
+                text.keep_inside = true;
                 display.extras.texts.push(text);
             }
         }

@@ -777,7 +777,8 @@ impl Sink {
                 .and_then(|f| f.sync_all())
                 .map_err(|e| format!("VideoWriter: final sync: {e}"))?;
             // Windows: an exited ffmpeg or a virus scanner can hold the temp
-            // file for a moment (os error 5 / 32); retry for up to ~2 s.
+            // file for a moment (os error 5 / 32), some scanners for more than
+            // two seconds; retry for up to ~8 s, a stop request ends it.
             // When the retries run out, the first error (e.g. os error 32,
             // the file is in use) is reported, not the last.
             let mut tries = 0;
@@ -787,7 +788,7 @@ impl Sink {
                     Ok(()) => break,
                     Err(e)
                         if cfg!(windows)
-                            && tries < 40
+                            && tries < 160
                             && (e.kind() == std::io::ErrorKind::PermissionDenied
                                 || e.raw_os_error() == Some(32)) =>
                     {

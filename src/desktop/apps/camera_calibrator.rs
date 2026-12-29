@@ -1,8 +1,10 @@
 //! Clean-room Camera Calibrator app. Public behavior reference:
 //! https://www.mathworks.com/help/vision/ref/cameracalibrator-app.html
 use super::{App, AppKind, Host, Outputs, Runner, Snapshot, field};
+use crate::egui;
+use crate::response_plot::BoxZoom;
+use crate::theme::ThemedScrollArea;
 use crate::toolkits::Action;
-use eframe::egui;
 use matrust::{
     Array,
     engine::camcal_app_hooks::{CalibrationValues, Launch, TransferScope},
@@ -1367,6 +1369,8 @@ pub(crate) fn refresh(host: &mut Host<CameraCalibrator>, ctx: &egui::Context, _w
 
     if std::mem::take(&mut host.app.calibrate_requested) && !host.runner.running() {
         let spec = host.app.spec();
+        // "Exported …" spoke of the parameters before this calibration.
+        host.message.clear();
         submit_calibrate(host, ctx, spec);
     }
 
@@ -1629,32 +1633,6 @@ impl App for CameraCalibrator {
             "Estimate tangential distortion",
         );
         self.controls.note("Tangential", &r_tang);
-
-        ui.add_space(crate::tokens::S);
-        ui.horizontal_wrapped(|ui| {
-            let valid_square =
-                self.settings.square_size.is_finite() && self.settings.square_size > 0.0;
-            let can = !self.running && self.can_calibrate() && valid_square;
-            let r = ui.add_enabled(can, egui::Button::new("Calibrate"));
-            self.controls.note("Calibrate", &r);
-            if r.clicked() {
-                self.calibrate_requested = true;
-            }
-            let r = ui.add_enabled(self.running, egui::Button::new("Cancel"));
-            self.controls.note("Cancel", &r);
-            if r.clicked() {
-                self.cancel_requested = true;
-            }
-        });
-        if !self.settings.square_size.is_finite() || self.settings.square_size <= 0.0 {
-            super::expression_message(ui, Err("Square size must be positive and finite".into()));
-        }
-        if self.running {
-            crate::tokens::helper(ui, "Calibrating… detecting checkerboards and optimizing");
-        }
-        if let Some(error) = &self.error {
-            super::expression_message(ui, Err(error.clone()));
-        }
     }
 
     fn main_caption(&self) -> &'static str {
@@ -1713,6 +1691,10 @@ impl App for CameraCalibrator {
                 .and_then(|o| o.as_ref())
                 .cloned();
 
+            let marks = [
+                detected.as_ref().map(|_| "Detected (o)"),
+                reprojected.as_ref().map(|_| "Reprojected (+)"),
+            ];
             let marker_palette = crate::tokens::palette(ui.ctx());
             egui::ScrollArea::both()
                 .id_salt("camcal_view_scroll")
@@ -1720,7 +1702,7 @@ impl App for CameraCalibrator {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let id = egui::Id::new("camcal_view_image");
-                    egui_plot::Plot::new(id)
+                    crate::response_plot::new_picture(id)
                         .width(size.x)
                         .height(size.y)
                         .invert_y(true)
@@ -1767,19 +1749,21 @@ impl App for CameraCalibrator {
             } else {
                 String::new()
             };
-            crate::tokens::helper(
-                ui,
-                if self.show_undistorted && self.result.is_some() {
-                    format!("{img_name}    Undistorted{sampled}")
-                } else {
-                    format!("{img_name}    Detected (o)    Reprojected (+){sampled}")
-                },
-            );
+            let mut caption = img_name.to_owned();
+            if self.show_undistorted && self.result.is_some() {
+                caption += "    Undistorted";
+            }
+            for mark in marks.into_iter().flatten() {
+                caption = caption + "    " + mark;
+            }
+            crate::tokens::helper(ui, caption + &sampled);
         } else {
             let msg = if self.loading_sample() {
                 "Loading sample images…"
             } else if self.images.is_empty() {
                 "Add images or Use sample data to begin"
+            } else if self.selected_image.is_some() && self.view_error.is_none() {
+                "Loading image…"
             } else if self.running {
                 "Calibrating…"
             } else {
@@ -1882,8 +1866,8 @@ impl App for CameraCalibrator {
     fn summary(&self) -> Option<String> {
         self.result.as_ref().map(|r| {
             format!(
-                "Camera Calibrator: {} images, mean error {} px",
-                r.images_used,
+                "Camera Calibrator: {}, mean error {} px",
+                super::count(r.images_used, "image"),
                 super::short(r.mean_error)
             )
         })
@@ -1891,6 +1875,161 @@ impl App for CameraCalibrator {
 
     fn export_label(&self) -> &'static str {
         "Export camera parameters"
+    }
+}
+
+impl CameraCalibrator {
+    /// The foot of INPUTS: what is going on, over Calibrate and Cancel, which
+    /// stay in their place whatever stands above them.
+    fn foot_ui(&mut self, ui: &mut egui::Ui) {
+        if self.loading_sample() {
+            ui.disable();
+        }
+        let square = self.settings.square_size;
+        let valid_square = square.is_finite() && square > 0.0;
+        let checked = if valid_square {
+            Ok(())
+        } else {
+            Err("Square size must be positive and finite".into())
+        };
+        super::expression_message(ui, checked);
+        super::expression_message(ui, self.error.clone().map_or(Ok(()), Err));
+        ui.horizontal(|ui| {
+            let can = !self.running && self.can_calibrate() && valid_square;
+            let r = ui.add_enabled(can, egui::Button::new("Calibrate"));
+            self.controls.note("Calibrate", &r);
+            if r.clicked() {
+                self.calibrate_requested = true;
+            }
+            let r = ui.add_enabled(self.running, egui::Button::new("Cancel"));
+            self.controls.note("Cancel", &r);
+            if r.clicked() {
+                self.cancel_requested = true;
+            }
+            if self.running {
+                crate::tokens::helper(ui, "Calibrating…");
+            }
+        });
+    }
+
+    /// One bar per image, over the number the image has in the list, and the
+    /// line of the mean. Returns the image whose bar was clicked.
+    fn errors_ui(&mut self, ui: &mut egui::Ui) -> Option<usize> {
+        /// Narrower bars than this need a scroll bar.
+        const NARROWEST: f32 = 6.;
+        /// Room for a number of two digits.
+        const NUMBER: f64 = 18.;
+        /// The numbers of the other axis stand beside the bars.
+        const AXIS: f32 = 32.;
+        let res = self.result.as_ref()?;
+        let p = crate::tokens::palette(ui.ctx());
+        ui.horizontal(|ui| {
+            let (line, _) = ui.allocate_exact_size(egui::vec2(16., 8.), egui::Sense::hover());
+            let stroke = egui::Stroke::new(1.5, p.accent);
+            ui.painter().hline(line.x_range(), line.center().y, stroke);
+            let mean = super::short(res.mean_error);
+            crate::tokens::helper(ui, format!("Mean error, {mean} px"));
+        });
+        let used: Vec<usize> = (0..res.used_mask.len())
+            .filter(|i| res.used_mask[*i])
+            .collect();
+        let number = |image: usize| (image + 1) as f64;
+        let bars: Vec<_> = used
+            .iter()
+            .zip(&res.per_view_errors)
+            .map(|(image, value)| {
+                let selected = self.selected_image == Some(*image);
+                let fill = if selected { p.accent } else { p.text_muted };
+                egui_plot::Bar::new(number(*image), *value)
+                    .width(0.8)
+                    .fill(fill)
+            })
+            .collect();
+        let places = res.used_mask.len().max(1);
+        let width = ui.available_width().max(places as f32 * NARROWEST + AXIS);
+        let place = f64::from(width - AXIS) / places as f64;
+        let step = [1., 2., 5., 10., 20., 50., 100.]
+            .into_iter()
+            .find(|step| step * place >= NUMBER)
+            .unwrap_or(200.);
+        // What the pointer stands over: the image, and the mean of its corners.
+        let names: Vec<_> = self.images.iter().map(|entry| entry.name.clone()).collect();
+        let errors: Vec<_> = used
+            .iter()
+            .copied()
+            .zip(res.per_view_errors.iter().copied())
+            .collect();
+        let bar_at = move |x: f64| {
+            let near = |(image, _): &&(usize, f64)| (x - number(*image)).abs() <= 0.5;
+            errors.iter().find(near).copied()
+        };
+        let clicked_at = bar_at.clone();
+        let mut selected = None;
+        let controls = &mut self.controls;
+        let plot = |ui: &mut egui::Ui| {
+            let axis = egui_plot::AxisHints::new_x()
+                .label_spacing(1.0..=1.0)
+                .formatter(|mark, _| format!("{:.0}", mark.value));
+            crate::response_plot::new_plot("camcal_errors")
+                .custom_x_axes(vec![axis])
+                .x_grid_spacer(move |input| {
+                    let first = (input.bounds.0 / step).ceil().max(1.) as usize;
+                    let last = (input.bounds.1 / step).floor().min(places as f64 / step);
+                    (first..=last.max(0.) as usize)
+                        .map(|k| egui_plot::GridMark {
+                            value: k as f64 * step,
+                            step_size: step,
+                        })
+                        .collect()
+                })
+                .show_grid([false, true])
+                .include_x(0.5)
+                .include_x(number(places - 1) + 0.5)
+                .set_margin_fraction(egui::vec2(0., 0.05))
+                .width(width)
+                .height(150.0)
+                .allow_drag(false)
+                .allow_zoom(false)
+                .allow_scroll(false)
+                .label_formatter(move |at| {
+                    let (egui_plot::HoverPosition::NearDataPoint { position, .. }
+                    | egui_plot::HoverPosition::Elsewhere { position }) = at;
+                    let (image, error) = bar_at(position.x)?;
+                    let name = names.get(image).map_or("", String::as_str);
+                    Some(format!("{}  {name}\n{} px", image + 1, super::short(error)))
+                })
+                .show_box_zoom(ui, |plot| {
+                    #[cfg(test)]
+                    for (i, bar) in bars.iter().enumerate() {
+                        let middle = egui_plot::PlotPoint::new(bar.argument, bar.value / 2.0);
+                        let pos = plot.screen_from_plot(middle);
+                        controls.0.insert(
+                            format!("bar:{i}"),
+                            egui::Rect::from_center_size(pos, egui::vec2(2.0, 2.0)),
+                        );
+                    }
+                    #[cfg(not(test))]
+                    let _ = controls;
+                    // The bars' own texts end at the frame of the plot.
+                    plot.bar_chart(egui_plot::BarChart::new("Mean error", bars).allow_hover(false));
+                    plot.hline(
+                        egui_plot::HLine::new("Overall mean", res.mean_error)
+                            .color(p.accent)
+                            .allow_hover(false),
+                    );
+                    if plot.response().clicked()
+                        && let Some(pos) = plot.pointer_coordinate()
+                        && let Some((image, error)) = clicked_at(pos.x)
+                        && (0. ..=error).contains(&pos.y)
+                    {
+                        selected = Some(image);
+                    }
+                });
+        };
+        egui::ScrollArea::horizontal()
+            .id_salt("camcal_errors_scroll")
+            .show_themed(ui, plot);
+        selected
     }
 }
 
@@ -1903,91 +2042,28 @@ pub(crate) fn show(
 ) {
     collect_extrinsics_reply(&mut host.app);
     refresh(host, ui.ctx(), ws);
+    host.publish(ui, ws, busy);
     let mut export = false;
     let mut generate = false;
     let mut extrinsics = None;
-    super::three_areas(
+    super::three_areas_with_foot(
         ui,
         AppKind::CameraCalibrator,
         "CHECKERBOARD VIEW",
-        |ui, area| match area {
-            super::Area::Inputs => host.app.inputs_ui(ui, ws),
-            super::Area::Main => host.app.main_ui(ui),
-            super::Area::Output => {
+        |ui, part| match part {
+            super::Part::Area(super::Area::Inputs) => host.app.inputs_ui(ui, ws),
+            super::Part::Foot => host.app.foot_ui(ui),
+            super::Part::Area(super::Area::Main) => host.app.main_ui(ui),
+            super::Part::Area(super::Area::Output) => {
                 if host.app.loading_sample() {
                     ui.disable();
                 }
                 super::result_block(ui, &host.app.results());
                 ui.add_space(crate::tokens::S);
                 ui.label("Reprojection Errors");
-                if let Some(res) = &host.app.result {
-                    let palette = crate::tokens::palette(ui.ctx());
-                    let used: Vec<usize> = res
-                        .used_mask
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, used)| used.then_some(i))
-                        .collect();
-                    let bars: Vec<_> = res
-                        .per_view_errors
-                        .iter()
-                        .enumerate()
-                        .map(|(i, value)| {
-                            egui_plot::Bar::new((i + 1) as f64, *value).width(0.8).fill(
-                                if used.get(i).copied() == host.app.selected_image {
-                                    palette.accent
-                                } else {
-                                    palette.text_muted
-                                },
-                            )
-                        })
-                        .collect();
-                    let mut selected = None;
-                    egui::ScrollArea::horizontal()
-                        .id_salt("camcal_errors_scroll")
-                        .show(ui, |ui| {
-                            egui_plot::Plot::new("camcal_errors")
-                                .width(ui.available_width().max(bars.len() as f32 * 25.0))
-                                .height(180.0)
-                                .allow_drag(false)
-                                .allow_zoom(false)
-                                .allow_scroll(false)
-                                .show(ui, |plot| {
-                                    #[cfg(test)]
-                                    for (i, value) in res.per_view_errors.iter().enumerate() {
-                                        let pos = plot.screen_from_plot(egui_plot::PlotPoint::new(
-                                            (i + 1) as f64,
-                                            value / 2.0,
-                                        ));
-                                        host.app.controls.0.insert(
-                                            format!("bar:{i}"),
-                                            egui::Rect::from_center_size(pos, egui::vec2(2.0, 2.0)),
-                                        );
-                                    }
-                                    plot.bar_chart(egui_plot::BarChart::new("Mean error", bars));
-                                    plot.hline(
-                                        egui_plot::HLine::new("Overall mean", res.mean_error)
-                                            .color(palette.accent),
-                                    );
-                                    if plot.response().clicked()
-                                        && let Some(pos) = plot.pointer_coordinate()
-                                    {
-                                        let i = pos.x.round() as isize - 1;
-                                        if i >= 0
-                                            && (pos.x - (i + 1) as f64).abs() <= 0.4
-                                            && pos.y >= 0.0
-                                            && res
-                                                .per_view_errors
-                                                .get(i as usize)
-                                                .is_some_and(|value| pos.y <= *value)
-                                        {
-                                            selected = used.get(i as usize).copied();
-                                        }
-                                    }
-                                });
-                        });
-                    if let Some(i) = selected {
-                        host.app.selected_image = Some(i);
+                if host.app.result.is_some() {
+                    if let Some(image) = host.app.errors_ui(ui) {
+                        host.app.selected_image = Some(image);
                         host.app.reset_view();
                     }
                 } else {
@@ -2002,8 +2078,8 @@ pub(crate) fn show(
                     if r.clicked() {
                         extrinsics = Some("CameraCentric");
                     }
-                    let r = ui.add_enabled(ready, egui::Button::new("PatternCentric"));
-                    host.app.controls.note("PatternCentric", &r);
+                    let r = ui.add_enabled(ready, egui::Button::new("Pattern-centric"));
+                    host.app.controls.note("Pattern-centric", &r);
                     if r.clicked() {
                         extrinsics = Some("PatternCentric");
                     }
@@ -2038,7 +2114,7 @@ pub(crate) fn show(
         match stager.stage_export(&result.values, names.each_ref().map(String::as_str)) {
             Ok(script) => {
                 host.app.error = None;
-                host.message = format!("Exported {} to the workspace", names.join(", "));
+                host.message = host.own.started(names.to_vec(), ws);
                 *action = Some(Action::Script(script));
             }
             Err(error) => {
@@ -2083,7 +2159,7 @@ fn pick_files(ws: &Snapshot) -> Option<Vec<String>> {
     }
     #[cfg(not(test))]
     {
-        let mut dialog = rfd::FileDialog::new()
+        let mut dialog = crate::file_dialogs::FileDialog::new()
             .add_filter("Images", &IMAGE_FILES)
             .add_filter("All files", &["*"]);
         if let Some(folder) = ws.folder() {
@@ -2106,7 +2182,7 @@ fn pick_folder(ws: &Snapshot) -> Option<String> {
     }
     #[cfg(not(test))]
     {
-        let mut dialog = rfd::FileDialog::new();
+        let mut dialog = crate::file_dialogs::FileDialog::new();
         if let Some(folder) = ws.folder() {
             dialog = dialog.set_directory(folder);
         }

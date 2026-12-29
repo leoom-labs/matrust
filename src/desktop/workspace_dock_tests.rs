@@ -280,3 +280,138 @@ fn selected_value_cache_is_dropped_and_the_line_cap_holds_for_block_path() {
     for _ in 0..3 { frame_at(&mut app, &ctx, egui::vec2(1440., 900.), vec![]); }
     assert!(app.selected_display.is_none(), "cache kept the cleared array alive");
 }
+
+#[test]
+fn tall_selected_value_matches_the_start_of_the_full_display() {
+    use matrust::display_format::{DisplayFormat, Notation, disp};
+    let mut engine = matrust::Engine::default();
+    engine.execute("k=(1:3000)'; whole=k; late=[k;0.5]; scaled=[k/7;123456.789]; tiny=k*1e-9; \
+        wide=k(1:300)*(1:30)/7; bigint=[k;-1234567890]; special=[NaN;-Inf;k/3]; negative=[k/7;-98765.4]; \
+        zeros1=zeros(3000,2); short1=k(1:41)/3; few=k(1:21)/3;").unwrap();
+    for (name, value) in &engine.workspace() {
+        for long in [false, true] {
+            for compact in [false, true] {
+                for notation in [Notation::Fixed, Notation::General, Notation::Scientific, Notation::Engineering] {
+                    let format = DisplayFormat { long, compact, notation, ..Default::default() };
+                    let shown = workspace_dock::selected_value_display(value, &format);
+                    let Ok(full) = disp(value, &format) else {
+                        assert_eq!(shown, value.preview(8), "{name} {format:?}");
+                        continue;
+                    };
+                    let full = full.unwrap();
+                    let mut lines: Vec<&str> = full.lines().collect();
+                    assert!(lines.len() > 20, "{name}");
+                    lines.truncate(19);
+                    let expected = format!("{}\n... ({} x {})", lines.join("\n"), value.rows(), value.cols());
+                    assert_eq!(shown, expected, "{name} {format:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn wide_selected_value_matches_wrapped_columns_and_output_limits() {
+    use matrust::display_format::{DisplayFormat, Notation, disp};
+    for (rows, cols) in [(1, 2048), (2, 600), (10, 180), (40, 60), (41, 60)] {
+        let mut data = vec![7.; rows * cols];
+        data[rows * cols - 1] = -123456.789;
+        let array = matrust::Array::from(matrust::Matrix::from_column_vec(rows, cols, data).unwrap());
+        for (width, compact, notation, max_bytes) in [
+            (107, false, Notation::Fixed, 2 << 20),
+            (13, true, Notation::Scientific, 2 << 20),
+            (80, true, Notation::General, 2 << 20),
+            (107, false, Notation::Fixed, 4096),
+        ] {
+            let format = DisplayFormat { width, compact, notation, max_bytes, ..Default::default() };
+            let expected = match disp(&array, &format) {
+                Ok(Some(full)) => {
+                    assert!(full.lines().count() > 20);
+                    let prefix = full.lines().take(19).collect::<Vec<_>>().join("\n");
+                    format!("{prefix}\n... ({rows} x {cols})")
+                }
+                Err(_) => array.preview(8),
+                Ok(None) => panic!("nonempty numeric matrix had no display"),
+            };
+            assert_eq!(workspace_dock::selected_value_display(&array, &format), expected,
+                "{rows} x {cols} {format:?}");
+        }
+    }
+}
+
+#[test]
+fn selected_value_scrolls_horizontally_in_a_narrow_dock() {
+    let ctx = egui::Context::default();
+    let size = egui::vec2(960., 650.);
+    let mut app = legacy_sample_desktop(ctx.clone(), true);
+    app.run("wide=1:100;".into());
+    finish(&mut app);
+    app.selected = Some("wide".into());
+    choose_workspace_position(&mut app, &ctx, size, "Right");
+    click_label_at(&mut app, &ctx, size, "Selected value");
+    let text = workspace_dock::selected_value_display(&app.variables["wide"], &app.display_format);
+    let painted = |app: &mut Workspace| {
+        for _ in 0..12 { frame_at(app, &ctx, size, vec![]); }
+        let output = frame_at(app, &ctx, size, vec![]);
+        workspace_height_labels(&output).into_iter()
+            .find(|(s, _, _)| s == &text).expect("visible selected-value text")
+    };
+    let (_, before, clip) = painted(&mut app);
+    assert!(before.width() > clip.width());
+    let pointer = before.intersect(clip).center();
+    frame_at(&mut app, &ctx, size, vec![
+        egui::Event::PointerMoved(pointer),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-80., 0.),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        },
+    ]);
+    let (_, after, _) = painted(&mut app);
+    assert!(after.left() < before.left() - 20., "{before:?} -> {after:?}");
+}
+
+#[test]
+fn folded_selected_value_formats_nothing_until_it_is_opened() {
+    let ctx = egui::Context::default();
+    let size = egui::vec2(1440., 900.);
+    let mut app = legacy_sample_desktop(ctx.clone(), true);
+    app.run("big=(1:100000)'/7;".into());
+    finish(&mut app);
+    app.selected = Some("big".into());
+    choose_workspace_position(&mut app, &ctx, size, "Right");
+    for open in [false, true, false] {
+        for _ in 0..12 { frame_at(&mut app, &ctx, size, vec![]); }
+        assert_eq!(app.selected_display.is_some(), open, "preview open: {open}");
+        click_label_at(&mut app, &ctx, size, "Selected value");
+    }
+}
+
+#[test]
+#[ignore = "release timing of the selected-value text, including scaling and formatting"]
+fn selected_value_release_measurement() {
+    use matrust::display_format::{DisplayFormat, disp};
+    use std::hint::black_box;
+    use std::time::Instant;
+    let format = DisplayFormat::default();
+    for (rows, cols) in [(100_000, 1), (1, 100_000), (2, 50_000), (10, 10_000), (316, 316), (100, 100)] {
+        let values = (0..rows * cols).map(|k| k as f64 / 7.).collect();
+        let array = matrust::Array::from(matrust::Matrix::from_column_vec(rows, cols, values).unwrap());
+        let display = || workspace_dock::selected_value_display(black_box(&array), &format);
+        let full = || disp(black_box(&array), &format).unwrap().unwrap();
+        let text = full();
+        let prefix = text.lines().take(19).collect::<Vec<_>>().join("\n");
+        assert_eq!(display(), format!("{prefix}\n... ({rows} x {cols})"));
+        let mut samples = [Vec::new(), Vec::new()];
+        for i in 0..15 {
+            for j in [i % 2, 1 - i % 2] {
+                let start = Instant::now();
+                black_box(if j == 0 { full() } else { display() });
+                samples[j].push(start.elapsed().as_nanos());
+            }
+        }
+        for times in &mut samples { times.sort_unstable(); }
+        println!("preview,{rows},{cols},{},{}",samples[0][7],samples[1][7]);
+    }
+}

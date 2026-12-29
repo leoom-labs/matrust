@@ -237,7 +237,8 @@ pub(in crate::engine) fn call(
         }
         for (bin, g) in distances {
             let a = bin as f64 / 31.;
-            patch(e, out, g, vec![a, a, 0.], "Distance")?;
+            // Yellow for near neighbours, black for far ones.
+            patch(e, out, g, vec![1. - a, 1. - a, 0.], "Distance")?;
         }
         if name == "plotsompos" {
             e.call(
@@ -251,6 +252,10 @@ pub(in crate::engine) fn call(
                 ],
                 out,
             )?;
+            for r in 0..o.core.input.size {
+                let axis = ["xlabel", "ylabel"][r];
+                e.call(axis, vec![txt(&format!("Weight {}", r + 1))], out)?;
+            }
         } else {
             let (lo, hi) = if name == "plotsomplanes" {
                 (0..n)
@@ -314,6 +319,8 @@ pub(in crate::engine) fn call(
                             Value::Matrix(Matrix::scalar(cx)),
                             Value::Matrix(Matrix::scalar(cy)),
                             txt(&hit.to_string()),
+                            txt("HorizontalAlignment"),
+                            txt("center"),
                         ],
                         out,
                     )?;
@@ -332,14 +339,14 @@ pub(in crate::engine) fn call(
         }
         e.call(
             "title",
-            vec![txt(match name {
-                "plotsomtop" => "SOM Topology",
-                "plotsomnc" => "SOM Neighbor Connections",
-                "plotsomnd" => "SOM Neighbor Distances",
-                "plotsomplanes" => "SOM Weight Plane",
-                "plotsomhits" => "SOM Sample Hits",
-                _ => "SOM Weight Positions",
-            })],
+            vec![match name {
+                "plotsomtop" => txt("SOM Topology"),
+                "plotsomnc" => txt("SOM Neighbor Connections"),
+                "plotsomnd" => txt("SOM Neighbor Distances"),
+                "plotsomplanes" => txt(&format!("Weights from Input {}", plane + 1)),
+                "plotsomhits" => txt("SOM Sample Hits"),
+                _ => txt("SOM Weight Positions"),
+            }],
             out,
         )?;
         e.call("hold", vec![txt("off")], out)?;

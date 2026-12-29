@@ -3,7 +3,7 @@ use super::*;
 use crate::session::figures::{FigureManifest, FigureReference, FigureSession};
 use crate::{
     GraphicsHandle, GraphicsKind, ObjectIdentity,
-    plot::{MAX_PLOT_SERIES, Position},
+    plot::{AxesPart, MAX_PLOT_SERIES, Position},
 };
 
 pub(super) const MAX_HANDLES: usize = 65_536;
@@ -57,6 +57,12 @@ enum Location {
         index: usize,
         latent: bool,
     },
+    /// Title, label, text, image, constant line, shape or colorbar.
+    AxesPart {
+        position: Position,
+        part: AxesPart,
+        index: usize,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,6 +109,34 @@ enum Kind {
     Placeholder,
     UiComponent,
     Roi(crate::plot::RoiShape),
+}
+impl Kind {
+    fn holds(self, part: AxesPart) -> bool {
+        match part {
+            AxesPart::Colorbar => self == Self::Colorbar,
+            AxesPart::Image => self == Self::Image,
+            AxesPart::ConstantLine => self == Self::ConstantLine,
+            AxesPart::Rectangle => self == Self::Rectangle,
+            AxesPart::Roi => matches!(self, Self::Roi(_)),
+            _ => self == Self::Text,
+        }
+    }
+    fn lives_in_axes(self) -> bool {
+        matches!(
+            self,
+            Self::Axes
+                | Self::Series
+                | Self::Legend
+                | Self::Baseline
+                | Self::NumericRuler
+                | Self::Text
+                | Self::Colorbar
+                | Self::Image
+                | Self::ConstantLine
+                | Self::Rectangle
+                | Self::Roi(_)
+        )
+    }
 }
 impl From<GraphicsKind> for Kind {
     fn from(k: GraphicsKind) -> Self {
@@ -218,7 +252,7 @@ fn fingerprints(manifest: &FigureManifest) -> Result<BTreeMap<u32, Fingerprint>>
     let mut bytes = 0u64;
     for r in &manifest.entries {
         if !(1..=1_000_000).contains(&r.id)
-            || r.bytes > 17_000_000
+            || r.bytes > crate::files::NATIVE_FILE_LIMIT as u64
             || !crate::session::figures::owned_name(&r.file)
             || result.insert(r.id, Fingerprint::from(r)).is_some()
         {
@@ -350,6 +384,28 @@ fn index(
         }
         for (i, ann) in doc.figure.annotations.iter().enumerate() {
             add(&ann.identity, doc.id, Location::Annotation { index: i })?;
+        }
+    }
+    for doc in &figures.figures {
+        for (position, axes) in doc.figure.all_axes() {
+            for (part, index, id) in axes.extras.parts() {
+                checkpoint(cancel)?;
+                let location = Location::AxesPart {
+                    position,
+                    part,
+                    index,
+                };
+                // Copied axes may share the identity of a label: the first one keeps it.
+                result.entry(id.recovery_key()).or_insert_with(|| {
+                    (
+                        Address {
+                            figure: doc.id,
+                            location,
+                        },
+                        id.clone(),
+                    )
+                });
+            }
         }
     }
     Ok(result)
@@ -538,6 +594,7 @@ impl Table {
                     source_version: None,
                     dirty: false,
                     view: None,
+                    note: None,
                 })
                 .collect(),
         };
@@ -560,10 +617,9 @@ impl Table {
             let figure = take(h.figure)?;
             let axes = h.axes.map(&mut take).transpose()?.flatten();
             let object = take(h.object)?;
-            if (matches!(
-                h.kind,
-                Kind::Axes | Kind::Series | Kind::Legend | Kind::Baseline | Kind::NumericRuler
-            )) != h.axes.is_some()
+            // The shared title of a tiled layout is a Text without axes.
+            let axes_expected = h.kind.lives_in_axes();
+            if (axes_expected != h.axes.is_some() && h.kind != Kind::Text)
                 || (h.kind == Kind::Figure && h.object != h.figure)
                 || (h.kind == Kind::Axes && Some(h.object) != h.axes)
             {
@@ -582,24 +638,26 @@ impl Table {
                 if figure.is_none_or(|f| f.figure != a.figure) {
                     return Err("Invalid handle object parent binding".into());
                 }
-                let kind = match a.location {
-                    Location::Figure {} => Kind::Figure,
-                    Location::Axes { .. } => Kind::Axes,
-                    Location::NumericRuler { .. } => Kind::NumericRuler,
-                    Location::Series { .. } => Kind::Series,
-                    Location::TextBox { .. } => Kind::TextBox,
-                    Location::Annotation { .. } => Kind::Annotation,
-                    Location::Legend { .. } => Kind::Legend,
-                    Location::Baseline { .. } => Kind::Baseline,
+                let matches_kind = match a.location {
+                    Location::Figure {} => h.kind == Kind::Figure,
+                    Location::Axes { .. } => h.kind == Kind::Axes,
+                    Location::NumericRuler { .. } => h.kind == Kind::NumericRuler,
+                    Location::Series { .. } => h.kind == Kind::Series,
+                    Location::TextBox { .. } => h.kind == Kind::TextBox,
+                    Location::Annotation { .. } => h.kind == Kind::Annotation,
+                    Location::Legend { .. } => h.kind == Kind::Legend,
+                    Location::Baseline { .. } => h.kind == Kind::Baseline,
+                    Location::AxesPart { part, .. } => h.kind.holds(part),
                 };
-                if kind != h.kind {
+                if !matches_kind {
                     return Err("Graphics handle kind mismatch".into());
                 }
                 if let Location::Axes { position }
                 | Location::NumericRuler { position, .. }
                 | Location::Series { position, .. }
                 | Location::Legend { position }
-                | Location::Baseline { position, .. } = a.location
+                | Location::Baseline { position, .. }
+                | Location::AxesPart { position, .. } = a.location
                     && axes.is_none_or(|parent| parent.location != (Location::Axes { position }))
                 {
                     return Err("Graphics handle axes mismatch".into());
@@ -636,6 +694,14 @@ impl Table {
             let token = if let Some(address) = address {
                 if let Some(id) = available.get(address) {
                     id.clone()
+                } else if matches!(address.location, Location::AxesPart { .. })
+                    && available.contains_key(&Address {
+                        figure: address.figure,
+                        location: Location::Figure {},
+                    })
+                {
+                    // Figure files leave out some parts, such as ROIs.
+                    ObjectIdentity::default()
                 } else if available.contains_key(&Address {
                     figure: address.figure,
                     location: Location::Figure {},

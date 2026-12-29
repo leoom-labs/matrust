@@ -8,18 +8,18 @@ fn fig_guidance_matches_real_writer_and_keeps_unsupported_destinations() {
         ("plot([1 2],[3 4]);legend('signal');", "legends"),
         (
             "plot([1 2],[3 4]);annotation('textbox',[.1 .8 .8 .1],'String','note','Interpreter','none','EdgeColor','none');",
-            "textbox",
+            "text boxes",
         ),
-        ("stem([1 2],[3 4]);", "stairs/stem"),
-        ("stairs([1 2],[3 4]);", "stairs/stem"),
-        ("bar([1 2],[3 4]);", "bar export"),
+        ("stem([1 2],[3 4]);", "stairs and stem"),
+        ("stairs([1 2],[3 4]);", "stairs and stem"),
+        ("bar([1 2],[3 4]);", "bar charts"),
         (
             "subplot(1,2,1);plot([1 2],[3 4]);subplot(1,2,2);plot([1 2],[5 6]);legend('second');",
             "legends",
         ),
         (
             "tiledlayout(1,1);nexttile;plot([1 2],[3 4]);sgtitle('shared');",
-            "shared titles",
+            "a title shared by all tiles",
         ),
     ] {
         let mut engine = Engine::default();

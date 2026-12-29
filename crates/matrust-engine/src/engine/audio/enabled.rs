@@ -1,14 +1,14 @@
+pub(super) use super::args::Format;
+use super::args::{self, real_array, real_at, text};
 use super::native;
 use crate::engine::{Engine, Execution, Value, limits};
-use crate::{Array, LogicalMatrix, Matrix, Result};
+use crate::{Array, LogicalMatrix, Matrix, NumericClass, Result, TypedArray};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
-const DEFAULT_RATE: u32 = 8192;
-const MAX_RATE: u32 = 384_000;
 const DEFAULT_RECORD_BYTES: usize = 32 * 1024 * 1024;
 const DEVICE_OVERRIDE: &str = "MATRUST_AUDIO_DEVICE";
 const POLL: Duration = Duration::from_millis(5);
@@ -35,14 +35,6 @@ const RECORDER_PROPERTIES: &[&str] = &[
 ];
 
 #[derive(Clone, Copy)]
-pub(super) struct Format {
-    pub rate: u32,
-    pub bits: u8,
-    pub channels: usize,
-    pub device: i32,
-}
-
-#[derive(Clone, Copy)]
 enum Scale {
     Direct,
     Signed(f64),
@@ -60,59 +52,6 @@ pub(super) struct Clip {
     scale: Scale,
 }
 
-fn real_at(array: &Array, index: usize) -> f64 {
-    match array {
-        Array::Numeric(m) => m.data()[index],
-        Array::Typed(t) => t.real(index),
-        _ => unreachable!("audio arguments are validated first"),
-    }
-}
-
-fn real_array(engine: &Engine, value: &Value) -> Result<Array> {
-    let array = value.clone().array(&engine.cancel)?;
-    if !matches!(array, Array::Numeric(_) | Array::Typed(_)) || array.is_complex() || array.is_nd()
-    {
-        return Err("Audio data and parameters must be real numeric arrays.".into());
-    }
-    Ok(array)
-}
-
-fn integer(value: f64, min: f64, max: f64, error: &str) -> Result<f64> {
-    if (min..=max).contains(&value) && value.fract() == 0. {
-        Ok(value)
-    } else {
-        Err(error.into())
-    }
-}
-
-fn scalar(array: &Array) -> Result<f64> {
-    if array.len() != 1 {
-        return Err("Expected a real numeric scalar.".into());
-    }
-    Ok(real_at(array, 0))
-}
-
-fn rate(value: f64) -> Result<u32> {
-    integer(
-        value,
-        1.,
-        MAX_RATE.into(),
-        "SampleRate must be an integer from 1 to 384000 Hz.",
-    )
-    .map(|n| n as u32)
-}
-
-fn bits(value: f64) -> Result<u8> {
-    match value {
-        8. | 16. | 24. => Ok(value as u8),
-        _ => Err("BitsPerSample must be 8, 16, or 24.".into()),
-    }
-}
-
-fn vector_pair(array: &Array) -> bool {
-    (array.rows() == 1 || array.cols() == 1) && array.len() == 2
-}
-
 impl Clip {
     fn new(
         engine: &mut Engine,
@@ -120,25 +59,10 @@ impl Clip {
         scaled: bool,
         range: Option<&Array>,
     ) -> Result<Self> {
-        let (rows, cols) = (source.rows(), source.cols());
-        let (frames, channels) = match (rows, cols) {
-            (1, _) | (_, 1) | (0, 0) => (source.len(), 1),
-            (_, 2) => (rows, 2),
-            _ => return Err("Audio data must be a mono vector or an N-by-2 stereo matrix.".into()),
-        };
-        if source.retained_bytes() > limits::memory_bytes(&engine.limits) {
-            return Err(limits::memory_error("Audio clip", &engine.limits));
-        }
+        let (frames, channels) = args::clip_shape(engine, &source)?;
         let scale = if scaled {
             let (low, high) = if let Some(range) = range {
-                if !vector_pair(range) {
-                    return Err("soundsc: range must be a two-element vector.".into());
-                }
-                let (low, high) = (real_at(range, 0), real_at(range, 1));
-                if !low.is_finite() || !high.is_finite() || low >= high {
-                    return Err("soundsc: range must contain two increasing finite values.".into());
-                }
-                (low, high)
+                args::scale_range(range)?
             } else {
                 engine.charge(source.len())?;
                 let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -160,16 +84,12 @@ impl Clip {
                 Scale::Silence
             }
         } else {
+            args::sample_class(&source)?;
             match source.class() {
                 "int8" => Scale::Signed(128.),
                 "int16" => Scale::Signed(32768.),
                 "uint8" => Scale::Unsigned8,
-                "single" | "double" => Scale::Direct,
-                _ => {
-                    return Err(
-                        "Audio samples must be double, single, int8, int16, or uint8.".into(),
-                    );
-                }
+                _ => Scale::Direct,
             }
         };
         Ok(Self {
@@ -254,35 +174,11 @@ pub(in crate::engine) fn sound(
     scaled: bool,
     out: &mut Execution,
 ) -> Result<Value> {
-    let max = if scaled { 4 } else { 3 };
-    if args.is_empty() || args.len() > max {
-        return Err("Invalid number of inputs for sound playback.".into());
-    }
-    let mut parameters = args[1..]
-        .iter()
-        .map(|arg| real_array(engine, arg))
-        .collect::<Result<Vec<_>>>()?;
-    let range = if scaled && parameters.last().is_some_and(|a| a.len() != 1) {
-        parameters.pop()
-    } else {
-        None
-    };
-    if parameters.len() > 2 {
-        return Err("Invalid number of inputs for sound playback.".into());
-    }
-    let sample_rate = parameters
-        .first()
-        .map_or(Ok(DEFAULT_RATE), |a| rate(scalar(a)?))?;
-    let depth = parameters.get(1).map_or(Ok(16), |a| bits(scalar(a)?))?;
-    let clip = Clip::new(
-        engine,
-        real_array(engine, &args[0])?,
-        scaled,
-        range.as_ref(),
-    )?;
+    let input = args::sound(engine, args, scaled)?;
+    let clip = Clip::new(engine, input.source, scaled, input.range.as_ref())?;
     let format = Format {
-        rate: sample_rate,
-        bits: depth,
+        rate: input.rate,
+        bits: input.bits,
         channels: clip.channels,
         device: -1,
     };
@@ -546,66 +442,13 @@ impl Handle {
     }
 
     pub fn player(engine: &mut Engine, args: &[Value]) -> Result<Self> {
-        if !(2..=4).contains(&args.len()) {
-            return Err("audioplayer requires audio data, sample rate, and optional bit depth and device ID.".into());
-        }
-        let arg = |i| scalar(&real_array(engine, &args[i])?);
-        let rate = rate(arg(1)?)?;
-        let source = real_array(engine, &args[0])?;
-        let bits = if args.len() >= 3 {
-            bits(arg(2)?)?
-        } else if matches!(source.class(), "int8" | "uint8") {
-            8
-        } else {
-            16
-        };
-        let device = if args.len() == 4 {
-            integer(
-                arg(3)?,
-                -1.,
-                i32::MAX.into(),
-                "DeviceID must be -1 or a nonnegative integer.",
-            )? as i32
-        } else {
-            -1
-        };
+        let (source, format) = args::player(engine, args)?;
         let clip = Clip::new(engine, source, false, None)?;
-        Self::from_clip(
-            clip,
-            Format {
-                rate,
-                bits,
-                channels: 1,
-                device,
-            },
-        )
+        Self::from_clip(clip, format)
     }
 
     pub fn recorder(engine: &Engine, args: &[Value]) -> Result<Self> {
-        let format = match args {
-            [] => Format {
-                rate: 8000,
-                bits: 8,
-                channels: 1,
-                device: -1,
-            },
-            [fs, depth, channels] => Format {
-                rate: rate(scalar(&real_array(engine, fs)?)?)?,
-                bits: bits(scalar(&real_array(engine, depth)?)?)?,
-                channels: integer(
-                    scalar(&real_array(engine, channels)?)?,
-                    1.,
-                    2.,
-                    "NumChannels must be 1 or 2.",
-                )? as usize,
-                device: -1,
-            },
-            _ => return Err(
-                "audiorecorder takes no arguments or a sample rate, bit depth, and channel count."
-                    .into(),
-            ),
-        };
-        Self::new(Kind::Recorder(None), format)
+        Self::new(Kind::Recorder(None), args::recorder(engine, args)?)
     }
 
     pub fn class(&self) -> &'static str {
@@ -710,7 +553,7 @@ impl Handle {
                 {
                     return Err("Stop audio before changing SampleRate.".into());
                 }
-                self.format.rate = rate(scalar(&real_array(engine, &value)?)?)?;
+                self.format.rate = args::rate(&real_array(engine, &value)?)?;
             }
             "Tag" => self.tag = text(engine, &value)?.into(),
             "UserData" => self.user = Arc::new(value.array(&engine.cancel)?),
@@ -799,10 +642,9 @@ impl Handle {
         args: &[Value],
         out: &mut Execution,
     ) -> Result<Value> {
-        let scalar_arg = |engine: &Engine, value| scalar(&real_array(engine, value)?);
         match (&mut self.kind, name, args) {
             (Kind::Player { clip, playback }, "play" | "playblocking", [] | [_]) => {
-                let range = playback_range(engine, args.first(), clip.frames)?;
+                let range = args::playback_range(engine, args.first(), clip.frames)?;
                 *playback.lock().unwrap() = Playback::Stopped;
                 let started = start_playback(engine, clip, self.format, range, out)?;
                 *playback.lock().unwrap() = started;
@@ -826,7 +668,7 @@ impl Handle {
             (_, "stop", []) => self.stop(),
             (Kind::Recorder(capture), "record" | "recordblocking", [] | [_]) => {
                 if name == "recordblocking" && args.is_empty() {
-                    return Err("recordblocking requires a duration in seconds.".into());
+                    return Err(args::NO_DURATION.into());
                 }
                 if force_null(engine) || engine.audio.no_input_device {
                     return Err(native::NO_INPUT.into());
@@ -839,11 +681,10 @@ impl Handle {
                 let frame_bytes = self.format.channels * size_of::<f32>();
                 let max_frames = budget / frame_bytes;
                 let limit = if let Some(value) = args.first() {
-                    let duration = scalar_arg(engine, value)?;
+                    let duration = args::duration(engine, value)?;
                     let frames = (duration * f64::from(self.format.rate)).round();
-                    if !duration.is_finite() || duration <= 0. || !frames.is_finite() || frames < 1.
-                    {
-                        return Err("Recording duration is outside the supported range.".into());
+                    if !frames.is_finite() || frames < 1. {
+                        return Err(args::BAD_DURATION.into());
                     }
                     if frames > max_frames as f64 {
                         return Err(limits::memory_error("Audio recording", &engine.limits));
@@ -878,12 +719,12 @@ impl Handle {
                 return self.captured(engine).map(Value::Matrix);
             }
             (Kind::Recorder(_), "getaudiodata", [class]) => {
-                let class = text(engine, class)?;
-                if class == "double" {
-                    return self.captured(engine).map(Value::Matrix);
-                }
+                let class = args::data_class(engine, class)?;
                 let data = self.captured(engine)?;
-                return capture_class(engine, data, &class);
+                return match class {
+                    None => Ok(Value::Matrix(data)),
+                    Some(class) => capture_class(engine, data, class),
+                };
             }
             _ => return Err(format!("{name}: invalid arguments for {}.", self.class())),
         }
@@ -904,15 +745,7 @@ impl Playback {
     }
 }
 
-fn capture_class(engine: &Engine, data: Matrix, class: &str) -> Result<Value> {
-    use crate::{NumericClass, TypedArray};
-    let class = match class {
-        "single" => NumericClass::Single,
-        "int16" => NumericClass::Int16,
-        "int8" => NumericClass::Int8,
-        "uint8" => NumericClass::Uint8,
-        _ => return Err("getaudiodata: expected double, single, int16, int8, or uint8.".into()),
-    };
+fn capture_class(engine: &Engine, data: Matrix, class: NumericClass) -> Result<Value> {
     if engine
         .workspace_bytes()
         .saturating_add(data.len().saturating_mul(8 + class.size()))
@@ -946,46 +779,8 @@ fn capture_class(engine: &Engine, data: Matrix, class: &str) -> Result<Value> {
     Ok(Value::from(Array::Typed(typed?)))
 }
 
-pub(in crate::engine) fn text(engine: &Engine, value: &Value) -> Result<String> {
-    match value.clone().array(&engine.cancel)? {
-        Array::Character(c) if c.rows() <= 1 => Ok(String::from_utf16_lossy(c.units())),
-        Array::Str(s) if s.len() == 1 => s.data()[0]
-            .as_ref()
-            .map(ToString::to_string)
-            .ok_or("Audio property text cannot be missing.".into()),
-        _ => Err("Expected character text or a string scalar.".into()),
-    }
-}
-
 fn on_off(flag: bool) -> &'static str {
     if flag { "on" } else { "off" }
-}
-
-fn playback_range(engine: &Engine, value: Option<&Value>, frames: usize) -> Result<Range<usize>> {
-    let Some(value) = value else {
-        return Ok(0..frames);
-    };
-    let value = real_array(engine, value)?;
-    let index = |i| {
-        integer(
-            real_at(&value, i),
-            1.,
-            frames as f64,
-            "Playback sample indices must be integers within the clip.",
-        )
-        .map(|n| n as usize)
-    };
-    let (start, end) = if value.len() == 1 {
-        (index(0)?, frames)
-    } else if vector_pair(&value) {
-        (index(0)?, index(1)?)
-    } else {
-        return Err("Expected a start sample or a two-element sample range.".into());
-    };
-    if start > end {
-        return Err("Playback start sample must precede or equal its last sample.".into());
-    }
-    Ok(start - 1..end)
 }
 
 fn wait(engine: &Engine, running: impl Fn() -> bool) -> Result<()> {

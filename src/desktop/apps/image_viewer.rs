@@ -2,7 +2,7 @@
 //! its full-resolution arrays. The Runner owns all image operations, including
 //! display reduction. Rust draws a cached texture and reads individual pixels.
 use super::{App, AppKind, Host, Outputs, Snapshot, field, name_field, number, short, unused_name};
-use eframe::egui;
+use crate::egui;
 use matrust::Array;
 use matrust::engine::app_launchers::{ImageLaunch, ImageSource, Magnification};
 use matrust::typed_array::TypedData;
@@ -92,6 +92,8 @@ pub struct ImageViewer {
     pub distance_name: String,
     pub map_name: String,
     pub replace: bool,
+    /// Names this app exported itself.
+    own: Vec<String>,
     pub crop: Option<Crop>,
     pub contrast: Contrast,
     pub window: [f64; 2],
@@ -116,6 +118,8 @@ pub struct ImageViewer {
     texture: Option<(u64, egui::TextureHandle)>,
     drag_start: Option<[usize; 2]>,
     drag_end: Option<[usize; 2]>,
+    /// The limit of the contrast window that is being dragged.
+    drag_limit: usize,
     running: bool,
     stopped: bool,
     stop_requested: bool,
@@ -131,6 +135,7 @@ impl Default for ImageViewer {
             distance_name: "image_distances".into(),
             map_name: "viewed_map".into(),
             replace: false,
+            own: Vec::new(),
             crop: None,
             contrast: Contrast::Original,
             window: [0., 1.],
@@ -149,6 +154,7 @@ impl Default for ImageViewer {
             texture: None,
             drag_start: None,
             drag_end: None,
+            drag_limit: 0,
             running: false,
             stopped: false,
             stop_requested: false,
@@ -157,6 +163,8 @@ impl Default for ImageViewer {
 }
 struct Plan {
     script: String,
+    /// The script's helper variables, which an Export must not leave behind.
+    helpers: Vec<String>,
     image: String,
     map: String,
     source: String,
@@ -253,6 +261,7 @@ impl ImageViewer {
             distance_name: std::mem::take(&mut self.distance_name),
             map_name: std::mem::take(&mut self.map_name),
             replace: self.replace,
+            own: std::mem::take(&mut self.own),
             call_version,
             ..Self::default()
         };
@@ -301,7 +310,10 @@ impl ImageViewer {
             if !used.insert(name.clone()) {
                 return Err("Image Viewer: export names must be distinct".into());
             }
-            if ws.contains(name) && !self.replace {
+            // Exporting its own result again replaces nothing of the user's,
+            // unless the app reads that variable now.
+            let own = self.own.contains(name) && !self.inputs().contains(name);
+            if ws.contains(name) && !self.replace && !own {
                 return Err(format!(
                     "{name} exists; choose another name or enable Replace existing variables"
                 ));
@@ -372,6 +384,11 @@ impl ImageViewer {
         let limits = fresh("iv_limits");
         let distances = fresh("iv_distances");
         let contrast_source = fresh("iv_contrast_source");
+        let helpers = [&source, &image, &map, &info, &limits, &distances]
+            .into_iter()
+            .chain((self.contrast != Contrast::Original).then_some(&contrast_source))
+            .cloned()
+            .collect();
         let mut script = String::from(
             "% Image Viewer: full-resolution pixels; coordinates are [column row].\n% Crop [x y width height] includes both endpoint pixel centres.\n% Distances: [x1 y1 x2 y2 length_pixels angle_degrees]; positive angle points down.\n",
         );
@@ -449,6 +466,7 @@ impl ImageViewer {
         ));
         Ok(Plan {
             script,
+            helpers,
             image,
             map,
             source,
@@ -481,6 +499,9 @@ impl App for ImageViewer {
     fn kind(&self) -> AppKind {
         AppKind::ImageViewer
     }
+    fn own_exports(&mut self, names: Vec<String>) {
+        self.own = names;
+    }
     /// Export and Generate script: only sources the workspace can reproduce.
     fn script(&self, ws: &Snapshot) -> Result<String, String> {
         if self.uses_call_image() {
@@ -489,8 +510,10 @@ impl App for ImageViewer {
                     .into(),
             );
         }
-        Ok(self.plan(ws)?.script)
+        let plan = self.plan(ws)?;
+        Ok(format!("{}clear {}\n", plan.script, plan.helpers.join(" ")))
     }
+    /// The private run keeps the helpers: the view reads them.
     fn execution_script(&self, ws: &Snapshot) -> Result<String, String> {
         Ok(self.plan(ws)?.script)
     }
@@ -720,15 +743,18 @@ impl App for ImageViewer {
             }
         }
         ui.add_space(crate::tokens::S);
-        name_field(ui, "Image name", &mut self.image_name, ws);
-        name_field(ui, "Distance list name", &mut self.distance_name, ws);
-        name_field(
-            ui,
-            "Colormap name (empty for gray/RGB)",
-            &mut self.map_name,
-            ws,
-        );
-        ui.checkbox(&mut self.replace, "Replace existing variables");
+        // A measured distance adds a line above.
+        super::steady(ui, "output_names", |ui| {
+            name_field(ui, "Image name", &mut self.image_name, ws);
+            name_field(ui, "Distance list name", &mut self.distance_name, ws);
+            name_field(
+                ui,
+                "Colormap name (empty for gray/RGB)",
+                &mut self.map_name,
+                ws,
+            );
+            ui.checkbox(&mut self.replace, "Replace existing variables");
+        });
     }
     fn exported(&self, _ws: &Snapshot) -> Vec<String> {
         vec![
@@ -794,8 +820,9 @@ impl ImageViewer {
             crate::tokens::helper(
                 ui,
                 format!(
-                    "Source: {} rows × {} columns",
-                    s.source_size[0], s.source_size[1]
+                    "Source: {} × {}",
+                    super::count(s.source_size[0], "row"),
+                    super::count(s.source_size[1], "column")
                 ),
             );
         }
@@ -1188,7 +1215,8 @@ impl ImageViewer {
         crate::tokens::helper(ui, "Histogram of shown image · normalized class range");
         let mut window = self.window;
         let mut changed = false;
-        egui_plot::Plot::new("iv_histogram")
+        crate::response_plot::new_plot("iv_histogram")
+            .id(egui::Id::new("iv_histogram"))
             .height(144.)
             .show_background(false)
             .allow_zoom(false)
@@ -1224,17 +1252,18 @@ impl ImageViewer {
                             .color(p.accent),
                     );
                 }
+                let response = plot.response().clone();
+                // PlotUi::pointer_coordinate would be one frame late in a drag.
+                let x = |pos| plot.plot_from_screen(pos).x.clamp(0., 1.);
+                if let Some(from) = super::drag_origin(&response).map(x) {
+                    let nearer = (from - window[0]).abs() < (from - window[1]).abs();
+                    self.drag_limit = if nearer { 0 } else { 1 };
+                }
                 if self.tool == Tool::Contrast
-                    && plot.response().dragged()
-                    && let Some(pos) = plot.pointer_coordinate()
+                    && (response.dragged() || response.drag_stopped())
+                    && let Some(x) = response.interact_pointer_pos().map(x)
                 {
-                    let x = pos.x.clamp(0., 1.);
-                    let i = if (x - window[0]).abs() < (x - window[1]).abs() {
-                        0
-                    } else {
-                        1
-                    };
-                    window[i] = x;
+                    window[self.drag_limit] = x;
                     if window[0] < window[1] {
                         changed = true;
                     }

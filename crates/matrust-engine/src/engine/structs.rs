@@ -43,7 +43,7 @@ impl Engine {
 
     fn text_name(&self, value: Value, what: &str) -> Result<String> {
         match value {
-            Value::Text(s) => Ok(s),
+            Value::Text(s) | Value::QuotedString(s) => Ok(s),
             Value::Container(Array::Character(c)) => c.to_utf8(&self.cancel),
             _ => Err(format!("{what} must be character text")),
         }
@@ -400,11 +400,98 @@ impl Engine {
     ) -> Result<()> {
         Self::validate_workspace_name(root)?;
         let deletion = matches!(rhs, Expr::Matrix(rows) if rows.is_empty());
-        let value = self.eval(rhs, None, out)?;
+        // A pure scalar expression cannot change the target between lookup
+        // and commit. Reuse its charged result even when an alias prevents
+        // overwriting the existing scalar storage.
+        let value = if quiet
+            && let [PathStep::Field(name)] = steps
+            && let Some((index, _)) = super::scalar_loops::plain_scalar_field(self, root, name)
+            && let Some(result) = super::scalar_loops::evaluate(self, rhs)?
+        {
+            if let super::scalar_loops::Scalar::Double(v) = result
+                && super::indexed_assignment::unchanged_write_fits(self, root)
+            {
+                self.check_cancel()?;
+                if let Some(Array::Struct(s)) = self.container_variables.get_mut(root)
+                    && s.write_unique_scalar(index, v)
+                {
+                    return Ok(());
+                }
+            }
+            super::scalar_loops::value(result)
+        } else {
+            self.eval(rhs, None, out)?
+        };
         let value = self.assigned_array(value)?;
+        let Some(value) = self.str_write_unique_field(root, steps, value, quiet, out)? else {
+            return Ok(());
+        };
         let current = self.array(root);
         let updated = self.assign_step(current, steps, value, deletion, out)?;
         self.assign_workspace_array(root, updated, quiet, out)
+    }
+
+    /// `s.f = v` and `s(k).f = v` for an existing field and element of a plain struct,
+    /// written in place when `s` is the only owner. Gives the value back otherwise.
+    fn str_write_unique_field(
+        &mut self,
+        root: &str,
+        steps: &[PathStep],
+        value: Array,
+        quiet: bool,
+        out: &mut Execution,
+    ) -> Result<Option<Array>> {
+        let (args, name) = match steps {
+            [PathStep::Field(name)] => (None, name),
+            [PathStep::Paren(args), PathStep::Field(name)] => (Some(args.as_slice()), name),
+            _ => return Ok(Some(value)),
+        };
+        let Some(Array::Struct(s)) = self.container_variables.get(root) else {
+            return Ok(Some(value));
+        };
+        // Objects, handles and models are structs with a reserved `MatRust...` field;
+        // their assignments have their own rules in `assign_step`.
+        if s.empty_object_class().is_some()
+            || s.field_names().iter().any(|n| n.starts_with("MatRust"))
+        {
+            return Ok(Some(value));
+        }
+        let Some(field) = s.field_index(name) else {
+            return Ok(Some(value));
+        };
+        let (shape, len, fields) = ((s.rows(), s.cols()), s.len(), s.field_count());
+        let evaluated_before_index = self.evaluated_elements;
+        let element = match args {
+            None if len == 1 => 0,
+            None => return Ok(Some(value)),
+            Some(args) => {
+                // The fallback evaluates subscripts again, so they must be free of effects.
+                let pure = |arg: &Expr| match arg {
+                    Expr::Number(_) => true,
+                    Expr::Name(n) => self.variables.contains_key(n),
+                    _ => false,
+                };
+                if !args.iter().all(pure) {
+                    return Ok(Some(value));
+                }
+                let position = self.struct_position(shape, args, out)?;
+                if position.shape != shape {
+                    self.evaluated_elements = evaluated_before_index;
+                    return Ok(Some(value));
+                }
+                position.index
+            }
+        };
+        let value = Arc::new(value);
+        let index = element * fields + field;
+        if super::cell_ops::cel_write_unique(self, root, index, &value, quiet, out)? {
+            return Ok(None);
+        }
+        // The fallback evaluates the same pure subscripts. Charge them once.
+        self.evaluated_elements = evaluated_before_index;
+        Ok(Some(
+            Arc::try_unwrap(value).unwrap_or_else(|shared| shared.as_ref().clone()),
+        ))
     }
 
     pub fn assign_step(
@@ -929,10 +1016,38 @@ impl Engine {
             _ => None,
         };
         let has = |name: &Array| -> bool {
-            matches!((s, name), (Some(s), Array::Character(c))
-                if c.is_text_row() && c.to_utf8(&self.cancel).is_ok_and(|n| s.field_index(&n).is_some()))
+            let Some(s) = s else {
+                return false;
+            };
+            match name {
+                Array::Character(c) if c.is_text_row() => c
+                    .to_utf8(&self.cancel)
+                    .is_ok_and(|n| s.field_index(&n).is_some()),
+                Array::Str(text) if text.len() == 1 => text.data()[0]
+                    .as_deref()
+                    .is_some_and(|n| s.field_index(n).is_some()),
+                _ => false,
+            }
         };
         match names {
+            Value::Container(Array::Str(texts)) => {
+                let flags = texts
+                    .data()
+                    .iter()
+                    .map(|text| {
+                        let found = text
+                            .as_deref()
+                            .zip(s)
+                            .is_some_and(|(n, s)| s.field_index(n).is_some());
+                        u8::from(found)
+                    })
+                    .collect();
+                Ok(Value::Logical(LogicalMatrix::from_canonical_vec(
+                    texts.rows(),
+                    texts.cols(),
+                    flags,
+                )?))
+            }
             Value::Container(Array::Cell(cell)) => {
                 let mut flags = Vec::with_capacity(cell.len());
                 for i in 0..cell.len() {
@@ -964,10 +1079,19 @@ impl Engine {
         match names {
             Value::Container(Array::Cell(cell)) => {
                 for i in 0..cell.len() {
-                    let Array::Character(c) = cell.get_linear(i)?.as_ref() else {
-                        return Err("rmfield: names must be character text".into());
-                    };
-                    list.push(c.to_utf8(&self.cancel)?);
+                    match cell.get_linear(i)?.as_ref() {
+                        Array::Character(c) => list.push(c.to_utf8(&self.cancel)?),
+                        Array::Str(text) if text.len() == 1 && text.data()[0].is_some() => {
+                            list.extend(text.data()[0].as_deref().map(str::to_owned));
+                        }
+                        _ => return Err("rmfield: names must be character text".into()),
+                    }
+                }
+            }
+            Value::Container(Array::Str(texts)) => {
+                for text in texts.data() {
+                    let text = text.as_deref().ok_or("rmfield: a name is missing")?;
+                    list.push(text.to_owned());
                 }
             }
             other => list.push(self.text_name(other.clone(), "rmfield: the field name")?),

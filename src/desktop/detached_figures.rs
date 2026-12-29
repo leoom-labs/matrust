@@ -96,12 +96,16 @@ struct Child {
     minimized: bool,
     touched: u64,
     prepare_requested: bool,
+    /// The display is being computed; the window draws itself when it is done.
+    preparing: bool,
     retired: bool,
     notice: String,
     capture: Option<capture::Request>,
     capture_size: Option<egui::Vec2>,
     activate: bool,
     minimum_size: egui::Vec2,
+    /// The screen the window was opened for, in points, once it is known.
+    screen: Option<egui::Vec2>,
     placement_pending: bool,
     last_native: Option<placement::Observation>,
 }
@@ -313,7 +317,7 @@ fn callback(
         });
         if let Some(sample) = &presentation.sample {
             ui.horizontal_wrapped(|ui| {
-                ui.monospace(sample);
+                ui.monospace(sample_inspector::columns(sample));
                 if ui.button("Copy sample").clicked() {
                     ctx.copy_text(sample.clone());
                 }
@@ -381,19 +385,20 @@ fn callback(
         });
         state.reset = false;
     } else {
-        ui.label(if state.prepare_requested {
-            "Preparing figure display..."
+        // Ask for a click only when nothing else will draw the figure.
+        if state.prepare_requested || state.preparing {
+            ui.label("Preparing figure display...");
         } else {
-            "Activate this window to refresh its display."
-        });
-        if ui
-            .add_enabled(
-                !presentation.busy && !presentation.modal,
-                egui::Button::new("Refresh display"),
-            )
-            .clicked()
-        {
-            state.prepare_requested = true;
+            ui.label("Activate this window to refresh its display.");
+            if ui
+                .add_enabled(
+                    !presentation.busy && !presentation.modal,
+                    egui::Button::new("Refresh display"),
+                )
+                .clicked()
+            {
+                state.prepare_requested = true;
+            }
         }
     }
     if stale_geometry {
@@ -583,6 +588,25 @@ fn root_cache_bytes(app: &Workspace) -> usize {
         .sum::<usize>()
         + app.subplot_canvas.retained_point_bytes()
 }
+/// Room kept free next to a figure window for its title bar and the bars of
+/// the desktop, in points.
+const SCREEN_MARGIN: egui::Vec2 = egui::vec2(32., 96.);
+
+/// The inner size of a figure's window: the figure's own size, or for a figure
+/// larger than the screen (`imshow` of a photo) the same shape made to fit.
+fn window_size(figure: [f64; 2], minimum: egui::Vec2, screen: Option<egui::Vec2>) -> egui::Vec2 {
+    let size = egui::vec2(figure[0] as f32, figure[1] as f32).max(minimum);
+    let Some(screen) = screen else {
+        return size;
+    };
+    let room = (screen - SCREEN_MARGIN).max(egui::Vec2::ZERO);
+    let scale = (room.x / size.x).min(room.y / size.y);
+    if scale >= 1. {
+        return size;
+    }
+    (size * scale).floor().max(minimum)
+}
+
 fn classic_minimum_size(app: &Workspace, id: u32) -> egui::Vec2 {
     let has_classic_ui = app
         .ui_windows
@@ -683,6 +707,15 @@ impl Registry {
     pub fn contains(&self, id: u32) -> bool {
         self.windows.contains_key(&id)
     }
+    /// Whether the window of `id` belongs to this figure, not to a closed one
+    /// that had the same number.
+    pub fn shows(&self, id: u32, figure: &matrust::ObjectIdentity) -> bool {
+        self.windows.get(&id).is_some_and(|child| {
+            child
+                .lock()
+                .map_or(true, |child| child.key.identity.same_object(figure))
+        })
+    }
     pub fn ids(&self) -> Vec<u32> {
         self.windows.keys().copied().collect()
     }
@@ -709,6 +742,7 @@ impl Registry {
             if let Ok(mut child) = child.lock() {
                 child.mailbox = Mailbox::default();
                 child.prepare_requested = false;
+                child.preparing = false;
             }
         }
     }
@@ -736,16 +770,24 @@ impl Registry {
         geometry
     }
     fn register(&self, ctx: &egui::Context, cancel: &Arc<AtomicBool>) {
+        let screen = ctx
+            .input(|i| i.viewport().monitor_size)
+            .filter(|size| size.is_finite() && size.min_elem() > 0.);
         for child in self.windows.values() {
-            let Ok(state) = child.lock() else {
+            let Ok(mut state) = child.lock() else {
                 continue;
             };
+            // Moving the main window to another screen leaves the size alone.
+            state.screen = state.screen.or(screen);
             let viewport = state.viewport;
             let title = state.presentation.caption.clone();
-            let [fig_w, fig_h] = state.presentation.figure.export_svg_size();
             let minimum = state.minimum_size;
             let size = state.capture_size.unwrap_or_else(|| {
-                egui::vec2((fig_w as f32).max(minimum.x), (fig_h as f32).max(minimum.y))
+                window_size(
+                    state.presentation.figure.export_svg_size(),
+                    minimum,
+                    state.screen,
+                )
             });
             let resizable = state.presentation.figure.resize;
             let window_state = state.presentation.figure.window_state;
@@ -796,6 +838,12 @@ impl Registry {
         if let Some(mut prepared) = prepared {
             self.preparation_in_flight = false;
             let request = &prepared.request;
+            if request.surface.is_none()
+                && let Some(child) = self.windows.get(&request.key.number)
+                && let Ok(mut child) = child.lock()
+            {
+                child.preparing = false;
+            }
             if !live(app, &request.key)
                 || scene_revision(app, request.key.number) != Some(request.revision)
                 || !app.all_figures[&request.key.number].same_snapshot(&request.original)
@@ -951,6 +999,7 @@ impl Registry {
                 child.minimum_size = target_minimum;
             }
             let minimum = child.minimum_size;
+            let new_size = window_size(new_size, minimum, child.screen);
             if changed {
                 child.presentation = Arc::new(new);
             }
@@ -963,13 +1012,7 @@ impl Registry {
                 ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::MinInnerSize(minimum));
             }
             if size_changed || minimum_changed {
-                ctx.send_viewport_cmd_to(
-                    viewport,
-                    egui::ViewportCommand::InnerSize(egui::vec2(
-                        (new_size[0] as f32).max(minimum.x),
-                        (new_size[1] as f32).max(minimum.y),
-                    )),
-                );
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::InnerSize(new_size));
             }
             if resize_changed {
                 ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Resizable(new_resize));
@@ -1121,8 +1164,8 @@ impl Registry {
                         let mut updated = original.clone();
                         match action {
                             Action::Reset => {
-                                updated.xlim = None;
-                                updated.ylim = None;
+                                let axes = updated.axes.identity.clone();
+                                updated.reset_view(&axes);
                             }
                             Action::Grid => {
                                 let enabled = !(updated.xgrid && updated.ygrid);
@@ -1237,6 +1280,7 @@ impl Registry {
             original: app.all_figures[&id].clone(),
         };
         child.prepare_requested = false;
+        child.preparing = true;
         drop(child);
         if app.busy {
             let (send, receive) = std::sync::mpsc::sync_channel(1);
@@ -1262,6 +1306,11 @@ impl Registry {
                     })
                 }
                 Err(error) => {
+                    if let Some(child) = self.windows.get(&id)
+                        && let Ok(mut child) = child.lock()
+                    {
+                        child.preparing = false;
+                    }
                     self.notice(id, &format!("Could not prepare figure preview: {error}"))
                 }
             }
@@ -1301,6 +1350,11 @@ impl Registry {
                     self.complete(app, None, Some(prepared));
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if let Some(child) = self.windows.get(&preview.key.number)
+                        && let Ok(mut child) = child.lock()
+                    {
+                        child.preparing = false;
+                    }
                     self.preview_prepare = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -1590,12 +1644,14 @@ impl Registry {
             minimized: false,
             touched: next(&self.sequence),
             prepare_requested,
+            preparing: false,
             retired: false,
             notice: String::new(),
             capture: None,
             capture_size: None,
             activate,
             minimum_size: classic_minimum_size(app, id),
+            screen: None,
             placement_pending: !self.capture_mode,
             last_native: None,
         };

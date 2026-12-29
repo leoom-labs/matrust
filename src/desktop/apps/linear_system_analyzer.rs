@@ -17,8 +17,8 @@
 use super::{
     App, AppKind, Outputs, Request, Runner, Snapshot, field, name_field, number, short, unused_name,
 };
+use crate::egui;
 use crate::theme::ThemedScrollArea;
-use eframe::egui;
 use matrust::Array;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -34,8 +34,10 @@ const MAX_EXPRESSION_LEN: usize = 400;
 pub const FREQUENCIES: usize = 1000;
 /// Most initial-state values.
 const MAX_STATES: usize = 256;
-/// Height of the Output column's system tables before they scroll.
+/// Least height of the Output column's system tables before they scroll.
 const TABLES_HEIGHT: f32 = 240.;
+/// Room for the two export buttons and the message below them.
+const BUTTONS_HEIGHT: f32 = 160.;
 
 // ---------------------------------------------------------------------------
 // Plot types and options
@@ -896,6 +898,10 @@ pub struct LinearSystemAnalyzer {
     next_color: usize,
     /// The first workspace model was ticked once.
     ticked: bool,
+    /// Height of the export names below the tables in the last frame.
+    export_height: f32,
+    /// The height of the Output column above the tables.
+    above: f32,
 }
 impl Default for LinearSystemAnalyzer {
     fn default() -> Self {
@@ -929,6 +935,8 @@ impl Default for LinearSystemAnalyzer {
             shapes: ShapeQuery::default(),
             next_color: 0,
             ticked: false,
+            export_height: 0.,
+            above: 0.,
         }
     }
 }
@@ -1696,10 +1704,9 @@ impl LinearSystemAnalyzer {
         }
         lines
     }
-    fn script_text(&self, plan: &Plan) -> String {
-        let names: Vec<&str> = plan.shown.iter().map(|s| s.label.as_str()).collect();
-        let kinds: Vec<&str> = plan.tiles.iter().map(|t| t.spec.kind.label()).collect();
-        let mut s = format!("% {}: {}\n", names.join(", "), kinds.join(", "));
+    /// The systems the plots and the export read: expressions and channels.
+    fn definition_lines(plan: &Plan) -> String {
+        let mut s = String::new();
         for (name, expr) in &plan.definitions {
             s.push_str(&format!("{name} = {expr};\n"));
         }
@@ -1709,6 +1716,13 @@ impl LinearSystemAnalyzer {
                  {var} = ss({base}.A, {base}.B(:, {j}), {base}.C({i}, :), {base}.D({i}, {j}), {base}.Ts);\n"
             ));
         }
+        s
+    }
+    fn script_text(&self, plan: &Plan) -> String {
+        let names: Vec<&str> = plan.shown.iter().map(|s| s.label.as_str()).collect();
+        let kinds: Vec<&str> = plan.tiles.iter().map(|t| t.spec.kind.label()).collect();
+        let mut s = format!("% {}: {}\n", names.join(", "), kinds.join(", "));
+        s.push_str(&Self::definition_lines(plan));
         if let Some(note) = self.units_note() {
             s.push_str(note);
         }
@@ -1740,6 +1754,50 @@ impl LinearSystemAnalyzer {
 
     // --- the probe
 
+    /// The time responses of a plot with several systems and no final time:
+    /// all go on to the longest of their own end times, as the plot commands
+    /// draw them. A system that grows without bound stops where it did, and so
+    /// does a discrete one with more than 10000 samples up to there.
+    fn one_end_lines(&self, tile: &Tile, plan: &Plan, k: usize) -> String {
+        let responds = matches!(
+            tile.spec.kind,
+            PlotType::Step | PlotType::Impulse | PlotType::Initial
+        );
+        if !responds || plan.final_time.is_some() || tile.systems.len() < 2 {
+            return String::new();
+        }
+        let (_, function) = tile.spec.kind.outputs();
+        let mut code = String::new();
+        let mut longer = String::new();
+        let mut ends = Vec::new();
+        for &s in &tile.systems {
+            let ts = plan.shown[s].shape.ts;
+            let s = s + 1;
+            let p = format!("app_t{k}_{s}");
+            let args = self.call_arguments(tile, plan, &[format!("app_S{{{s}}}")]);
+            code.push_str(&format!("[{p}_y, {p}_x] = {function}({args});\n"));
+            ends.push(format!("{p}_x(end)"));
+            let bounded = if ts > 0. {
+                format!(
+                    "all(app_s{s}_pr.^2 + app_s{s}_pi.^2 <= 1 + 1e-9) && app_e <= 1e4*{}",
+                    number(ts)
+                )
+            } else {
+                format!("all(app_s{s}_pr <= 1e-10*(1 + abs(app_s{s}_pi)))")
+            };
+            longer.push_str(&format!(
+                "if {p}_x(end) < app_e*(1 - 1e-9) - {} && {bounded}\n\
+                 try\n\
+                 [{p}_y, {p}_x] = {function}({args}, app_e);\n\
+                 catch\n\
+                 end\n\
+                 end\n",
+                number(ts)
+            ));
+        }
+        code.push_str(&format!("app_e = max([{}]);\n{longer}", ends.join(", ")));
+        code
+    }
     fn probe_text(&self, plan: &Plan) -> (String, Vec<String>) {
         let mut code = String::new();
         let mut names: Vec<String> = vec!["app_n".into()];
@@ -1817,6 +1875,8 @@ impl LinearSystemAnalyzer {
             ));
             names.push(format!("app_t{k}_kind"));
             names.push(format!("app_t{k}_sys"));
+            let one_end = self.one_end_lines(tile, plan, k);
+            code.push_str(&one_end);
             for &s in &tile.systems {
                 let shown = &plan.shown[s];
                 let s = s + 1;
@@ -1827,7 +1887,9 @@ impl LinearSystemAnalyzer {
                 match tile.spec.kind {
                     PlotType::Step | PlotType::Impulse | PlotType::Initial | PlotType::Lsim => {
                         let (_, function) = tile.spec.kind.outputs();
-                        code.push_str(&format!("[{p}_y, {p}_x] = {function}({args});\n"));
+                        if one_end.is_empty() {
+                            code.push_str(&format!("[{p}_y, {p}_x] = {function}({args});\n"));
+                        }
                         out("y");
                         out("x");
                         if tile.spec.kind == PlotType::Impulse && siso {
@@ -1916,6 +1978,16 @@ impl App for LinearSystemAnalyzer {
     fn script(&self, ws: &Snapshot) -> Result<String, String> {
         let plan = self.plan(ws)?;
         Ok(self.script_text(&plan))
+    }
+    /// The script without its figure: Export only creates variables.
+    fn export_code(&self, ws: &Snapshot) -> Result<String, String> {
+        let plan = self.plan(ws)?;
+        let mut code = Self::definition_lines(&plan);
+        if let Some((_, line)) = &plan.export {
+            code.push_str(line);
+            code.push('\n');
+        }
+        Ok(code)
     }
     fn inputs(&self) -> Vec<String> {
         self.reads.clone()
@@ -2063,9 +2135,16 @@ impl App for LinearSystemAnalyzer {
             ),
         ]
     }
+    fn above_names(&mut self, height: f32) {
+        self.above = height;
+    }
     fn names_ui(&mut self, ui: &mut egui::Ui, ws: &Snapshot) {
-        self.tables_ui(ui);
+        // The tables take the room the export names and buttons leave free.
+        let below = self.export_height + BUTTONS_HEIGHT;
+        self.tables_ui(ui, ui.clip_rect().height() - self.above - below);
+        let top = ui.cursor().top();
         self.export_ui(ui, ws);
+        self.export_height = ui.cursor().top() - top;
     }
     fn exported(&self, ws: &Snapshot) -> Vec<String> {
         let Ok(plan) = self.plan(ws) else {
@@ -2183,16 +2262,8 @@ impl LinearSystemAnalyzer {
             if let Some(expr) = &system.expression {
                 crate::tokens::helper(ui, format!("= {expr}"));
             }
-            if let Some(error) = &errors[k] {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(error)
-                            .size(crate::tokens::CAPTION)
-                            .color(p.error),
-                    )
-                    .wrap(),
-                );
-            }
+            // Below are fields that may just be written in, such as a final time.
+            super::expression_message(ui, errors[k].clone().map_or(Ok(()), Err));
         }
         if let Some(k) = remove {
             self.remove(k);
@@ -2360,6 +2431,15 @@ impl LinearSystemAnalyzer {
             format!("{} rad/s", short(w))
         }
     }
+    fn margin_text(&self, system: &str, margin: &MarginMark) -> String {
+        let at = self.frequency_value(margin.w);
+        if margin.gain {
+            let gain = short(20. * margin.value.log10());
+            format!("{system}: gain margin {gain} dB at {at}")
+        } else {
+            format!("{system}: phase margin {}° at {at}", short(margin.value))
+        }
+    }
     /// The table rows of one system.
     pub fn table(&self, s: &SystemResult) -> Vec<(&'static str, String)> {
         let mut rows = vec![
@@ -2454,13 +2534,13 @@ impl LinearSystemAnalyzer {
     }
     /// The per-system tables, in a scroll area of bounded height so the
     /// export names and buttons stay in view.
-    fn tables_ui(&self, ui: &mut egui::Ui) {
+    fn tables_ui(&self, ui: &mut egui::Ui, room: f32) {
         let Some(a) = &self.current else {
             return;
         };
         egui::ScrollArea::vertical()
             .id_salt("lsa_tables")
-            .max_height(TABLES_HEIGHT)
+            .max_height(room.max(TABLES_HEIGHT))
             .auto_shrink([false, true])
             .show_themed(ui, |ui| self.tables(ui, a));
         ui.add_space(crate::tokens::M);
@@ -2608,11 +2688,13 @@ fn finite(points: impl Iterator<Item = [f64; 2]>) -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// A marker with its value: a point named for the hover and a label beside it.
+/// A marker with its value: a point named for the hover and, when `named`, a
+/// label beside it.
 struct Marker {
     at: [f64; 2],
     text: String,
     color: egui::Color32,
+    named: bool,
 }
 
 /// One panel's lines and markers.
@@ -2624,6 +2706,8 @@ struct Panel {
     /// Horizontal guides (steady state) and the Nyquist critical point.
     guides: Vec<(String, f64)>,
     critical: bool,
+    /// The part to show first, [xmin, xmax] and [ymin, ymax]; else everything.
+    view: Option<[[f64; 2]; 2]>,
     /// Pole-zero map: poles and zeros per system, unit circle for discrete.
     roots: Vec<PoleZeroSet>,
     unit_circle: bool,
@@ -2680,7 +2764,7 @@ impl LinearSystemAnalyzer {
                         ui.menu_button("Characteristics", |ui| {
                             for c in spec.kind.characteristics() {
                                 let mut on = spec.has(*c);
-                                if ui.checkbox(&mut on, c.label()).changed() {
+                                if crate::tokens::menu_checkbox(ui, &mut on, c.label()).changed() {
                                     spec.set(*c, on);
                                 }
                             }
@@ -2772,7 +2856,12 @@ impl LinearSystemAnalyzer {
         let area = ui.available_rect_before_wrap();
         let area =
             egui::Rect::from_min_size(area.min, egui::vec2(area.width(), area.height().max(120.)));
-        let single = rows * cols == 1;
+        let mut columns: Vec<_> = (0..cols)
+            .map(|column| {
+                let shown = (tile.kind.code(), rows, cols, self.db);
+                crate::response_plot::Column::new(ui, ("lsa_column", k, column, shown))
+            })
+            .collect();
         for (index, (axes, panel)) in panels.into_iter().enumerate() {
             let cell = Cell {
                 rows,
@@ -2784,9 +2873,15 @@ impl LinearSystemAnalyzer {
             };
             let rect = cell.rect(area, crate::tokens::XS);
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                let id = egui::Id::new(("lsa_panel", k, index));
-                draw_panel(ui, id, rect.size(), axes, &panel, single);
+                let id = egui::Id::new(("lsa_panel", k, index, panel.view.is_some()));
+                // The panels of a grid share the names at its left and below.
+                let named = [cell.bottom == rows, cell.left == 0];
+                let column = &mut columns[cell.left];
+                draw_panel(ui, id, rect.size(), axes, &panel, named, column);
             });
+        }
+        for column in columns {
+            column.finish(ui);
         }
         ui.allocate_rect(area, egui::Sense::hover());
     }
@@ -2878,6 +2973,7 @@ impl LinearSystemAnalyzer {
                                             short(info.overshoot)
                                         ),
                                         color,
+                                        named: true,
                                     });
                                 }
                                 if marks(Char::Settling)
@@ -2891,6 +2987,7 @@ impl LinearSystemAnalyzer {
                                             short(info.settling)
                                         ),
                                         color,
+                                        named: true,
                                     });
                                 }
                                 if marks(Char::Rise)
@@ -2906,6 +3003,7 @@ impl LinearSystemAnalyzer {
                                             short(info.rise)
                                         ),
                                         color,
+                                        named: true,
                                     });
                                 }
                                 if marks(Char::Steady) && dc.is_finite() {
@@ -2928,6 +3026,7 @@ impl LinearSystemAnalyzer {
                                             short(at[0])
                                         ),
                                         color,
+                                        named: true,
                                     });
                                 }
                                 if marks(Char::Settling)
@@ -2942,6 +3041,7 @@ impl LinearSystemAnalyzer {
                                             short(*ts)
                                         ),
                                         color,
+                                        named: true,
                                     });
                                 }
                             }
@@ -3024,6 +3124,7 @@ impl LinearSystemAnalyzer {
                                             self.frequency_value(*wp)
                                         ),
                                         color,
+                                        named: true,
                                     });
                                 }
                                 continue;
@@ -3031,33 +3132,20 @@ impl LinearSystemAnalyzer {
                             let Some(margins) = &system.margins else {
                                 continue;
                             };
-                            for (gm, wg, pm, wp) in margin_sets(margins, marks) {
-                                if !phase && let (Some(gm), Some(wg)) = (gm, wg) {
+                            for margin in margin_marks(margins, marks, w) {
+                                let y = match (phase, margin.gain) {
+                                    (false, true) => Some(units.y(1. / margin.value)),
+                                    (true, false) => {
+                                        interpolate(w, &ph[trace * n..(trace + 1) * n], margin.w)
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(y) = y {
                                     panel.markers.push(Marker {
-                                        at: [units.x(wg), units.y(1. / gm)],
-                                        text: format!(
-                                            "{}: gain margin {} dB at {}",
-                                            system.label,
-                                            short(20. * gm.log10()),
-                                            self.frequency_value(wg)
-                                        ),
+                                        at: [units.x(margin.w), y],
+                                        text: self.margin_text(&system.label, &margin),
                                         color,
-                                    });
-                                }
-                                if phase
-                                    && let (Some(pm), Some(wp)) = (pm, wp)
-                                    && let Some(y) =
-                                        interpolate(w, &ph[trace * n..(trace + 1) * n], wp)
-                                {
-                                    panel.markers.push(Marker {
-                                        at: [units.x(wp), y],
-                                        text: format!(
-                                            "{}: phase margin {}° at {}",
-                                            system.label,
-                                            short(pm),
-                                            self.frequency_value(wp)
-                                        ),
-                                        color,
+                                        named: margin.named,
                                     });
                                 }
                             }
@@ -3131,46 +3219,34 @@ impl LinearSystemAnalyzer {
                             let Some(margins) = &system.margins else {
                                 continue;
                             };
-                            for (gm, wg, pm, wp) in margin_sets(margins, marks) {
-                                if let (Some(gm), Some(wg)) = (gm, wg) {
-                                    let at = if nyquist {
-                                        Some([-1. / gm, 0.])
-                                    } else {
-                                        interpolate(w, two, wg).map(|ph| [ph, units.y(1. / gm)])
-                                    };
-                                    if let Some(at) = at {
-                                        panel.markers.push(Marker {
-                                            at,
-                                            text: format!(
-                                                "{}: gain margin {} dB at {}",
-                                                system.label,
-                                                short(20. * gm.log10()),
-                                                self.frequency_value(wg)
-                                            ),
-                                            color,
-                                        });
-                                    }
+                            for margin in margin_marks(margins, marks, w) {
+                                let gain = if margin.gain { 1. / margin.value } else { 1. };
+                                let at = if !nyquist {
+                                    interpolate(w, two, margin.w).map(|ph| [ph, units.y(gain)])
+                                } else if margin.gain {
+                                    Some([-gain, 0.])
+                                } else {
+                                    let angle = (margin.value - 180.).to_radians();
+                                    Some([angle.cos(), angle.sin()])
+                                };
+                                if let Some(at) = at {
+                                    panel.markers.push(Marker {
+                                        at,
+                                        text: self.margin_text(&system.label, &margin),
+                                        color,
+                                        named: margin.named,
+                                    });
                                 }
-                                if let (Some(pm), Some(wp)) = (pm, wp) {
-                                    let at = if nyquist {
-                                        let angle = (pm - 180.).to_radians();
-                                        Some([angle.cos(), angle.sin()])
-                                    } else {
-                                        interpolate(w, two, wp).map(|ph| [ph, units.y(1.)])
-                                    };
-                                    if let Some(at) = at {
-                                        panel.markers.push(Marker {
-                                            at,
-                                            text: format!(
-                                                "{}: phase margin {}° at {}",
-                                                system.label,
-                                                short(pm),
-                                                self.frequency_value(wp)
-                                            ),
-                                            color,
-                                        });
-                                    }
-                                }
+                            }
+                        }
+                        if nyquist {
+                            let endless = tile
+                                .curves
+                                .iter()
+                                .map(|(s, _)| &a.systems[*s])
+                                .any(|s| integrates(&s.poles, s.shape.ts));
+                            if endless {
+                                panel.view = nyquist_view(&panel);
                             }
                         }
                         let axes = if nyquist {
@@ -3234,6 +3310,7 @@ impl LinearSystemAnalyzer {
                                 self.frequency_value(*wp)
                             ),
                             color,
+                            named: true,
                         });
                     }
                 }
@@ -3294,27 +3371,97 @@ impl LinearSystemAnalyzer {
 
 /// (name, poles, zeros, colour) for the pole-zero view.
 type PoleZeroSet = (String, Vec<[f64; 2]>, Vec<[f64; 2]>, egui::Color32);
-/// (gain margin, its frequency, phase margin, its frequency).
-type MarginSet = (Option<f64>, Option<f64>, Option<f64>, Option<f64>);
+/// A gain or phase margin to mark on a curve.
+struct MarginMark {
+    gain: bool,
+    /// The factor or the angle in degrees.
+    value: f64,
+    /// Its frequency in rad/s.
+    w: f64,
+    /// Whether the name stands beside the point, or only appears under the
+    /// mouse.
+    named: bool,
+}
 
-/// The margins a plot marks: every crossing (`allmargin`) or the minimum
-/// ones (`margin`), as (gain margin, its frequency, phase margin, its
-/// frequency).
-fn margin_sets(m: &Margins, marks: &dyn Fn(Char) -> bool) -> Vec<MarginSet> {
-    let ok = |v: f64| v.is_finite().then_some(v);
-    let mut out = Vec::new();
-    if marks(Char::AllMargins) {
-        for (g, w) in m.gain.iter().zip(&m.gain_w) {
-            out.push((ok(*g).filter(|g| *g > 0.), ok(*w), None, None));
-        }
-        for (p, w) in m.phase.iter().zip(&m.phase_w) {
-            out.push((None, None, ok(*p), ok(*w)));
-        }
+/// More crossings than this on one curve, and only the decisive one keeps its
+/// name.
+const NAMED_MARGINS: usize = 3;
+
+/// The margins a plot marks: every crossing (`allmargin`) or the minimum ones
+/// (`margin`), as far as they lie on the curve drawn over the frequencies `w`.
+/// The phase of a system with a delay crosses -180 degrees without end.
+fn margin_marks(m: &Margins, marks: &dyn Fn(Char) -> bool, w: &[f64]) -> Vec<MarginMark> {
+    let (Some(first), Some(last)) = (w.first(), w.last()) else {
+        return Vec::new();
+    };
+    let [gm, pm, wg, wp] = m.min;
+    let (gains, phases): (Vec<_>, Vec<_>) = if marks(Char::AllMargins) {
+        let pairs = |v: &[f64], w: &[f64]| v.iter().copied().zip(w.iter().copied()).collect();
+        (pairs(&m.gain, &m.gain_w), pairs(&m.phase, &m.phase_w))
     } else if marks(Char::MinMargins) {
-        let [gm, pm, wg, wp] = m.min;
-        out.push((ok(gm).filter(|g| *g > 0.), ok(wg), ok(pm), ok(wp)));
+        (vec![(gm, wg)], vec![(pm, wp)])
+    } else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (gain, found) in [(true, gains), (false, phases)] {
+        let found: Vec<(f64, f64)> = found
+            .into_iter()
+            .filter(|(v, at)| v.is_finite() && (!gain || *v > 0.) && (first..=last).contains(&at))
+            .collect();
+        // How far the curve is from the critical point there.
+        let size = |v: f64| if gain { v.ln().abs() } else { v.abs() };
+        let decisive =
+            (0..found.len()).min_by(|a, b| size(found[*a].0).total_cmp(&size(found[*b].0)));
+        for (k, (value, w)) in found.iter().enumerate() {
+            out.push(MarginMark {
+                gain,
+                value: *value,
+                w: *w,
+                named: found.len() <= NAMED_MARGINS || Some(k) == decisive,
+            });
+        }
     }
     out
+}
+
+/// Whether a system with these poles (real, imaginary) has an integrator: its
+/// gain goes to infinity at frequency zero.
+fn integrates(poles: &[[f64; 2]], ts: f64) -> bool {
+    let origin = if ts > 0. { 1. } else { 0. };
+    let fastest = poles.iter().map(|[r, i]| r.hypot(*i)).fold(0., f64::max);
+    poles
+        .iter()
+        .any(|[r, i]| (r - origin).hypot(*i) <= 1e-8 * fastest)
+}
+
+/// The part of a Nyquist plot around the critical point -1. Of a loop with an
+/// integrator the whole curve is a line far up and down, however little of it
+/// is drawn.
+fn nyquist_view(panel: &Panel) -> Option<[[f64; 2]; 2]> {
+    /// The gain up to which the curve is shown.
+    const GAIN: f64 = 2.5;
+    let near: Vec<[f64; 2]> = panel
+        .lines
+        .iter()
+        .flat_map(|(_, points, ..)| points)
+        .filter(|[r, i]| r.hypot(*i) <= GAIN)
+        .copied()
+        .collect();
+    if near.len() < 4 {
+        return None;
+    }
+    let marks = panel.markers.iter().map(|m| m.at);
+    let mut view = [[-1.2_f64, 0.2_f64], [-0.2, 0.2]];
+    for point in near.into_iter().chain(marks) {
+        for (range, v) in view.iter_mut().zip(point) {
+            *range = [range[0].min(v), range[1].max(v)];
+        }
+    }
+    Some(view.map(|[low, high]| {
+        let edge = 0.05 * (high - low);
+        [low - edge, high + edge]
+    }))
 }
 
 /// Nichols grid: closed-loop gain contours (dB) and phase contours (deg) of
@@ -3367,7 +3514,9 @@ fn draw_panel(
     size: egui::Vec2,
     axes: Axes<'_>,
     panel: &Panel,
-    labels: bool,
+    // Which axes, x and y, have their name.
+    named: [bool; 2],
+    column: &mut crate::response_plot::Column,
 ) {
     let p = crate::tokens::palette(ui.ctx());
     let mut height = size.y;
@@ -3379,9 +3528,10 @@ fn draw_panel(
         );
         height -= crate::tokens::ROW;
     }
+    let left = ui.available_rect_before_wrap().left();
     let (log_x, log_y) = (axes.log_x, axes.log_y);
     let shown = |v: f64, log: bool| short(if log { 10_f64.powf(v) } else { v });
-    let mut chart = egui_plot::Plot::new(id)
+    let mut chart = crate::response_plot::new_plot(id)
         .width(size.x)
         .height(height.max(60.))
         .allow_scroll(false)
@@ -3414,12 +3564,31 @@ fn draw_panel(
                 format!("{name}\n{values}")
             })
         });
-    if labels {
-        chart = chart
-            .x_axis_label(axes.x.to_owned())
-            .y_axis_label(axes.y.to_owned());
+    if log_x {
+        chart = crate::response_plot::log_x(chart);
     }
-    chart.show(ui, |plot_ui| {
+    if log_y {
+        chart = crate::response_plot::log_y(chart);
+    }
+    if named[0] {
+        chart = chart.x_axis_label(axes.x.to_owned());
+    }
+    // Upright beside the axis, where it is high enough for it.
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let length = |text: &str| {
+        let text = ui
+            .painter()
+            .layout_no_wrap(text.into(), font.clone(), p.text);
+        text.size().x
+    };
+    if named[1] && length(axes.y) <= height - 2. * crate::tokens::ROW {
+        chart = chart.y_axis_label(axes.y.to_owned());
+    }
+    let shown = column.align(chart).show(ui, |plot_ui| {
+        if let Some([x, y]) = panel.view {
+            plot_ui.set_plot_bounds_x(x[0]..=x[1]);
+            plot_ui.set_plot_bounds_y(y[0]..=y[1]);
+        }
         if panel.ngrid {
             for (name, points) in nichols_grid() {
                 plot_ui.line(
@@ -3438,10 +3607,10 @@ fn draw_panel(
             );
         }
         if panel.critical {
+            // Only for the mouse: the cross is drawn over the finished plot.
             plot_ui.points(
                 egui_plot::Points::new("Critical point -1", vec![[-1., 0.]])
-                    .shape(egui_plot::MarkerShape::Plus)
-                    .radius(5.)
+                    .radius(1.)
                     .color(p.error),
             );
         }
@@ -3511,15 +3680,54 @@ fn draw_panel(
                     .radius(4.)
                     .color(marker.color),
             );
-            plot_ui.text(
-                egui_plot::Text::new(
-                    format!("{} label", marker.text),
-                    egui_plot::PlotPoint::new(marker.at[0], marker.at[1]),
-                    format!("  {}", marker.text.split(": ").last().unwrap_or("")),
-                )
-                .anchor(egui::Align2::LEFT_BOTTOM)
-                .color(p.text),
-            );
         }
     });
+    column.settle(left, &shown.transform);
+    let at = |[x, y]: [f64; 2]| {
+        let point = egui_plot::PlotPoint::new(x, y);
+        shown.transform.position_from_point(&point)
+    };
+    let mut names = Vec::new();
+    if panel.critical {
+        let critical = at([-1., 0.]);
+        let painter = ui.painter().with_clip_rect(*shown.transform.frame());
+        // A diagonal cross with an edge of its own: neither the grid nor a
+        // curve through the point hides it.
+        for (arm, width, color) in [(8., 5., p.surface), (7., 2., p.error)] {
+            for up in [-1., 1.] {
+                let end = egui::vec2(arm, up * arm);
+                painter.line_segment(
+                    [critical - end, critical + end],
+                    egui::Stroke::new(width, color),
+                );
+            }
+        }
+        names.push(super::point_names::PointName {
+            at: critical,
+            text: "-1".into(),
+        });
+    }
+    // The name of the system only where another one could be meant.
+    let several = panel
+        .lines
+        .iter()
+        .any(|(_, _, color, _)| *color != panel.lines[0].2);
+    for marker in panel.markers.iter().filter(|m| m.named) {
+        let text = match marker.text.split_once(": ") {
+            Some((_, value)) if !several => value,
+            _ => &marker.text,
+        };
+        names.push(super::point_names::PointName {
+            at: at(marker.at),
+            text: text.to_owned(),
+        });
+    }
+    if !names.is_empty() {
+        let curves: Vec<_> = panel
+            .lines
+            .iter()
+            .map(|(_, points, ..)| super::point_names::on_screen(&shown.transform, points))
+            .collect();
+        super::point_names::draw(ui, &shown.transform, &names, &curves);
+    }
 }

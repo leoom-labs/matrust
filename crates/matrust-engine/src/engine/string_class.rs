@@ -1,10 +1,27 @@
 //! String-class dispatch. Legacy character/cellstr kernels remain independent.
-use super::{Engine, Execution, Value};
+use super::{
+    Engine, Execution, Value,
+    strings2::{RegexprepOptions, RegexprepRule, regexprep_options, regexprep_rule},
+};
 use crate::{
     Array, CellArray, CharacterRow, LogicalMatrix, Matrix, Result, StringArray,
+    script_containers::MAX_CHARACTER_UNITS,
     syntax::{Expr, Token},
 };
 use std::sync::Arc;
+
+/// Compiled patterns one regexprep call keeps; each may take up to 16 MiB, so
+/// the patterns past this many are compiled again for every string.
+const MAX_KEPT_RULES: usize = 2;
+
+/// What one regexprep call on a string array reuses from string to string.
+/// Filled on first use: missing strings must not raise pattern or option errors.
+#[derive(Default)]
+struct RegexprepShared {
+    options: Option<RegexprepOptions>,
+    /// Rules of patterns 0, 1, ...; patterns are always visited in that order.
+    rules: Vec<RegexprepRule>,
+}
 
 // Validate with the existing formatter before counting conversions and star inputs.
 // Keep compose-specific shape handling in this module, outside the legacy kernels.
@@ -83,6 +100,8 @@ pub(super) const STRING_AWARE: &[&str] = &[
     // isfile/isfolder answer per element of a string array.
     "isfile",
     "isfolder",
+    // bdIsLoaded answers per name as well.
+    "bdIsLoaded",
     // gscatter takes a string-array grouping variable.
     "gscatter",
     // econometrics tests take string options (Model=["AR";"TS"])
@@ -223,6 +242,7 @@ pub(super) const STRING_AWARE: &[&str] = &[
     "anova2",
     "kstest",
     "chi2gof",
+    "crosstab",
     "ranksum",
     "signrank",
     "trimmean",
@@ -288,6 +308,10 @@ pub(super) const STRING_AWARE: &[&str] = &[
     "regexpi",
     "cellfun",
     "arrayfun",
+    "isfield",
+    "rmfield",
+    "isKey",
+    "values",
     "struct",
     "cell",
     "save",
@@ -302,6 +326,31 @@ pub(super) const STRING_AWARE: &[&str] = &[
     "ncread",
     "confusionmat",
     "rng",
+    "appdesigner",
+    "fuzzyLogicDesigner",
+    // These hand any value on without looking into it.
+    "feval",
+    "builtin",
+    "parfeval",
+    "gather",
+    "deal",
+    "assignin",
+    "setappdata",
+    "subsref",
+    "mat2cell",
+    "validateattributes",
+    "isequalwithequalnans",
+    "strcmp",
+    "strcmpi",
+    "strncmp",
+    "strncmpi",
+    "orderfields",
+    "heatmap",
+    "datenum",
+    "datevec",
+    "datestr",
+    "weekday",
+    "writematrix",
 ];
 pub fn is_string(v: &Value) -> bool {
     matches!(v, Value::QuotedString(_) | Value::Container(Array::Str(_)))
@@ -331,29 +380,29 @@ pub fn guard(name: &str, args: &[Value]) -> Result<()> {
         // Categorical and enumeration comparisons accept text/string operands.
         return Ok(());
     }
+    if super::string_arrays::handles(name, args) || super::string_calls::answers(name, args) {
+        return Ok(());
+    }
     // These array consumers used to reject QuotedString in Value::array().
     // Guard their data operands too; text options and legacy text builtins
     // keep their established dispatch (for example sort(A,"descend")).
     let scalar_data_count = match name {
         "full" | "repelem" | "permute" | "ipermute" | "shiftdim" | "flipdim" | "unique"
-        | "mat2cell" | "validateattributes" | "isdiag" | "istril" | "istriu" | "isbanded"
-        | "issymmetric" | "ishermitian" | "bandwidth" | "uniquetol" | "setstr" | "hex2num"
-        | "filter2" | "onCleanup" | "subsref" => 1,
+        | "isdiag" | "istril" | "istriu" | "isbanded" | "issymmetric" | "ishermitian"
+        | "bandwidth" | "uniquetol" | "setstr" | "filter2" | "onCleanup" => 1,
         "ismember" | "union" | "intersect" | "setdiff" | "setxor" | "ismembertol" => 2,
-        "blkdiag" | "isequalwithequalnans" | "substruct" => args.len(),
+        "blkdiag" => args.len(),
         _ => 0,
     };
-    let assignment_string = name == "assignin" && args.get(2).is_some_and(is_string);
     if args
         .iter()
         .any(|v| matches!(v, Value::Container(Array::Str(_))))
         && !STRING_AWARE.contains(&name)
+        // A name that is no function here gets the error of an unknown name.
+        && crate::help::is_supported(name)
         || args.iter().take(scalar_data_count).any(is_string)
-        || assignment_string
     {
-        return Err(format!(
-            "{name} does not support string arrays yet; convert with char(...) or cellstr(...)"
-        ));
+        return Err(super::string_calls::refusal(name));
     }
     Ok(())
 }
@@ -363,9 +412,16 @@ pub fn arguments(
     expressions: &[Expr],
     out: &mut Execution,
 ) -> Result<Vec<Value>> {
-    let args = super::nd::arguments(engine, name, expressions, out)?;
-    if args.iter().any(is_string) && engine.resolve_function(name)?.is_none() {
-        guard(name, &args)?;
+    let mut args = super::nd::arguments(engine, name, expressions, out)?;
+    if super::string_calls::concerns(name, &args) && engine.resolve_function(name)?.is_none() {
+        super::string_calls::admit(engine, name, &mut args)?;
+        if args.iter().any(is_string)
+            && let Err(error) = guard(name, &args)
+        {
+            return Err(super::user_functions::refused_call(
+                engine, name, &args, error,
+            ));
+        }
     }
     Ok(args)
 }
@@ -499,6 +555,44 @@ impl Engine {
         Ok(Value::Container(
             CharacterRow::from_column_major(s.len(), width, units, &self.cancel)?.into(),
         ))
+    }
+    /// ismissing(A, indicator): the elements that equal one of the indicators,
+    /// which replace the standard missing value.
+    fn str_indicated(&self, input: &Value, indicators: &Value) -> Result<Value> {
+        self.check_cancel()?;
+        let textual = |v: &Value| {
+            is_string(v) || matches!(v, Value::Text(_) | Value::Container(Array::Cell(_)))
+        };
+        let (rows, cols, flags) = match (input, indicators) {
+            (Value::Matrix(a), Value::Matrix(wanted)) if !a.is_nd() => {
+                let listed = |x: &f64| {
+                    wanted
+                        .data()
+                        .iter()
+                        .any(|w| w == x || w.is_nan() && x.is_nan())
+                };
+                let flags = a.data().iter().map(|x| u8::from(listed(x))).collect();
+                (a.rows(), a.cols(), flags)
+            }
+            (a, wanted) if textual(a) && !matches!(a, Value::Text(_)) && textual(wanted) => {
+                let (a, wanted) = (self.str_convert(a)?, self.str_convert(wanted)?);
+                let flags = a
+                    .data()
+                    .iter()
+                    .map(|x| u8::from(wanted.data().contains(x)))
+                    .collect();
+                (a.rows(), a.cols(), flags)
+            }
+            _ => {
+                return Err("ismissing: the indicators must have the class of the input: numbers for numbers, text for strings and cell arrays of text".into());
+            }
+        };
+        Ok(Value::Logical(LogicalMatrix::from_column_vec(
+            rows,
+            cols,
+            flags,
+            &self.cancel,
+        )?))
     }
     fn str_ismissing(&self, input: &Value) -> Result<Value> {
         let a = input.clone().array(&self.cancel)?;
@@ -652,7 +746,7 @@ impl Engine {
             };
         StringArray::new(rows, cols, items)
     }
-    fn str_text(&self, v: &Value) -> Result<String> {
+    pub(super) fn str_text(&self, v: &Value) -> Result<String> {
         if is_string(v) {
             let s = view(v)?;
             if s.len() == 1 {
@@ -937,8 +1031,11 @@ impl Engine {
                 }
             }
             "ismissing" => {
-                arity(name, args, 1, 1)?;
-                self.str_ismissing(&args[0])?
+                arity(name, args, 1, 2)?;
+                match args.get(1) {
+                    Some(indicators) => self.str_indicated(&args[0], indicators)?,
+                    None => self.str_ismissing(&args[0])?,
+                }
             }
             "strlength" => {
                 arity(name, args, 1, 1)?;
@@ -1153,6 +1250,62 @@ impl Engine {
 }
 
 impl Engine {
+    /// regexprep of one string; `None` (missing) when a pattern or replacement is.
+    fn str_regexprep_one(
+        &self,
+        subject: &Arc<str>,
+        patterns: &StringArray,
+        replacements: &StringArray,
+        option_args: &[Value],
+        shared: &mut RegexprepShared,
+    ) -> Result<Option<Arc<str>>> {
+        let mut changed: Option<String> = None;
+        for (i, p) in patterns.data().iter().enumerate() {
+            self.check_cancel()?;
+            let r = &replacements.data()[if replacements.len() == 1 { 0 } else { i }];
+            let (Some(p), Some(r)) = (p, r) else {
+                return Ok(None);
+            };
+            if shared.options.is_none() {
+                let mut plain = Vec::with_capacity(option_args.len());
+                for option in option_args {
+                    plain.push(if is_string(option) {
+                        Value::Text(self.str_text(option)?)
+                    } else {
+                        option.clone()
+                    });
+                }
+                shared.options = Some(regexprep_options(&plain)?);
+            }
+            let options = shared.options.as_ref().expect("options were just set");
+            let extra;
+            let rule = if i < shared.rules.len() {
+                &shared.rules[i]
+            } else {
+                let rule = regexprep_rule(p, r, options)?;
+                if i < MAX_KEPT_RULES {
+                    shared.rules.push(rule);
+                    &shared.rules[i]
+                } else {
+                    extra = rule;
+                    &extra
+                }
+            };
+            let text = changed.as_deref().unwrap_or(subject);
+            let result = self.strings2_replace(text, rule, options)?;
+            // Every step is bounded like a character row, changed or not.
+            let text = result.as_deref().unwrap_or(text);
+            if text.len() > MAX_CHARACTER_UNITS && text.encode_utf16().count() > MAX_CHARACTER_UNITS
+            {
+                return Err("Character row exceeds 65536 UTF-16 units".into());
+            }
+            if result.is_some() {
+                changed = result;
+            }
+        }
+        Ok(Some(changed.map_or_else(|| subject.clone(), Arc::from)))
+    }
+
     // Pattern lists are applied to every subject, never broadcast with it.
     fn str_patterns(&mut self, name: &str, args: &[Value], out: &mut Execution) -> Result<Value> {
         let subject = self.str_convert(&args[0])?;
@@ -1184,6 +1337,7 @@ impl Engine {
         let mut counts = Vec::new();
         let mut data = Vec::new();
         let mut bytes = 0;
+        let mut shared = RegexprepShared::default();
         for item in subject.data() {
             self.check_cancel()?;
             let Some(s) = item else {
@@ -1229,6 +1383,17 @@ impl Engine {
                 flags.push(u8::from(matched));
                 continue;
             }
+            if name == "regexprep" {
+                let replacements = replacements.as_ref().expect("regexprep has replacements");
+                let options = &args[3..];
+                let text =
+                    self.str_regexprep_one(s, &patterns, replacements, options, &mut shared)?;
+                if let Some(text) = &text {
+                    str_charge_text(&mut bytes, text.len())?;
+                }
+                data.push(text);
+                continue;
+            }
             let mut text = s.to_string();
             let mut missing = false;
             for (i, p) in patterns.data().iter().enumerate() {
@@ -1243,23 +1408,13 @@ impl Engine {
                 text = if matches!(name, "replace" | "erase") {
                     checked_replace(&text, p, replacement)?
                 } else {
-                    let mut legacy = vec![
+                    // strrep: arity admits exactly three arguments.
+                    let legacy = vec![
                         Value::Text(text),
                         Value::Text(p.to_string()),
                         Value::Text(replacement.to_owned()),
                     ];
-                    for option in &args[3..] {
-                        legacy.push(if is_string(option) {
-                            Value::Text(self.str_text(option)?)
-                        } else {
-                            option.clone()
-                        });
-                    }
-                    let result = if name == "strrep" {
-                        self.text_format_call(name, legacy, out)?.expect("strrep")
-                    } else {
-                        self.strings2_outputs(name, &legacy, 1)?.remove(0)
-                    };
+                    let result = self.text_format_call(name, legacy, out)?.expect("strrep");
                     self.text_value(result)?
                 };
             }
@@ -1660,6 +1815,25 @@ impl Engine {
         }
         Ok(value(StringArray::new(shape.0, shape.1, result)?))
     }
+    /// The delimiters of `split` and `strjoin`: one text, or the texts of a
+    /// string array or cell array.
+    fn str_delimiters(&self, name: &str, v: &Value) -> Result<Vec<String>> {
+        if !matches!(v, Value::Container(Array::Str(_) | Array::Cell(_))) {
+            return Ok(vec![self.str_text(v)?]);
+        }
+        let list = self.str_convert(v)?;
+        if list.is_empty() {
+            return Err(format!("{name}: the list of delimiters is empty"));
+        }
+        list.data()
+            .iter()
+            .map(|text| {
+                text.as_ref()
+                    .map(|text| text.to_string())
+                    .ok_or_else(|| format!("{name}: a delimiter cannot be missing"))
+            })
+            .collect()
+    }
     fn str_split(&self, args: &[Value]) -> Result<Value> {
         arity("split", args, 1, 4)?;
         let s = self.str_convert(&args[0])?;
@@ -1667,12 +1841,12 @@ impl Engine {
             [] => (None, &args[1..]),
             [key, _]
                 if self
-                    .str_text(key)?
-                    .eq_ignore_ascii_case("CollapseDelimiters") =>
+                    .str_text(key)
+                    .is_ok_and(|key| key.eq_ignore_ascii_case("CollapseDelimiters")) =>
             {
                 (None, &args[1..])
             }
-            [delimiter, rest @ ..] => (Some(self.str_text(delimiter)?), rest),
+            [delimiter, rest @ ..] => (Some(self.str_delimiters("split", delimiter)?), rest),
         };
         let collapse = match options {
             [] => true,
@@ -1702,7 +1876,7 @@ impl Engine {
                 text.as_ref()
             };
             let mut pieces = Vec::new();
-            if delimiter.as_deref() == Some("") && !text.is_empty() {
+            if delimiter.as_deref().is_some_and(|d| d == [""]) && !text.is_empty() {
                 for (i, ch) in text.char_indices() {
                     self.check_cancel()?;
                     StringArray::checked_len(pieces.len() + 1, s.len())?;
@@ -1710,8 +1884,9 @@ impl Engine {
                 }
             } else {
                 let matches: Box<dyn Iterator<Item = (usize, usize)>> = match &delimiter {
-                    Some(d) if !d.is_empty() => {
-                        Box::new(text.match_indices(d).map(|(i, d)| (i, d.len())))
+                    Some(list) if list.len() > 1 => Box::new(delimiter_places(text, list)),
+                    Some(list) if list.iter().any(|d| !d.is_empty()) => {
+                        Box::new(text.match_indices(&list[0]).map(|(i, d)| (i, d.len())))
                     }
                     _ => Box::new(
                         text.char_indices()
@@ -1768,16 +1943,28 @@ impl Engine {
         }
         Ok(value(StringArray::new(rows, cols, data)?))
     }
-    fn str_join(&self, name: &str, args: &[Value]) -> Result<Value> {
+    pub(super) fn str_join(&self, name: &str, args: &[Value]) -> Result<Value> {
         arity(name, args, 1, 2)?;
         let s = self.str_convert(&args[0])?;
-        let mut delimiter = if args.len() == 2 {
-            self.str_text(&args[1])?
-        } else {
-            " ".into()
+        let list = name == "strjoin"
+            && matches!(
+                args.get(1),
+                Some(Value::Container(Array::Str(_) | Array::Cell(_)))
+            );
+        let mut delimiters = match args.get(1) {
+            // A list has one delimiter per gap, taken literally.
+            Some(texts) if list && s.len() > 1 => self.str_delimiters(name, texts)?,
+            Some(_) if list => Vec::new(),
+            Some(text) => vec![self.str_text(text)?],
+            None => vec![" ".into()],
         };
-        if name == "strjoin" {
-            delimiter = super::text_format::unescape(&delimiter);
+        if list && delimiters.len() != s.len().saturating_sub(1) {
+            return Err(
+                "strjoin: a list of delimiters needs one fewer element than the text".into(),
+            );
+        }
+        if name == "strjoin" && !list {
+            delimiters[0] = super::text_format::unescape(&delimiters[0]);
         }
         let horizontal = name == "strjoin" || s.cols() != 1;
         let (rows, cols) = if name == "strjoin" {
@@ -1806,13 +1993,16 @@ impl Engine {
                     missing = true;
                     break;
                 };
-                let extra = part.len() + if i > 0 { delimiter.len() } else { 0 };
+                let delimiter = match i {
+                    0 => "",
+                    _ if list => &delimiters[i - 1],
+                    _ => &delimiters[0],
+                };
+                let extra = part.len() + delimiter.len();
                 if text.len().saturating_add(extra) > crate::string_array::MAX_STRING_BYTES {
                     return Err("join: output exceeds 2 MiB".into());
                 }
-                if i > 0 {
-                    text.push_str(&delimiter);
-                }
+                text.push_str(delimiter);
                 text.push_str(part);
             }
             if !missing {
@@ -2041,8 +2231,10 @@ impl Engine {
             "split",
         ];
         let mut order = Vec::new();
+        let mut once = false;
         for option in &options {
             let text = self.str_text(option)?.to_ascii_lowercase();
+            once |= text == "once";
             if default_order.contains(&text.as_str()) {
                 order.push(text);
             }
@@ -2068,6 +2260,12 @@ impl Engine {
             legacy.extend(options.iter().cloned());
             self.strings2_outputs(name, &legacy, count)?;
         }
+        // One match per string is one string per string, missing without a match.
+        let single = order
+            .iter()
+            .take(count)
+            .position(|kind| once && kind == "match");
+        let place = order.iter().position(|kind| kind == "start");
         let mut outputs = vec![Vec::with_capacity(rows * cols); count];
         let mut bytes = 0usize;
         for c in 0..cols {
@@ -2075,14 +2273,22 @@ impl Engine {
                 self.check_cancel()?;
                 let item = at(&s, r, c);
                 let pat = at(&pattern, r, c);
-                let absent = item.is_none() || pat.is_none();
+                let mut absent = item.is_none() || pat.is_none();
                 let mut legacy = vec![
                     Value::Text(item.as_deref().unwrap_or("").into()),
                     Value::Text(pat.as_deref().unwrap_or("").into()),
                 ];
                 legacy.extend(options.iter().cloned());
-                let result = self.strings2_outputs(name, &legacy, count)?;
+                let result = if let (Some(_), Some(place)) = (single, place) {
+                    // An empty match and no match have the same text.
+                    let result = self.strings2_outputs(name, &legacy, order.len())?;
+                    absent |= result[place].clone().array(&self.cancel)?.is_empty();
+                    result
+                } else {
+                    self.strings2_outputs(name, &legacy, count)?
+                };
                 for ((items, v), kind) in outputs.iter_mut().zip(result).zip(&order) {
+                    let absent = absent && (kind == "match" || item.is_none() || pat.is_none());
                     let a = v.array(&self.cancel)?;
                     let a = if matches!(kind.as_str(), "match" | "tokens" | "names" | "split") {
                         str_regex_result(a, absent, &self.cancel)?
@@ -2101,9 +2307,19 @@ impl Engine {
         }
         outputs
             .into_iter()
-            .map(|mut items| {
+            .enumerate()
+            .map(|(output, mut items)| {
                 if rows * cols == 1 {
                     Ok(items.remove(0).as_ref().clone().into())
+                } else if single == Some(output) {
+                    let texts = items
+                        .iter()
+                        .map(|item| match item.as_ref() {
+                            Array::Str(text) => text.data().first().cloned().flatten(),
+                            _ => None,
+                        })
+                        .collect();
+                    Ok(value(StringArray::new(rows, cols, texts)?))
                 } else {
                     Ok(Value::Container(
                         CellArray::from_shared(rows, cols, items, &self.cancel)?.into(),
@@ -2112,6 +2328,28 @@ impl Engine {
             })
             .collect()
     }
+}
+/// Where the delimiters are in `text`, from left to right; at one place the
+/// first one of the list that fits wins.
+fn delimiter_places<'a>(
+    text: &'a str,
+    delimiters: &'a [String],
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        while let Some(rest) = text.get(from..).filter(|rest| !rest.is_empty()) {
+            let found = delimiters
+                .iter()
+                .find(|d| !d.is_empty() && rest.starts_with(d.as_str()));
+            let at = from;
+            if let Some(found) = found {
+                from += found.len();
+                return Some((at, found.len()));
+            }
+            from += rest.chars().next().map_or(1, char::len_utf8);
+        }
+        None
+    })
 }
 pub(super) fn str_charge_text(total: &mut usize, bytes: usize) -> Result<()> {
     *total = total.checked_add(bytes).ok_or("String output overflow")?;

@@ -123,6 +123,63 @@ fn checkpoints_preserve_figures_views_file_identity_and_nan_bits_without_touchin
     }
     assert_eq!(std::fs::read(source).unwrap(), original);
 }
+/// Fault 112: images were lost without a word when the program restarted.
+#[test]
+fn checkpoints_keep_images_and_say_which_figure_was_too_large() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    let mut state = snapshot();
+    let mut engine = Engine::default();
+    engine
+        .execute(
+            "figure(1);imagesc(magic(4));axis image;title('Small');\
+             figure(2);h=image(uint8(zeros(2)));title('Large');",
+        )
+        .unwrap();
+    let mut documents: Vec<_> = engine
+        .figures()
+        .map(|(id, f)| FigureDocument {
+            window: None,
+            id,
+            figure: f.clone(),
+            path: None,
+            source_version: None,
+            dirty: true,
+            view: None,
+        })
+        .collect();
+    // Noise that does not pack: more bytes than one figure file may hold.
+    let side = 3400;
+    let mut value = 0x9e37_79b9_7f4a_7c15_u64;
+    let noise: Vec<f64> = (0..side * side)
+        .map(|_| {
+            value ^= value << 13;
+            value ^= value >> 7;
+            value ^= value << 17;
+            (value >> 12) as f64 * 1.000000001
+        })
+        .collect();
+    let image = &mut documents[1].figure.axes.extras.images[0];
+    image.rows = side;
+    image.cols = side;
+    image.data = noise.into();
+    state.figures = Some(FigureSession {
+        current: 1,
+        figures: documents,
+    });
+    state.save(&path).unwrap();
+    let restored = restore_figures(&path, &manifest(&path), &AtomicBool::new(false));
+    assert!(restored.warnings.is_empty(), "{:?}", restored.warnings);
+    let [small, large] = &restored.figures.figures[..] else {
+        panic!("two figures")
+    };
+    assert_eq!(small.figure.axes.extras.images.len(), 1);
+    assert!(large.figure.axes.extras.images.is_empty());
+    assert_eq!(large.figure.title, "Large");
+    assert_eq!(restored.placement_notes.len(), 1);
+    assert!(restored.placement_notes[0].starts_with("Figure 2: its images were too large"));
+}
+
 #[test]
 fn checkpoints_reuse_unchanged_data_release_old_buffers_and_clean_only_owned_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -286,6 +343,7 @@ fn recovery_bounds_and_engine_installation_are_transactional() {
                 source_version: None,
                 dirty: true,
                 view: None,
+                note: None,
             })
             .collect(),
         error: None,

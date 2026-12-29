@@ -53,6 +53,36 @@ mod folder_text_search_cases {
     }
 
     #[test]
+    fn opening_search_focuses_query_and_enter_searches_without_opening_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("one.mr"), "x").unwrap();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(960., 650.);
+        let mut app = setup(&ctx, dir.path());
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("folder_text_query"))));
+        assert!(app.folder_search.notice().is_empty());
+        frame_at(&mut app, &ctx, size, vec![egui::Event::Text("x".into())]);
+        assert!(app.folder_search.notice().is_empty());
+        command_first_key(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::Enter,
+            egui::Modifiers::NONE,
+        );
+        settle(&mut app, &ctx);
+        assert_ne!(app.status, chrome::RUNNING);
+        assert!(
+            app.folder_search
+                .notice()
+                .starts_with("1 match · 1 file · 1 byte.")
+        );
+        assert_eq!(app.documents.len(), 1);
+        assert_eq!(app.folder_search.selected_index(), None);
+    }
+
+    #[test]
     fn actual_search_opens_matching_source_and_preserves_unsaved_peer_and_shared_workspace() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("target.m");
@@ -596,6 +626,65 @@ mod folder_text_search_cases {
     }
 
     #[test]
+    fn long_folder_results_show_filename_line_and_selected_relative_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("LongPath".repeat(8));
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["one.m", "two.m"] {
+            std::fs::write(folder.join(name), "x=1;\nneedle\n").unwrap();
+        }
+        let ctx = egui::Context::default();
+        let size = egui::vec2(960., 650.);
+        let mut app = setup(&ctx, dir.path());
+        query(&mut app, &ctx, "needle");
+        click_label_at(&mut app, &ctx, size, "Include subfolders");
+        click_label_at(&mut app, &ctx, size, "Search");
+        settle(&mut app, &ctx);
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        for name in ["one.m", "two.m"] {
+            assert_result_ink(&output, &format!("…/{name}:2  needle"), &ctx, size);
+        }
+        focus_results_by_tab(&mut app, &ctx, size);
+        command_first_key(&mut app, &ctx, size, egui::Key::Home, egui::Modifiers::NONE);
+        settle(&mut app, &ctx);
+        let hit = &app.folder_search.hits()[0];
+        let path = hit.path.strip_prefix(&*hit.root).unwrap();
+        let detail = format!("{}:2", crate::path_label::display(path));
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| text_position(&s.shape, &detail).is_some())
+        );
+    }
+
+    #[test]
+    fn partial_warning_leads_and_a_new_query_shows_the_first_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = worker::text_search::MAX_RESULTS;
+        std::fs::write(dir.path().join("a.m"), "needle\n".repeat(count + 1)).unwrap();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(960., 650.);
+        let mut app = setup(&ctx, dir.path());
+        query(&mut app, &ctx, "needle");
+        click_label_at(&mut app, &ctx, size, "Search");
+        settle(&mut app, &ctx);
+        assert!(app.folder_search.notice().starts_with("Partial results"));
+        assert_eq!(app.folder_search.hits().len(), count);
+        focus_results_by_tab(&mut app, &ctx, size);
+        command_first_key(&mut app, &ctx, size, egui::Key::End, egui::Modifiers::NONE);
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        assert_result_ink(&output, &result_label(&app, count - 1), &ctx, size);
+        query(&mut app, &ctx, "eed");
+        click_label_at(&mut app, &ctx, size, "Search");
+        settle(&mut app, &ctx);
+        assert_eq!(app.folder_search.selected_index(), None);
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        assert_result_ink(&output, &result_label(&app, 0), &ctx, size);
+    }
+
+    #[test]
     fn results_tab_arrows_home_end_pages_and_enter_reveal_and_open_exact_match() {
         for size in [egui::vec2(960., 650.), egui::vec2(1440., 900.)] {
             let (dir, path) = many_results();
@@ -701,7 +790,6 @@ mod folder_text_search_cases {
             egui::Key::End,
             egui::Key::ArrowDown,
             egui::Key::PageDown,
-            egui::Key::Enter,
         ] {
             command_first_key(&mut app, &ctx, size, key, egui::Modifiers::NONE);
             assert_eq!(app.folder_search.selected_index(), None);

@@ -61,6 +61,9 @@ pub(super) fn preflight(
             }
         }
         Array::Sparse(_) => return Err("sparse variables cannot be saved to v7.3 yet".into()),
+        Array::Character(c) if c.is_oversized() => {
+            return Err(crate::files::LONG_TEXT_SAVE.into());
+        }
         Array::Cell(cell) => {
             if depth >= 16 {
                 return Err("Cell nesting exceeds 16 levels".into());

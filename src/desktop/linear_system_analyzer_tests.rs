@@ -396,7 +396,7 @@ mod linear_system_analyzer_tests {
         let s = system(&host, "sys1");
         assert!((s.dc[0] - 1.).abs() < 1e-12 && s.stable, "{s:?}");
         assert_eq!(host.app.exported(&ws), ["sys1", "y", "t"]);
-        // Export: the same script, all or nothing, in the workspace.
+        // Export: the same variables, all or nothing, and no figure.
         let Some(toolkits::Action::ExportScript(export)) = host.export(&ws) else {
             panic!("export action")
         };
@@ -405,6 +405,10 @@ mod linear_system_analyzer_tests {
         engine.execute(&export).unwrap();
         assert_eq!(matrust::engine::lti_class(&engine.array("sys1").unwrap()), Some("tf"));
         assert!(engine.array("y").is_some() && engine.array("t").is_some());
+        assert!(
+            engine.figure.is_none(),
+            "Export to workspace opens no figure"
+        );
         // Typed expressions: one expression, no statements or comments.
         for bad in ["G; clear all", "x = G", "G % note", "feedback(G, 1", "G, C", "G ..."] {
             assert!(check_expression(bad).is_err(), "{bad}");
@@ -565,7 +569,8 @@ mod linear_system_analyzer_tests {
         app.toolkits.apps.lsa.app.plots[0].set(Char::Peak, true);
         let output = frame_at(&mut app, &ctx, size, vec![]);
         let peak = system(&app.toolkits.apps.lsa, "G").stepinfo.unwrap().peak;
-        let label = format!("  peak {} at", apps::short(peak));
+        // G and H are drawn, so the name says which of them it is.
+        let label = format!("G: peak {} at", apps::short(peak));
         assert!(
             output.shapes.iter().any(|s| {
                 let mut found = false;
@@ -626,8 +631,7 @@ mod linear_system_analyzer_tests {
         assert!(app.variables.contains_key("y1") && app.variables.contains_key("t1"));
         assert!(app.toolkits.apps.lsa.message.contains("y1"), "{}", app.toolkits.apps.lsa.message);
         // The exported system is a workspace model now: the expression
-        // system moves to the next free name and the next outputs too (the
-        // export's figure took the main area: back to the app's tab).
+        // system moves to the next free name and the next outputs too.
         app.select_tool_tab(Tool::App(AppKind::LinearSystemAnalyzer));
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -686,5 +690,246 @@ mod linear_system_analyzer_tests {
         engine.execute("G = tf(1, [1 0.6 1]);").unwrap();
         engine.execute(&saved).unwrap();
         assert!(engine.array("y").is_some());
+    }
+
+    /// Every painted text with its place on the screen.
+    fn texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        fn visit(shape: &egui::epaint::Shape, found: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    found.push((t.galley.text().to_owned(), rect));
+                }
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| visit(s, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for s in &output.shapes {
+            visit(&s.shape, &mut found);
+        }
+        found
+    }
+    /// The app with the systems of `code` in one plot of `kind` with `marks`.
+    fn one_plot(code: &str, kind: PlotType, marks: &[Char]) -> (Workspace, egui::FullOutput) {
+        let size = egui::vec2(1536., 787.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run(code.into());
+        finish(&mut app);
+        open_lsa(&mut app, &ctx, size, 2);
+        let lsa = &mut app.toolkits.apps.lsa.app;
+        lsa.count = 1;
+        lsa.active = 0;
+        lsa.plots[0].kind = kind;
+        for c in marks {
+            lsa.plots[0].set(*c, true);
+        }
+        for s in &mut lsa.systems {
+            s.shown = true;
+        }
+        open_lsa(&mut app, &ctx, size, 1);
+        let output = open_lsa(&mut app, &ctx, size, 1);
+        (app, output)
+    }
+
+    #[test]
+    fn linear_system_analyzer_time_curves_end_together() {
+        // Alone they end at 7/|Re p|: 7 s and 1.4 s. U grows, D is discrete.
+        let ws = workspace(
+            "A = tf(1, [1 1]); B = tf(1, [0.2 1]); D = tf(0.5, [1 -0.5], 0.1); U = tf(1, [1 -1]);",
+        );
+        let ends = |shown: &[&str], kind: PlotType, last: &str| -> Vec<f64> {
+            let mut host = host(&ws, shown);
+            single(&mut host, kind);
+            host.app.time_auto = last.is_empty();
+            host.app.final_time = last.into();
+            analyze(&mut host, &ws).unwrap();
+            (analysis(&host).tiles[0].curves.iter())
+                .map(|(_, c)| match c {
+                    Curves::Time { t, y, .. } => {
+                        assert_eq!(t.len(), y.len());
+                        *t.last().unwrap()
+                    }
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        let same = |a: f64, b: f64| (a - b).abs() < 1e-9 * b;
+        for kind in [PlotType::Step, PlotType::Impulse] {
+            let e = ends(&["A", "B"], kind, "");
+            assert!(e.len() == 2 && same(e[0], 7.) && same(e[1], 7.), "{e:?}");
+            let e = ends(&["B"], kind, "");
+            assert!(same(e[0], 1.4), "alone: {e:?}");
+            let e = ends(&["A", "B"], kind, "3");
+            assert!(same(e[0], 3.) && same(e[1], 3.), "given: {e:?}");
+        }
+        // The default end of D is 100 samples; A goes on to it.
+        let e = ends(&["A", "D"], PlotType::Step, "");
+        assert!((e[0] - e[1]).abs() <= 0.1 + 1e-9, "{e:?}");
+        // The growing one stops where it did alone.
+        let alone = ends(&["U"], PlotType::Step, "");
+        let e = ends(&["A", "U"], PlotType::Step, "");
+        assert_eq!(e[1], alone[0]);
+        assert!(e[0] >= 7. - 1e-9);
+    }
+
+    #[test]
+    fn linear_system_analyzer_names_of_close_points_can_all_be_read() {
+        // Settling times 0.78 s, 0.8 s and 0.82 s: the points almost touch.
+        let code = "A = tf(1, [0.2 1]); B = tf(1, [0.205 1]); C = tf(1, [0.21 1]);";
+        let marks = [Char::Settling, Char::Rise];
+        let (_, output) = one_plot(code, PlotType::Step, &marks);
+        let names: Vec<_> = texts(&output)
+            .into_iter()
+            .filter(|(t, _)| t.contains(": settl") || t.contains(": rise"))
+            .collect();
+        assert_eq!(names.len(), 6, "{names:?}");
+        for (k, (name, rect)) in names.iter().enumerate() {
+            for (other, taken) in &names[..k] {
+                assert!(!rect.intersects(*taken), "{name} over {other}");
+            }
+        }
+    }
+
+    #[test]
+    fn linear_system_analyzer_margins_of_a_loop_with_a_delay() {
+        // The delay turns the phase through -180 degrees every 2 pi rad/s.
+        let code = "L = tf(3, [0.2 1 0], 'InputDelay', 1);";
+        let (app, output) = one_plot(code, PlotType::Bode, &[Char::AllMargins]);
+        let host = &app.toolkits.apps.lsa;
+        let Curves::Frequency { w, .. } = &analysis(host).tiles[0].curves[0].1 else {
+            panic!()
+        };
+        let last = *w.last().unwrap();
+        // Many crossings lie on the curve, only the smallest margin is named.
+        let margins = system(host, "L").margins.as_ref().unwrap();
+        let on_curve = margins.gain_w.iter().filter(|at| **at <= last).count();
+        assert!(on_curve > 3, "{on_curve} up to {last}: {:?}", margins.gain_w);
+        let texts = texts(&output);
+        let count = |part: &str| texts.iter().filter(|(t, _)| t.starts_with(part)).count();
+        assert_eq!(count("gain margin"), 1);
+        assert_eq!(count("phase margin"), 1);
+        // Two axes, one frequency range: no point stands outside of the curve.
+        let beyond = 10_f64.powi(last.log10().ceil() as i32 + 1);
+        assert_eq!(count(&apps::short(beyond)), 0, "{beyond}");
+    }
+
+    #[test]
+    fn linear_system_analyzer_names_the_axes_of_every_layout() {
+        let size = egui::vec2(1536., 787.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run("G = tf(1, [1 0.6 1]);".into());
+        finish(&mut app);
+        // Step above Bode: the default.
+        let output = open_lsa(&mut app, &ctx, size, 2);
+        for label in [
+            "Time (s)",
+            "Amplitude",
+            "Frequency (rad/s)",
+            "Magnitude (dB)",
+            "Phase (deg)",
+        ] {
+            assert!(painted(&output, label), "{label} not painted");
+        }
+        // One name for the frequency under the lower axes.
+        let texts = texts(&output);
+        let below: Vec<_> = (texts.iter())
+            .filter(|(t, _)| t == "Frequency (rad/s)")
+            .collect();
+        assert_eq!(below.len(), 1);
+    }
+
+    /// As in fault 277: a message that came up above a field took the
+    /// keys from it. It now waits until the field is left.
+    #[test]
+    fn linear_system_analyzer_time_is_typed_to_its_end_when_a_system_fails() {
+        let size = egui::vec2(1536., 1600.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run("G = tf(1, [1 0.6 1]);".into());
+        finish(&mut app);
+        let lsa = &mut app.toolkits.apps.lsa.app;
+        (lsa.time_auto, lsa.final_time) = (false, "8765".into());
+        lsa.expression = "G*2".into();
+        lsa.add_expression(&Snapshot::default()).unwrap();
+        open_lsa(&mut app, &ctx, size, 2);
+        click_label_at(&mut app, &ctx, size, "8765");
+        let all = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        frame_at(&mut app, &ctx, size, vec![all]);
+        frame_at(&mut app, &ctx, size, vec![egui::Event::Text("7".into())]);
+        // The system fails while the number is typed.
+        let mut systems = app.toolkits.apps.lsa.app.systems.iter_mut();
+        let system = systems.find(|s| s.expression.is_some()).unwrap();
+        system.expression = Some("[1 2 3]".into());
+        let name = system.name.clone();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let error = loop {
+            frame_at(&mut app, &ctx, size, vec![]);
+            if let Some(error) = app.toolkits.apps.lsa.app.system_error(&name) {
+                break error.to_owned();
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        for c in [".", "5"] {
+            let output = frame_at(&mut app, &ctx, size, vec![egui::Event::Text(c.into())]);
+            assert!(!painted(&output, &error), "a message at {c}");
+        }
+        assert_eq!(app.toolkits.apps.lsa.app.final_time, "7.5");
+        click_label_at(&mut app, &ctx, size, "Systems");
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        assert!(painted(&output, &error), "no message after the field is left");
+    }
+
+    /// The tables take the free height and no more: both buttons under them
+    /// can be seen without scrolling.
+    #[test]
+    fn linear_system_analyzer_buttons_stay_in_view() {
+        let size = egui::vec2(1536., 787.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run("G = tf(4, [1 0.8 4]); H = tf(3, [1 2 3]);".into());
+        finish(&mut app);
+        let output = open_lsa(&mut app, &ctx, size, 2);
+        for button in ["Export to workspace", "Generate script"] {
+            let shown = output.shapes.iter().any(|s| {
+                text_position(&s.shape, button).is_some_and(|at| {
+                    // Down to the lower edge of the button, 28 points high.
+                    s.clip_rect.contains(at + egui::vec2(0., 13.))
+                })
+            });
+            assert!(shown, "{button}");
+        }
+    }
+
+    #[test]
+    fn linear_system_analyzer_nyquist_shows_the_critical_point_of_an_integrator() {
+        let code = "L = tf(10, [0.01 0.3 1 0]);";
+        let (app, output) = one_plot(code, PlotType::Nyquist, &[Char::MinMargins]);
+        let host = &app.toolkits.apps.lsa;
+        // The curve itself runs far away: |L| is 100 at 0.1 rad/s.
+        let Curves::Frequency { a, b, .. } = &analysis(host).tiles[0].curves[0].1 else {
+            panic!()
+        };
+        let far = a.iter().zip(b).map(|(r, i)| r.hypot(*i)).fold(0., f64::max);
+        assert!(far > 90., "{far}");
+        let texts = texts(&output);
+        let critical = texts.iter().find(|(t, _)| t == "-1").expect("-1 named").1;
+        // The numbers at the axis show a range of a few units, not hundreds.
+        let numbers: Vec<f64> = texts
+            .iter()
+            .filter(|(_, r)| (r.center().y - critical.center().y).abs() < 400.)
+            .filter_map(|(t, _)| t.parse().ok())
+            .filter(|v: &f64| v.is_finite())
+            .collect();
+        assert!(numbers.iter().all(|v| v.abs() <= 5.), "{numbers:?}");
     }
 }

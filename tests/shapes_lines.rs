@@ -99,6 +99,7 @@ fn patch_positional_color_alpha_and_3d() {
     assert_eq!(e.variables["lw2"].data(), &[2.]);
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn rendered_png_xline_rectangle_and_patch_alpha() {
     let dir = tempfile::tempdir().unwrap();

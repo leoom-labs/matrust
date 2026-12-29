@@ -239,7 +239,7 @@ pub(super) fn encode(
     if figure.has_palette_metadata() {
         writeln!(
             out,
-            "% Series colors are a resolved RGB snapshot; save MFIG to retain automatic palette intent."
+            "% Series colors are a resolved RGB snapshot; save as .mrfig to keep automatic colors."
         )?;
     }
     // Theme uses documented figure properties. Automatic canvas omits Color;
@@ -861,9 +861,21 @@ pub(super) fn encode(
         // Numeric limits establish the intended scale/domain while rebuilding.
         // Restore each automatic mode after the samples exist, using ordinary
         // public MATLAB calls so later edits can expand these axes again.
+        // The lines of a contour do not say how far its grid reaches, so
+        // those limits stay as numbers.
+        let grid_beyond_lines = axes.series.iter().any(|s| s.data_range.is_some());
         for (command, limits) in [("xlim", axes.xlim), ("ylim", axes.ylim)] {
-            if limits.is_none() {
+            if limits.is_none() && !grid_beyond_lines {
                 writeln!(out, "{command}(mr_ax{id},'auto');")?;
+            }
+        }
+        for (name, method) in ["X", "Y", "Z"].iter().zip(axes.extras.limit_methods) {
+            if method != crate::plot::LimitMethod::default() {
+                writeln!(
+                    out,
+                    "set(mr_ax{id},'{name}LimitMethod','{}');",
+                    method.as_str()
+                )?;
             }
         }
         if let Some(cmap) = &axes.extras.colormap {
@@ -914,10 +926,14 @@ pub(super) fn encode(
                 writeln!(out, "{fmt_cmd}(mr_ax{id},{});", literal(fmt)?)?;
             } else {
                 let kind_fmt = match &ruler.kind {
+                    // The dates in the script have the default display
+                    // format: only one that the ticks show needs a command.
                     crate::plot::RulerKind::Datetime { format, .. }
-                    | crate::plot::RulerKind::Duration { format, .. }
-                        if !format.is_empty() =>
+                        if axes.date_tick_format(axis_idx) == *format =>
                     {
+                        Some(format.as_str())
+                    }
+                    crate::plot::RulerKind::Duration { format, .. } if !format.is_empty() => {
                         Some(format.as_str())
                     }
                     _ => None,
@@ -1037,6 +1053,54 @@ pub(super) fn encode(
         if let Some(cols) = axes.extras.legend_num_columns {
             write!(legend_extra, ",'NumColumns',{cols}")?;
         }
+        let in_legend: std::collections::HashSet<usize> =
+            if axes.legend || axes.legend_state.is_some() {
+                axes.legend_members().map(|(i, _)| i).collect()
+            } else {
+                Default::default()
+            };
+        for (offset, cl) in axes.extras.constant_lines.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(fmt::Error);
+            }
+            let cmd = match cl.axis {
+                crate::plot::InterceptAxis::X => "xline",
+                crate::plot::InterceptAxis::Y => "yline",
+            };
+            let color_arg = cl
+                .color
+                .map_or_else(String::new, |rgb| format!(",'Color',{}", vector(&rgb)));
+            let pattern = match cl.pattern {
+                LinePattern::Solid => "-",
+                LinePattern::None => "none",
+                LinePattern::Dashed => "--",
+                LinePattern::Dotted => ":",
+                LinePattern::DashDot => "-.",
+            };
+            let index = axes.series.len() + offset;
+            if in_legend.contains(&index) {
+                // The legend below names its members by their index.
+                writeln!(
+                    out,
+                    "mr_labels{{{0}}}={1};",
+                    index + 1,
+                    literal(&cl.display_name)?
+                )?;
+                write!(out, "mr_series{{{}}}=", index + 1)?;
+            }
+            writeln!(
+                out,
+                "{cmd}(mr_ax{id},{},'LineStyle','{pattern}','LineWidth',{},'Alpha',{},'Label',{},'LabelHorizontalAlignment','{}','LabelVerticalAlignment','{}','DisplayName',{},'Visible','{}'{color_arg});",
+                number(cl.value),
+                number(cl.line_width),
+                number(cl.alpha),
+                literal(&cl.label)?,
+                cl.label_h_align.as_str(),
+                cl.label_v_align.as_str(),
+                literal(&cl.display_name)?,
+                on(cl.visible),
+            )?;
+        }
         if let Some(state) = &axes.legend_state {
             // Preserve exact subset/order without editing or copying samples.
             let indices = axes
@@ -1064,37 +1128,6 @@ pub(super) fn encode(
                 axes.extras.legend_interpreter.as_str(),
                 axes.legend_location.name(),
                 if axes.legend { "" } else { ",'Visible','off'" }
-            )?;
-        }
-        for cl in &axes.extras.constant_lines {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(fmt::Error);
-            }
-            let cmd = match cl.axis {
-                crate::plot::InterceptAxis::X => "xline",
-                crate::plot::InterceptAxis::Y => "yline",
-            };
-            let color_arg = cl
-                .color
-                .map_or_else(String::new, |rgb| format!(",'Color',{}", vector(&rgb)));
-            let pattern = match cl.pattern {
-                LinePattern::Solid => "-",
-                LinePattern::None => "none",
-                LinePattern::Dashed => "--",
-                LinePattern::Dotted => ":",
-                LinePattern::DashDot => "-.",
-            };
-            writeln!(
-                out,
-                "{cmd}(mr_ax{id},{},'LineStyle','{pattern}','LineWidth',{},'Alpha',{},'Label',{},'LabelHorizontalAlignment','{}','LabelVerticalAlignment','{}','DisplayName',{},'Visible','{}'{color_arg});",
-                number(cl.value),
-                number(cl.line_width),
-                number(cl.alpha),
-                literal(&cl.label)?,
-                cl.label_h_align.as_str(),
-                cl.label_v_align.as_str(),
-                literal(&cl.display_name)?,
-                on(cl.visible),
             )?;
         }
         for rect in &axes.extras.rectangles {
@@ -1548,18 +1581,18 @@ pub(super) fn baseline_replay_preflight(figure: &Figure, cancel: &AtomicBool) ->
             && axes.legend_state.is_none()
             && axes.colors.is_some_and(|c| c.legend.is_some())
         {
-            return Err("Empty unbound legend RGB requires MFIG; script replay needs an explicit legend object".into());
+            return Err("Empty unbound legend RGB requires .mrfig; script replay needs an explicit legend object".into());
         }
         if figure.appearance.is_some()
             && axes.colors.is_some_and(|colors| {
                 colors.grid.is_none() && (colors.x.is_some() || colors.y.is_some())
             })
         {
-            return Err("Axes ruler RGB on a modern figure needs explicit grid state for script reconstruction; use MFIG".into());
+            return Err("Axes ruler RGB on a modern figure needs explicit grid state for script reconstruction; use .mrfig".into());
         }
         let plan = bar_replay::Plan::new(axes, cancel)?;
         if plan.first().is_none() && axes.implicit_bar_baselines().next().is_some() {
-            return Err("Visible arbitrary Bar baseline needs MFIG; Patch appearance replay cannot retain its linked identity".into());
+            return Err("Visible arbitrary Bar baseline needs .mrfig; Patch appearance replay cannot retain its linked identity".into());
         }
         for baseline in &axes.baselines {
             check(cancel)?;
@@ -1573,7 +1606,7 @@ pub(super) fn baseline_replay_preflight(figure: &Figure, cancel: &AtomicBool) ->
                     .find(|s| s.identity.same_object(&baseline.members[0]))
                     .is_none_or(|s| s.kind != PlotKind::Stem)
             {
-                return Err("Script replay requires a canonical ordinary Bar group or an individual Stem baseline; use MFIG for arbitrary membership".into());
+                return Err("Script replay requires a canonical ordinary Bar group or an individual Stem baseline; use .mrfig for arbitrary membership".into());
             }
             let member = axes
                 .series
@@ -1581,7 +1614,7 @@ pub(super) fn baseline_replay_preflight(figure: &Figure, cancel: &AtomicBool) ->
                 .find(|s| s.identity.same_object(&baseline.members[0]))
                 .unwrap();
             if !baseline.identity.same_object(&member.baseline_identity) {
-                return Err("Script replay requires the Stem's own baseline identity; use MFIG to preserve an independent dormant baseline".into());
+                return Err("Script replay requires the Stem's own baseline identity; use .mrfig to preserve an independent dormant baseline".into());
             }
         }
     }

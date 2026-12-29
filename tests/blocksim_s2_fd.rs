@@ -106,8 +106,7 @@ fn subsystem_sibling_with_slash_survives_delete_and_rename() {
          n2 = sum(strncmp(find_system('m'),'m/A//B',6));
          t = get_param('m/A//B/In1','BlockType');",
     );
-    // find_system from a subsystem root does not descend yet, so count the
-    // model's paths under 'm/A//B': itself, In1 and Out1.
+    // The model's paths under 'm/A//B': itself, In1 and Out1.
     holds(&mut e, "n1 == 3 && n2 == 3");
     holds(&mut e, "strcmp(t, 'Inport')");
 }

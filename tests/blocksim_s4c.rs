@@ -870,7 +870,7 @@ fn blocksim_s4c_rejects_unknown_block_corrupt_zip_and_nested_configset_handbuilt
         "expected SLX DTD error, got: {err}"
     );
 
-    // 3. Unknown BlockType="WarpDrive" rejected explicitly naming SID, name, and type.
+    // 3. Unknown BlockType="WarpDrive" rejected in words, naming the block and its type.
     let warp_bd = br#"<?xml version="1.0" encoding="utf-8"?>
 <ModelInformation Version="0.9">
   <Model>
@@ -889,10 +889,7 @@ fn blocksim_s4c_rejects_unknown_block_corrupt_zip_and_nested_configset_handbuilt
     .unwrap();
     let err = slx::from_slx_bytes(&warp_bytes, "warp_test", &mut h, &cancel).unwrap_err();
     assert!(
-        err.contains("SLX")
-            && err.contains("42")
-            && err.contains("EngineCore")
-            && err.contains("WarpDrive"),
-        "expected SID/name/BlockType in error, got: {err}"
+        err.contains("'EngineCore' (WarpDrive) is not in the block library."),
+        "expected the name and the type of the block, got: {err}"
     );
 }

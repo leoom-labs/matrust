@@ -334,3 +334,27 @@ fn xcorr_parallel_path_matches_single_worker() {
         }
     }
 }
+
+#[test]
+fn packed_correlation_preserves_odd_lags_and_quarter_frequency() {
+    let x: Vec<_> = (0..1025)
+        .map(|i| [2., -0.25, 1., -0.75][i % 4] + (i % 7) as f64 / 16.)
+        .collect();
+    let y: Vec<_> = (0..1025)
+        .map(|i| [0.25, 1., -0.25, -1.][i % 4] + (i % 13) as f64 / 32.)
+        .collect();
+    let mut e = Engine::default();
+    e.variables.insert("x".into(), vector(&x, false));
+    e.variables.insert("y".into(), vector(&y, false));
+    for (expression, rhs) in [("xcorr(x,y,1031)", &y), ("xcorr(x,1031)", &x)] {
+        e.execute(&format!("r={expression};")).unwrap();
+        let expected = reference(&x, rhs, 1031, "none");
+        let actual = e.variables["r"].data();
+        assert_eq!(actual.len(), expected.len());
+        for (&a, &b) in actual.iter().zip(&expected) {
+            assert!((a - b).abs() < 1e-10, "{a} vs {b}");
+        }
+        assert_eq!(&actual[..7], &[0.; 7]);
+        assert_eq!(&actual[actual.len() - 7..], &[0.; 7]);
+    }
+}

@@ -1044,6 +1044,15 @@ pub fn open_into_registry(
         return Err("Model opening cancelled".into());
     }
 
+    // `file::load_with_cancel` says it the same way.
+    let failed = |why: String| {
+        let why = why.trim_end_matches('.');
+        format!(
+            "Cannot load the model file {}: {why}.",
+            crate::path_label::display(path)
+        )
+    };
+
     // If a model backed by this exact file is already loaded, select it instead
     // of loading a duplicate (applies to writable `.mrsim` and `.slx` models).
     {
@@ -1075,19 +1084,18 @@ pub fn open_into_registry(
         let (d, writable) = {
             let reg = engine.blocksim_registry_mut();
             let mut d = if valid_model_name(stem) {
-                file::load_with_cancel(path, &mut reg.handles, cancel)
-                    .map_err(|e| format!("{}: {e}", crate::path_label::display(path)))?
+                file::load_with_cancel(path, &mut reg.handles, cancel)?
             } else {
                 let model_name = unique_model_name(reg, stem);
-                let bytes = matrust::blocksim::slx::opc::read_archive_file(path, cancel)
-                    .map_err(|e| format!("{}: {e}", crate::path_label::display(path)))?;
+                let bytes =
+                    matrust::blocksim::slx::opc::read_archive_file(path, cancel).map_err(failed)?;
                 matrust::blocksim::slx::from_slx_bytes(
                     &bytes,
                     &model_name,
                     &mut reg.handles,
                     cancel,
                 )
-                .map_err(|e| format!("{}: {e}", crate::path_label::display(path)))?
+                .map_err(failed)?
             };
             if cancel.load(Ordering::Relaxed) {
                 return Err("Model opening cancelled".into());
@@ -1128,14 +1136,13 @@ pub fn open_into_registry(
         let d = {
             let reg = engine.blocksim_registry_mut();
             let mut d = if valid_model_name(stem) {
-                file::load_with_cancel(path, &mut reg.handles, cancel)
-                    .map_err(|e| format!("{}: {e}", crate::path_label::display(path)))?
+                file::load_with_cancel(path, &mut reg.handles, cancel)?
             } else {
                 let model_name = unique_model_name(reg, stem);
                 let source = file::read_bounded_string(path, file::MAX_FILE_BYTES, cancel)
-                    .map_err(|e| format!("{}: MDL: {e}", crate::path_label::display(path)))?;
+                    .map_err(|e| failed(format!("MDL: {e}")))?;
                 matrust::blocksim::mdl::from_mdl_str(&source, &model_name, &mut reg.handles, cancel)
-                    .map_err(|e| format!("{}: {e}", crate::path_label::display(path)))?
+                    .map_err(failed)?
             };
             if cancel.load(Ordering::Relaxed) {
                 return Err("Model opening cancelled".into());
@@ -1162,21 +1169,18 @@ pub fn open_into_registry(
         });
     }
 
-    let source = file::read_bounded_string(path, file::MAX_FILE_BYTES, cancel)
-        .map_err(|e| format!("{}: {e}", crate::path_label::display(path)))?;
+    let source = file::read_bounded_string(path, file::MAX_FILE_BYTES, cancel).map_err(failed)?;
     if cancel.load(Ordering::Relaxed) {
         return Err("Model opening cancelled".into());
     }
 
-    let fmt = detect_mrsim_format(&source)
-        .map_err(|e| format!("{}: {e}", crate::path_label::display(path)))?;
+    let fmt = detect_mrsim_format(&source).map_err(failed)?;
 
     match fmt {
         MrsimFormat::BlocksimV2 => {
             let d = {
                 let reg = engine.blocksim_registry_mut();
-                let mut d = file::from_json(&source, &mut reg.handles)
-                    .map_err(|e| format!("{}: {e}", crate::path_label::display(path)))?;
+                let mut d = file::from_json(&source, &mut reg.handles).map_err(failed)?;
                 if reg.model_index(&d.name).is_some() {
                     d.name = unique_model_name(reg, &d.name);
                 }
@@ -1201,8 +1205,8 @@ pub fn open_into_registry(
                 let reg = engine.blocksim_registry_mut();
                 let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
                 let model_name = unique_model_name(reg, stem);
-                let converted = from_old_mrsim_json(&source, &model_name, &mut reg.handles)
-                    .map_err(|e| format!("{}: {e}", crate::path_label::display(path)))?;
+                let converted =
+                    from_old_mrsim_json(&source, &model_name, &mut reg.handles).map_err(failed)?;
                 let mut d = converted.diagram;
                 // When the filename stem is a valid model identifier and matches the
                 // loaded model name, Save writes the new format to `path` while Save As

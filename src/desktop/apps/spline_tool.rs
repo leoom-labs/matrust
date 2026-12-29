@@ -1,7 +1,7 @@
 //! Spline construction is engine code: one plan supplies preview, export and save.
 //! Public function contracts: MathWorks csapi/csape/csaps/spaps/spap2/fnder/fnplt.
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, short, unused_name};
-use eframe::egui;
+use crate::egui;
 use matrust::{Array, Matrix};
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -209,6 +209,10 @@ struct Record {
 struct Plan {
     script: String,
     records: Vec<Record>,
+    /// Where the script's local functions start.
+    functions: usize,
+    /// The script's working variables; an Export clears them again.
+    helpers: Vec<String>,
 }
 
 fn scalar(text: &str, label: &str) -> Result<f64, String> {
@@ -271,12 +275,16 @@ fn numeric<'a>(ws: &'a Snapshot, name: &str) -> Result<&'a Matrix, String> {
         {
             Ok(m)
         }
-        _ => Err(format!(
+        Some(_) => Err(format!(
             "Spline Tool: {name} must be a finite real numeric array"
         )),
+        None => Err("Spline Tool: choose x and y in INPUTS".into()),
     }
 }
 fn source_range(f: &Fit, ws: &Snapshot) -> Result<(f64, f64), String> {
+    if f.x.trim().is_empty() || f.y.trim().is_empty() {
+        return Err("Spline Tool: choose x and y in INPUTS".into());
+    }
     let x = numeric(ws, &f.x)?;
     if (x.rows() != 1 && x.cols() != 1)
         || !(2..=MAX_SITES).contains(&x.len())
@@ -461,9 +469,15 @@ impl SplineTool {
         );
         let mut records = Vec::new();
         let mut exports = String::new();
+        let mut helpers = Vec::new();
+        let mut fresh = |base: &str| {
+            let name = fresh(base);
+            helpers.push(name.clone());
+            name
+        };
         for f in &self.fits {
             let range = source_range(f, ws)?;
-            let vars = std::array::from_fn(|i| fresh(&format!("st_{}", PARTS[i])));
+            let vars: [String; 9] = std::array::from_fn(|i| fresh(&format!("st_{}", PARTS[i])));
             let [x, y, grid, values, first, second, residuals, knots, metrics] = &vars;
             let spline = fresh("st_spline");
             let w = fresh("st_weights");
@@ -572,9 +586,15 @@ impl SplineTool {
             records.push(Record { vars });
         }
         script.push_str(&exports);
+        let functions = script.len();
         script.push_str(&ROUGHNESS.replace("ST_ROUGHNESS", &helper));
         script.push_str(&PCHIP_ROWS.replace("ST_PCHIP", &pchip_helper));
-        Ok(Plan { script, records })
+        Ok(Plan {
+            script,
+            records,
+            functions,
+            helpers,
+        })
     }
 }
 // Eight-point Gauss-Legendre quadrature on every polynomial piece. Exact for
@@ -617,6 +637,16 @@ impl App for SplineTool {
             return Err("Spline Tool: stopped; choose Run to resume".into());
         }
         Ok(plan.script)
+    }
+    /// Only the splines and their values stay in the workspace.
+    fn export_code(&self, ws: &Snapshot) -> Result<String, String> {
+        self.script(ws)?;
+        let plan = self.plan(ws)?;
+        let (body, functions) = plan.script.split_at(plan.functions);
+        Ok(format!(
+            "{body}clear {}\n{functions}",
+            plan.helpers.join(" ")
+        ))
     }
     fn inputs(&self) -> Vec<String> {
         self.fits
@@ -744,13 +774,14 @@ impl App for SplineTool {
             {
                 self.remove();
             }
+            // In this row, so that a run does not move the fields below.
+            if (self.stopped.is_some() || self.knot_error.is_some()) && ui.button("Run").clicked() {
+                self.run();
+            }
+            if self.running && ui.button("Stop").clicked() {
+                self.stop(ws);
+            }
         });
-        if (self.stopped.is_some() || self.knot_error.is_some()) && ui.button("Run").clicked() {
-            self.run();
-        }
-        if self.running && ui.button("Stop").clicked() {
-            self.stop(ws);
-        }
         let Some(f) = self.fits.get_mut(self.selected) else {
             return;
         };
@@ -902,22 +933,19 @@ impl App for SplineTool {
             .input(|i| i.pointer.latest_pos())
             .map(|pos| response.transform.value_from_position(pos));
         if editable {
-            if response.response.drag_started()
-                && let Some(at) = pointer
-            {
+            if let Some(from) = super::drag_origin(&response.response) {
+                let knot = |k: f64| {
+                    let at = egui_plot::PlotPoint::new(k, 0.);
+                    (response.transform.position_from_point(&at).x - from.x).abs()
+                };
                 self.drag = edit_knots
                     .as_deref()
                     .unwrap_or_default()
                     .iter()
                     .enumerate()
-                    .min_by(|(_, a), (_, b)| (*a - at.x).abs().total_cmp(&(*b - at.x).abs()))
-                    .and_then(|(i, k)| {
-                        let px = response
-                            .transform
-                            .position_from_point(&egui_plot::PlotPoint::new(*k, at.y));
-                        let ptr = response.transform.position_from_point(&at);
-                        ((px.x - ptr.x).abs() <= 12.).then_some(i)
-                    });
+                    .map(|(i, k)| (i, knot(*k)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .and_then(|(i, away)| (away <= 12.).then_some(i));
             }
             if response.response.dragged()
                 && let (Some(i), Some(at), Some(range)) = (self.drag, pointer, self.range)
@@ -961,11 +989,11 @@ impl App for SplineTool {
                 crate::tokens::helper(
                     ui,
                     format!(
-                        "{} · residual {} · roughness {} · {} knots",
+                        "{} · residual {} · roughness {} · {}",
                         c.settings,
                         short(c.metrics[0]),
                         short(c.metrics[1]),
-                        c.knots.len()
+                        super::count(c.knots.len(), "knot")
                     ),
                 );
             }
@@ -995,8 +1023,8 @@ impl App for SplineTool {
     fn summary(&self) -> Option<String> {
         (!self.current.is_empty()).then(|| {
             format!(
-                "Spline Tool: {} splines · last successful result",
-                self.current.len()
+                "Spline Tool: {} · last successful result",
+                super::count(self.current.len(), "spline")
             )
         })
     }
@@ -1010,7 +1038,8 @@ fn draw_curve(
     part: &'static str,
 ) -> egui_plot::PlotResponse<()> {
     let p = crate::tokens::palette(ui.ctx());
-    egui_plot::Plot::new(("spline_tool_plot", part))
+    let legend = super::ChartLegend::new(ui, ("spline_tool", part));
+    let chart_shown = crate::response_plot::new_plot(("spline_tool_plot", part))
         .id(egui::Id::new(("spline_tool_plot", part)))
         .height(height)
         .show_background(false)
@@ -1021,7 +1050,7 @@ fn draw_curve(
         .allow_boxed_zoom(false)
         .allow_axis_zoom_drag(false)
         .allow_double_click_reset(false)
-        .legend(egui_plot::Legend::default())
+        .legend(legend.place())
         .x_axis_label("x")
         .y_axis_label(view.label())
         .show(ui, |plot| {
@@ -1037,14 +1066,19 @@ fn draw_curve(
                     .enumerate()
                     .map(|(i, x)| [*x, yy[i * c.components + row]])
                     .collect::<Vec<_>>();
-                let line = egui_plot::Line::new(format!("Row {}", row + 1), points)
-                    .color(p.accent)
-                    .width(2.);
-                plot.line(if row.is_multiple_of(2) {
-                    line
+                // One row: accent curve, grey data. Several: a colour each,
+                // shared by a row's curve and its data.
+                let (curve, dots) = if c.components == 1 {
+                    (p.accent, p.text_muted)
                 } else {
-                    line.style(egui_plot::LineStyle::dashed_dense())
-                });
+                    let color = crate::response_plot::series_color(row);
+                    (color, color)
+                };
+                plot.line(
+                    egui_plot::Line::new(format!("Row {}", row + 1), points)
+                        .color(curve)
+                        .width(2.),
+                );
                 if view == View::Spline {
                     let data =
                         c.x.iter()
@@ -1053,7 +1087,7 @@ fn draw_curve(
                             .collect::<Vec<_>>();
                     plot.points(
                         egui_plot::Points::new(format!("Data {}", row + 1), data)
-                            .color(p.text_muted)
+                            .color(dots)
                             .radius(3.),
                     );
                 }
@@ -1078,7 +1112,9 @@ fn draw_curve(
                         .width(2.),
                 );
             }
-        })
+        });
+    legend.settle(ui, &chart_shown.transform);
+    chart_shown
 }
 fn text_field(ui: &mut egui::Ui, label: &str, value: &mut String, limit: usize) -> bool {
     let mut changed = false;

@@ -4,7 +4,7 @@
 //! for every literal, name and intermediate result, and to assign through the
 //! general workspace path. This module evaluates an expression tree whose
 //! leaves are real double or logical 1x1 workspace variables, numeric
-//! literals and scalar element loads `a(i)`/`a(i,j)` from a real double 2-D
+//! literals, plain scalar struct fields `s.f` and element loads `a(i)`/`a(i,j)` from a real double 2-D
 //! variable (exact in-range integer subscripts only) directly on `f64`/`bool`, and stores the result in place when the
 //! target is an exclusively owned real scalar.
 //!
@@ -22,7 +22,7 @@
 //! authoritative), and an in-place store does not re-run the workspace size
 //! scan, which a 1x1 to 1x1 replacement cannot change.
 use super::{Engine, Execution};
-use crate::{LogicalMatrix, Matrix, Result, syntax::Expr, syntax::Token};
+use crate::{Array, LogicalMatrix, Matrix, Result, syntax::Expr, syntax::Token};
 
 /// A real scalar operand: double or logical. Logical keeps its class through
 /// comparisons and `~`; arithmetic converts it to double like the general path.
@@ -69,6 +69,14 @@ fn scalar(
     let value = match e {
         Expr::Number(v) => Scalar::Double(*v),
         Expr::Name(n) => variable(engine, n)?,
+        Expr::Field(base, member) if depth + 1 < limit => {
+            let Expr::Name(root) = base.as_ref() else {
+                return None;
+            };
+            // The struct itself is a shared read of more than one unit.
+            // Only the scalar result is charged, below.
+            Scalar::Double(plain_scalar_field(engine, root, member)?.1)
+        }
         Expr::Call(n, args) => element(engine, n, args, depth, limit, nodes)?,
         Expr::Unary(negative, x) => {
             let v = scalar(engine, x, depth + 1, limit, nodes)?.number();
@@ -92,6 +100,38 @@ fn scalar(
     };
     *nodes += 1;
     Some(value)
+}
+
+/// Plain struct fields only. Objects and models use reserved MatRust fields
+/// and must still run their property access hooks.
+pub(super) fn plain_scalar_field(
+    engine: &Engine,
+    root: &str,
+    member: &str,
+) -> Option<(usize, f64)> {
+    if engine.debug.armed
+        || engine.debug.event_naninf
+        || engine.profiler.enabled
+        || engine.probe_mode
+        || matches!(root, "end" | "images" | "Tiff")
+    {
+        return None;
+    }
+    let Array::Struct(s) = engine.container_variables.get(root)? else {
+        return None;
+    };
+    if s.len() != 1
+        || s.empty_object_class().is_some()
+        || s.field_names().iter().any(|n| n.starts_with("MatRust"))
+    {
+        return None;
+    }
+    let field = s.field_index(member)?;
+    let Array::Numeric(m) = s.get(field, 0).ok()?.as_ref() else {
+        return None;
+    };
+    (m.len() == 1 && !m.is_nd() && !m.is_gpu() && !m.has_coordinate_proof())
+        .then(|| (field, m.data()[0]))
 }
 
 /// The workspace value of `name` if it is a real double or logical 1x1.
@@ -158,7 +198,7 @@ fn element(
 
 /// Whether every node of `e` is a kind `scalar` can accept, checked without
 /// workspace lookups. Rejects at once statements that can never be fast
-/// (`^`, ranges, strings, `end`, cell or field access, ...), so the general
+/// (`^`, ranges, strings, `end`, cell or nested field access, ...), so the general
 /// path does not pay for a walk that is bound to fail.
 fn plausible(e: &Expr, depth: usize, limit: usize) -> bool {
     if depth >= limit {
@@ -167,6 +207,9 @@ fn plausible(e: &Expr, depth: usize, limit: usize) -> bool {
     match e {
         Expr::Number(_) => true,
         Expr::Name(n) => n != "end",
+        Expr::Field(base, _) => {
+            depth + 1 < limit && matches!(base.as_ref(), Expr::Name(n) if n != "end")
+        }
         Expr::Unary(_, x) | Expr::Not(x) => plausible(x, depth + 1, limit),
         Expr::Binary(op, a, b) => {
             !matches!(op, Token::Power | Token::DotPower)

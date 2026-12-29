@@ -123,3 +123,35 @@ fn fan_inverse_documented_errors_kak_slaney() {
         assert!(err.contains(msg), "{s}: {err}");
     }
 }
+
+#[test]
+fn para2fan_reuses_both_half_turns_and_preserves_full_cycle() {
+    // For D=4 and gamma=±30 degrees the two outer rays sample t=±2.
+    // At 90 and 270 degrees all three rays have the same half-turn parity.
+    let mut e = Engine::default();
+    for method in ["nearest", "linear", "pchip", "spline", "v5cubic"] {
+        for coverage in ["halfcycle", "cycle"] {
+            run(
+                &mut e,
+                &format!(
+                    "P=repmat((1:5)',1,12); F=para2fan(P,4,'FanSensorSpacing',30,'FanRotationIncrement',90,'ParallelCoverage','{coverage}','Interpolation','{method}');"
+                ),
+            );
+            let f = &e.variables["F"];
+            assert_eq!(f.dims().as_ref(), [3, 4]);
+            let mut expected = [1., 3., 5.];
+            if coverage == "halfcycle" {
+                expected.reverse();
+            }
+            for (j, rays) in [(1, &[1., 3., 5.][..]), (3, &expected[..])] {
+                for (k, &value) in rays.iter().enumerate() {
+                    assert!(
+                        (f.data()[3 * j + k] - value).abs() < 1e-12,
+                        "{method} {coverage} {:?}",
+                        f.data()
+                    );
+                }
+            }
+        }
+    }
+}

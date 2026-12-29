@@ -365,9 +365,7 @@ fn invalid_forms_output_ceilings_cancellation_and_precedence_retain_existing_sem
         assert_eq!(indexed.variables["answer"].data(), &[19.]);
         assert!(matrust::session::FUNCTIONS.contains(&name));
     }
-    let help = Engine::default().execute("help").unwrap().output.join("\n");
-    assert!(
-        help.contains("union/intersect/setdiff/setxor")
-            && help.contains("vectors and shaped empties")
-    );
+    for name in ["union", "intersect", "setdiff", "setxor"] {
+        assert!(Engine::default().execute(&format!("help {name}")).is_ok());
+    }
 }

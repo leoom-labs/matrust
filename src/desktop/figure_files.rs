@@ -194,7 +194,11 @@ impl Workspace {
         if !self.can_close_all_figures() {
             return;
         }
-        if self.figure_ids.iter().any(|&id| self.figure_dirty(id)) {
+        if self
+            .figure_ids
+            .iter()
+            .any(|&id| self.asks_before_closing(id))
+        {
             self.figure_close = Some(CloseFlow {
                 action: Closing::All,
                 saving: false,
@@ -253,6 +257,15 @@ impl Workspace {
     pub(super) fn figure_dirty(&self, id: u32) -> bool {
         self.figure_documents.get(&id).is_some_and(|d| d.dirty)
             || self.figure_views.get(&id).is_some_and(|v| v.dirty)
+    }
+    /// Whether closing this figure loses something: a figure that commands have
+    /// drawn and that never had a file is closed without a question.
+    fn asks_before_closing(&self, id: u32) -> bool {
+        self.figure_dirty(id)
+            && self
+                .figure_documents
+                .get(&id)
+                .is_none_or(|d| d.by_hand || d.path.is_some())
     }
     pub(super) fn restored_figure_view<'a>(&self, figure: &'a Figure) -> Cow<'a, Figure> {
         if self.restore_plot_view
@@ -327,7 +340,7 @@ impl Workspace {
         let path = if !save_as && existing.is_some() && !needs_mfig {
             existing
         } else {
-            let mut dialog = rfd::FileDialog::new()
+            let mut dialog = crate::file_dialogs::FileDialog::new()
                 .set_directory(&self.folder)
                 .add_filter("Editable MatRust figure", &["mrfig", "mfig"]);
             if restriction.is_none() {
@@ -407,7 +420,7 @@ impl Workspace {
         if self.busy || self.figure_close.is_some() {
             return;
         }
-        if self.figure_dirty(id) {
+        if self.asks_before_closing(id) {
             self.figure_close = Some(CloseFlow {
                 action: Closing::Figure(id),
                 saving: false,
@@ -417,6 +430,10 @@ impl Workspace {
         }
     }
     pub(super) fn request_quit(&mut self, ctx: &egui::Context) {
+        if self.protect_variable_draft() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return;
+        }
         if self
             .figure_close
             .as_ref()
@@ -517,12 +534,10 @@ impl Workspace {
             .figure_documents
             .keys()
             .copied()
-            .filter(|&id| {
-                self.figure_dirty(id)
-                    && match flow.action {
-                        Closing::Figure(n) => n == id,
-                        Closing::Application | Closing::SaveOnly | Closing::All => true,
-                    }
+            .filter(|&id| match flow.action {
+                Closing::Figure(n) => n == id && self.asks_before_closing(id),
+                Closing::All => self.asks_before_closing(id),
+                Closing::Application | Closing::SaveOnly => self.figure_dirty(id),
             })
             .collect();
         let saving = flow.saving;
@@ -766,7 +781,7 @@ mod reload_tests;
 #[path = "figure_close_all_tests.rs"]
 mod close_all_tests;
 
-fn pick_figure_save(dialog: rfd::FileDialog) -> Option<PathBuf> {
+fn pick_figure_save(dialog: crate::file_dialogs::FileDialog) -> Option<PathBuf> {
     #[cfg(test)]
     if let Some(choice) = FIGURE_SAVE_PICKER.with(|picker| picker.borrow_mut().take()) {
         return choice;

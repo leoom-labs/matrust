@@ -75,6 +75,9 @@ struct LoggedSignal {
     block_path: String,
     port_index: usize,
     dims: Dims,
+    /// The output number (0-based) under which the live traces show it: the
+    /// port, or past the ordinary outputs for a state port.
+    output: usize,
 }
 
 /// What a run logs besides its sinks and how its datasets are named: read
@@ -95,6 +98,64 @@ pub(crate) struct LogSetup {
     /// (Outport block path, element name): the name of the signal entering
     /// the block, or the block name.
     outports: Vec<(String, String)>,
+}
+
+impl LogSetup {
+    /// The logged signals as the live traces need them: (path of the block
+    /// the signal leaves, its 0-based output, node and output of the compiled
+    /// model that carry it).
+    pub fn logged(&self) -> impl Iterator<Item = (&str, usize, (usize, usize))> {
+        self.signals
+            .iter()
+            .zip(&self.probes.signals)
+            .map(|(s, &at)| (s.block_path.as_str(), s.output, at))
+    }
+
+    /// Logs the signal `name` that leaves output `port` (1-based) of
+    /// `block_path`, carried by `at`, if the model has that output.
+    fn log(
+        &mut self,
+        model: &Compiled,
+        (block_path, port, output): (String, usize, usize),
+        name: String,
+        at: (usize, usize),
+    ) -> Result<()> {
+        let node = model.nodes.get(at.0);
+        if node.and_then(|n| n.out_complex.get(at.1)) == Some(&true) {
+            return Err(format!(
+                "Error in '{block_path}': logging the complex signal of output {port} (DataLogging 'on') is not supported yet; log it with a root Outport and SaveFormat 'Array'."
+            ));
+        }
+        if let Some(dims) = node.and_then(|n| n.out_dims.get(at.1)) {
+            self.probes.signals.push(at);
+            self.signals.push(LoggedSignal {
+                name,
+                block_path,
+                port_index: port,
+                dims: *dims,
+                output,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The node and output of the compiled model behind a source port: a state
+/// port is the output after the ordinary ones.
+fn node_output(d: &Diagram, p: PortRef) -> (usize, usize) {
+    let first = match p.kind {
+        PortKind::State => d.blocks[p.block].ports.outport.len(),
+        _ => 0,
+    };
+    (p.block, first + p.port - 1)
+}
+
+/// [`node_output`] of the signal at `p`. A From is virtual: its signal is the
+/// Goto's source (its own node only holds 0; step-end review).
+fn signal_source(d: &Diagram, p: PortRef) -> (usize, usize) {
+    let from = d.blocks[p.block].block_type == "From";
+    let src = from.then(|| super::blocks::r2::from_source(d, p.block));
+    node_output(d, src.flatten().unwrap_or(p))
 }
 
 /// Reads SignalLogging, SignalLoggingName, SaveState and StateSaveName (with
@@ -170,46 +231,24 @@ pub(crate) fn setup(
             (PortKind::State, rec.ports.state.len()),
         ] {
             for port in 1..=count {
-                let props = d.signal(PortRef {
+                let own = PortRef {
                     block: b,
                     port,
                     kind,
-                });
-                // A state port is the output after the ordinary ones.
-                let output = match kind {
-                    PortKind::State => outputs + port - 1,
-                    _ => port - 1,
                 };
-                // A From is virtual: its signal is the Goto's source (its
-                // own node only holds 0; step-end review).
-                let (b_at, output) = match rec.block_type.as_str() {
-                    "From" => super::blocks::r2::from_source(d, b).map_or((b, output), |src| {
-                        let at = match src.kind {
-                            PortKind::State => d.blocks[src.block].ports.outport.len(),
-                            _ => 0,
-                        };
-                        (src.block, at + src.port - 1)
-                    }),
-                    _ => (b, output),
-                };
-                let node = model.nodes.get(b_at);
-                let dims = node.and_then(|n| n.out_dims.get(output));
-                if props.logged && node.and_then(|n| n.out_complex.get(output)) == Some(&true) {
-                    return Err(format!(
-                        "Error in '{}': logging the complex signal of output {port} (DataLogging 'on') is not supported yet; log it with a root Outport and SaveFormat 'Array'.",
-                        d.block_path(b)
-                    ));
-                }
-                if let (true, Some(dims)) = (props.logged, dims) {
-                    setup.probes.signals.push((b_at, output));
-                    setup.signals.push(LoggedSignal {
-                        name: props.name,
-                        block_path: d.block_path(b),
-                        port_index: port,
-                        dims: *dims,
-                    });
+                let props = d.signal(own);
+                if props.logged {
+                    let shown = (d.block_path(b), port, node_output(d, own).1);
+                    setup.log(model, shown, props.name, signal_source(d, own))?;
                 }
             }
+        }
+    }
+    // The signals that leave a subsystem, whose block the run no longer has.
+    if logging {
+        for s in &d.borders.logged {
+            let shown = (s.block_path.clone(), s.port, s.port - 1);
+            setup.log(model, shown, s.name.clone(), signal_source(d, s.src))?;
         }
     }
     if flag("SaveState")? {
@@ -1133,6 +1172,7 @@ mod tests {
                 block_path: "m/Gain".into(),
                 port_index: 1,
                 dims: Dims::Vector(2),
+                output: 0,
             }],
             logging_name: "logsout".into(),
             states: Some(vec![("m/A".into(), 0..1), ("m/B".into(), 1..3)]),

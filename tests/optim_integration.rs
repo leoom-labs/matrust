@@ -26,7 +26,7 @@ fn constrained_multi_output_keeps_string_array_guard() {
     ] {
         let error = Engine::default().execute(source).unwrap_err();
         assert!(
-            error.contains("does not support string arrays yet"),
+            error.contains("does not take a string array here"),
             "{source}: {error}"
         );
     }

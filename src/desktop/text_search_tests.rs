@@ -141,6 +141,73 @@ fn verify_rejects_same_length_replacement_and_query_is_bounded() {
     assert!(verify(&results.hits[0], &cancel).is_err());
 }
 
+#[test]
+fn scripts_the_editor_opens_are_searched_with_offsets_into_the_opened_text() {
+    let dir = tempfile::tempdir().unwrap();
+    // Windows-1252 "% café – needle" and a page break: both open in the editor.
+    fs::write(dir.path().join("a.m"), b"% caf\xe9 \x96 needle\r\nx=1;").unwrap();
+    fs::write(dir.path().join("b.m"), "x=1;\n\u{c}% needle\n").unwrap();
+    // Neither of these opens as a script.
+    fs::write(dir.path().join("c.txt"), b"caf\xe9 needle").unwrap();
+    fs::write(dir.path().join("d.m"), b"needle\0").unwrap();
+    let cancel = AtomicBool::new(false);
+    let found = scan(&query(dir.path(), "needle"), &cancel).unwrap();
+    assert_eq!(found.hits.len(), 2);
+    assert_eq!(found.counts.binary, 2);
+    for hit in &found.hits {
+        let opened = matrust::files::read_script(&hit.path).unwrap();
+        assert_eq!(&opened[hit.bytes.clone()], "needle");
+        assert_eq!(opened.len(), hit.text_len);
+        assert_eq!(blake3::hash(opened.as_bytes()), hit.text_digest);
+        assert!(!hit.context.chars().any(char::is_control));
+        verify(hit, &cancel).unwrap();
+    }
+    assert_eq!(found.hits[0].context, "% café – needle");
+    assert_eq!((found.hits[0].line, found.hits[1].line), (1, 2));
+    // 1252 bytes that grow past the decoded limit cannot open, so are not hits.
+    let mut grown = b"needle ".to_vec();
+    grown.resize(MAX_FILE - 1, 0xe9);
+    fs::write(dir.path().join("a.m"), grown).unwrap();
+    assert!(matrust::files::read_script(&dir.path().join("a.m")).is_err());
+    let found = scan(&query(dir.path(), "needle"), &cancel).unwrap();
+    assert_eq!((found.hits.len(), found.counts.unreadable), (1, 1));
+}
+
+#[test]
+fn whole_text_scan_keeps_line_numbers_and_line_bounded_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lines.m");
+    let body = "\r\r\nαβ hit hit\n\n\rhit\r\n\r\nend hit";
+    fs::write(&path, body).unwrap();
+    let cancel = AtomicBool::new(false);
+    let found = scan(&query(dir.path(), "hit"), &cancel).unwrap();
+    assert_eq!(
+        found
+            .hits
+            .iter()
+            .map(|h| (h.line, h.context.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (3, "αβ hit hit"),
+            (3, "αβ hit hit"),
+            (6, "hit"),
+            (8, "end hit")
+        ]
+    );
+    assert!(found.hits.iter().all(|h| &body[h.bytes.clone()] == "hit"));
+    // A full-size single line reaches the result limit with bounded contexts.
+    fs::write(&path, "é hit ".repeat(MAX_FILE / 7)).unwrap();
+    let found = scan(&query(dir.path(), "hit"), &cancel).unwrap();
+    assert_eq!(found.hits.len(), MAX_RESULTS);
+    assert_eq!(found.truncated, Some("result limit"));
+    assert!(
+        found
+            .hits
+            .iter()
+            .all(|h| h.line == 1 && h.context.chars().count() <= 162)
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn linked_descendants_are_skipped_but_selected_linked_parent_is_allowed() {
@@ -180,4 +247,143 @@ fn windows_reparse_attribute_is_excluded_when_a_link_can_be_created() {
     let result = scan(&query(dir.path(), "hit"), &AtomicBool::new(false)).unwrap();
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.counts.linked, 1);
+}
+
+#[test]
+fn folded_literals_keep_original_offsets_digests_and_nonoverlapping_hits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("find.m");
+    let cancel = AtomicBool::new(false);
+    for (body, needle) in [
+        ("AaAaA\r\nAa\rAA\naa", "aA"),
+        ("a+B A+b A.b", "A+b"),
+        ("K k K", "K"),
+        ("K k", "K"),
+        ("s S ſ", "s"),
+    ] {
+        let raw = format!("\u{feff}{body}");
+        fs::write(&path, &raw).unwrap();
+        let mut q = query(dir.path(), needle);
+        q.match_case = false;
+        let expected = matcher(&q)
+            .unwrap()
+            .find_iter(body)
+            .map(|m| m.range())
+            .collect::<Vec<_>>();
+        let found = scan(&q, &cancel).unwrap();
+        assert_eq!(
+            found
+                .hits
+                .iter()
+                .map(|h| h.bytes.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for hit in found.hits {
+            assert_eq!(hit.raw_digest, blake3::hash(raw.as_bytes()));
+            assert_eq!(hit.text_digest, blake3::hash(body.as_bytes()));
+            assert_eq!(
+                hit.context,
+                body.replace("\r\n", "\n")
+                    .replace('\r', "\n")
+                    .lines()
+                    .nth(hit.line - 1)
+                    .unwrap()
+            );
+            verify(&hit, &cancel).unwrap();
+        }
+    }
+}
+
+#[test]
+fn sparse_folded_hits_after_long_utf8_spans_keep_lines_and_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sample.m");
+    let cancel = AtomicBool::new(false);
+    let mut q = query(dir.path(), "skip");
+    q.match_case = false;
+    for (separator, word) in [("\n", "SkIp"), ("\r\n", "ſKip"), ("\r", "SKIP")] {
+        let prefix = format!("% café – ł{separator}").repeat(6000);
+        let body = format!("{prefix}{word} {word}{separator}{prefix}{word}");
+        fs::write(&path, &body).unwrap();
+        let found = scan(&q, &cancel).unwrap();
+        assert_eq!(found.hits.len(), 3);
+        for (hit, line) in found.hits.iter().zip([6001, 6001, 12002]) {
+            assert_eq!(hit.line, line);
+            assert_eq!(&body[hit.bytes.clone()], word);
+            assert_eq!(hit.raw_digest, hit.text_digest);
+            assert_eq!(
+                hit.context,
+                if line == 6001 {
+                    format!("{word} {word}")
+                } else {
+                    word.to_owned()
+                }
+            );
+            verify(hit, &cancel).unwrap();
+        }
+    }
+}
+
+#[test]
+fn last_file_can_use_the_entire_read_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("last.m");
+    let cancel = AtomicBool::new(false);
+    let q = query(dir.path(), "needle");
+    // Exact-fit, including a final full read chunk and an empty file.
+    for size in [0, 6, 65_536, 65_537, MAX_FILE] {
+        let body = if size == 0 {
+            String::new()
+        } else {
+            format!("{}needle", "x".repeat(size - 6))
+        };
+        fs::write(&path, &body).unwrap();
+        let mut bound = limits();
+        bound.read = size;
+        let full = scan_limited(&q, &cancel, bound).unwrap();
+        assert_eq!(full.truncated, None);
+        assert_eq!(full.counts.read_bytes, size);
+        assert_eq!(full.counts.files, 1);
+        assert_eq!(full.hits.len(), usize::from(size != 0));
+        if size != 0 {
+            verify(&full.hits[0], &cancel).unwrap();
+            let mut bound = limits();
+            bound.read = size - 1;
+            let short = scan_limited(&q, &cancel, bound).unwrap();
+            assert_eq!(short.truncated, Some("cumulative read limit"));
+            assert!(short.hits.is_empty());
+            assert_eq!(short.counts.read_bytes, 0);
+        }
+    }
+}
+
+#[test]
+fn file_and_result_limits_use_sorted_siblings_in_each_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["z", "c", "a", "b"] {
+        let folder = dir.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        for file in ["z.m", "b.m", "a.m"] {
+            fs::write(folder.join(file), "needle").unwrap();
+        }
+    }
+    let cancel = AtomicBool::new(false);
+    let mut q = query(dir.path(), "needle");
+    q.subfolders = true;
+    for (files, results, reason) in [(4, 12, "file limit"), (12, 4, "result limit")] {
+        let bound = Limits {
+            files,
+            results,
+            ..limits()
+        };
+        let found = scan_limited(&q, &cancel, bound).unwrap();
+        assert_eq!(found.truncated, Some(reason));
+        let paths: Vec<_> = found
+            .hits
+            .iter()
+            .map(|h| h.path.strip_prefix(&*h.root).unwrap())
+            .collect();
+        assert_eq!(paths, ["a/a.m", "a/b.m", "a/z.m", "b/a.m"].map(Path::new));
+    }
 }

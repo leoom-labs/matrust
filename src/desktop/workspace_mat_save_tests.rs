@@ -52,6 +52,16 @@ mod workspace_mat_save_cases {
         });
         assert!(passes >= 2);
     }
+    // The picker opens only once the format menu has left the screen.
+    fn menu_closes(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) {
+        for _ in 0..toolstrip::MENU_CLOSE_FRAMES {
+            let calls = app.workspace_mat_save.picker_calls;
+            frame_at(app, ctx, size, vec![]);
+            if app.workspace_mat_save.picker_calls > calls {
+                return;
+            }
+        }
+    }
     fn same_values(a: &matrust::Array, b: &matrust::Array) {
         use matrust::Array;
         assert_eq!((a.rows(), a.cols(), a.class()), (b.rows(), b.cols(), b.class()));
@@ -72,10 +82,22 @@ mod workspace_mat_save_cases {
                 let (ctx,mut app,dir) = setup(size);
                 let before = app.variables.clone();
                 app.workspace_mat_save.picker = Some(|app| Some(app.folder.join("workspace.mat")));
-                let point = format_position(&mut app,&ctx,size,v73);
-                pointer_frame(&mut app,&ctx,size,point,true);
-                release_discarded(&mut app,&ctx,size,point,|_,_| {});
-                assert_eq!(app.workspace_mat_save.picker_calls,1);
+                let point = format_position(&mut app, &ctx, size, v73);
+                pointer_frame(&mut app, &ctx, size, point, true);
+                release_discarded(&mut app, &ctx, size, point, |_, _| {});
+                let shown = frame_at(&mut app, &ctx, size, vec![]);
+                assert!(
+                    !shown
+                        .shapes
+                        .iter()
+                        .any(|s| text_position(&s.shape, "MATLAB v7 (Level-5)").is_some())
+                );
+                assert_eq!(
+                    app.workspace_mat_save.picker_calls, 0,
+                    "The menu must leave the screen first"
+                );
+                frame_at(&mut app, &ctx, size, vec![]);
+                assert_eq!(app.workspace_mat_save.picker_calls, 1);
                 assert!(app.busy);
                 finish(&mut app);
                 let path=dir.path().join("workspace.mat");
@@ -100,30 +122,49 @@ mod workspace_mat_save_cases {
 
     #[test]
     fn mat_picker_cancel_is_consumed_once_but_another_real_gesture_remains_usable() {
-        let (ctx,mut app,_dir)=setup(SIZE);
-        app.workspace_mat_save.picker=Some(|_| None);
-        for (expected,v73) in [(1,false),(2,true)] {
-            let point=format_position(&mut app,&ctx,SIZE,v73);
-            pointer_frame(&mut app,&ctx,SIZE,point,true);
-            release_discarded(&mut app,&ctx,SIZE,point,|_,_| {});
-            assert_eq!(app.workspace_mat_save.picker_calls,expected);
+        let (ctx, mut app, _dir) = setup(SIZE);
+        app.workspace_mat_save.picker = Some(|_| None);
+        for (expected, v73) in [(1, false), (2, true)] {
+            let point = format_position(&mut app, &ctx, SIZE, v73);
+            pointer_frame(&mut app, &ctx, SIZE, point, true);
+            release_discarded(&mut app, &ctx, SIZE, point, |_, _| {});
+            menu_closes(&mut app, &ctx, SIZE);
+            assert_eq!(app.workspace_mat_save.picker_calls, expected);
             assert!(!app.busy);
             frame_at(&mut app,&ctx,SIZE,vec![]);
             assert_eq!(app.workspace_mat_save.picker_calls,expected);
         }
-        let point=format_position(&mut app,&ctx,SIZE,false);
-        pointer_frame(&mut app,&ctx,SIZE,point,true);
-        let mut passes=0;
-        crate::headless::run(&ctx,egui::RawInput {
-            screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,SIZE)),
-            events:vec![egui::Event::PointerMoved(point),egui::Event::PointerButton {
-                pos:point,button:egui::PointerButton::Primary,pressed:false,modifiers:egui::Modifiers::NONE}],
-            ..Default::default()
-        },|root| {
-            passes+=1;app.ui(root);
-            if passes==1 {root.ctx().request_discard("Later layout cannot replay picker Cancel");}
-        });
-        assert!(passes>=2);assert_eq!(app.workspace_mat_save.picker_calls,3);assert!(!app.busy);
+        let point = format_position(&mut app, &ctx, SIZE, false);
+        pointer_frame(&mut app, &ctx, SIZE, point, true);
+        let mut passes = 0;
+        crate::headless::run(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+                events: vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |root| {
+                passes += 1;
+                app.ui(root);
+                if passes == 1 {
+                    root.ctx()
+                        .request_discard("Later layout cannot replay picker Cancel");
+                }
+            },
+        );
+        menu_closes(&mut app, &ctx, SIZE);
+        assert!(passes >= 2);
+        assert_eq!(app.workspace_mat_save.picker_calls, 3);
+        assert!(!app.busy);
     }
 
     fn invalidate(app: &mut Workspace, case: usize) {
@@ -150,9 +191,13 @@ mod workspace_mat_save_cases {
             });
             assert_eq!(app.workspace_mat_save.picker_calls,0,"case {case}");
             assert!(before.same_snapshot(&app.variables["source"]));
-            if case==1 {app.busy=false;}
-            frame_at(&mut app,&ctx,SIZE,vec![]);
-            assert_eq!(app.workspace_mat_save.picker_calls,0);
+            if case == 1 {
+                app.busy = false;
+            }
+            for _ in 0..=toolstrip::MENU_CLOSE_FRAMES {
+                frame_at(&mut app, &ctx, SIZE, vec![]);
+            }
+            assert_eq!(app.workspace_mat_save.picker_calls, 0);
         }
     }
     #[test]
@@ -164,12 +209,13 @@ mod workspace_mat_save_cases {
                 let case=app.status.strip_prefix("MAT test case ").unwrap().parse().unwrap();
                 invalidate(app,case);Some(path)
             });
-            let point=format_position(&mut app,&ctx,SIZE,true);
-            pointer_frame(&mut app,&ctx,SIZE,point,true);
-            app.status=format!("MAT test case {case}");
-            pointer_frame(&mut app,&ctx,SIZE,point,false);
-            assert_eq!(app.workspace_mat_save.picker_calls,1,"case {case}");
-            assert_eq!(app.busy,case==1);
+            let point = format_position(&mut app, &ctx, SIZE, true);
+            pointer_frame(&mut app, &ctx, SIZE, point, true);
+            app.status = format!("MAT test case {case}");
+            pointer_frame(&mut app, &ctx, SIZE, point, false);
+            menu_closes(&mut app, &ctx, SIZE);
+            assert_eq!(app.workspace_mat_save.picker_calls, 1, "case {case}");
+            assert_eq!(app.busy, case == 1);
             assert!(!dir.path().join("must-not-exist.mat").exists());
         }
     }
@@ -186,7 +232,8 @@ mod workspace_mat_save_cases {
         frame_at(&mut app,&ctx,SIZE,vec![]);
         command_first_key(&mut app,&ctx,SIZE,egui::Key::Enter,egui::Modifiers::NONE);
         assert!(!app.global_search.is_open());
-        assert_eq!(app.workspace_mat_save.picker_calls,1);
+        menu_closes(&mut app, &ctx, SIZE);
+        assert_eq!(app.workspace_mat_save.picker_calls, 1);
         assert!(!app.busy);
     }
 }

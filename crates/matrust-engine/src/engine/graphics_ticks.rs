@@ -1,5 +1,5 @@
 //! Tick, tick-label, tick-angle, and colororder commands.
-use super::graphics_handles::dot_syntax::{apply_color_order_rows, handle_value};
+use super::graphics_handles::dot_syntax::{any_rgb, apply_color_order_rows, handle_value};
 use super::{Engine, Value};
 use crate::plot::{Axes, AxisRuler, MAX_COLOR_ORDER_ROWS, MAX_TICKS, colormap};
 use crate::{Array, CellArray, CharacterRow, GraphicsHandle, GraphicsKind, Matrix, Result};
@@ -484,15 +484,10 @@ pub(crate) fn ruler_get_property(
                     .tick_label_format
                     .clone()
                     .unwrap_or_else(|| "%g".into()),
-                crate::plot::RulerKind::Datetime { format, .. } => {
-                    ruler.tick_label_format.clone().unwrap_or_else(|| {
-                        if format.is_empty() {
-                            crate::datetime_array::DEFAULT_FORMAT.into()
-                        } else {
-                            format.clone()
-                        }
-                    })
-                }
+                crate::plot::RulerKind::Datetime { .. } => ruler
+                    .tick_label_format
+                    .clone()
+                    .unwrap_or_else(|| axes.date_tick_format(axis)),
                 crate::plot::RulerKind::Duration { format, .. } => {
                     ruler.tick_label_format.clone().unwrap_or_else(|| {
                         if format.is_empty() {
@@ -657,7 +652,7 @@ pub(crate) fn ruler_set_property(
             }
         }
         "color" => {
-            let rgb = super::graphics_handles::axes_rgb(value, cancel)?;
+            let rgb = any_rgb(value, cancel)?;
             let colors = axes.colors.get_or_insert_with(Default::default);
             match axis {
                 0 => colors.x = Some(rgb),
@@ -668,4 +663,43 @@ pub(crate) fn ruler_set_property(
         _ => return Err(format!("Unsupported NumericRuler property '{name}'")),
     }
     Ok(())
+}
+
+/// Check `isa(handles, wanted)` when `wanted` is one of the axis ruler class names.
+pub(in crate::engine) fn graphics_isa_ruler_class(
+    e: &Engine,
+    handles: &crate::GraphicsArray,
+    wanted: &str,
+) -> Option<bool> {
+    if !matches!(
+        wanted,
+        "matlab.graphics.axis.decorator.NumericRuler"
+            | "matlab.graphics.axis.decorator.DatetimeRuler"
+            | "matlab.graphics.axis.decorator.DurationRuler"
+            | "matlab.graphics.axis.decorator.CategoricalRuler"
+    ) {
+        return None;
+    }
+    if handles.is_empty() {
+        return Some(handles.empty_class() == Some(wanted));
+    }
+    for i in 0..handles.len() {
+        let Ok(h) = handles.get_linear(i) else {
+            return Some(false);
+        };
+        if h.kind() != GraphicsKind::NumericRuler {
+            return Some(false);
+        }
+        let matches = e.figures().any(|(_, fig)| {
+            fig.all_axes().any(|(_, ax)| {
+                ax.extras
+                    .ruler_index(&h.object)
+                    .is_some_and(|idx| ax.extras.rulers[idx].kind.class_name() == wanted)
+            })
+        });
+        if !matches {
+            return Some(false);
+        }
+    }
+    Some(true)
 }

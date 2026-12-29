@@ -217,6 +217,114 @@ fn make_isotropic_resampling_and_spatial() {
 }
 
 #[test]
+fn make_isotropic_uses_projected_distances_for_tilted_slices() {
+    // Skip t_2 and supply the remaining pydicom fixtures in reverse order.
+    // The normal points toward decreasing patient Y. NumPy reference:
+    // np.interp(np.arange(10), [0, 3, 9], [1, 501, 1501]).round()
+    let dir = matlab_str(&fixture_dir().join("vol_tilted"));
+    let mut e = Engine::default();
+    e.execute(&format!(
+        "files = {{'{dir}/t_3.dcm', '{dir}/t_1.dcm', '{dir}/t_0.dcm'}};
+         [V, s, d] = dicomreadVolume(files, 'MakeIsotropic', true);
+         vals = double(V(1,1,1,:));
+         pos = s.PatientPositions;"
+    ))
+    .unwrap();
+    assert_eq!(get_f64_vec(&e, "d"), [2.0]);
+    assert_eq!(
+        get_f64_vec(&e, "vals"),
+        [1., 168., 334., 501., 668., 834., 1001., 1168., 1334., 1501.]
+    );
+    let pos = get_f64_vec(&e, "pos");
+    for i in 0..10 {
+        let t = i as f64;
+        assert!((pos[10 + i] - (10.0 - t * 3.0_f64.sqrt() / 2.0)).abs() < 1e-6);
+        assert!((pos[20 + i] - (-3.0 + t / 2.0)).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn make_isotropic_interpolates_across_uneven_gaps_and_columns() {
+    // The 1 mm and 3 mm gaps from check_medical_gaps.py, with a 2 mm column
+    // spacing. The linear field 100*z + 10*x + y is exact on the 1 mm grid.
+    let tmp = tempfile::tempdir().unwrap();
+    let mut e = Engine::default();
+    e.set_file_directory(tmp.path()).unwrap();
+    for z in [0, 1, 4] {
+        e.execute(&format!(
+            "M = struct('PixelSpacing', [1 2], 'ImagePositionPatient', [0 0 {z}], 'ImageOrientationPatient', [1 0 0 0 1 0], 'SeriesInstanceUID', '2.25.12346');
+             dicomwrite(uint16({z} * 100 + [0 20; 1 21]), 's{z}.dcm', M, 'ObjectType', 'CT Image Storage');"
+        ))
+        .unwrap();
+    }
+    e.execute(
+        "[V, s] = dicomreadVolume({'s0.dcm','s1.dcm','s4.dcm'}, 'MakeIsotropic', true);
+         sz = size(V);
+         vals = double(V(:));
+         zpos = s.PatientPositions(:,3);",
+    )
+    .unwrap();
+    assert_eq!(get_f64_vec(&e, "sz"), [2., 3., 1., 5.]);
+    let expected: Vec<_> = (0..5)
+        .flat_map(|z| [0, 1, 10, 11, 20, 21].map(|v| (100 * z + v) as f64))
+        .collect();
+    assert_eq!(get_f64_vec(&e, "vals"), expected);
+    assert_close_slice(
+        &get_f64_vec(&e, "zpos"),
+        &[0., 1., 2., 3., 4.],
+        1e-12,
+        "zpos",
+    );
+}
+
+#[test]
+fn make_isotropic_regularizes_uneven_slices_even_when_median_matches_target() {
+    // DICOM PS3.3 C.7.6.2, axial planes with one shifted origin.
+    // np.interp(np.arange(end+1), [0, .5, 1.5, end], [0, 60, 120, 300])
+    let tmp = tempfile::tempdir().unwrap();
+    let mut e = Engine::default();
+    e.set_file_directory(tmp.path()).unwrap();
+    for (file, x, z, value) in [
+        ("a", 0, 0.0, 0),
+        ("b", 3, 0.5, 60),
+        ("c", 0, 1.5, 120),
+        ("d", 0, 3.0, 300),
+        ("e", 0, 4.0, 300),
+    ] {
+        e.execute(&format!(
+            "M = struct('PixelSpacing', [1 1], 'ImagePositionPatient', [{x} 0 {z}], 'ImageOrientationPatient', [1 0 0 0 1 0], 'SeriesInstanceUID', '2.25.12345');
+             dicomwrite(uint16({value} * ones(2)), '{file}.dcm', M, 'ObjectType', 'CT Image Storage');"
+        ))
+        .unwrap();
+    }
+    e.execute(
+        "[V, s] = dicomreadVolume({'a.dcm','b.dcm','c.dcm','d.dcm'}, 'MakeIsotropic', true);
+         vals = double(V(1,1,1,:));
+         x = s.PatientPositions(:,1);
+         z = s.PatientPositions(:,3);
+         [W, t] = dicomreadVolume({'a.dcm','b.dcm','c.dcm','e.dcm'}, 'MakeIsotropic', true);
+         more = double(W(1,1,1,:));
+         zmore = t.PatientPositions(:,3);",
+    )
+    .unwrap();
+    assert_eq!(get_f64_vec(&e, "vals"), [0., 90., 180., 300.]);
+    assert_eq!(get_f64_vec(&e, "x"), [0., 1.5, 0., 0.]);
+    assert_close_slice(&get_f64_vec(&e, "z"), &[0., 1., 2., 3.], 1e-12, "z");
+    assert_eq!(get_f64_vec(&e, "more"), [0., 90., 156., 228., 300.]);
+    assert_close_slice(
+        &get_f64_vec(&e, "zmore"),
+        &[0., 1., 2., 3., 4.],
+        1e-12,
+        "zmore",
+    );
+
+    let err = e
+        .execute("dicomreadVolume({'a.dcm','a.dcm','b.dcm'}, 'MakeIsotropic', true)")
+        .unwrap_err();
+    assert!(err.contains("distinct slice positions"), "{err}");
+}
+
+#[test]
 fn dicom_collection_row_and_series_name_input() {
     // Reference: pydicom 3.0.2 + NumPy 2.5.4 (vol_collection_s1, vol_collection_s2).
     let ref_json = load_ref();
@@ -429,6 +537,76 @@ fn add_delete_contour_and_convert_to_info_round_trip() {
         1e-6,
         "spinePts",
     );
+}
+
+#[test]
+fn convert_to_info_keeps_rtstruct_image_references_and_observations() {
+    // DICOM PS3.3 C.8.8.5, C.8.8.6 and C.8.8.8. Extend the pydicom fixture
+    // with distinct image UIDs, reordered structures and two observations
+    // for ROI 5. Object equality alone only checks the modeled ROI fields.
+    let rt_path = matlab_str(&fixture_dir().join("rtstruct_sample.dcm"));
+    let tmp = tempfile::tempdir().unwrap();
+    let same_path = matlab_str(&tmp.path().join("same.dcm"));
+    let edited_path = matlab_str(&tmp.path().join("edited.dcm"));
+    let mut e = Engine::default();
+    e.execute(&format!(
+        r#"
+        info = dicominfo('{rt_path}');
+        ss = info.StructureSetROISequence;
+        target = ss.Item_1;
+        target.ROIDescription = 'Target';
+        ss.Item_1 = ss.Item_3;
+        ss.Item_1.ROIDescription = 'Seed';
+        ss.Item_3 = target;
+        info.StructureSetROISequence = ss;
+        rc = info.ROIContourSequence;
+        img = struct('ReferencedSOPClassUID', '1.2.840.10008.5.1.4.1.1.4', 'ReferencedSOPInstanceUID', '2.25.101');
+        rc.Item_1.ContourSequence.Item_1.ContourImageSequence = struct('Item_1', img);
+        img.ReferencedSOPInstanceUID = '2.25.102';
+        rc.Item_1.ContourSequence.Item_2.ContourImageSequence = struct('Item_1', img);
+        img.ReferencedSOPInstanceUID = '2.25.103';
+        rc.Item_3.ContourSequence.Item_1.ContourImageSequence = struct('Item_1', img);
+        info.ROIContourSequence = rc;
+        obs = info.RTROIObservationsSequence;
+        obs.Item_1.RTROIInterpretedType = 'PTV';
+        obs.Item_3.RTROIInterpretedType = 'MARKER';
+        obs.Item_4 = obs.Item_3;
+        obs.Item_4.ObservationNumber = 17;
+        obs.Item_4.ROIObservationLabel = 'Second reading';
+        obs.Item_3.RTRelatedROISequence = struct('Item_1', struct('ReferencedROINumber', 1));
+        obs.Item_3.RelatedRTROIObservationsSequence = struct('Item_1', struct('ObservationNumber', 1), 'Item_2', struct('ObservationNumber', 17));
+        info.RTROIObservationsSequence = obs;
+        rt = dicomContours(info);
+        edited = addContour(deleteContour(rt, [1 2]), 1, 'New', [4 5 6], 'Point');
+
+        dicomwrite([], '{same_path}', convertToInfo(rt), 'CreateMode', 'copy');
+        same = dicominfo('{same_path}');
+        assert(isequal(same.RTROIObservationsSequence, obs));
+        assert(isequal(same.ROIContourSequence, rc));
+        assert(strcmp(same.StructureSetROISequence.Item_1.ROIDescription, 'Target'));
+
+        dicomwrite([], '{edited_path}', edited.convertToInfo(), 'CreateMode', 'copy');
+        after = dicominfo('{edited_path}');
+        updated = after.RTROIObservationsSequence;
+        assert(numel(fieldnames(updated)) == 3);
+        assert(updated.Item_1.ObservationNumber == 3);
+        assert(updated.Item_1.ReferencedROINumber == 5);
+        assert(strcmp(updated.Item_1.RTROIInterpretedType, 'MARKER'));
+        assert(~isfield(updated.Item_1, 'RTRelatedROISequence'));
+        links = updated.Item_1.RelatedRTROIObservationsSequence;
+        assert(numel(fieldnames(links)) == 1);
+        assert(links.Item_1.ObservationNumber == 17);
+        assert(isequal(updated.Item_2, obs.Item_4));
+        assert(updated.Item_3.ReferencedROINumber == 1);
+        assert(updated.Item_3.ObservationNumber == 4);
+        assert(strcmp(updated.Item_3.RTROIInterpretedType, 'ORGAN'));
+        assert(isequal(after.ROIContourSequence.Item_1, rc.Item_3));
+        assert(strcmp(after.StructureSetROISequence.Item_1.ROIDescription, 'Seed'));
+        assert(~isfield(after.StructureSetROISequence.Item_2, 'ROIDescription'));
+        assert(~isfield(after.ROIContourSequence.Item_2.ContourSequence.Item_1, 'ContourImageSequence'));
+        "#
+    ))
+    .unwrap();
 }
 
 #[test]

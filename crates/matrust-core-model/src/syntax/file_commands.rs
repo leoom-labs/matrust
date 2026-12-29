@@ -90,7 +90,13 @@ pub(super) fn arguments(name: &str, source: &str, after_name: usize) -> bool {
             || next.starts_with("...")
             || next.contains(['*', '?']);
     }
-    if b"(=\r\n;,%<>:&|^[]~".contains(&first) {
+    if first == b'~' {
+        // The home folder, `cd ~` and `ls ~/data`; `cd ~= 3` compares.
+        return bytes
+            .get(at + 1)
+            .is_none_or(|c| c.is_ascii_whitespace() || b"/;,%".contains(c));
+    }
+    if b"(=\r\n;,%<>:&|^[]".contains(&first) {
         return false;
     }
     if first == b'.'

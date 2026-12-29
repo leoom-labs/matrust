@@ -1,3 +1,5 @@
+#![cfg(feature = "openexr")]
+
 //! exrinfo / exrread / exrwrite. Reference: tool/refs/image/image_exr.py - fixtures written
 //! by the OpenEXR reference library (Python binding 3.5.5), float16/float32 roundings from
 //! NumPy casts, YC -> RGB from the OpenEXR TechnicalIntroduction formula. Never MATLAB.

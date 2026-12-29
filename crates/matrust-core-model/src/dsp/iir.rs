@@ -4,6 +4,7 @@
 //! *Lecture Notes on Elliptic Filter Design* (2006), §§2, 3, 5, 8, 9; the legal author-posted
 //! snapshot used here is https://web.archive.org/web/20231207232045/http://eceweb1.rutgers.edu/~orfanidi/ece521/notes.pdf.
 //! Bessel roots use the reverse Bessel polynomials (Thomson response), as in standard filter texts.
+use super::hessenberg::{hessenberg_eigenvalues, pair_conjugates, schur_step_limit};
 use crate::{Complex64 as C, Matrix, Result};
 use nalgebra::{DMatrix, linalg::Schur};
 use std::{
@@ -125,13 +126,19 @@ pub(crate) fn roots_up_to(coeff: &[C], max_degree: usize) -> Result<Vec<C>> {
     for i in 1..n {
         a[(i, i - 1)] = C::new(1., 0.);
     }
-    let s = Schur::try_new(a, f64::EPSILON, 0).ok_or("Polynomial root solve did not converge")?;
-    let mut r = s
-        .eigenvalues()
-        .ok_or("Polynomial root solve did not converge")?
-        .iter()
-        .copied()
-        .collect::<Vec<_>>();
+    let mut r = match Schur::try_new(a.clone(), f64::EPSILON, schur_step_limit(n))
+        .and_then(|s| s.eigenvalues())
+    {
+        Some(values) => values.iter().copied().collect::<Vec<_>>(),
+        None => {
+            let mut values =
+                hessenberg_eigenvalues(a).ok_or("Polynomial root solve did not converge")?;
+            if c.iter().all(|v| v.im == 0.) {
+                pair_conjugates(&mut values);
+            }
+            values
+        }
+    };
     r.extend(std::iter::repeat_n(C::new(0., 0.), coeff.len() - 1 - last));
     Ok(r)
 }
@@ -338,15 +345,15 @@ fn bessel(n: usize) -> Result<Zpk> {
         let ratio = (k * (2 * n - k + 1)) as f64 / (2 * (n - k + 1)) as f64;
         c.push(*c.last().unwrap() * (ratio / scale));
     }
-    let p = roots(&c)?
-        .into_iter()
-        .map(|x| x * scale)
-        .collect::<Vec<_>>();
-    let g = c.last().unwrap().re * scale.powi(n as i32);
+    // besselap documents this normalization: far below and far above 1 rad/s the
+    // response equals the Butterworth prototype of the same order, so the poles
+    // have magnitude product 1 and the gain is 1.
+    let radius = c.last().unwrap().re.powf(1. / n as f64);
+    let poles = roots(&c)?.into_iter().map(|x| x / radius).collect();
     Ok(Zpk {
         zeros: vec![],
-        poles: p,
-        gain: g,
+        poles,
+        gain: 1.,
     })
 }
 fn lp_transform(mut z: Zpk, b: IirBand, w: &[f64], analog: bool) -> Result<Zpk> {
@@ -694,6 +701,21 @@ pub fn digital_tf_zpk(b: &[f64], a: &[f64]) -> Result<Zpk> {
     z.zeros.extend(std::iter::repeat_n(C::new(0., 0.), extra));
     Ok(z)
 }
+/// tf2zpk of the digital filter b/a in powers of z^-1: both vectors get the same
+/// length, zeros at the end of both cancel, and the others are roots at z = 0.
+pub fn digital_tf2zpk(b: &[f64], a: &[f64]) -> Result<Zpk> {
+    let last = |v: &[f64]| v.iter().rposition(|x| *x != 0.).map_or(0, |i| i + 1);
+    let n = last(b).max(last(a));
+    let equal = |v: &[f64]| {
+        let mut v = v[..last(v)].to_vec();
+        v.resize(n, 0.);
+        v
+    };
+    if last(b) == 0 || last(a) == 0 {
+        return tf2zpk(b, a);
+    }
+    tf2zpk(&equal(b), &equal(a))
+}
 pub fn tf2sos(b: &[f64], a: &[f64]) -> Result<Matrix> {
     zpk2sos(&digital_tf_zpk(b, a)?)
 }
@@ -761,7 +783,7 @@ pub fn ss2tf(a: &Matrix, b: &Matrix, c: &Matrix, d: &Matrix) -> Result<(Vec<f64>
         return Ok((vec![d.data()[0]], vec![1.]));
     }
     let mat = DMatrix::<f64>::from_column_slice(n, n, a.data());
-    let poles = Schur::try_new(mat.clone(), f64::EPSILON, 0)
+    let poles = Schur::try_new(mat.clone(), f64::EPSILON, 1000 * n + 10000)
         .ok_or("State-space eigenvalue solve did not converge")?
         .complex_eigenvalues()
         .iter()

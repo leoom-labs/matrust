@@ -187,8 +187,50 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
     Ok(Some(options))
 }
 
+/// The rows of the scripts: the names of their files. Of two files with the
+/// same name the folders come along, as many as it takes to tell them apart;
+/// the same file given again gets a number.
+fn script_names(paths: &[PathBuf]) -> Vec<String> {
+    let parts: Vec<Vec<String>> = paths
+        .iter()
+        .map(|path| {
+            // The folder by its real path, the file by the name it was given.
+            let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
+            let folder = std::fs::canonicalize(folder.unwrap_or(Path::new(".")));
+            folder
+                .unwrap_or_default()
+                .join(path.file_stem().unwrap_or_default())
+                .components()
+                .filter_map(|part| match part {
+                    std::path::Component::Normal(name) => Some(name.to_string_lossy().into()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    let end =
+        |parts: &[String], length: usize| parts[parts.len().saturating_sub(length)..].join("/");
+    let mut names: Vec<String> = Vec::with_capacity(paths.len());
+    for (index, own) in parts.iter().enumerate() {
+        let length = (1..own.len())
+            .find(|&length| {
+                !parts
+                    .iter()
+                    .any(|other| other != own && end(other, length) == end(own, length))
+            })
+            .unwrap_or(own.len());
+        let name = end(own, length);
+        let before = parts[..index].iter().filter(|other| *other == own).count();
+        names.push(match before {
+            0 => name,
+            _ => format!("{name}-{}", before + 1),
+        });
+    }
+    names
+}
+
 /// `--script FILE.m`: execute the exact document, with its folder on the path.
-fn script_case(index: usize, path: &Path) -> Result<Case, String> {
+fn script_case(id: &str, path: &Path) -> Result<Case, String> {
     let shown = path.display();
     if path.extension().and_then(|e| e.to_str()) != Some("m") {
         return Err(format!("{shown}: --script needs a .m file"));
@@ -218,7 +260,7 @@ fn script_case(index: usize, path: &Path) -> Result<Case, String> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(&source);
     let absolute = std::path::absolute(path).map_err(|e| format!("{shown}: {e}"))?;
     Ok(Case {
-        id: format!("script-{index}"),
+        id: id.into(),
         setup: String::new(),
         op: String::new(),
         check: String::new(),
@@ -268,10 +310,10 @@ fn load_cases(options: &Options) -> Result<Vec<Case>, String> {
         Mode::Builtin => builtin_cases(),
         Mode::Cases(path) => parse_cases(&read_bounded_text(path)?)
             .map_err(|e| format!("{}: {e}", path.display()))?,
-        Mode::Scripts(paths) => paths
+        Mode::Scripts(paths) => script_names(paths)
             .iter()
-            .enumerate()
-            .map(|(index, path)| script_case(index + 1, path))
+            .zip(paths)
+            .map(|(name, path)| script_case(name, path))
             .collect::<Result<_, _>>()?,
         Mode::Op {
             op,
@@ -593,6 +635,33 @@ mod tests {
     }
 
     #[test]
+    fn scripts_are_called_by_their_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut path = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "x = 1;\n").unwrap();
+            path
+        };
+        let [slow, fast, old, new] = ["slow.m", "fast.m", "old/run.m", "new/run.m"].map(&mut path);
+        let [a, b] = ["a/lib/run.m", "b/lib/run.m"].map(&mut path);
+        assert_eq!(script_names(&[slow.clone(), fast]), ["slow", "fast"]);
+        // The folders tell files of the same name apart, and only those.
+        assert_eq!(
+            script_names(&[old.clone(), slow, new.clone()]),
+            ["old/run", "slow", "new/run"]
+        );
+        assert_eq!(
+            script_names(&[a, new, b]),
+            ["a/lib/run", "new/run", "b/lib/run"]
+        );
+        // The same file twice, also by another way to it.
+        let around = dir.path().join("new/../old/run.m");
+        assert_eq!(script_names(&[old, around]), ["run", "run-2"]);
+        assert_eq!(script_names(&["missing.m".into()]), ["missing"]);
+    }
+
+    #[test]
     fn op_and_script_cases() {
         let case = op_case("y = x + 1;", " x = 1;", "", None).unwrap();
         assert_eq!(case.sha256, case_sha256(" x = 1;", "y = x + 1;", ""));
@@ -603,13 +672,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("my_run.m");
         std::fs::write(&script, "x = 1;\n").unwrap();
-        let case = script_case(2, &script).unwrap();
-        assert_eq!((case.id.as_str(), case.op.as_str()), ("script-2", ""));
+        let case = script_case("my_run", &script).unwrap();
+        assert_eq!((case.id.as_str(), case.op.as_str()), ("my_run", ""));
         assert_eq!(case.script.as_ref().unwrap().source.as_ref(), "x = 1;\n");
         assert_eq!(case.sha256, sha256_hex(b"x = 1;\n"));
         assert_eq!(case.directory.as_deref(), Some(dir.path()));
-        assert!(script_case(1, &dir.path().join("my-run.m")).is_err());
-        assert!(script_case(1, &dir.path().join("run.mr")).is_err());
+        assert!(script_case("run", &dir.path().join("my-run.m")).is_err());
+        assert!(script_case("run", &dir.path().join("run.mr")).is_err());
     }
 
     #[test]

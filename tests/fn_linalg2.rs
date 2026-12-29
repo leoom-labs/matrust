@@ -95,6 +95,14 @@ const HARNESS: &[(usize, Rule, &str)] = &[
         "Compare the error message after removing the engine source-location prefix.",
     ),
     (
+        104,
+        Rule::Numeric {
+            atol: 1e-15,
+            rtol: 0.,
+        },
+        "The fixture rounds up by two ulps. Require the exact cubic value (3/2)^3 below.",
+    ),
+    (
         113,
         Rule::ErrorLocation,
         "Compare the error message after removing the engine source-location prefix.",
@@ -312,6 +320,8 @@ fn corpus_reference() {
         let text_ok = match rule {
             Some(Rule::Numeric { atol, rtol }) => {
                 numeric_match(&actual, &expected, &e, atol, rtol)
+                    && (c.id != 104
+                        || e.array("x").unwrap().as_numeric().unwrap().data() == [3.375])
                     && (c.id != 53 || e.array("x").unwrap().as_numeric().unwrap().data()[0] >= 0.)
             }
             Some(Rule::CharacterPadding) => actual.replace('\0', " ") == expected,

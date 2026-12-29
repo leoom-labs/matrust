@@ -300,40 +300,37 @@ pub(crate) fn collapse_spaces(s: &str) -> String {
 
 /// Resolves a block's [`LibBlock`] row from `block_type`, resolved `mask_type`,
 /// and layered block properties (handling `Reference` blocks, MatRust user
-/// `SubSystem`s, `MATLAB Function`, masked library blocks, and primitives).
+/// `SubSystem`s, `MATLAB Function`, masked library blocks, and primitives);
+/// `None` for a block the library does not have, see [`ForeignBlocks`].
 pub(crate) fn resolve_library_row(
     block_type: &str,
     mask_type: &str,
     block_label: &str,
     props: &LayeredProps<'_>,
     collapse_ref_spaces: bool,
-) -> Result<&'static LibBlock> {
+) -> Result<Option<&'static LibBlock>> {
     if block_type == "Reference" {
         let raw_src = props.get("SourceBlock", block_label)?.unwrap_or("");
         let src_norm = normalize_source_block(raw_src);
         let src_type = props.get("SourceType", block_label)?.unwrap_or("");
         if !src_norm.is_empty() {
             if let Ok(row) = library::lookup(&src_norm) {
-                return Ok(row);
+                return Ok(Some(row));
             }
             if collapse_ref_spaces {
                 let collapsed = collapse_spaces(&src_norm);
                 if collapsed != src_norm
                     && let Ok(row) = library::lookup(&collapsed)
                 {
-                    return Ok(row);
+                    return Ok(Some(row));
                 }
             }
         }
-        if !src_type.is_empty()
-            && let Some(row) = library::row_for("SubSystem", src_type)
-                .or_else(|| library::row_for("S-Function", src_type))
-        {
-            return Ok(row);
+        if src_type.is_empty() {
+            return Ok(None);
         }
-        return Err(format!(
-            "{block_label}: unsupported Reference block (SourceBlock='{src_norm}', SourceType='{src_type}')"
-        ));
+        return Ok(library::row_for("SubSystem", src_type)
+            .or_else(|| library::row_for("S-Function", src_type)));
     }
 
     if block_type == "SubSystem" {
@@ -341,45 +338,159 @@ pub(crate) fn resolve_library_row(
             .get("MatRustUserSubSystem", block_label)?
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
         {
-            return library::row_for("SubSystem", "")
-                .ok_or_else(|| format!("{block_label}: SubSystem missing from library"));
+            return Ok(library::row_for("SubSystem", ""));
         }
         if props
             .get("SFBlockType", block_label)?
             .is_some_and(|v| v.trim() == "Chart")
         {
-            return library::row_for("SubSystem", "Stateflow")
-                .ok_or_else(|| format!("{block_label}: missing Stateflow library row"));
+            return Ok(library::row_for("SubSystem", "Stateflow"));
         }
         if props
             .get("SFBlockType", block_label)?
             .is_some_and(|v| v.trim() == "MATLAB Function")
             && let Some(row) = library::row_for("SubSystem", "MATLAB Function")
         {
-            return Ok(row);
+            return Ok(Some(row));
         }
         if !mask_type.is_empty()
             && let Some(row) = library::row_for("SubSystem", mask_type)
         {
-            return Ok(row);
+            return Ok(Some(row));
         }
-        return library::row_for("SubSystem", "")
-            .ok_or_else(|| format!("{block_label}: SubSystem missing from library"));
+        return Ok(library::row_for("SubSystem", ""));
     }
 
     if !mask_type.is_empty()
         && let Some(row) = library::row_for(block_type, mask_type)
     {
-        return Ok(row);
+        return Ok(Some(row));
     }
 
-    library::row_for(block_type, "").ok_or_else(|| {
-        if mask_type.is_empty() {
-            format!("{block_label}: unsupported BlockType '{block_type}'")
+    Ok(library::row_for(block_type, ""))
+}
+
+/// Libraries of physical blocks, by the start of a `SourceBlock` path.
+const SIMSCAPE_LIBRARIES: &[&str] = &[
+    "fl_lib",
+    "nesl_utility",
+    "sdl_lib",
+    "ee_lib",
+    "elec_lib",
+    "sm_lib",
+    "sh_lib",
+    "SimscapeFluids_lib",
+];
+
+/// The blocks of a model file that the library does not have. The whole file
+/// is read before they are reported, so the user hears of all of them at once.
+#[derive(Default)]
+pub(crate) struct ForeignBlocks {
+    /// The library they come from (`None`: a block type of its own), and for
+    /// each block its place in the model and its kind.
+    groups: Vec<(Option<String>, Vec<String>)>,
+}
+
+impl ForeignBlocks {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
+
+    /// Notes a block without a row, `path` being its place in the model.
+    pub(crate) fn add(
+        &mut self,
+        path: &str,
+        block_type: &str,
+        mask_type: &str,
+        props: &LayeredProps<'_>,
+        block_label: &str,
+    ) -> Result<()> {
+        let one_line = |s: &str| collapse_spaces(&s.replace(['\n', '\r'], " "));
+        let source = normalize_source_block(props.get("SourceBlock", block_label)?.unwrap_or(""));
+        let source_type = props.get("SourceType", block_label)?.unwrap_or("");
+        let simscape = block_type.starts_with("Simscape") || block_type == "PMIOPort";
+        let library = source.split('/').next().unwrap_or("");
+        let from = if simscape || SIMSCAPE_LIBRARIES.contains(&library) {
+            Some("Simscape".to_string())
+        } else if block_type == "Reference" && !["", "simulink"].contains(&library) {
+            Some(format!("the library '{library}'"))
         } else {
-            format!("{block_label}: unsupported BlockType '{block_type}' (MaskType='{mask_type}')")
+            None
+        };
+        let kind = [
+            source_type,
+            source.rsplit('/').next().unwrap_or(""),
+            mask_type,
+            block_type,
+        ]
+        .into_iter()
+        .map(str::trim)
+        .find(|kind| !kind.is_empty())
+        .map(one_line)
+        .unwrap_or_default();
+        let path = one_line(path);
+        let named = if path.rsplit('/').next() == Some(kind.as_str()) {
+            format!("'{path}'")
+        } else {
+            format!("'{path}' ({kind})")
+        };
+        match self.groups.iter_mut().find(|(group, _)| *group == from) {
+            Some((_, blocks)) => blocks.push(named),
+            None => self.groups.push((from, vec![named])),
         }
-    })
+        Ok(())
+    }
+
+    /// What the user has to know: which blocks, where they come from and what
+    /// to do.
+    pub(crate) fn message(&self) -> String {
+        const NAMED: usize = 8;
+        let count: usize = self.groups.iter().map(|(_, blocks)| blocks.len()).sum();
+        let mut text = if count == 1 {
+            "it has a block that MatRust does not have.\n".to_string()
+        } else {
+            "it has blocks that MatRust does not have.\n".to_string()
+        };
+        for (from, blocks) in &self.groups {
+            let (last, first) = blocks.split_last().expect("a group has a block");
+            let names = if first.is_empty() {
+                last.clone()
+            } else if first.len() < NAMED {
+                format!("{} and {last}", first.join(", "))
+            } else {
+                let more = blocks.len() - NAMED;
+                format!("{} and {more} more", first[..NAMED].join(", "))
+            };
+            let (come, are) = if first.is_empty() {
+                ("comes", "is")
+            } else {
+                ("come", "are")
+            };
+            text.push_str(&names);
+            text.push_str(&match from.as_deref() {
+                Some("Simscape") => {
+                    format!(" {come} from Simscape. MatRust has no physical blocks.\n")
+                }
+                Some(library) => format!(" {come} from {library}.\n"),
+                None => format!(" {are} not in the block library.\n"),
+            });
+        }
+        text.push_str(if count == 1 {
+            "Remove this block from the model, or ask for a version of the model without it"
+        } else {
+            "Remove these blocks from the model, or ask for a version of the model without them"
+        });
+        text
+    }
+}
+
+/// The path of block `name` in the subsystem `parent_scope`.
+pub(crate) fn path_in_model(parent_scope: &str, name: &str) -> String {
+    if parent_scope.is_empty() {
+        name.to_string()
+    } else {
+        format!("{parent_scope}/{name}")
+    }
 }
 
 /// Applies dialog parameters and block attributes from `props` onto `rec`,

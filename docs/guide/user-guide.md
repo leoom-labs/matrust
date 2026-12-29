@@ -2,52 +2,48 @@
 
 MatRust is a desktop numerical workspace written in Rust. It runs a subset of the MATLAB language. This guide is for engineers and students who already know some MATLAB.
 
-## 1. What MatRust is and is not
+[Install](#2-install-and-start) · [Desktop](#3-the-desktop) · [Scripts](#4-scripts-and-functions) · [Figures](#5-figures) · [Data files](#6-data-files) · [Tools](#7-filter-designer-and-block-diagram) · [Limits](#8-compatibility-limits) · [Help](#9-getting-help-and-reporting-problems)
 
-MatRust is:
+## 1. What MatRust supports
 
-- A workspace with a command window, a script editor, figures, a variable list and a folder browser.
-- An engine for numeric, logical, complex, integer, single, character, cell and struct data, with over 750 functions that each have a help page.
-- A command-line program (`matrust`) that uses the same engine as the desktop.
-- Built-in tools for filter design and for discrete-time block simulation.
+The desktop and the `matrust` command line share a numerical engine. The desktop adds an editor, figures, workspace and file browsers, and tools such as Filter Designer and Block Diagram. Language and toolbox coverage varies by function. Type `help name` to check the available syntax, or browse over 2,700 entries in the [function reference](../../assets/help/functions.md).
 
-MatRust is not:
-
-- A full MATLAB replacement. It runs a subset of the language and does not run toolboxes.
-- A Simulink replacement. The block tool is small and discrete-time only.
-- Complete. Every function has stated limits, and a call outside those limits is rejected with an error rather than approximated.
-
-What works today:
-
-| Topic | Supported (examples, not the full list) |
+| Topic | Examples |
 | --- | --- |
 | Language | `if/elseif/else`, `for`, `while`, `switch`, `try/catch`, `break`, `continue`, `return`, `global`, anonymous functions and function handles (`@sin`, `@(x) x.^2`), user functions with `nargin` and `nargout`, `eval`, `feval`. |
-| Types | Double, single, `int8` to `int32` and `uint8` to `uint32`, `int64` and `uint64`, logical, complex, char, cell arrays, structs and struct arrays, `containers.Map`, `inputParser`. |
-| Arrays | `zeros`, `ones`, `eye`, `linspace`, `reshape`, `repmat`, `cat`, `circshift`, `sort`, `sortrows`, `unique`, `ismember`, `union`, `intersect`, `find`, `any`, `all`, `accumarray`, `meshgrid`, `sub2ind`. Indexing, indexed assignment, growth and deletion (`A(1:10,:)=[]`). |
-| Linear algebra | `A\b`, `det`, `inv`, `lu`, `qr`, `chol`, `eig`, `svd`, `expm`, `pinv`, `rank`, `null`, `kron`, `norm`, `cond`. |
+| Types | Double, single, `int8` to `int32` and `uint8` to `uint32`, `int64` and `uint64`, logical, complex, char, string arrays, cells, structs, tables, categorical arrays, `containers.Map`, `inputParser`. |
+| Arrays | N-D indexing such as `cube(:,:,2)`, `sparse`, `full`, `zeros`, `ones`, `eye`, `linspace`, `reshape`, `repmat`, `cat`, `circshift`, `sort`, `sortrows`, `unique`, `ismember`, `union`, `intersect`, `find`, `any`, `all`, `accumarray`, `meshgrid`, `sub2ind`. Indexing, indexed assignment, growth and deletion (`A(1:10,:)=[]`). |
+| Linear algebra | Real and complex solves using `A\b`. Other operations include `det`, `inv`, `lu`, `qr`, `chol`, `eig`, `svd`, `expm`, `pinv`, `rank`, `null`, `kron`, `norm`, `cond`. |
 | Math and statistics | Elementwise functions, `mod`, `rem`, `gamma`, `erf`, `besselj`, `primes`, `gcd`, `sum`, `mean`, `median`, `std`, `var`, `cumsum`, `cov`, `corrcoef`, `polyfit`, `polyval`, `roots`, `conv`, `interp1`, `spline`, `rand`, `randn`, `randi`. |
-| Text | `sprintf`, `fprintf`, `num2str`, `mat2str`, `strsplit`, `strjoin`, `strrep`, `strtrim`, `regexp`, `regexprep`, `strcmp`, `upper`, `str2double`, `sscanf`, `dec2bin`. Character rows and cells only, no string arrays. |
-| Signals | `fft`, `ifft`, `filter`, `filtfilt`, `conv`, `fir1`, `butter_sos`, `cheby1`, `freqz`, `grpdelay`, `impz`, window functions, `chirp`, `square`, `upfirdn`. |
-| ODE, integration, optimisation | `ode45`, `ode23`, `ode15s`, `integral`, `integral2`, `quad`, `trapz`, `cumtrapz`, `fminsearch`, `fzero`, `fminbnd`, `optimset`. `fminsearch`, `fzero` and `fminbnd` take the function name as text (`'myfun'`), not a handle. |
+| Text | `sprintf`, `fprintf`, `num2str`, `mat2str`, `strsplit`, `strjoin`, `strrep`, `strtrim`, `regexp`, `regexprep`, `strcmp`, `upper`, `str2double`, `sscanf`, `dec2bin`. Try `upper(["red","blue"])`. |
+| Signals | `fft`, `ifft`, `filter`, `filtfilt`, `conv`, `fir1`, `butter`, `butter_sos`, `cheby1`, `freqz`, `grpdelay`, `impz`, window functions, `chirp`, `square`, `upfirdn`. |
+| ODE, integration, optimisation | `ode45`, `ode23`, `ode15s`, `integral`, `integral2`, `quad`, `trapz`, `cumtrapz`, `fminsearch`, `fzero`, `fminbnd`, `optimset`. `fminsearch`, `fzero` and `fminbnd` accept handles such as `@(x) x.^2`. |
 | Data structures | `struct`, `fieldnames`, `isfield`, `rmfield`, `cellfun`, `arrayfun`, `cell2mat`, `struct2cell`, `containers.Map`. |
-| Plots | `plot`, `scatter`, `bar`, `stairs`, `stem`, `semilogx`, `semilogy`, `loglog`, `subplot`, `tiledlayout`, `legend`, `grid`, `xlim`, `ylim`, `axis`. 2-D only. |
+| Plots | `plot`, `scatter`, `bar`, `stairs`, `stem`, `semilogx`, `semilogy`, `loglog`, `subplot`, `tiledlayout`, `legend`, `grid`, `xlim`, `ylim`, `axis`, `plot3`, `surf`, `image`, `histogram`, `text`, `colorbar`. |
 | Files | `.mat` save/load, `readmatrix`, `writematrix`, `fopen`, `fprintf`, `fgetl`, `fileread`, `savefig`, `openfig`, `saveas`, `exportgraphics`. |
-| Dates and time | `datenum`, `datestr`, `datevec`, `weekday`, `clock`, `tic`, `toc`. |
+| Dates and time | `datetime`, `datenum`, `datestr`, `datevec`, `weekday`, `clock`, `tic`, `toc`. |
 
-There are over 750 functions in total. Type `help name` for a page, or see `assets/help/functions.md` in the source tree for the full list.
+Try this in the Command Window to inspect the second page of a three-dimensional array and display a sparse matrix in full.
 
-Limits to know about:
+```matlab
+cube = reshape(1:24, [2 3 4]);
+disp(cube(:,:,2))
+S = sparse([1 2], [2 1], [3 4], 2, 2);
+disp(full(S))
+```
 
-- Arrays are 2-D only. N-D arrays (`zeros(2,2,2)`, `cat(3,...)`) are rejected.
-- Desktop app and command line: a run has no step or per-run output-size limit. Stop (desktop) or Ctrl+C (command line) ends it. The per-statement evaluation guard and for-loop input guard scale with RAM.
-  Many individual functions still refuse arrays above 32 Mi elements (256 MiB) for now. One displayed value may be up to 32 MiB on desktop/CLI and 2 MiB in the browser; larger values fail with an error, so use semicolons to suppress output.
-- Browser console: a run stops after 1,000,000 execution steps, and output is cut at 2,000 entries or 2 MiB, so end lines with a semicolon.
-- Everywhere: at most 16 open figures and 64 series per figure.
-- Function calls can nest up to 32 levels deep.
-- Not available: toolboxes, Simulink, `classdef`, sparse matrices, string arrays (`"text"` cannot be stored in a variable; use single quotes), `parfor`, `table`, `datetime`, 3-D plots and images (`surf`, `plot3`, `image`), `histogram`, `text`. These report "not supported yet".
-- Complex linear solves (`A\b` with complex `A`) are not supported.
-- Some functions accept only some option forms; unsupported forms are rejected with an error that names the missing piece.
-- `fir1` and `cheby1` follow the MATLAB call forms. `butter_sos(order,Wn[,type])` is MatRust's own function: it returns second-order sections directly. MATLAB `butter` is not available.
+### Run and output limits
+
+- Desktop and command line runs have no default step or total output limit. A single displayed value can use up to 32 MiB. End assignments with a semicolon to suppress output and display just a slice of a large result.
+- The browser console accepts up to 64 KiB of UTF-8 code and limits a run to 1,000,000 steps and 10 seconds. Stop and timeout reset the browser session.
+- The browser engine limits output to 2,000 entries or 2 MiB, with a 2 MiB limit per displayed value. The web console receives up to 1 MiB of UTF-8 text plus a truncation notice. For long results, print summaries or use the desktop.
+
+### Editing in the browser
+
+- Select lines and press **Tab** to indent them by four spaces. Empty lines stay empty. Press **Esc**, then **Tab**, to move to the next control.
+- Press **Ctrl+Enter** or **⌘+Enter** to run. **Stop** cancels the run and clears variables and figures.
+- When a shared link replaces your edits, use **Restore previous script** to get them back. If session storage is available, the tab can keep one recovery draft. Copy important scripts elsewhere before closing the tab.
+- Focus the Command Window and press **Ctrl+A** or **⌘A** to select the displayed page. For multiple pages, **Save output** downloads all the returned text and any error message.
 
 ## 2. Install and start
 
@@ -69,6 +65,7 @@ Linux and macOS: download the matching archive from the same page. The macOS bui
 matrust                          interactive console (type exit or quit to leave)
 matrust script.mr                run a script file
 matrust --eval "disp(2+2)"       run one expression
+matrust -batch "disp(2+2)"       run without interactive input
 matrust script.mr --threads 4    limit the worker threads
 matrust script.mr --svg out.svg  save the current plot as SVG
 matrust script.mr --max-steps N  stop the run after N execution steps
@@ -84,73 +81,48 @@ matrust --help
 
 ## 3. The desktop
 
-### Toolstrip
+### Navigation
 
-The toolstrip sits at the top. Three tabs hold grouped actions: Home, Plots and Apps. A menu bar with File, Workspace, Tools and Layout offers the same actions plus a few more. A Help menu sits at the top right, next to the Run script button. "Hide tools" collapses the strip; "Show tools" brings it back.
-
-**Home**
-
-| Group | Actions |
-| --- | --- |
-| Scripts | New script, Open script, Save script, Save script as, Reload script |
-| Execution | Run script (F5 or Ctrl+Enter), Run selection (F9) |
-| Workspace | Load workspace, Save workspace, Import CSV, Inspect variable |
-| Desktop | Command Window main, Editor and figure, Editor only, Figure only, Reset layout |
-
-**Plots**
-
-| Group | Actions |
-| --- | --- |
-| Workspace data | Plot workspace data |
-| Figures | New figure, Open figure, Save figure, Export figure |
-| Edit | Figure properties, Undo figure edit, Redo figure edit, Reload figure |
-| Layouts | 2 by 2 layout, Vertical layout |
-| Images | Open plot image, Copy figure |
-
-**Apps**
-
-| Group | Actions |
-| --- | --- |
-| Signal processing | Filter Designer, Filtering example |
-| Simulation | Block Simulation |
-| Examples | Plotting example |
-
-Filter Designer and Block Simulation open as tabs in the main work area.
+Choose **Command**, **Editor**, **Figures** or **Apps** on the toolstrip. Open **Menu** for File, Workspace, Tools and Layout. Press **Ctrl+K** to search actions and syntax, then **Esc** to return. **Ctrl+/** shows shortcuts. **Ctrl+F6** and **Ctrl+Shift+F6** move forward and back between visible work areas.
 
 ### Command Window
 
-Type an expression and press Enter. Results print below. Use a semicolon to hide output. `clc` clears the window, `whos` lists variables, `clear` removes them. A run that prints more than 20,000 entries or 32 MiB shows only the newest output, after a line saying how many earlier lines are not shown. A long calculation shows a Stop button in the toolstrip. Stopping is cooperative, so it takes effect at the next check point.
+Type at the prompt below the output. **Enter** runs complete input or adds a line to an unfinished command. **Shift+Enter** always adds a line. Use **Tab** for completion and **Up** or **Down** on the first or last line to recall commands. You can also choose a command from **History**.
+
+Use `clc` to clear output, `whos` to list variables and `clear` to remove them. The desktop keeps the newest 20,000 output entries within a 32 MiB budget. Choose **Stop** to interrupt a calculation at its next cancellation check.
 
 ### Editor
 
-The Editor holds script tabs.
-
-- F5 or Ctrl+Enter runs the active script. F9 runs the selected text.
-- Ctrl+S saves, Ctrl+Shift+S saves as. "Save all scripts" is Ctrl+Alt+S.
-- Ctrl+Tab and Ctrl+Shift+Tab move between script tabs.
-- Opening a script never runs it. Reopening a file that is already open selects its tab and keeps your unsaved edits.
-- The Editor can be shown beside the figure or alone (Home > Desktop). The "Undock Editor" button in the Editor header moves it to a separate window; "Dock back" returns it.
+- **F5** or **Ctrl+Enter** runs the active script, including unsaved edits, even when the command prompt has focus. **F9** runs the selected text.
+- **Ctrl+F** finds text and **Ctrl+H** opens replace.
+- **Ctrl+S** saves, **Ctrl+Shift+S** saves as and **Ctrl+Alt+S** saves all scripts.
+- **Ctrl+Tab** and **Ctrl+Shift+Tab** switch script tabs. Opening a script leaves it ready to edit. Reopening a file already in a tab keeps your unsaved changes.
 
 ### Figure
 
-Plots from scripts and the Command Window appear in figure tabs. The Plots tab holds the figure actions. Ctrl+click a point on a plot to inspect the nearest original sample. The "Sample inspection" window shows the axes, series, sample index and X/Y values. Figure edits can be undone and redone.
+Plots from scripts and the Command Window appear in figure tabs. The Figures mode holds the figure actions. Ctrl+click a point on a plot to inspect the nearest original sample. The "Sample inspection" window shows the axes, series, sample index and X/Y values. Figure edits can be undone and redone.
 
 ### Workspace
 
-The Workspace panel lists variables with name, size and class. Double-click a variable, or press Enter, to inspect it. In the inspector you can edit single values of real, logical, complex and character arrays, including values inside cells. Edits do not change the array size. The Workspace menu offers Rename variable, Delete selected variables, Clear workspace, Load workspace, Save workspace and Import CSV. F2 renames the selected variable. Layout > Workspace position docks the panel at the Right or Below Files.
+The Workspace lists names, sizes and classes. Double-click a variable or press **Enter** to open it. In the list, **F2** starts a rename and **Enter** confirms it. Use **Ctrl+click** or **Shift+click** to select multiple variables. **Delete** asks for confirmation.
+
+#### Variable Editor
+
+- In a numeric grid, click or use the arrow keys to select a cell. Drag or Shift-click to extend the selection. **Ctrl+A** selects all. Use **Ctrl+C** and **Ctrl+V** to copy and paste.
+- For editable cells, type a value or press **F2** or double-click to edit. **Enter** commits and **Esc** cancels. **Tab** moves right and **Shift+Tab** moves left within the row. While editing, these keys submit the value first. Movement stops at the row edges without wrapping.
+- In the value field, use **Apply cell** or **Enter** to save. Selecting a different cell also applies the value to the original cell. If validation fails, correct the original value or press **Esc** in the field. Copy reads the saved value.
+- The grid can hold up to 256 input events while an edit finishes. If a failed edit or an overflow discards waiting input, check the saved cells and click a cell before continuing.
+- When copying from cell arrays, the editor quotes text such as `001` so it stays text when pasted into another cell. Open a nested array to copy its values. For character arrays, **Copy text row** copies readable text and **Copy selection** copies escaped UTF-16 units.
+- Right-click for available row and column operations. Some types open read-only. To inspect a page of an N-D array, use an expression such as `cube(:,:,1)` in the Command Window.
+- **Ctrl+Z** undoes an edit. **Ctrl+Y** or **Ctrl+Shift+Z** redoes it. The editor keeps up to **20 undo steps per variable** and shares **256 MiB across all variables’ undo and redo histories**. Older edits can be evicted. An edit larger than the budget can apply without undo. Reassigning a variable from a script or the prompt invalidates its edit history.
 
 ### Current Folder
 
-The left rail switches between Files, History and Examples.
-
-- Files shows the Current Folder. Scripts, `.mat`, CSV, figure and image files open from here.
-- The Current Folder bar has Back, Forward and Up buttons, an address field and Browse. The Files list has a filename filter. The Refresh button rereads the folder. Alt+Left, Alt+Right and Alt+Up navigate. Ctrl+L moves to the address field.
-- Relative paths in scripts and the commands `load`, `save`, `readmatrix` and so on resolve from the Current Folder.
-- A folder with more than 100,000 matching entries shows a limit notice; narrow the filter.
+Open scripts, data and figures from **Files**. Filter the file list by name or use **Refresh** to reread the folder. Look in **More** for additional actions. **Ctrl+L** focuses the address field and **Alt+Up** opens the parent folder. Relative paths for `load`, `save` and `readmatrix` resolve from the Current Folder.
 
 ### Layout and theme
 
-Layout > Appearance selects Light, Dark or "Use system setting". Reset layout restores the default panel arrangement and keeps your documents and data. Ctrl+F6 and Ctrl+Shift+F6 move between the visible focus areas (Files, Editor, figure, Command Window and others). Ctrl+/ or Help > Keyboard shortcuts shows the navigation shortcut list.
+Use **Menu > Layout** to change appearance and panel arrangement. Reset layout keeps your documents and data.
 
 ### Status bar, empty states and About
 
@@ -168,7 +140,7 @@ Layout > Appearance selects Light, Dark or "Use system setting". Reset layout re
 
 ### Running
 
-- In the Editor, Run script (F5 or Ctrl+Enter) runs the whole text as it is in the editor, including unsaved changes. Run selection (F9) runs only the selected lines.
+- In the Editor, Run script (F5 or Ctrl+Enter) runs the whole text as it is in the editor, including unsaved changes. Run selection (F9) runs only the selected text.
 - From the command line, `matrust myscript.mr`.
 - Typing a script's name in the Command Window runs it.
 - `mfilename`, `fileparts` and `fullfile` work for path handling. Running does not change the Current Folder.
@@ -223,7 +195,7 @@ for k = 1:3
 end
 ```
 
-`switch` works on numbers and on text. Structs cannot be saved to `.mat` files yet (section 6).
+`switch` works on numbers and on text. See [MAT files](#mat-files) for an example of saving and loading a struct.
 
 ### Errors
 
@@ -283,104 +255,66 @@ Raster, PDF and EPS export need the `plot-export` build feature, which the deskt
 
 ### MAT files
 
-```
-save('data.mat', 'A', 'mask', '-v7.3')
-save data.mat A mask
-load('data.mat', 'A')
-load data.mat
+Save a struct, then load it into a new variable. Calling `load` without assigning its result puts the selected variables directly in the workspace.
+
+```matlab
+s = struct('z', 3);
+save('data.mat', 's')
+clear s
+data = load('data.mat');
+disp(data.s.z)
 ```
 
-- `-v6`, `-v7` (the default, compressed), `-v7 -nocompression` and `-v7.3` (HDF5) are supported. `-v7.3 -nocompression` is rejected.
-- Supported contents: real, logical, complex, integer and single arrays, character arrays and nested cell arrays.
-- Without a filename, `save` and `load` use `matlab.mat`. A name with no extension gets `.mat`.
-- Not supported yet: structs, `S = load(...)` (assigning the result), ASCII, `-append`, wildcard and regexp selection, string variables.
-- `load file.dat -mat` reads MAT content from a file with another extension.
-- In the desktop, Workspace > Load workspace and Save workspace do the same from menus. Save workspace offers "MATLAB v7 (Level-5)" and "MATLAB v7.3 (HDF5)".
+- MAT versions include `-v6`, `-v7` (default) and `-v7.3` (HDF5). Use `-nocompression` only with `-v7`. Appending with `-append` is unsupported.
+- Convert string arrays with `cellstr` before saving. See `help save` for character limits and numeric text export with `-ascii`.
+- In the desktop use **Menu > File > Load workspace…** or **Menu > Workspace > Save workspace**.
 
-### CSV and text matrices
+### CSV, text and spreadsheets
 
-```
-A = readmatrix('data.csv');
+```matlab
+A = [1 2; 3 4];
 writematrix(A, 'out.csv');
+disp(readmatrix('out.csv'))
 ```
 
-- Text must be strictly numeric with comma, semicolon or tab separators. A header row, an empty cell, a space separator or rows of different length stop the read with an error. `NaN` and `Inf` are read as numbers.
-- `writematrix` writes real and logical arrays. It does not write character, cell or complex arrays.
-- `writematrix` replaces an existing file without asking. If the write fails, the old file is kept. Files are limited to 512 MiB.
-
-In the desktop, Import CSV (Home > Workspace, or the Workspace menu) opens a file picker, then asks for a variable name. Reading runs in the background and can be stopped.
+- For text files, separators include commas, semicolons, tabs and whitespace. Set `'Delimiter'` explicitly or pass import options from `detectImportOptions` for missing values and data ranges.
+- Read a spreadsheet range with `readmatrix('data.xlsx','Sheet','Results','Range','B2:D20')`. Use `writematrix` for text output such as CSV. Choose a fresh filename to avoid replacing an existing file.
+- For interactive import choose **Menu > Workspace > Import data…**.
 
 ### Other file types the desktop opens
 
-`.txt`, `.mrsim` (block models), `.slx` (supported simple discrete graphs, imported as an unsaved native model), and image previews: PNG, JPEG, BMP, TIFF, static SVG and PDF. EPS previews need Ghostscript, set up in the app.
+The desktop previews images and PDF files. EPS previews require Ghostscript. See [Block Diagram](#block-diagram) for model formats.
 
-## 7. Filter Designer and Block Simulation
-
-Open both from Apps or from the Tools menu. Each opens as a tab in the main work area.
+## 7. Filter Designer and Block Diagram
 
 ### Filter Designer
 
-Designs a digital filter and shows its response.
+1. Create a signal in the Command Window with `t = 0:1/1000:1; x = sin(2*pi*5*t) + 0.5*sin(2*pi*200*t);`.
+2. Open **Menu > Tools > Filter Designer**. Set up a Butterworth lowpass filter with order 4, sample rate 1000 Hz and cutoff 30 Hz in **Specs**. Inspect the response in **Analysis**.
+3. In **Output**, set **Signal** to `x` and choose **filter**. The filtered signal is plotted and stored in `y`, replacing any previous value. The 200 Hz component should be attenuated.
+4. Use **Copy script** or **Save script…** to reuse the design. **Add to block model** transfers a supported filter to the model.
 
-Settings:
+### Block Diagram
 
-- Type: "FIR · windowed" or "IIR · SOS" (second-order sections).
-- IIR design family: Butterworth or Chebyshev I (with passband ripple in dB).
-- Response: low, high, bandpass, stop.
-- FIR window: Hamming, Hann, Blackman, Bartlett, Triangular, Rectangular, Blackman-Harris, Nuttall, Flat top. "Scale passband gain" is an option, on by default.
-- Order: 1 to 4096 for FIR; 1 to 20 for IIR. Band responses of IIR double the order, with at most 20 sections.
-- Sample rate, cutoff (or lower edge) and upper edge, all in Hz. The upper edge shows only for bandpass and stop.
-- Workspace input variable (default `x`).
-- Analysis: magnitude (dB), phase, group delay, impulse response, step response; 1 to 65,536 points.
+Open **Menu > Tools > Block Diagram > Open Block Diagram** or choose **Menu > File > New model**. The native model format is `.mrsim`. The editor can open and save a subset of `.slx` models and import `.mdl` files. Check the imported blocks and connections before simulating.
 
-Buttons:
+To build and run a model from a script, connect a constant to an output port and inspect the first simulation time.
 
-- **Design + response** plots the chosen analysis.
-- **Apply to y** filters the named workspace variable. It creates `b` (FIR) or `sos` (IIR) and the filtered result in `y` (replacing any existing `y`), then plots `y`. The input must be a real numeric variable.
-- **Save design script…** writes a `.mr` (or `.m`) script with the design and analysis calls, so you can rerun it without the tool.
-- **Add to block model** adds the filter as a block in Block Simulation.
+```matlab
+new_system('demo');
+add_block('simulink/Sources/Constant','demo/c','Value','2');
+add_block('simulink/Sinks/Out1','demo/y');
+add_line('demo','c/1','y/1');
+out = sim('demo','StopTime','1');
+disp(out.tout(1))
+```
 
-Walk-through:
+## 8. Compatibility limits
 
-1. In the Command Window: `t = 0:1/1000:1; x = sin(2*pi*5*t) + 0.5*sin(2*pi*200*t);`
-2. Apps > Filter Designer.
-3. Choose IIR, Butterworth, low, order 4, sample rate 1000, cutoff 30.
-4. Press Design + response, then Apply to y. The input variable is `x`.
-5. The plot of `y` shows the 5 Hz sine with the 200 Hz part removed.
-
-Apps > Filtering example opens a sample script in a new Editor tab; it does not run it. The script filters a two-channel signal in two chunks, carrying the filter state between them, and checks the result against one pass. Apps > Plotting example opens a tiled-layout plotting script the same way.
-
-### Block Simulation
-
-A small discrete-time block editor. One fixed sample rate, scalar signals.
-
-- Blocks: Constant, Sine, Step, Gain, Sum, Unit Delay, Discrete Filter, SOS Filter, Scope, Abs, Bias, Saturation, Product, Unary Minus, Switch, Discrete-Time Integrator (forward Euler).
-- Feedback loops must pass through a Unit Delay or an Integrator.
-- Up to 512 blocks, up to 1,000,000 samples.
-- Files: New model, Open, Save model, Save as. Native format is `.mrsim`. SLX files import as an unsaved model; Save as `.mrsim` to keep it.
-
-Walk-through:
-
-1. Apps > Block Simulation.
-2. Pick Sine from the block list and press Add block. Add Gain, then Scope.
-3. In the Parameters tab, connect each block input from its drop-down (for example, Gain "Input 1": Sine).
-4. Set Sample time (s) and Samples.
-5. Press Run model. The status line must read "Model valid · ready to simulate".
-6. The first Scope plots in a figure. Workspace variables `sim_t`, `sim_1`, `sim_2`, ... hold time and the Scope traces, in Scope order.
-
-Add to block model in Filter Designer puts the designed filter into the open model (a Discrete Filter block for FIR, an SOS Filter block for IIR). Connect its input and a Scope.
-
-## 8. Not available yet
-
-These are not in the engine. A call reports an error that says the feature is not supported:
-
-- Toolboxes and Simulink models beyond the small block tool in section 7.
-- `classdef`, `parfor`, sparse matrices, N-D arrays, string arrays (`"text"` variables).
-- `table`, `datetime`, `categorical`.
-- 3-D plots, images, `histogram`, `text`, `colorbar`.
-- Saving structs to `.mat` files, `S = load(...)`, `save -append`.
-- Function handles as the first argument of `fminsearch`, `fzero` and `fminbnd`; pass the function name as text.
-- Complex linear solves with `\`.
+- Store a `classdef` value or handle class in a file named for the class, such as `Meter.m` or `Meter.mr`. Check the supported class features before porting a project.
+- Only eligible numeric and logical `parfor` bodies run in parallel. Other bodies can run serially. See `help parfor`.
+- Array shapes, accepted data types and name-value options vary by function. Test a small representative input before processing a large dataset.
+- Check the [file format restrictions](#6-data-files) before saving and the [browser limits](#run-and-output-limits) before running long scripts online.
 
 ## 9. Getting help and reporting problems
 
@@ -392,4 +326,4 @@ These are not in the engine. A call reports an error that says the feature is no
 
 Report issues at https://github.com/leoom-labs/matrust/issues (see `CONTRIBUTING.md` for what to include).
 
-When you report a problem, include: the MatRust version (Help > About MatRust), Windows version, the script or steps, and the full error text.
+When you report a problem, include the MatRust version (Help > About MatRust), operating system and version, the script or steps, and the full error text.

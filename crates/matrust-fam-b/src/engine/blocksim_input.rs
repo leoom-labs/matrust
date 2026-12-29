@@ -11,8 +11,9 @@ use super::blocksim::{
     BlocksimOpsExt, RunChanges, chars, format_param_arg_struct, into_value, parameter_text,
 };
 use super::{Engine, Execution, Value};
-use crate::blocksim::diagram::{Diagram, Loaded};
+use crate::blocksim::diagram::{Diagram, Loaded, PortKind, PortRef};
 use crate::blocksim::file;
+use crate::blocksim::library::PortCounts;
 use crate::blocksim::output::SimulationOutput;
 use crate::blocksim::registry::{Obj, valid_model_name};
 use crate::blocksim::signal::{DType, Dims};
@@ -1530,6 +1531,75 @@ fn resolve_modelref_ports_if_found(
     None
 }
 
+/// Gives the Model blocks of a diagram read from a file the ports their models
+/// have now: a used model may have got or lost ports since the file was saved,
+/// or the file does not tell the ports at all. A port that has a line stays, so
+/// that no line is lost; the run then tells what does not fit. With `strict`,
+/// the path of the file, a port only read off the lines must exist.
+pub(super) fn refresh_model_block_ports(
+    e: &mut Engine,
+    d: &mut Diagram,
+    strict: Option<&Path>,
+) -> Result<()> {
+    /// The highest number of a port of block `b` in `ports`.
+    fn highest(ports: impl Iterator<Item = PortRef>, b: usize, kind: PortKind) -> usize {
+        ports
+            .filter(|p| p.block == b && p.kind == kind)
+            .map(|p| p.port)
+            .max()
+            .unwrap_or(0)
+    }
+    let inferred = std::mem::take(&mut d.inferred_modelref_ports);
+    let was_dirty = d.dirty;
+    let mut known = std::collections::BTreeMap::new();
+    for b in 0..d.blocks.len() {
+        if d.blocks[b].block_type != "ModelReference" {
+            continue;
+        }
+        let (raw, canonical) = crate::blocksim::blocks::s4_modelref::model_name_of(&d.blocks[b]);
+        let Some(actual) = *known
+            .entry(raw.clone())
+            .or_insert_with(|| resolve_modelref_ports_if_found(e, &raw, &canonical))
+        else {
+            continue;
+        };
+        let ends = d.lines.iter().flat_map(|l| l.dsts.iter().copied());
+        let max_in = highest(ends, b, PortKind::Inport);
+        let max_out = highest(d.lines.iter().map(|l| l.src), b, PortKind::Outport);
+        if let Some(path) = strict.filter(|_| inferred.contains(&b)) {
+            let ports = &d.blocks[b].ports;
+            let max_named = ports
+                .outport
+                .iter()
+                .rposition(|h| ports.signals.iter().any(|(named, _)| named == h))
+                .map_or(0, |i| i + 1);
+            for (kind, wanted, have) in [
+                ("input", max_in, actual.inputs),
+                ("output", max_out.max(max_named), actual.outputs),
+            ] {
+                if wanted > have {
+                    return Err(format!(
+                        "Cannot load the model file {}: '{}' has no {kind} port {wanted} (referenced model '{canonical}' has {have} {kind} port(s)).",
+                        path.display(),
+                        d.block_path(b),
+                    ));
+                }
+            }
+        }
+        let counts = PortCounts {
+            inputs: actual.inputs.max(max_in),
+            outputs: actual.outputs.max(max_out),
+            state: 0,
+        };
+        let ports = &d.blocks[b].ports;
+        if (ports.inport.len(), ports.outport.len()) != (counts.inputs, counts.outputs) {
+            d.set_block_port_counts(b, counts, &mut e.blocksim_reg_mut().handles);
+        }
+    }
+    d.dirty = was_dirty;
+    Ok(())
+}
+
 /// Reads a model file and adds the model, named after the file.
 fn load_file(e: &mut Engine, path: &Path, out: &mut Execution) -> Result<usize> {
     let cancel = e.cancellation();
@@ -1547,81 +1617,7 @@ fn load_file(e: &mut Engine, path: &Path, out: &mut Execution) -> Result<usize> 
         }
         d.name = stem.to_string();
     }
-    // Refresh ModelReference port counts if a loaded file omitted explicit
-    // Ports metadata while the referenced model is available, verifying any
-    // endpoints temporarily inferred during import against the child interface.
-    let inferred: std::collections::BTreeSet<usize> =
-        std::mem::take(&mut d.inferred_modelref_ports)
-            .into_iter()
-            .collect();
-    for b in 0..d.blocks.len() {
-        if d.blocks[b].block_type != "ModelReference" {
-            continue;
-        }
-        let was_inferred = inferred.contains(&b);
-        let zero_ports =
-            d.blocks[b].ports.inport.is_empty() && d.blocks[b].ports.outport.is_empty();
-        if !was_inferred && !zero_ports {
-            continue;
-        }
-        let (raw, canonical) = crate::blocksim::blocks::s4_modelref::model_name_of(&d.blocks[b]);
-        let Some(actual) = resolve_modelref_ports_if_found(e, &raw, &canonical) else {
-            continue;
-        };
-        if was_inferred {
-            let max_in = d
-                .lines
-                .iter()
-                .flat_map(|l| l.dsts.iter())
-                .filter(|p| p.block == b && p.kind == crate::blocksim::PortKind::Inport)
-                .map(|p| p.port)
-                .max()
-                .unwrap_or(0);
-            let max_out_line = d
-                .lines
-                .iter()
-                .filter(|l| l.src.block == b && l.src.kind == crate::blocksim::PortKind::Outport)
-                .map(|l| l.src.port)
-                .max()
-                .unwrap_or(0);
-            let max_out_sig = d.blocks[b]
-                .ports
-                .outport
-                .iter()
-                .enumerate()
-                .filter(|(_, h)| d.blocks[b].ports.signals.iter().any(|(sh, _)| sh == *h))
-                .map(|(i, _)| i + 1)
-                .max()
-                .unwrap_or(0);
-            let max_out = max_out_line.max(max_out_sig);
-            if max_in > actual.inputs {
-                return Err(format!(
-                    "Cannot load the model file {}: '{}' has no input port {} (referenced model '{}' has {} input port(s)).",
-                    path.display(),
-                    d.block_path(b),
-                    max_in,
-                    canonical,
-                    actual.inputs
-                ));
-            }
-            if max_out > actual.outputs {
-                return Err(format!(
-                    "Cannot load the model file {}: '{}' has no output port {} (referenced model '{}' has {} output port(s)).",
-                    path.display(),
-                    d.block_path(b),
-                    max_out,
-                    canonical,
-                    actual.outputs
-                ));
-            }
-        }
-        if d.blocks[b].ports.inport.len() != actual.inputs
-            || d.blocks[b].ports.outport.len() != actual.outputs
-        {
-            d.set_block_port_counts(b, actual, &mut e.blocksim_reg_mut().handles);
-            d.dirty = false;
-        }
-    }
+    refresh_model_block_ports(e, &mut d, Some(path))?;
     let name = d.name.clone();
     let preload = d.config.get("PreLoadFcn").cloned().unwrap_or_default();
     let postload = d.config.get("PostLoadFcn").cloned().unwrap_or_default();

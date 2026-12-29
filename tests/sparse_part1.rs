@@ -540,6 +540,28 @@ fn indexing_reads_give_sparse_results() {
 }
 
 #[test]
+fn sparse_unique_overwrite_keeps_csc_and_falls_back_for_structural_edits() {
+    let mut e = engine();
+    run(&mut e, "S=speye(4);");
+    let rows = sparse(&e, "S").rowidx().as_ptr();
+    run(&mut e, "S(2,2)=5; S([1 11 1])=[4 7 9];");
+    assert_eq!(sparse(&e, "S").rowidx().as_ptr(), rows);
+    assert_eq!(sparse(&e, "S").get(0, 0), 9.);
+    assert_eq!(sparse(&e, "S").get(1, 1), 5.);
+    assert_eq!(sparse(&e, "S").get(2, 2), 7.);
+    run(&mut e, "T=S; S(1,1)=-4; S([6 7 11])=[3 2 0];");
+    let (s, t) = (sparse(&e, "S"), sparse(&e, "T"));
+    assert!(!s.same_storage(&t));
+    assert_eq!((t.get(0, 0), t.get(1, 1), t.get(2, 2)), (9., 5., 7.));
+    assert_eq!(
+        (s.get(0, 0), s.get(1, 1), s.get(2, 1), s.get(2, 2)),
+        (-4., 3., 2., 0.)
+    );
+    assert_eq!(s.nnz(), 4);
+    assert_canonical(&s);
+}
+
+#[test]
 fn indexed_writes_grow_delete_and_keep_the_last_value() {
     let mut e = engine();
     run(&mut e, "S = sparse([1 0; 0 2; 0 0]); T = S;");
@@ -816,8 +838,8 @@ fn bytes_whos_and_class_queries() {
     assert_eq!(e.array("S").unwrap().bytes(), 16 * 3 + 8 * 4);
     assert_eq!(e.array("L").unwrap().bytes(), 9 * 3 + 8 * 4);
     let whos = run(&mut e, "whos");
-    assert!(whos.contains("80 bytes  double (sparse)"), "{whos}");
-    assert!(whos.contains("59 bytes  logical (sparse)"), "{whos}");
+    assert!(whos.contains("80  double   sparse"), "{whos}");
+    assert!(whos.contains("59  logical  sparse"), "{whos}");
     run(
         &mut e,
         "a = class(S); b = class(L); c = [isa(S,'double') isa(S,'numeric') isa(S,'float') isa(L,'logical') isa(L,'numeric')];",

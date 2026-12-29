@@ -14,7 +14,7 @@ pub(super) fn apps_viewport() -> egui::ViewportId {
 pub(super) struct State {
     /// Figures the separate layout already popped out; one docked back by
     /// the user stays docked until it closes.
-    popped: BTreeSet<u32>,
+    popped: BTreeMap<u32, matrust::ObjectIdentity>,
     /// "Dock back" on the Editor window keeps it docked for this session.
     pub(super) editor_docked_by_user: bool,
     /// Placement passed to the window builder while a window is open. It is
@@ -174,7 +174,12 @@ impl Workspace {
     /// window leaves the main window.
     pub(super) fn apply_window_layout(&mut self, ctx: &egui::Context) {
         let live: BTreeSet<u32> = self.all_figures.keys().copied().collect();
-        self.windows.popped.retain(|id| live.contains(id));
+        // `close all` and a new plot in one run give the number to another figure.
+        self.windows.popped.retain(|id, identity| {
+            self.all_figures
+                .get(id)
+                .is_some_and(|f| f.identity.same_object(identity))
+        });
         if !self.separate_windows() || ctx.will_discard() || self.allow_close {
             return;
         }
@@ -206,12 +211,20 @@ impl Workspace {
             return;
         }
         for id in live {
-            if self.windows.popped.contains(&id) {
+            if self.windows.popped.contains_key(&id) {
+                continue;
+            }
+            let Some(identity) = self.all_figures.get(&id).map(|f| f.identity.clone()) else {
+                continue;
+            };
+            if self.detached.contains(id) && !self.detached.shows(id, &identity) {
+                // The window of the closed figure leaves first.
+                ctx.request_repaint();
                 continue;
             }
             self.undock_figure(id, ctx);
             if self.detached.contains(id) {
-                self.windows.popped.insert(id);
+                self.windows.popped.insert(id, identity);
             }
         }
     }
@@ -350,6 +363,13 @@ impl Workspace {
                 }
             }
         });
+        if !closed && std::mem::take(&mut self.toolkits.raise_window) {
+            // An open window may lie behind the main window or be minimized.
+            if ctx.input_for(apps_viewport(), |i| i.viewport().minimized == Some(true)) {
+                ctx.send_viewport_cmd_to(apps_viewport(), egui::ViewportCommand::Minimized(false));
+            }
+            ctx.send_viewport_cmd_to(apps_viewport(), egui::ViewportCommand::Focus);
+        }
         if closed {
             // The window closes; the apps keep their state for the next open.
             self.toolkits.deselect_tool();

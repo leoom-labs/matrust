@@ -1975,9 +1975,6 @@ pub(super) fn ocn_outputs(
     if count > max {
         return Err(format!("{who} does not support {count} outputs"));
     }
-    if args.iter().any(|v| matches!(v, Value::QuotedString(_))) {
-        return Err("String array storage is not implemented; use char(...) explicitly".into());
-    }
     if who == "fminimax" || who == "fgoalattain" {
         return ocn_epigraph(e, who, args, count.max(1), out);
     }

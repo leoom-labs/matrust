@@ -153,7 +153,9 @@ impl Workspace {
                     self.selection = None;
                     self.script_tab_reveal = Some(id);
                     self.reveal_editor();
-                    self.status = "Selected open script; edits retained".into();
+                    self.status =
+                        "Selected the open tab. Kept editor text without reloading from disk."
+                            .into();
                 } else {
                     self.status = "Script is open; current document selection retained".into();
                 }
@@ -206,6 +208,18 @@ impl Workspace {
                             self.document_save.figure_open_started(activate_document);
                         }
                     }
+                    Kind::PagedImage if !cfg!(windows) && is_pdf(&path) => {
+                        self.status = match pdf_load::open_in_system_viewer(&path) {
+                            Ok(()) => format!(
+                                "Opened {} in the PDF viewer of the system",
+                                crate::path_label::display(&path)
+                            ),
+                            Err(error) => {
+                                self.console.push(format!("Error: {error}"));
+                                error
+                            }
+                        };
+                    }
                     Kind::Image | Kind::PagedImage => {
                         self.submit(if matches!(kind, Kind::PagedImage) {
                             Job::OpenPagedImage(path.clone(), 0)
@@ -235,6 +249,11 @@ impl Workspace {
         self.recent.truncate(20);
         self.recovery_dirty = true;
     }
+}
+
+fn is_pdf(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
 }
 
 #[cfg(test)]
@@ -435,7 +454,7 @@ impl Workspace {
             self.root_open.calls.push(kind);
             return picker(self, kind);
         }
-        let mut dialog = rfd::FileDialog::new();
+        let mut dialog = crate::file_dialogs::FileDialog::new();
         if kind.starts_in_current_folder() {
             dialog = dialog.set_directory(&self.folder);
         }

@@ -1,5 +1,6 @@
 //! Native scenario controls and channel-at-a-time themed trajectory views.
 use super::*;
+use crate::response_plot::BoxZoom;
 
 impl MpcDesigner {
     pub(super) fn scenario_ui(&mut self, ui: &mut egui::Ui) {
@@ -48,7 +49,7 @@ impl MpcDesigner {
             if let Some(c) = self.controllers.get(self.selected)
                 && let (Ok(n), Ok(ts)) = (self.scenario.count(), script::scalar(&c.spec.ts, "Sample time"))
             {
-                crate::tokens::helper(ui, format!("Duration: {} time units · {} transitions", script::num((n-1) as f64*ts), n-1));
+                crate::tokens::helper(ui, format!("Duration: {} time units · {} transitions", time_text((n-1) as f64*ts), n-1));
             }
             crate::tokens::helper(ui, "Rows are time samples; short signals hold their last row. Each run starts with fresh controller state. Reference includes all physical output columns; UO is not measured feedback.");
             ui.checkbox(&mut self.scenario.reference_preview, "Reference lookahead");
@@ -90,10 +91,12 @@ impl MpcDesigner {
                         for (kind, rows) in [("MV", &c.spec.mv), ("OV", &c.spec.ov)] {
                             for row in rows {
                                 ui.label(format!(
-                                    "{kind} plant channel {} · {} [{}] · Min {} · Max {}",
+                                    "{kind} plant channel {}{} · Min {} · Max {}",
                                     row.channel + 1,
-                                    row.name,
-                                    row.units,
+                                    match signal(row) {
+                                        text if text.is_empty() => text,
+                                        text => format!(" · {text}"),
+                                    },
                                     row.bounds[0],
                                     row.bounds[1]
                                 ));
@@ -126,9 +129,7 @@ impl MpcDesigner {
                 "Pending: {pending}. Last completed results remain visible."
             ));
         }
-        if let Some(error) = &self.error {
-            super::super::expression_message(ui, Err(error.clone()));
-        }
+        super::super::expression_message(ui, self.error.clone().map_or(Ok(()), Err));
         let Some(result) = &self.result else {
             ui.label(if self.controllers.is_empty() {
                 "Choose a workspace plant or controller, then Create controller."
@@ -233,16 +234,16 @@ impl MpcDesigner {
                                     }
                                 } else {
                                     let row = index - 1;
-                                    ui.label(script::num(result.trajectories[0].t.get(row, 0)));
+                                    ui.label(time_text(result.trajectories[0].t.get(row, 0)));
                                     for data in &result.trajectories {
-                                        ui.label(script::num(if mv {
+                                        ui.label(super::super::short(if mv {
                                             data.u.get(row, channel)
                                         } else {
                                             data.y.get(row, channel)
                                         }));
                                     }
                                     if !mv {
-                                        ui.label(script::num(
+                                        ui.label(super::super::short(
                                             result
                                                 .reference
                                                 .get(row.min(result.reference.rows() - 1), channel),
@@ -258,6 +259,14 @@ impl MpcDesigner {
         }
     }
 }
+/// The name and the unit of a signal, as far as it has them: "speed [m/s]".
+pub(super) fn signal(row: &Constraint) -> String {
+    let unit = match row.units.trim() {
+        "" => String::new(),
+        unit => format!("[{unit}]"),
+    };
+    format!("{} {unit}", row.name.trim()).trim().to_owned()
+}
 fn channel_label(s: &Spec, mv: bool, channel: usize) -> String {
     let row = if mv {
         s.mv.get(channel)
@@ -265,144 +274,154 @@ fn channel_label(s: &Spec, mv: bool, channel: usize) -> String {
         s.ov.iter().find(|r| r.channel == channel)
     };
     let physical = row.map_or(channel, |r| r.channel);
-    format!(
-        "{} {} · {} [{}]{}",
-        if mv { "MV" } else { "Output" },
-        physical + 1,
-        row.map_or("", |r| r.name.as_str()),
-        row.map_or("", |r| r.units.as_str()),
-        if !mv && s.outputs.get(channel) == Some(&1) {
-            " · unmeasured"
-        } else {
-            ""
-        }
-    )
+    let mut label = format!("{} {}", if mv { "MV" } else { "Output" }, physical + 1);
+    let unmeasured = !mv && s.outputs.get(channel) == Some(&1);
+    let parts = [
+        row.map(signal).unwrap_or_default(),
+        if unmeasured { "unmeasured" } else { "" }.to_owned(),
+    ];
+    for part in parts.iter().filter(|p| !p.is_empty()) {
+        label.push_str(" · ");
+        label.push_str(part);
+    }
+    label
 }
+/// A time for reading, without the rounding error of `n * Ts`.
+fn time_text(t: f64) -> String {
+    super::super::number(format!("{t:.8e}").parse().unwrap_or(t))
+}
+/// How a controller holds its output: level until the next sample.
+fn held(points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let mut steps = Vec::with_capacity(2 * points.len());
+    let mut last = None;
+    for [t, u] in points {
+        steps.extend(last.map(|u| [t, u]));
+        steps.push([t, u]);
+        last = Some(u);
+    }
+    steps
+}
+/// Whether controller `i` of a run is the dashed one. It goes by the names, so
+/// a controller keeps its look when the other one is selected.
+fn dashed(run: &[Controller], i: usize) -> bool {
+    match run {
+        [a, b] if a.spec.name != b.spec.name => run[i].spec.name > run[1 - i].spec.name,
+        _ => i == 1,
+    }
+}
+const HINT: &str = "Hover for values, drag to pan, right-drag to zoom to a box, double-click to \
+                    reset. Dotted lines are fixed limits; Controller summary lists all limits.";
 fn plot(ui: &mut egui::Ui, result: &ScenarioResult, mv: bool, channel: usize) {
     let palette = crate::tokens::palette(ui.ctx());
     let first = &result.trajectories[0];
-    let height = ui.available_height().clamp(180., 640.);
     let label_width = ui.available_width();
-    egui_plot::Plot::new(("mpc_trajectory", mv, channel))
+    let hint = ui.painter().layout(
+        HINT.into(),
+        egui::FontId::proportional(crate::tokens::BODY),
+        palette.text_muted,
+        label_width,
+    );
+    let under = hint.size().y + ui.spacing().item_spacing.y;
+    let height = (ui.available_height() - under).clamp(180., 640.);
+    // Two controllers differ in colour as well: dashes get lost in a small picture.
+    let colour = |dashed: bool| {
+        if dashed {
+            crate::response_plot::series_color(0)
+        } else {
+            palette.accent
+        }
+    };
+    let mut curves = vec![];
+    let mut bounds = vec![];
+    let mut entries = vec![];
+    let run = &result.run.controllers;
+    for (i, (controller, data)) in run.iter().zip(&result.trajectories).enumerate() {
+        let dashed = dashed(run, i);
+        let look = if dashed { "dashed" } else { "solid" };
+        let name = format!("{} · {look}", controller.spec.name);
+        let values = if mv { &data.u } else { &data.y };
+        let points = (0..data.t.rows())
+            .map(|r| [data.t.get(r, 0), values.get(r, channel)])
+            .collect::<Vec<_>>();
+        entries.push((name.clone(), colour(dashed)));
+        for segment in points
+            .split(|p| !p[1].is_finite())
+            .filter(|s| !s.is_empty())
+        {
+            let segment = segment.to_vec();
+            let segment = if mv { held(segment) } else { segment };
+            curves.push((name.clone(), dashed, segment));
+        }
+        let row = if mv {
+            controller.spec.mv.get(channel)
+        } else {
+            controller.spec.ov.iter().find(|r| r.channel == channel)
+        };
+        for (bound, label) in row
+            .into_iter()
+            .flat_map(|row| [(&row.bounds[0], "minimum"), (&row.bounds[1], "maximum")])
+        {
+            if let Ok(value) = script::scalar(bound, "Bound")
+                && value.is_finite()
+            {
+                let name = format!("{} {label}", controller.spec.name);
+                entries.push((name.clone(), palette.text_muted));
+                bounds.push((name, value));
+            }
+        }
+    }
+    const REFERENCE: &str = "Reference (physical output)";
+    if !mv {
+        entries.push((REFERENCE.to_owned(), palette.text_muted));
+    }
+    let legend = super::super::ChartLegend::new(ui, ("mpc_trajectory", mv, channel));
+    let chart = crate::response_plot::new_plot(("mpc_trajectory", mv, channel))
         .height(height)
         .x_axis_label("Time (sim)")
-        .legend(egui_plot::Legend::default())
-        .show(ui, |plot| {
-            for (i, (controller, data)) in result
-                .run
-                .controllers
-                .iter()
-                .zip(&result.trajectories)
-                .enumerate()
-            {
-                let dashed = if result.run.controllers.len() == 2
-                    && result.run.controllers[0].spec.name != result.run.controllers[1].spec.name
-                {
-                    controller.spec.name > result.run.controllers[1 - i].spec.name
-                } else {
-                    i == 1
-                };
-                let name = format!(
-                    "{} · {}",
-                    controller.spec.name,
-                    if dashed { "dashed" } else { "solid" }
-                );
-                let values = if mv { &data.u } else { &data.y };
-                let points = (0..data.t.rows())
-                    .map(|r| [data.t.get(r, 0), values.get(r, channel)])
-                    .collect::<Vec<_>>();
-                for segment in points
-                    .split(|p| !p[1].is_finite())
-                    .filter(|s| !s.is_empty())
-                {
-                    let mut line =
-                        egui_plot::Line::new(name.clone(), segment.to_vec()).color(palette.accent);
-                    if dashed {
-                        line = line.style(egui_plot::LineStyle::dashed_dense());
-                    }
-                    plot.line(line);
-                }
-                if result.trajectories.len() <= 2
-                    && (label_width >= 480. && controller.spec.name.len() < 24)
-                {
-                    plot.text(
-                        egui_plot::Text::new(
-                            format!("label{i}"),
-                            egui_plot::PlotPoint::new(
-                                data.t.get(data.t.rows() - 1, 0),
-                                values.get(values.rows() - 1, channel),
-                            ),
-                            name,
-                        )
-                        .name("")
-                        .allow_hover(false)
-                        .anchor(if dashed {
-                            egui::Align2::RIGHT_TOP
-                        } else {
-                            egui::Align2::RIGHT_BOTTOM
-                        })
-                        .color(palette.text),
-                    );
-                }
-                let row = if mv {
-                    controller.spec.mv.get(channel)
-                } else {
-                    controller.spec.ov.iter().find(|r| r.channel == channel)
-                };
-                if let Some(row) = row {
-                    for (bound, label) in [(&row.bounds[0], "minimum"), (&row.bounds[1], "maximum")]
-                    {
-                        if let Ok(value) = script::scalar(bound, "Bound")
-                            && value.is_finite()
-                        {
-                            plot.hline(
-                                egui_plot::HLine::new(
-                                    format!("{} {label}", controller.spec.name),
-                                    value,
-                                )
-                                .color(palette.text_muted)
-                                .style(egui_plot::LineStyle::dotted_dense()),
-                            );
-                        }
-                    }
-                }
+        .legend(legend.place())
+        // The wheel moves the page, as in the other apps.
+        .allow_scroll(false);
+    // Limits cross the whole chart, so there may be no free corner.
+    let ends = [first.t.get(0, 0), first.t.get(first.t.rows() - 1, 0)];
+    let shown = legend.beside(chart, ends).show_box_zoom(ui, |plot| {
+        legend.list(plot, entries.into_iter());
+        for (name, dashed, points) in curves {
+            let mut line = egui_plot::Line::new(name, points).color(colour(dashed));
+            if dashed {
+                line = line.style(egui_plot::LineStyle::dashed_dense());
             }
-            if !mv {
-                if label_width >= 480. {
-                    plot.text(
-                        egui_plot::Text::new(
-                            "reference_label",
-                            egui_plot::PlotPoint::new(
-                                first.t.get(0, 0),
-                                result.reference.get(0, channel),
-                            ),
-                            "Reference",
-                        )
-                        .name("")
-                        .allow_hover(false)
-                        .anchor(egui::Align2::LEFT_BOTTOM)
-                        .color(palette.text),
-                    );
-                }
-                let points = (0..first.t.rows())
-                    .map(|r| {
-                        [
-                            first.t.get(r, 0),
-                            result
-                                .reference
-                                .get(r.min(result.reference.rows() - 1), channel),
-                        ]
-                    })
-                    .collect::<Vec<_>>();
-                plot.line(
-                    egui_plot::Line::new("Reference (physical output)", points)
-                        .color(palette.text_muted)
-                        .style(egui_plot::LineStyle::dashed_loose()),
-                );
-            }
-        });
-    crate::tokens::helper(
-        ui,
-        "Hover for numeric coordinates; drag to pan, scroll to zoom. Bounds show finite scalar controller limits; horizon-varying bounds are listed in Controller summary.",
-    );
+            plot.line(line);
+        }
+        for (name, value) in bounds {
+            plot.hline(
+                egui_plot::HLine::new(name, value)
+                    .color(palette.text_muted)
+                    .style(egui_plot::LineStyle::dotted_dense()),
+            );
+        }
+        if mv {
+            return;
+        }
+        let reference = |r: usize| {
+            let row = r.min(result.reference.rows() - 1);
+            [first.t.get(r, 0), result.reference.get(row, channel)]
+        };
+        if label_width >= 480. {
+            plot.text(
+                egui_plot::Text::new("reference_label", reference(0).into(), "Reference")
+                    .name("")
+                    .allow_hover(false)
+                    .anchor(egui::Align2::LEFT_BOTTOM)
+                    .color(palette.text),
+            );
+        }
+        let points = (0..first.t.rows()).map(reference).collect::<Vec<_>>();
+        plot.line(
+            egui_plot::Line::new(REFERENCE, points)
+                .color(palette.text_muted)
+                .style(egui_plot::LineStyle::dashed_loose()),
+        );
+    });
+    legend.settle(ui, &shown.transform);
+    crate::tokens::helper(ui, HINT);
 }

@@ -3,9 +3,12 @@
 use super::{Engine, Execution, Value, stored_array::StoredArray};
 use crate::{Matrix, Result, matrix::MAX_ELEMENTS, syntax::Expr};
 use rayon::prelude::*;
+use std::mem::MaybeUninit;
 
 const CHUNK: usize = 8192;
-// Measured benefit at 512 Ki output elements; smaller gathers stay sequential.
+
+/// Mask elements that scan in parallel (1e6 on an i7-12700KF: 1.4 ms to 0.4 ms).
+const PAR_MASK: usize = 512 * 1024;
 
 pub enum Indices {
     Stride {
@@ -54,25 +57,73 @@ impl Indices {
     }
 }
 
-impl Engine {
-    /// `:` or a char `':'` (literal or variable): both select every element.
-    pub(super) fn colon_subscript(&self, arg: &Expr) -> bool {
-        match arg {
-            Expr::All => true,
-            Expr::String(s) => s == ":",
-            Expr::Name(name) => matches!(
-                self.container_variables.get(name),
-                Some(crate::Array::Character(a)) if a.units() == [u16::from(b':')]
-            ),
-            _ => false,
+/// Count canonical (zero or one) mask bytes, eight lanes at a time. A lane
+/// holds at most 255, so each group of words is folded before it can carry.
+fn count_true(bytes: &[u8]) -> usize {
+    let (words, tail) = bytes.as_chunks::<8>();
+    let mut count = tail.iter().map(|&v| usize::from(v)).sum::<usize>();
+    for group in words.chunks(255) {
+        let lanes = group
+            .iter()
+            .fold(0u64, |sum, &word| sum + u64::from_le_bytes(word));
+        count += lanes
+            .to_le_bytes()
+            .iter()
+            .map(|&v| usize::from(v))
+            .sum::<usize>();
+    }
+    count
+}
+
+/// Fill from a nearly full mask by copying runs of all-true words. `bytes`
+/// must end with a true value, so every candidate write has a slot.
+fn fill_runs<T>(
+    bytes: &[u8],
+    first: usize,
+    output: &mut [T],
+    at: impl Fn(usize) -> T,
+    copy: impl Fn(usize, &mut [T]),
+) {
+    let (words, tail) = bytes.as_chunks::<8>();
+    let (mut next, mut from, mut run) = (0, first, 0);
+    for &word in words {
+        if word == [1; 8] {
+            run += 8;
+            continue;
+        }
+        copy(from, &mut output[next..next + run]);
+        next += run;
+        from += run;
+        run = 0;
+        for v in word {
+            output[next] = at(from);
+            next += usize::from(v);
+            from += 1;
         }
     }
+    copy(from, &mut output[next..next + run]);
+    next += run;
+    from += run;
+    for &v in tail {
+        output[next] = at(from);
+        next += usize::from(v);
+        from += 1;
+    }
+}
 
-    fn mask_indices(&mut self, mask: &crate::LogicalMatrix, maximum: usize) -> Result<Indices> {
-        self.check_cancel()?;
+struct MaskSelection<'a> {
+    mask: &'a crate::LogicalMatrix,
+    chunks: Vec<(usize, usize, usize)>,
+    count: usize,
+    parallel: bool,
+}
+
+impl<'a> MaskSelection<'a> {
+    fn scan(engine: &mut Engine, mask: &'a crate::LogicalMatrix, maximum: usize) -> Result<Self> {
+        engine.check_cancel()?;
         let summarize = |(block, bytes): (usize, &[u8])| -> Result<(usize, usize, usize)> {
-            self.check_cancel()?;
-            let count = bytes.iter().map(|v| *v as usize).sum::<usize>();
+            engine.check_cancel()?;
+            let count = count_true(bytes);
             if count == 0 {
                 return Ok((0, 0, 0));
             }
@@ -88,7 +139,7 @@ impl Engine {
             };
             Ok((count, block * CHUNK + first, block * CHUNK + last))
         };
-        let parallel = mask.len() >= 4 * 1024 * 1024 && rayon::current_num_threads() > 1;
+        let parallel = mask.len() >= PAR_MASK && rayon::current_num_threads() > 1;
         let chunks = if parallel {
             mask.data()
                 .par_chunks(CHUNK)
@@ -103,25 +154,69 @@ impl Engine {
                 .collect::<Result<Vec<_>>>()?
         };
         let count = chunks.iter().map(|c| c.0).sum::<usize>();
-        let first = chunks.iter().find(|c| c.0 != 0).map_or(0, |c| c.1);
         let last = chunks.iter().rfind(|c| c.0 != 0).map_or(0, |c| c.2);
         if count > 0 && last >= maximum {
-            return Err(self.raise(
+            return Err(engine.raise(
                 "Logical index contains a true value outside the array bounds".into(),
                 "MATLAB:badsubscript".into(),
             ));
         }
-        let vector = mask.rows() == 1 || mask.cols() == 1;
-        if count == 0 || last - first + 1 == count {
-            return Ok(Indices::LogicalStride {
-                start: first,
-                len: count,
-                vector,
-            });
+        Ok(Self {
+            mask,
+            chunks,
+            count,
+            parallel,
+        })
+    }
+
+    fn stride(&self) -> Option<Indices> {
+        let first = self.chunks.iter().find(|c| c.0 != 0).map_or(0, |c| c.1);
+        let last = self.chunks.iter().rfind(|c| c.0 != 0).map_or(0, |c| c.2);
+        let vector = self.mask.rows() == 1 || self.mask.cols() == 1;
+        (self.count == 0 || last - first + 1 == self.count).then_some(Indices::LogicalStride {
+            start: first,
+            len: self.count,
+            vector,
+        })
+    }
+
+    /// Fill an empty buffer that already has capacity for every hit. A linear
+    /// read writes values directly; multi-axis indexing and assignments still
+    /// need the exact same positions for random access.
+    ///
+    /// Each chunk clears its own slots just before filling them. That keeps
+    /// the zeros in cache and off the serial path: clearing a whole 8 MB
+    /// result first cost about a quarter of the time at 50-99.9%.
+    fn fill<T: Copy + Default + Send>(
+        &self,
+        engine: &Engine,
+        output: &mut Vec<T>,
+        at: impl Fn(usize) -> T + Sync,
+        copy: impl Fn(usize, &mut [T]) + Sync,
+    ) -> Result<()> {
+        assert!(output.is_empty());
+        if !self.parallel {
+            // No slice table or unsafe initialization needed on one worker.
+            // Initialize only the chunk about to be written, as in a serial
+            // linear read. Discard partial results on cancellation.
+            let result = self
+                .chunks
+                .iter()
+                .enumerate()
+                .try_for_each(|(block, chunk)| {
+                    let start = output.len();
+                    output.resize(start + chunk.0, T::default());
+                    self.fill_chunk(engine, block, &mut output[start..], &at, &copy)
+                })
+                .and_then(|()| engine.check_cancel());
+            if result.is_err() {
+                output.clear();
+            }
+            return result;
         }
-        let mut positions = vec![0u32; count];
-        let mut rest = positions.as_mut_slice();
-        let outputs: Vec<_> = chunks
+        let mut rest = &mut output.spare_capacity_mut()[..self.count];
+        let outputs: Vec<_> = self
+            .chunks
             .iter()
             .map(|c| {
                 let (head, tail) = std::mem::take(&mut rest).split_at_mut(c.0);
@@ -129,29 +224,108 @@ impl Engine {
                 head
             })
             .collect();
-        let fill = |(block, output): (usize, &mut [u32])| -> Result<()> {
-            self.check_cancel()?;
-            let mut next = 0;
-            let start = block * CHUNK;
-            for (i, &v) in mask.data()[start..(start + CHUNK).min(mask.len())]
-                .iter()
-                .enumerate()
-            {
+        // The counts must cover every slot for `set_len` below.
+        assert!(rest.is_empty());
+        let fill = |(block, slots): (usize, &mut [MaybeUninit<T>])| -> Result<()> {
+            slots.fill(MaybeUninit::new(T::default()));
+            // SAFETY: the line above initialized every slot of this slice.
+            let slots = unsafe { slots.assume_init_mut() };
+            self.fill_chunk(engine, block, slots, &at, &copy)
+        };
+        outputs.into_par_iter().enumerate().try_for_each(fill)?;
+        engine.check_cancel()?;
+        // SAFETY: the disjoint slices cover the first `count` slots exactly.
+        // Every chunk succeeded, and each one initialized its whole slice
+        // first. Errors and panics leave the length at zero.
+        unsafe { output.set_len(self.count) };
+        Ok(())
+    }
+
+    /// Fill the slots of one mask chunk; `output` holds exactly its hits.
+    fn fill_chunk<T>(
+        &self,
+        engine: &Engine,
+        block: usize,
+        output: &mut [T],
+        at: impl Fn(usize) -> T,
+        copy: impl Fn(usize, &mut [T]),
+    ) -> Result<()> {
+        engine.check_cancel()?;
+        let mut next = 0;
+        let (count, first, last) = self.chunks[block];
+        if count == 0 {
+            return Ok(());
+        }
+        // Restrict loads to the validated bounds. A mask may legally
+        // extend beyond the source when its excess entries are false.
+        let bytes = &self.mask.data()[first..=last];
+        if count * 16 < bytes.len() {
+            // For sparse selections visit only source cache lines with
+            // hits. Each canonical mask byte is exactly zero or one.
+            let (words, tail) = bytes.as_chunks::<8>();
+            for (word, &part) in words.iter().enumerate() {
+                let mut bits = u64::from_le_bytes(part);
+                while bits != 0 {
+                    output[next] = at(first + 8 * word + bits.trailing_zeros() as usize / 8);
+                    next += 1;
+                    bits &= bits - 1;
+                }
+            }
+            for (i, &v) in tail.iter().enumerate() {
                 if v != 0 {
-                    output[next] = (start + i) as u32;
+                    output[next] = at(first + 8 * words.len() + i);
                     next += 1;
                 }
             }
-            Ok(())
-        };
-        if parallel {
-            outputs.into_par_iter().enumerate().try_for_each(fill)?;
+        } else if (bytes.len() - count) * 48 < bytes.len() {
+            // Below about 98% the run branch mispredicts too often.
+            fill_runs(bytes, first, output, at, copy);
         } else {
-            outputs.into_iter().enumerate().try_for_each(fill)?;
+            for (i, &v) in bytes.iter().enumerate() {
+                // The last byte is true, so there is always a slot.
+                output[next] = at(first + i);
+                next += usize::from(v);
+            }
         }
-        self.check_cancel()?;
-        Ok(Indices::Mask(positions, vector))
+        Ok(())
     }
+
+    fn indices(self, engine: &Engine) -> Result<Indices> {
+        if let Some(indices) = self.stride() {
+            return Ok(indices);
+        }
+        let mut positions = Vec::with_capacity(self.count);
+        self.fill(
+            engine,
+            &mut positions,
+            |i| i as u32,
+            |first, run| {
+                for (i, position) in run.iter_mut().enumerate() {
+                    *position = (first + i) as u32;
+                }
+            },
+        )?;
+        Ok(Indices::Mask(
+            positions,
+            self.mask.rows() == 1 || self.mask.cols() == 1,
+        ))
+    }
+}
+
+impl Engine {
+    /// `:` or a char `':'` (literal or variable): both select every element.
+    pub(super) fn colon_subscript(&self, arg: &Expr) -> bool {
+        match arg {
+            Expr::All => true,
+            Expr::String(s) => s == ":",
+            Expr::Name(name) => matches!(
+                self.container_variables.get(name),
+                Some(crate::Array::Character(a)) if a.units() == [u16::from(b':')]
+            ),
+            _ => false,
+        }
+    }
+
     /// `start:step:stop` as a value: integer or single operands keep their
     /// class, character operands make a character row.
     pub(super) fn range_value(
@@ -408,6 +582,11 @@ impl Engine {
                         first += n;
                         output = tail;
                     }
+                } else if let Indices::Mask(positions, _) = rows {
+                    let source = m.data();
+                    for (value, &at) in output.iter_mut().zip(&positions[chunk * CHUNK..]) {
+                        *value = source[at as usize];
+                    }
                 } else {
                     for (i, value) in output.iter_mut().enumerate() {
                         *value = m.data()[rows.at(chunk * CHUNK + i)];
@@ -445,6 +624,41 @@ impl Engine {
         let bound = if args.len() == 1 { m.len() } else { m.rows() };
         let (rows, mut shape) = if container_diagnostics {
             super::cell_ops::cel_subscript_arg(self, &args[0], bound, bound, out)?
+        } else if T::BYTES == 8
+            && bound >= CHUNK
+            && let [SubscriptArg::Expr(expr)] = args
+            && !matches!(expr, Expr::Range(..))
+            && !self.colon_subscript(expr)
+        {
+            // Evaluate only once. Keep range, colon and container diagnostics
+            // on their ordinary paths. Non-logical values are validated below.
+            let value = self.eval(expr, Some(bound), out)?;
+            if let Value::Logical(mask) = &value {
+                let selection = MaskSelection::scan(self, mask, bound)?;
+                let count = selection.count;
+                if let Some(indices) = selection.stride() {
+                    (indices, (count, 1))
+                } else {
+                    let shape = if m.rows() == 1 {
+                        (1, count)
+                    } else {
+                        (count, 1)
+                    };
+                    T::checked_len(shape.0, shape.1)?;
+                    self.preflight_elements(count)?;
+                    self.check_cancel()?;
+                    let mut data = self.stored_buffer::<T>(count, false)?;
+                    let source = m.data();
+                    let at = |i: usize| source[i];
+                    let copy = |first: usize, run: &mut [T::Element]| {
+                        run.copy_from_slice(&source[first..first + run.len()]);
+                    };
+                    selection.fill(self, &mut data, at, copy)?;
+                    return T::from_vec(shape.0, shape.1, data);
+                }
+            } else {
+                subscript_value_with_limit(self, value, Some(bound), bound)?
+            }
         } else {
             subscript_arg_with_limit(self, &args[0], Some(bound), bound, out)?
         };
@@ -510,7 +724,12 @@ impl Engine {
         if contiguous == Some(0) && count == m.len() {
             return m.reshape(shape.0, shape.1);
         }
-        if contiguous.is_none() && count >= T::PAR_COPY && rayon::current_num_threads() > 1 {
+        // Only the real double mask gather has a measured lower cutoff.
+        let parallel_from = match (&rows, &columns) {
+            (Indices::Mask(..), None) if T::BYTES == 8 => T::PAR_COPY / 4,
+            _ => T::PAR_COPY,
+        };
+        if contiguous.is_none() && count >= parallel_from && rayon::current_num_threads() > 1 {
             let data = self.parallel_gather(m, &rows, columns.as_ref(), count)?;
             let mut result = T::from_vec(shape.0, shape.1, data)?;
             if let Some((start, step)) = stride {
@@ -542,6 +761,12 @@ impl Engine {
                         );
                     }
                 }
+            }
+        } else if let Indices::Mask(positions, _) = &rows {
+            let source = m.data();
+            for chunk in positions.chunks(CHUNK) {
+                self.check_cancel()?;
+                data.extend(chunk.iter().map(|&at| source[at as usize]));
             }
         } else {
             for first in (0..rows.len()).step_by(CHUNK) {
@@ -653,7 +878,7 @@ pub(super) fn subscript_value_with_limit(
 ) -> Result<(Indices, (usize, usize))> {
     let values = match super::sparse_fns::index_value(engine, evaluated)? {
         Value::Logical(mask) => {
-            let indices = engine.mask_indices(&mask, maximum)?;
+            let indices = MaskSelection::scan(engine, &mask, maximum)?.indices(engine)?;
             let count = indices.len();
             return Ok((indices, (count, 1)));
         }
@@ -717,5 +942,50 @@ pub(super) fn index_array_args<T: StoredArray>(
     match nd_shape {
         Some(dims) => result.with_nd_dims(&dims),
         None => Ok(result),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn cancelled_mask_fill_never_exposes_reserved_slots() {
+        for threads in [1, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                // Dense, half full and sparse chunks use different kernels.
+                for step in [100, 2, 40] {
+                    let len = PAR_MASK + 5;
+                    let bytes = (0..len).map(|i| u8::from((i % step == 0) == (step != 100)));
+                    let mask =
+                        crate::LogicalMatrix::from_canonical_vec(len, 1, bytes.collect()).unwrap();
+                    let mut engine = Engine::default();
+                    let selection = MaskSelection::scan(&mut engine, &mask, len).unwrap();
+                    assert_eq!(selection.parallel, threads > 1);
+                    let copy = |first: usize, run: &mut [usize]| {
+                        for (i, value) in run.iter_mut().enumerate() {
+                            *value = first + i;
+                        }
+                    };
+                    let mut output = Vec::with_capacity(selection.count);
+                    let stop = |i: usize| {
+                        engine.cancel.store(true, Ordering::Relaxed);
+                        i
+                    };
+                    assert!(selection.fill(&engine, &mut output, stop, copy).is_err());
+                    assert!(output.is_empty());
+
+                    engine.cancel.store(false, Ordering::Relaxed);
+                    selection.fill(&engine, &mut output, |i| i, copy).unwrap();
+                    let hits = (0..len).filter(|&i| mask.data()[i] != 0);
+                    assert!(hits.eq(output.iter().copied()));
+                }
+            });
+        }
     }
 }

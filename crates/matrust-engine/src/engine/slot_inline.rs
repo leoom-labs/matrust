@@ -56,6 +56,9 @@ pub(super) struct Inline {
     /// True for an anonymous handle (shares caller's `evaluated_elements`),
     /// false for a leaf function file (resets `evaluated_elements` per statement).
     pub(super) is_anonymous: bool,
+    /// Both named and anonymous handles charge the returned scalar in
+    /// call_handle. A direct leaf call inside an anonymous body skips that step.
+    pub(super) via_handle: bool,
     /// Peak `evaluation_units` of any statement/condition in a leaf callee body
     /// (unused for anonymous handles, whose peak depends on caller's `so_far`).
     pub(super) eval_units: usize,
@@ -451,6 +454,7 @@ fn anonymous(
         fixed_steps: Some(0),
         block_depth,
         is_anonymous: true,
+        via_handle: true,
         eval_units: 0,
     })))
 }
@@ -480,6 +484,7 @@ fn leaf(
     args: Vec<E>,
     depth: usize,
 ) -> Option<E> {
+    let via_handle = matches!(lookup, Lookup::Path);
     c.deps.push(Dep::Callee {
         lookup,
         name: name.into(),
@@ -581,6 +586,7 @@ fn leaf(
         fixed_steps,
         block_depth,
         is_anonymous: false,
+        via_handle,
         eval_units,
     })))
 }
@@ -592,9 +598,10 @@ pub(super) fn expr_block_depth(e: &E) -> usize {
         E::Literal(_) | E::Slot(_) | E::Local(_) | E::Size(..) => 0,
         E::Unary(_, x) | E::Not(x) => expr_block_depth(x),
         E::Binary(_, a, b) => expr_block_depth(a).max(expr_block_depth(b)),
-        E::Load(_, args) | E::Builtin(_, args) | E::Randn(args) => {
-            args.iter().map(expr_block_depth).max().unwrap_or(0)
-        }
+        E::Load(_, args)
+        | E::Builtin(_, args)
+        | E::Randn(args)
+        | E::FormattedLength { args, .. } => args.iter().map(expr_block_depth).max().unwrap_or(0),
         E::Inline(f) => f.block_depth,
     }
 }
@@ -636,7 +643,12 @@ pub(super) fn expr_inline_eval_units(e: &E) -> usize {
 
 fn expr_inline_peak(e: &E, so_far: &mut usize) -> usize {
     let peak = match e {
-        E::Literal(_) | E::Slot(_) | E::Local(_) | E::Size(..) => 0,
+        E::Literal(_) | E::Slot(_) | E::Local(_) => 0,
+        E::Size(..) => {
+            // Dimension and possibly a scalar input. The result counts below.
+            *so_far = so_far.saturating_add(2);
+            0
+        }
         E::Unary(_, x) | E::Not(x) => expr_inline_peak(x, so_far),
         E::Binary(_, a, b) => {
             let pa = expr_inline_peak(a, so_far);
@@ -646,6 +658,14 @@ fn expr_inline_peak(e: &E, so_far: &mut usize) -> usize {
         E::Load(_, args) | E::Builtin(_, args) | E::Randn(args) => args
             .iter()
             .fold(0, |p, a| p.max(expr_inline_peak(a, so_far))),
+        E::FormattedLength { args, .. } => {
+            let peak = args
+                .iter()
+                .fold(0, |p, a| p.max(expr_inline_peak(a, so_far)));
+            // Reserve the text result before considering later inlined calls.
+            *so_far = so_far.saturating_add(super::MAX_FORMAT_UNITS);
+            peak
+        }
         E::Inline(f) => {
             let args_peak = f
                 .args
@@ -661,6 +681,9 @@ fn expr_inline_peak(e: &E, so_far: &mut usize) -> usize {
             } else {
                 f.eval_units
             };
+            // Restore the caller, then charge the handle output before eval
+            // charges the call expression itself.
+            *so_far = so_far.saturating_add(usize::from(f.via_handle));
             args_peak.max(callee_peak)
         }
     };

@@ -311,3 +311,70 @@ fn figure_default_axes_position_applies_to_new_axes() {
             .is_err()
     );
 }
+
+/// Reset view of one axes: its limits are automatic again, and axes linked with
+/// it share the range that holds the data of all of them.
+#[test]
+fn layout_handles_reset_view_of_linked_axes_shows_all_their_data() {
+    let mut e = Engine::default();
+    e.execute(
+        "a=subplot(3,1,1); plot(a,0:10,0:10); \
+         b=subplot(3,1,2); plot(b,2:20,1:19); \
+         c=subplot(3,1,3); plot(c,0:50,0:50); \
+         linkaxes([a b],'x'); \
+         xlim(a,[4 5]); ylim(a,[1 2]); ylim(b,[3 4]); xlim(c,[1 2]);",
+    )
+    .unwrap();
+    let figure = e.figure.as_mut().unwrap();
+    let limits = |figure: &matrust::plot::Figure, samples: usize| {
+        let (_, axes) = figure
+            .all_axes()
+            .find(|(_, a)| a.series[0].points.len() == samples)
+            .unwrap();
+        (axes.identity.clone(), axes.xlim, axes.ylim)
+    };
+    let (first, x, _) = limits(figure, 11);
+    assert_eq!(x, Some([4., 5.]));
+    figure.reset_axes_view(&first, true, true);
+    assert_eq!(limits(figure, 11).1, Some([0., 20.]));
+    assert_eq!(limits(figure, 19).1, Some([0., 20.]));
+    assert_eq!(limits(figure, 11).2, None);
+    // Only x is linked, and the third axes belongs to nobody.
+    assert_eq!(limits(figure, 19).2, Some([3., 4.]));
+    let (third, x, _) = limits(figure, 51);
+    assert_eq!(x, Some([1., 2.]));
+    figure.reset_axes_view(&third, true, false);
+    assert_eq!(limits(figure, 51).1, None);
+}
+
+/// The button "Reset view" also gives the height back to the linked axes: a
+/// zoom with the mouse changes both directions of the axes under it.
+#[test]
+fn layout_handles_reset_view_button_resets_linked_axes_in_both_directions() {
+    let mut e = Engine::default();
+    e.execute(
+        "a=subplot(3,1,1); plot(a,0:10,0:10); \
+         b=subplot(3,1,2); plot(b,2:20,1:19); \
+         c=subplot(3,1,3); plot(c,0:50,0:50); \
+         linkaxes([a b],'x'); \
+         xlim(a,[4 5]); ylim(b,[3 4]); xlim(c,[1 2]); ylim(c,[1 2]);",
+    )
+    .unwrap();
+    let figure = e.figure.as_mut().unwrap();
+    let limits = |figure: &matrust::plot::Figure, samples: usize| {
+        let (_, axes) = figure
+            .all_axes()
+            .find(|(_, a)| a.series[0].points.len() == samples)
+            .unwrap();
+        (axes.identity.clone(), axes.xlim, axes.ylim)
+    };
+    let first = limits(figure, 11).0;
+    figure.reset_view(&first);
+    for samples in [11, 19] {
+        let (_, x, y) = limits(figure, samples);
+        assert_eq!((x, y), (Some([0., 20.]), None), "{samples} samples");
+    }
+    // The third axes is linked with nobody and keeps its zoom.
+    let (_, x, y) = limits(figure, 51);
+    assert_eq!((x, y), (Some([1., 2.]), Some([1., 2.])));
+}

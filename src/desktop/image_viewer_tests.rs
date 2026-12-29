@@ -1017,6 +1017,45 @@ mod image_viewer_tests {
         assert_eq!(host.app.tool, Tool::Contrast);
     }
 
+    #[test]
+    fn image_viewer_quick_pull_moves_the_contrast_limit_at_which_it_began() {
+        let (_, ws) = workspace("I=uint8(reshape(1:42,6,7));");
+        let mut host = viewer();
+        compute(&mut host, &ws).unwrap();
+        host.app.tool = Tool::Contrast;
+        assert_eq!(host.app.window, [0., 1.]);
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx);
+        let mut frame = |events| {
+            let size = egui::vec2(1440., 900.);
+            crate::headless::run(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| apps::image_viewer::show(&mut host, ui, &ws, false, &mut None),
+            );
+            host.app.window
+        };
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        let plot = egui_plot::PlotMemory::load(&ctx, egui::Id::new("iv_histogram")).unwrap();
+        let at = |x: f64| {
+            let y = plot.transform().bounds().center().y;
+            plot.transform().position_from_point(&[x, y].into())
+        };
+        // From the lower limit to a place near the upper one.
+        let mut window = [0.; 2];
+        for events in crate::headless::quick_pull(at(0.), at(0.8)) {
+            window = frame(events);
+        }
+        assert!((window[0] - 0.8).abs() < 0.01, "{window:?}");
+        assert_eq!(window[1], 1.);
+    }
+
     /// Runs `code` in the desktop worker (in `dir`) and applies its launches.
     fn launch(app: &mut Workspace, dir: &std::path::Path, code: &str) {
         app.submit(worker::Job::ScriptInFolder(code.into(), dir.to_owned()));
@@ -1180,5 +1219,61 @@ mod image_viewer_tests {
         }
         assert!(app.variables.is_empty(), "no hidden workspace variables");
 
+    }
+
+    #[test]
+    fn image_viewer_exports_again_and_leaves_no_helper_variables() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1600., 1400.);
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run("I = uint8(reshape(0:255, 16, 16));".into());
+        finish(&mut app);
+        app.toolkits
+            .open_tool(toolkits::Tool::App(AppKind::ImageViewer));
+        app.toolkits.apps.image.app.source = "I".into();
+        app.toolkits.apps.image.app.contrast = Contrast::Saturate;
+        let settle = |app: &mut Workspace| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                frame_at(app, &ctx, size, vec![]);
+                let host = &app.toolkits.apps.image;
+                if !host.running() && host.app.current.is_some() {
+                    return frame_at(app, &ctx, size, vec![]);
+                }
+                assert!(Instant::now() < deadline, "{:?}", host.status());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        settle(&mut app);
+        for width in [4, 6] {
+            app.toolkits.apps.image.app.crop = Some(Crop {
+                x: 2,
+                y: 3,
+                width,
+                height: 5,
+            });
+            settle(&mut app);
+            click_label_at(&mut app, &ctx, size, "Export to workspace");
+            finish(&mut app);
+            // Its own result in the workspace is nothing to complain about.
+            let output = settle(&mut app);
+            assert_eq!(app_framework_tests::red_texts(&ctx, &output), [""; 0]);
+            let status = app.toolkits.apps.image.status();
+            assert_eq!(status.1, toolkits::AppStatus::Success, "{}", status.0);
+            // A crop of width w spans w + 1 pixel centres, as imcrop does.
+            assert_eq!(
+                app.variables["viewed_image"].dims().as_ref(),
+                [6, width + 1]
+            );
+            let names: Vec<_> = app.variables.keys().map(String::as_str).collect();
+            assert_eq!(names, ["I", "image_distances", "viewed_image", "viewed_map"]);
+        }
+        // A value that came from elsewhere is the user's own.
+        app.run("viewed_image = 7;".into());
+        finish(&mut app);
+        settle(&mut app);
+        let status = app.toolkits.apps.image.status();
+        assert_eq!(status.1, toolkits::AppStatus::Error);
+        assert!(status.0.contains("viewed_image exists"), "{}", status.0);
     }
 }

@@ -4,10 +4,12 @@ use super::{
     real_matrix, scalar_of, text_of,
 };
 use crate::Result;
+use crate::array::{InterpolationMethod, interpolate_extrapolating_vectors, interpolate_vectors};
 use crate::engine::Fma;
 
 /// Piecewise cubic: on [x[k], x[k+1]] y = ((c0 t + c1) t + c2) t + c3 with t = q - x[k].
 struct Pp {
+    last: f64,
     x: Vec<f64>,
     c: Vec<[f64; 4]>,
 }
@@ -22,7 +24,11 @@ impl Pp {
                 [(zx - zz) / h, 2. * zz - zx, s[k], y[k]]
             })
             .collect();
-        Self { x: x.to_vec(), c }
+        Self {
+            x: x.to_vec(),
+            c,
+            last: y[y.len() - 1],
+        }
     }
     /// The parabola through three points, with the cubic coefficient of both
     /// pieces exactly zero (the Hermite form would rebuild it from rounded
@@ -31,13 +37,27 @@ impl Pp {
         Self {
             x: x.to_vec(),
             c: parabola_pieces(x, y).to_vec(),
+            last: y[2],
         }
     }
+    #[cfg(test)]
     fn eval(&self, q: f64) -> f64 {
+        self.eval_cached(q, &mut IntervalHint::new(&self.x))
+    }
+
+    fn eval_cached(&self, q: f64, previous: &mut IntervalHint) -> f64 {
         if q.is_nan() {
             return f64::NAN;
         }
-        let k = interval(&self.x, q);
+        // The last sample is not stored as the start of a polynomial.
+        // Evaluating the rounded coefficients can lose it to cancellation.
+        if q == self.x[self.x.len() - 1] {
+            return self.last;
+        }
+        let k = previous.find(&self.x, q);
+        if q == self.x[k] {
+            return self.c[k][3];
+        }
         let t = q - self.x[k];
         let c = &self.c[k];
         ((c[0] * t + c[1]) * t + c[2]) * t + c[3]
@@ -48,6 +68,38 @@ fn interval(x: &[f64], q: f64) -> usize {
     x.partition_point(|&v| v <= q)
         .saturating_sub(1)
         .min(x.len() - 2)
+}
+// Dense queries tend to revisit the last interval. Shuffled queries on
+// a regular grid can instead estimate their rank directly. Both hints must
+// pass the half-open bracket test, including at exact interior knots.
+struct IntervalHint {
+    last: usize,
+    scale: f64,
+}
+
+impl IntervalHint {
+    fn new(x: &[f64]) -> Self {
+        Self {
+            last: 0,
+            scale: (x.len() - 1) as f64 / (x[x.len() - 1] - x[0]),
+        }
+    }
+
+    fn find(&mut self, x: &[f64], q: f64) -> usize {
+        let k = self.last;
+        if x[k] <= q && q < x[k + 1] {
+            return k;
+        }
+        // Saturating float conversion also covers extrapolation, subnormal
+        // spans and overflow. Check the rank before adding one.
+        let rank = ((q - x[0]) * self.scale) as usize;
+        self.last = if rank < x.len() - 1 && x[rank] <= q && q < x[rank + 1] {
+            rank
+        } else {
+            interval(x, q)
+        };
+        self.last
+    }
 }
 fn sign(v: f64) -> f64 {
     if v > 0. {
@@ -215,8 +267,8 @@ fn spline_slopes(x: &[f64], y: &[f64]) -> Result<Vec<f64>> {
     debug_assert!(n != 3, "three points go through parabola_pieces");
     let h: Vec<f64> = x.windows(2).map(|w| w[1] - w[0]).collect();
     let del: Vec<f64> = (0..n - 1).map(|k| (y[k + 1] - y[k]) / h[k]).collect();
-    if n == 2 {
-        return Ok(vec![del[0]; 2]);
+    if n == 2 || (del[0].is_finite() && del.iter().all(|&s| s == del[0])) {
+        return Ok(vec![del[0]; n]);
     }
     let mut sub = vec![0.; n - 1];
     let mut diag = vec![0.; n];
@@ -247,6 +299,12 @@ fn spline_slopes(x: &[f64], y: &[f64]) -> Result<Vec<f64>> {
 fn spline_pp(x: &[f64], y: &[f64]) -> Result<Pp> {
     if x.len() == 3 {
         Ok(Pp::parabola(x, y))
+    } else if x.len() == 4 {
+        Ok(Pp {
+            x: x.to_vec(),
+            c: super::super::sci_more::four_point_spline(x, y),
+            last: y[3],
+        })
     } else {
         Ok(Pp::from_slopes(x, y, &spline_slopes(x, y)?))
     }
@@ -302,6 +360,7 @@ fn evaluate(
     y: &[f64],
     q: f64,
     outside: Outside,
+    previous: &mut IntervalHint,
 ) -> f64 {
     let n = x.len();
     if q.is_nan() {
@@ -323,33 +382,26 @@ fn evaluate(
         }
     }
     match method {
-        Method::Linear => {
-            let k = interval(x, q);
-            if q == x[k] {
-                y[k]
-            } else if q == x[k + 1] {
+        Method::Linear | Method::Nearest => {
+            let k = previous.find(x, q);
+            let kernel = if method == Method::Linear {
+                InterpolationMethod::Linear
+            } else {
+                InterpolationMethod::Nearest
+            };
+            kernel.sample(x[k], x[k + 1], y[k], y[k + 1], q)
+        }
+        Method::Next | Method::Previous => {
+            let k = previous.find(x, q);
+            if q >= x[k + 1] || (method == Method::Next && q > x[k]) {
                 y[k + 1]
             } else {
-                y[k] + (q - x[k]) * (y[k + 1] - y[k]) / (x[k + 1] - x[k])
+                y[k]
             }
         }
-        Method::Nearest => {
-            if q <= x[0] {
-                y[0]
-            } else if q >= x[n - 1] {
-                y[n - 1]
-            } else {
-                let k = interval(x, q);
-                if q - x[k] < x[k + 1] - q {
-                    y[k]
-                } else {
-                    y[k + 1]
-                }
-            }
+        Method::Pchip | Method::Spline | Method::Makima => {
+            pp.map_or(f64::NAN, |p| p.eval_cached(q, previous))
         }
-        Method::Next => y[x.partition_point(|&v| v < q).min(n - 1)],
-        Method::Previous => y[x.partition_point(|&v| v <= q).saturating_sub(1)],
-        Method::Pchip | Method::Spline | Method::Makima => pp.map_or(f64::NAN, |p| p.eval(q)),
         Method::V5Cubic => cubic_convolution(x, y, q),
     }
 }
@@ -361,6 +413,12 @@ fn cubic_convolution(x: &[f64], y: &[f64], q: f64) -> f64 {
     let h = (x[n - 1] - x[0]) / (n - 1) as f64;
     let s = (q - x[0]) / h;
     let k = (s.floor().max(0.) as usize).min(n - 2);
+    if q == x[k] {
+        return y[k];
+    }
+    if q == x[k + 1] {
+        return y[k + 1];
+    }
     let t = s - k as f64;
     let at = |i: isize| -> f64 {
         if i < 0 {
@@ -381,7 +439,12 @@ fn cubic_convolution(x: &[f64], y: &[f64], q: f64) -> f64 {
 fn equally_spaced(x: &[f64]) -> bool {
     let n = x.len();
     let h = (x[n - 1] - x[0]) / (n - 1) as f64;
-    let tol = 4. * eps_of(x[0].abs().max(x[n - 1].abs()));
+    // At a large coordinate offset even a genuinely irregular step can
+    // be smaller than the rounding tolerance of the coordinates.
+    if !h.is_finite() || h == 0. {
+        return false;
+    }
+    let tol = (4. * eps_of(x[0].abs().max(x[n - 1].abs()))).min(h.abs() * 1e-6);
     x.windows(2).all(|w| ((w[1] - w[0]) - h).abs() <= tol)
 }
 
@@ -403,28 +466,23 @@ fn makima_slopes(x: &[f64], y: &[f64]) -> Vec<f64> {
     m[n + 2] = 2. * m[n + 1] - m[n];
     (0..n)
         .map(|i| {
-            let w1 = (m[i + 3] - m[i + 2]).abs() + (m[i + 3] + m[i + 2]).abs() * 0.5;
-            let w2 = (m[i + 1] - m[i]).abs() + (m[i + 1] + m[i]).abs() * 0.5;
-            if w1 + w2 == 0. {
-                (m[i + 1] + m[i + 2]) * 0.5
-            } else {
-                (w1 * m[i + 1] + w2 * m[i + 2]) / (w1 + w2)
+            let (a, b, c, d) = (m[i], m[i + 1], m[i + 2], m[i + 3]);
+            // The weights scale with the secants. Normalize first so the
+            // weighted products cannot overflow or disappear by underflow.
+            let scale = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+            if scale == 0. {
+                return 0.;
             }
+            let (a, b, c, d) = (a / scale, b / scale, c / scale, d / scale);
+            let w1 = (d - c).abs() + (d + c).abs() * 0.5;
+            let w2 = (b - a).abs() + (b + a).abs() * 0.5;
+            (w1 * b + w2 * c) / (w1 + w2) * scale
         })
         .collect()
 }
 
 impl Engine {
     pub fn polyopt_interp1(&self, args: &[Value]) -> Result<Value> {
-        let simple = matches!(args.len(), 3..=5)
-            && args[..3].iter().all(|a| matches!(a, Value::Matrix(_)))
-            && args
-                .get(3)
-                .is_none_or(|a| matches!(text_of(a), Some("linear" | "nearest")))
-            && args.get(4).is_none_or(|a| matches!(a, Value::Matrix(_)));
-        if simple && let Ok(value) = self.interp1_call(args) {
-            return Ok(value);
-        }
         let numeric = args.iter().take_while(|a| text_of(a).is_none()).count();
         if !(2..=3).contains(&numeric) {
             return Err(if numeric < 2 {
@@ -492,6 +550,38 @@ impl Engine {
         if v.is_nd() {
             return Err(crate::engine::nd::unsupported("interp1", args));
         }
+        // Parse options once, so starred and case-insensitive aliases use
+        // the same bounded vector kernel and the same nearest tie rule.
+        if let Some(x) = &xv
+            && !x.is_nd()
+            && is_vector(x)
+            && is_vector(&v)
+            && x.len() == v.len()
+            && x.len() >= 2
+            && matches!(method, Method::Linear | Method::Nearest)
+        {
+            self.preflight_elements(q.len())?;
+            let kernel = if method == Method::Linear {
+                InterpolationMethod::Linear
+            } else {
+                InterpolationMethod::Nearest
+            };
+            let result = match outside.unwrap_or(Outside::Fill(f64::NAN)) {
+                Outside::Fill(fill) => interpolate_vectors(x, &v, &q, kernel, fill, &self.cancel),
+                Outside::Extrapolate => {
+                    interpolate_extrapolating_vectors(x, &v, &q, kernel, &self.cancel)
+                }
+            };
+            match result {
+                Ok(value) => return Ok(Value::Matrix(value)),
+                // The generic methods also admit non-finite sample values.
+                Err(e) if e.contains("finite sample values") => {}
+                Err(e) if e.contains("coordinates must be distinct") => {
+                    return Err("The grid vectors are not strictly monotonic increasing.".into());
+                }
+                Err(e) => return Err(e),
+            }
+        }
         let vector_v = is_vector(&v);
         // MATLAB's makima treats the last dimension of a matrix as samples;
         // other interp1 methods retain their column-series convention.
@@ -541,7 +631,7 @@ impl Engine {
         let order = sorted_grid(&x)?;
         let xs: Vec<f64> = order.iter().map(|&i| x[i]).collect();
         // 'spline' and 'pchip' extrapolate unless a fill value is given.
-        let outside = outside.unwrap_or(
+        let mut outside = outside.unwrap_or(
             if matches!(method, Method::Pchip | Method::Spline | Method::Makima) {
                 Outside::Extrapolate
             } else {
@@ -550,6 +640,9 @@ impl Engine {
         );
         // Reference behavior: 'v5cubic' needs an equally spaced grid and falls back to 'spline'.
         if method == Method::V5Cubic && (n < 3 || !equally_spaced(&xs)) {
+            if matches!(outside, Outside::Extrapolate) {
+                outside = Outside::Fill(f64::NAN);
+            }
             method = Method::Spline;
         }
         let mut result = Vec::with_capacity(rows * cols);
@@ -571,11 +664,20 @@ impl Engine {
                 Method::Makima => Some(Pp::from_slopes(&xs, &ys, &makima_slopes(&xs, &ys))),
                 _ => None,
             };
+            let mut previous = IntervalHint::new(&xs);
             for (i, &qv) in q.data().iter().enumerate() {
                 if i % 65536 == 0 {
                     self.check_cancel()?;
                 }
-                result.push(evaluate(method, pp.as_ref(), &xs, &ys, qv, outside));
+                result.push(evaluate(
+                    method,
+                    pp.as_ref(),
+                    &xs,
+                    &ys,
+                    qv,
+                    outside,
+                    &mut previous,
+                ));
             }
         }
         if makima_last_dimension {
@@ -699,11 +801,12 @@ impl Engine {
             .to_value(self);
         };
         let mut out = Vec::with_capacity(q.len());
+        let mut previous = IntervalHint::new(&xs);
         for (i, &t) in q.data().iter().enumerate() {
             if i % 65536 == 0 {
                 self.check_cancel()?;
             }
-            out.push(pp.eval(t));
+            out.push(pp.eval_cached(t, &mut previous));
         }
         matrix_value(q.rows(), q.cols(), out)
     }

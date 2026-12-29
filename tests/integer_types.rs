@@ -886,7 +886,7 @@ fn whos_queries_indexing_and_overflow_edges() {
     let text = |e: &mut Engine, s: &str| e.execute(s).unwrap().output.join("\n");
     engine.execute("x = int16([1 2 3; 4 5 6]);").unwrap();
     let whos = text(&mut engine, "whos");
-    assert!(whos.contains("12 bytes  int16"), "{whos}");
+    assert!(whos.contains("2x3      12  int16"), "{whos}");
     assert_eq!(
         text(&mut engine, "y = x(2, end)"),
         "\ny =\n\n  int16\n\n   6\n"

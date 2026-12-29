@@ -224,9 +224,9 @@ fn mathworks_whos_exist_and_clear_in_caller_frame_act_on_selected_workspace() {
     );
     f.run("dbstop in outer_fn>inner_fn at 7; driver");
     let text = f.text();
-    assert!(text.lines().any(|l| l.starts_with("mid_x ")), "{text}");
-    assert!(!text.lines().any(|l| l.starts_with("leaf_x ")), "{text}");
-    assert!(!text.lines().any(|l| l.starts_with("top_x ")), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("  mid_x ")), "{text}");
+    assert!(!text.lines().any(|l| l.starts_with("  leaf_x ")), "{text}");
+    assert!(!text.lines().any(|l| l.starts_with("  top_x ")), "{text}");
     assert!(text.lines().any(|l| l.trim() == "1"), "{text}");
     assert!(text.lines().any(|l| l.trim() == "0"), "{text}");
 }

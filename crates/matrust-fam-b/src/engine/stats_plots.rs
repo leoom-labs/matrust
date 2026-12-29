@@ -313,6 +313,9 @@ fn boxplot(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Vec<Va
     if k > crate::plot::MAX_SERIES / 7 {
         return Err("boxplot: group count exceeds the axes series limit".into());
     }
+    if labels.as_ref().is_some_and(|labels| labels.len() != k) {
+        return Err("boxplot: Labels must have one label per box".into());
+    }
     let mut cols = Vec::new();
     let ticks: Vec<f64> = (1..=k).map(|i| i as f64).collect();
     held(e, out, |e, out| {
@@ -367,10 +370,14 @@ fn boxplot(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Vec<Va
         }
         Ok(())
     })?;
-    // Group labels are validated but not drawn: axes tick labels are not supported yet.
-    let _ = labels;
     e.call("xlim", vec![row(vec![0.5, k as f64 + 0.5])], out)?;
-    let _ = ticks;
+    // Every box has its label, or else the name of its group, below it.
+    let names = labels.unwrap_or_else(|| groups.into_iter().map(|(name, _)| name).collect());
+    let names = names.into_iter().map(|name| Some(name.into())).collect();
+    let names = Value::Container(Array::Str(crate::StringArray::new(1, k, names)?));
+    e.call("xticks", vec![row(ticks)], out)?;
+    let names = e.call("cellstr", vec![names], out)?;
+    e.call("xticklabels", vec![names], out)?;
     Ok(vec![e.call("horzcat", cols, out)?])
 }
 

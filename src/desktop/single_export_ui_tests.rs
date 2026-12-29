@@ -273,6 +273,9 @@ fn dispatched_preview_close_finishes_fresh_save_but_never_approves_late_replacem
         if stop {
             app.stop_work();
         }
+        if stop || replace_preview {
+            assert_ne!(app.status, chrome::RUNNING);
+        }
         let status_before_reply = app.status.clone();
         assert_eq!(
             app.worker.cancel.load(Ordering::Relaxed),

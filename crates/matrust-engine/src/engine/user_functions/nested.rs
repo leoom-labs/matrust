@@ -140,6 +140,16 @@ pub(super) fn index(statements: &mut Vec<Statement>) -> BTreeMap<usize, Scope> {
     scopes
 }
 
+/// Every name `body` reads, calls or assigns (a name behind `@` is none).
+pub(in crate::engine) fn referenced_names(body: &[Statement]) -> BTreeSet<String> {
+    let mut names = Names {
+        references: BTreeSet::new(),
+        variables: BTreeSet::new(),
+    };
+    body_names(body, &mut names);
+    names.references
+}
+
 fn body_names(body: &[Statement], names: &mut Names) {
     for s in body {
         match &s.kind {

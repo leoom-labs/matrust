@@ -3745,6 +3745,16 @@ fn list_count(text: &str, name: &str) -> Result<usize, String> {
     Ok(entries.len())
 }
 
+/// Whether the parameters alone do not tell the ports: they come from another
+/// file (the used model, the S-function) or from the chart, and the placed
+/// block keeps them as its port handles.
+pub fn ports_kept_on_block(rule: PortRule) -> bool {
+    matches!(
+        rule,
+        PortRule::ModelReference | PortRule::MSFunction | PortRule::Chart
+    )
+}
+
 /// Parameters whose value changes the port counts.
 pub fn is_port_param(rule: PortRule, name: &str) -> bool {
     match rule {

@@ -584,3 +584,80 @@ fn local_stats_one_tap_std_nan_range_and_ordfilt_nan_last() {
     assert_eq!(mat(&e, "O").dims().as_ref(), &[1, 2]);
     assert_eq!(mat(&e, "O").data(), &[5., 0.]);
 }
+
+#[test]
+fn large_rectangular_windows_and_disk_chords_match_scipy() {
+    // tool/refs/image/performance_windows.py. The even height shifts the
+    // window one row forward. The disk is wider than the image.
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "A=reshape(mod((1:296)*19,251),37,8); U=uint8(A); K=ones(10,9); S=strel('disk',8,0);
+        B=stdfilt(A,ones(11,9)); C=double(ordfilt2(U,34,K,'symmetric')); D=double(ordfilt2(U,34,K));
+        [W,N]=wiener2(A/256,[10 9]); L=imdilate(A,S); H=imerode(A,S);",
+    );
+    for (name, expected) in [
+        (
+            "B",
+            [
+                75.81655811520463,
+                73.0042159274858,
+                71.0785768700976,
+                74.13890338030458,
+                66.55563574137327,
+                79.75677440372021,
+                72.1694948893149,
+                69.16341387617004,
+            ],
+        ),
+        ("C", [89., 97., 82., 85., 101., 89., 97., 95.]),
+        ("D", [0., 0., 0., 16., 0., 0., 0., 0.]),
+        (
+            "W",
+            [
+                0.16336805555555556,
+                0.2662231868439638,
+                0.1568142361111111,
+                0.3119914467307902,
+                0.28415798611111115,
+                0.25429593663114924,
+                0.2744961473478887,
+                0.13437500000000002,
+            ],
+        ),
+        ("L", [246., 249., 250., 249., 250., 247., 248., 245.]),
+        ("H", [2., 2., 1., 3., 0., 2., 2., 1.]),
+    ] {
+        let m = mat(&e, name);
+        let actual = [0, 14, 35, 53, 145, 148, 268, 295].map(|i| m.data()[i]);
+        close(&actual, &expected, 1e-12, name);
+    }
+    close(mat(&e, "N").data(), &[0.09994141522351209], 1e-13, "noise");
+}
+
+#[test]
+fn logical_disk_intervals_match_scipy_across_planes_edges_and_mask_holes() {
+    let cases: Json =
+        serde_json::from_str(include_str!("fixtures/image/logical_disk.json")).unwrap();
+    for case in cases.as_array().unwrap() {
+        let mut e = Engine::default();
+        let setup = case["setup"].as_str().unwrap();
+        run(
+            &mut e,
+            &format!(
+                "{setup}
+            D=imdilate(A,S); E=imerode(~A,S); C=imclose(A,S); O=imopen(~A,S);
+            Z=imdilate(A & ~A,S);
+            assert(islogical(D) && islogical(E) && isequal(size(A),size(D)));
+            Y=double([D(:); E(:); C(:); O(:); Z(:)]);"
+            ),
+        );
+        let want: Vec<_> = case["bits"]
+            .as_str()
+            .unwrap()
+            .bytes()
+            .map(|b| f64::from(b - b'0'))
+            .collect();
+        assert_eq!(mat(&e, "Y").data(), want, "{setup}");
+    }
+}

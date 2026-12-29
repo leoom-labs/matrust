@@ -1,5 +1,5 @@
-//! `images.roi` objects owned by an axes. Process-local document state:
-//! native `.fig`/session files do not store them.
+//! `images.roi` objects owned by an axes. Native `.mrfig` and session files
+//! store them without their callbacks and `UserData` (`files/axes_look.rs`).
 //!
 //! A ROI has no renderer of its own. [`RoiObject::display_series`] lowers it
 //! to ordinary patch and line series, which the SVG and desktop renderers
@@ -573,7 +573,10 @@ impl RoiObject {
             && self.label == other.label
             && self.label_visible == other.label_visible
             && self.label_text_color == other.label_text_color
+            && self.label_alpha == other.label_alpha
             && self.visible == other.visible
+            && self.tag == other.tag
+            && self.handle_visibility == other.handle_visibility
     }
 
     /// The colour the outline is drawn in.

@@ -227,8 +227,64 @@ fn diff_line_edit(before: &str, after: &str) -> Option<LineEdit> {
         })
     }
 }
-fn cursor(range: Range<usize>) -> CCursorRange {
+fn cursor_for_range(state: &TextEditState, range: &Range<usize>) -> CCursorRange {
+    // A reveal of the current selection must keep its active end and anchor.
+    if let Some(current) = state.cursor.char_range() {
+        let sorted = current.as_sorted_char_range();
+        if sorted.start.0 == range.start && sorted.end.0 == range.end {
+            return current;
+        }
+    }
     CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end))
+}
+/// TextEdit has no page keys. Expand PageUp/PageDown (optionally with Shift) to
+/// row steps in place, so event order, column and selection anchor are kept.
+/// Returns the frame's other events, to restore once the script has read them.
+fn expand_page_keys(input: &mut egui::InputState, rows: usize) -> Option<Vec<egui::Event>> {
+    fn row_key(event: &egui::Event) -> Option<egui::Key> {
+        match event {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if !(modifiers.alt || modifiers.ctrl || modifiers.command || modifiers.mac_cmd) => {
+                match key {
+                    egui::Key::PageUp => Some(egui::Key::ArrowUp),
+                    egui::Key::PageDown => Some(egui::Key::ArrowDown),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+    if !input.events.iter().any(|event| row_key(event).is_some()) {
+        return None;
+    }
+    let mut others = std::mem::take(&mut input.events);
+    for event in &others {
+        if let Some(row) = row_key(event) {
+            let mut step = event.clone();
+            if let egui::Event::Key {
+                key, physical_key, ..
+            } = &mut step
+            {
+                *key = row;
+                *physical_key = None;
+            }
+            input.events.extend(std::iter::repeat_n(step, rows));
+        } else {
+            input.events.push(event.clone());
+        }
+    }
+    others.retain(|event| row_key(event).is_none());
+    Some(others)
+}
+/// The last search hit, in characters and bytes of its document.
+struct SearchMatch {
+    document: u64,
+    chars: Range<usize>,
+    bytes: Range<usize>,
 }
 #[derive(Default)]
 pub struct Editor {
@@ -244,7 +300,14 @@ pub struct Editor {
     query: String,
     replacement: String,
     search_direction: Option<bool>,
+    search_match: Option<SearchMatch>,
+    /// Search-bar widgets painted last, and the document they belong to.
+    search_widgets: Vec<egui::Id>,
+    search_document: Option<u64>,
+    /// Document whose script regains focus after Escape closed its search.
+    return_focus: Option<u64>,
     message: String,
+    message_document: Option<u64>,
     context: Option<egui::Context>,
     #[cfg(test)]
     search_observation: Option<(egui::Id, egui::Rect, bool, egui::ViewportId, u64)>,
@@ -272,6 +335,18 @@ impl Editor {
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.search_open = false;
+            // egui already dropped the focus for this Escape. Return it only if
+            // the search bar or its script owned it, not an unrelated control.
+            self.return_focus = self.search_document.filter(|document| {
+                ctx.memory(|m| {
+                    m.focused().is_none()
+                        && (m.had_focus_last_frame(id(*document))
+                            || self
+                                .search_widgets
+                                .iter()
+                                .any(|widget| m.had_focus_last_frame(*widget)))
+                })
+            });
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F3)) {
             self.search_direction = Some(true);
@@ -281,9 +356,11 @@ impl Editor {
         }
     }
     pub fn open(&mut self, replace: bool) {
+        self.message.clear();
         self.search_open = true;
         self.replace_open = replace;
         self.focus_search = true;
+        self.return_focus = None;
     }
     pub fn forget(&mut self, document: u64) {
         if let Some(ctx) = &self.context {
@@ -326,7 +403,13 @@ impl Editor {
             },
         );
         if let Some(range) = editor::find(&doc.text, &self.query, from, backwards) {
-            self.jump = Some((doc.id, editor::byte_chars(&doc.text, range)));
+            let chars = editor::byte_chars(&doc.text, range.clone());
+            self.jump = Some((doc.id, chars.clone()));
+            self.search_match = Some(SearchMatch {
+                document: doc.id,
+                chars,
+                bytes: range,
+            });
             self.message.clear();
         } else {
             self.message = if self.query.is_empty() {
@@ -347,7 +430,7 @@ impl Editor {
         range: Range<usize>,
     ) {
         let mut state = TextEditState::load(ctx, id(doc.id)).unwrap_or_default();
-        let before = cursor(self.selection(ctx, doc));
+        let before = cursor_for_range(&state, &self.selection(ctx, doc));
         let mut undo = state.undoer();
         undo.add_undo(&(before, doc.text.clone()));
         if let Some(edit) = diff_line_edit(&doc.text, &text) {
@@ -355,7 +438,10 @@ impl Editor {
         }
         doc.text = text;
         doc.changed();
-        let after = cursor(range.clone());
+        let mut after = CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end));
+        if before.primary.index < before.secondary.index {
+            std::mem::swap(&mut after.primary, &mut after.secondary);
+        }
         state.set_undoer(undo);
         state.cursor.set_char_range(Some(after));
         state.store(ctx, id(doc.id));
@@ -363,9 +449,28 @@ impl Editor {
     }
     fn replace(&mut self, ctx: &egui::Context, doc: &mut Document, all: bool) -> bool {
         if all {
+            // Neither a matching no-op nor a miss needs a second document buffer.
+            if !self.query.is_empty()
+                && (self.query == self.replacement || !doc.text.contains(&self.query))
+            {
+                self.message =
+                    if self.query == self.replacement && doc.text.contains(&self.query) {
+                        "Replacement is the same text"
+                    } else {
+                        "No matches"
+                    }
+                    .into();
+                return false;
+            }
             match editor::replace_all(&doc.text, &self.query, &self.replacement) {
                 Ok((text, count)) if count > 0 => {
-                    self.replace_text(ctx, doc, text, 0..0);
+                    let range = editor::replace_all_selection(
+                        &doc.text,
+                        &self.query,
+                        &self.replacement,
+                        self.selection(ctx, doc),
+                    );
+                    self.replace_text(ctx, doc, text, range);
                     self.message = format!("Replaced {count} matches");
                     return true;
                 }
@@ -376,7 +481,10 @@ impl Editor {
             let range = self.selection(ctx, doc);
             let bytes =
                 editor::char_byte(&doc.text, range.start)..editor::char_byte(&doc.text, range.end);
-            if !self.query.is_empty() && doc.text[bytes.clone()] == self.query {
+            if !self.query.is_empty()
+                && self.query != self.replacement
+                && doc.text[bytes.clone()] == self.query
+            {
                 if doc.text.len() - bytes.len() + self.replacement.len() > editor::MAX_BYTES {
                     self.message = "Replacement exceeds 1 MB".into();
                     return false;
@@ -414,7 +522,15 @@ impl Editor {
         self.context = Some(ui.ctx().clone());
         let ctx = ui.ctx().clone();
         let editor_id = id(doc.id);
-        if TextEditState::load(&ctx, editor_id).is_none() {
+        if self
+            .message_document
+            .replace(doc.id)
+            .is_some_and(|id| id != doc.id)
+        {
+            self.message.clear();
+        }
+        let initial = TextEditState::load(&ctx, editor_id);
+        if initial.is_none() {
             let mut state = TextEditState::default();
             state.set_undoer(egui::util::undoer::Undoer::with_settings(
                 egui::util::undoer::Settings {
@@ -425,6 +541,11 @@ impl Editor {
             state.store(&ctx, editor_id);
         }
         let mut changed = false;
+        // Enter in the query steps through matches without leaving the query.
+        let mut keep_search_focus = false;
+        let return_focus = self.return_focus.take() == Some(doc.id);
+        self.search_widgets.clear();
+        self.search_document = self.search_open.then_some(doc.id);
         if self.search_open {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Find");
@@ -438,9 +559,26 @@ impl Editor {
                 if field.changed() {
                     self.message.clear();
                 }
+                // `lost_focus` also reports a loss one frame late; that Enter
+                // already belongs to whichever control took the focus.
+                let enter = field.lost_focus()
+                    && ui.memory(|m| m.had_focus_last_frame(field.id) && m.focused().is_none())
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if enter {
+                    field.request_focus();
+                    keep_search_focus = true;
+                }
                 if self.focus_search {
                     field.request_focus();
                     self.focus_search = false;
+                    // Typing after reopening replaces the previous query.
+                    let mut state = TextEditState::load(&ctx, field.id).unwrap_or_default();
+                    state.cursor.set_char_range(Some(CCursorRange::two(
+                        CCursor::new(0),
+                        CCursor::new(self.query.chars().count()),
+                    )));
+                    state.store(&ctx, field.id);
+                    ctx.request_repaint();
                 }
                 #[cfg(test)]
                 {
@@ -452,40 +590,42 @@ impl Editor {
                         ctx.cumulative_frame_nr(),
                     ));
                 }
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui
-                    .small_button("Previous")
-                    .on_hover_text("Shift+F3")
-                    .clicked()
-                {
+                let previous = ui.small_button("Previous").on_hover_text("Shift+F3");
+                if previous.clicked() {
                     self.search_direction = Some(true);
                 }
-                if ui.small_button("Next").on_hover_text("F3").clicked() || enter {
+                let next = ui.small_button("Next").on_hover_text("F3");
+                if next.clicked() || enter {
                     self.search_direction = Some(false);
                 }
-                ui.checkbox(&mut self.replace_open, "Replace");
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Close search (Escape)")
-                    .clicked()
-                {
+                let replace = ui.checkbox(&mut self.replace_open, "Replace");
+                let close = ui.small_button("×").on_hover_text("Close search (Escape)");
+                if close.clicked() {
                     self.search_open = false;
                 }
+                self.search_widgets
+                    .extend([field.id, previous.id, next.id, replace.id, close.id]);
             });
             if self.replace_open {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("With");
-                    ui.add(
+                    let field = ui.add(
                         egui::TextEdit::singleline(&mut self.replacement)
                             .desired_width(140.)
                             .char_limit(65_536),
                     );
-                    if ui.button("Replace next").clicked() {
+                    if field.changed() {
+                        self.message.clear();
+                    }
+                    let next = ui.button("Replace next");
+                    if next.clicked() {
                         changed |= self.replace(&ctx, doc, false);
                     }
-                    if ui.button("Replace all").clicked() {
+                    let all = ui.button("Replace all");
+                    if all.clicked() {
                         changed |= self.replace(&ctx, doc, true);
                     }
+                    self.search_widgets.extend([field.id, next.id, all.id]);
                 });
             }
             if !self.message.is_empty() {
@@ -500,12 +640,22 @@ impl Editor {
             .take()
             .filter(|(d, _)| *d == doc.id)
             .map(|(_, r)| r);
-        if let Some(range) = &jump {
+        let retained = if let Some(range) = &jump {
             let mut state = TextEditState::load(&ctx, editor_id).unwrap_or_default();
-            state.cursor.set_char_range(Some(cursor(range.clone())));
+            let target = cursor_for_range(&state, range);
+            state.cursor.set_char_range(Some(target));
             state.store(&ctx, editor_id);
-            ctx.memory_mut(|m| m.request_focus(editor_id));
-        }
+            // Do not replay the search field's Enter in the script buffer.
+            // Other search jumps return focus after TextEdit handles this frame.
+            if !self.search_open {
+                ctx.memory_mut(|m| m.request_focus(editor_id));
+            }
+            Some(target)
+        } else if self.search_open || return_focus {
+            initial.and_then(|state| state.cursor.char_range())
+        } else {
+            None
+        };
         let scroll_to_line = self
             .scroll_to_line
             .take()
@@ -577,13 +727,26 @@ impl Editor {
             *cache = Some(galley.clone());
             galley
         };
-        egui::ScrollArea::both()
+        let area = egui::ScrollArea::both()
             .id_salt(("script_scroll", doc.id))
             .auto_shrink([false, false])
             .show_themed(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = super::tokens::S;
                 ui.horizontal_top(|ui| {
                     let gutter = ui.allocate_space(egui::vec2(50., 0.)).1;
+                    // An unfocused TextEdit paints no selection: reserve a shape
+                    // below the text to keep the current match visible.
+                    let script_focused = ui.memory(|m| m.has_focus(editor_id));
+                    let match_shape = (self.search_open && !script_focused)
+                        .then(|| ui.painter().add(egui::Shape::Noop));
+                    let other_events = if script_focused {
+                        // Keep one row of context between pages.
+                        let row_height = ui.fonts_mut(|f| f.row_height(&font)).max(1.);
+                        let rows = (ui.clip_rect().height() / row_height) as usize;
+                        ui.input_mut(|i| expand_page_keys(i, rows.saturating_sub(1).max(1)))
+                    } else {
+                        None
+                    };
                     let mut line_edits = Vec::new();
                     let mut buffer = BoundedBuffer(&mut doc.text, false, &mut line_edits);
                     let output = egui::TextEdit::multiline(&mut buffer)
@@ -596,9 +759,17 @@ impl Editor {
                         .lock_focus(true)
                         .layouter(&mut layouter)
                         .show(ui);
+                    if let Some(events) = other_events {
+                        ui.input_mut(|i| i.events = events);
+                    }
                     // TextEdit can flag cursor-only IME mutations as changed.
                     // Track actual bounded-buffer writes without copying text.
                     changed |= buffer.1;
+                    // A typed edit or Undo invalidates the previous search result.
+                    if buffer.1 && !self.message.is_empty() {
+                        self.message.clear();
+                        ctx.request_repaint();
+                    }
                     #[cfg(test)]
                     let test_galley_snap = (output.galley_pos, output.galley.clone());
                     if let Some(d) = debug.as_deref_mut() {
@@ -736,7 +907,58 @@ impl Editor {
                             });
                         }
                     }
-                    if let Some(range) = output.cursor_range {
+                    if let Some(shape) = match_shape
+                        && let Some(found) = &self.search_match
+                        && found.document == doc.id
+                        && doc.text.get(found.bytes.clone()) == Some(self.query.as_str())
+                        && retained.is_some_and(|range| {
+                            let range = range.as_sorted_char_range();
+                            range.start.0 == found.chars.start && range.end.0 == found.chars.end
+                        })
+                    {
+                        // A query is one line and rows never wrap.
+                        let edge = |char_idx| {
+                            output
+                                .galley
+                                .pos_from_cursor(CCursor::new(char_idx))
+                                .translate(output.galley_pos.to_vec2())
+                        };
+                        let selection = ui.visuals().selection;
+                        ui.painter().set(
+                            shape,
+                            egui::epaint::RectShape::new(
+                                egui::Rect::from_min_max(
+                                    edge(found.chars.start).min,
+                                    edge(found.chars.end).max,
+                                ),
+                                0.,
+                                selection.bg_fill,
+                                egui::Stroke::new(1., selection.stroke.color),
+                                egui::StrokeKind::Outside,
+                            ),
+                        );
+                    }
+                    // An unfocused TextEdit collapses its selection to the caret.
+                    // Keep the anchor in this document's own state while typing
+                    // in Find/With, without overriding a click in the buffer.
+                    if !ui.memory(|m| m.has_focus(editor_id))
+                        && let Some(range) = retained
+                    {
+                        if output.state.cursor.char_range() != Some(range) {
+                            let mut state = output.state;
+                            state.cursor.set_char_range(Some(range));
+                            state.store(&ctx, editor_id);
+                        }
+                        // A button release outside TextEdit can surrender the
+                        // focus requested above during widget allocation.
+                        if return_focus || (jump.is_some() && !keep_search_focus) {
+                            output.response.request_focus();
+                            ctx.request_repaint();
+                        }
+                        if jump.is_some() {
+                            selection = jump.clone();
+                        }
+                    } else if let Some(range) = output.cursor_range {
                         let r = range.as_sorted_char_range();
                         selection = Some(r.start.0..r.end.0);
                     }
@@ -762,8 +984,16 @@ impl Editor {
                     {
                         last_galley_snap = Some(test_galley_snap);
                     }
-                });
+                    output.response.response
+                })
             });
+        // Reading the response again via Context would process the outside
+        // click twice and surrender the focus just returned to the editor.
+        super::focus_areas::register(
+            ui,
+            &area.inner.inner,
+            super::focus_areas::Area::Editor(doc.id),
+        );
         #[cfg(test)]
         if let Some((pos, galley)) = last_galley_snap {
             self.last_galley_pos = Some(pos);
@@ -843,8 +1073,8 @@ mod tests {
         ctx: &egui::Context,
         doc: &mut Document,
         events: Vec<egui::Event>,
-    ) {
-        let _ = crate::headless::run(
+    ) -> egui::FullOutput {
+        crate::headless::run(
             ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -861,7 +1091,7 @@ mod tests {
                     editor.show(ui, doc, Some(2));
                 });
             },
-        );
+        )
     }
     fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
         egui::Event::Key {
@@ -871,6 +1101,339 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+    fn click(editor: &mut Editor, ctx: &egui::Context, doc: &mut Document, label: &str) {
+        fn center(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| center(s, label)),
+                _ => None,
+            }
+        }
+        let out = frame(editor, ctx, doc, vec![]);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| center(&s.shape, label))
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        for pressed in [true, false] {
+            frame(
+                editor,
+                ctx,
+                doc,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+    #[test]
+    fn repeated_replace_next_clicks_select_then_replace_and_undo_without_refocusing() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        let mut doc = Document::new();
+        doc.text = "α α".into();
+        editor.replacement = "βγ".into();
+        frame(
+            &mut editor,
+            &ctx,
+            &mut doc,
+            vec![key(egui::Key::H, egui::Modifiers::CTRL)],
+        );
+        frame(
+            &mut editor,
+            &ctx,
+            &mut doc,
+            vec![egui::Event::Text("α".into())],
+        );
+        for (text, selected) in [("α α", 0..1), ("βγ α", 3..4), ("βγ βγ", 5..5)] {
+            click(&mut editor, &ctx, &mut doc, "Replace next");
+            assert_eq!(doc.text, text);
+            assert_eq!(editor.selection(&ctx, &doc), selected);
+            assert!(ctx.memory(|m| m.has_focus(id(doc.id))));
+        }
+        for text in ["βγ α", "α α"] {
+            frame(
+                &mut editor,
+                &ctx,
+                &mut doc,
+                vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+            );
+            assert_eq!(doc.text, text);
+        }
+    }
+    fn press(editor: &mut Editor, ctx: &egui::Context, doc: &mut Document, code: egui::Key) {
+        frame(editor, ctx, doc, vec![key(code, egui::Modifiers::NONE)]);
+    }
+    fn open_find(editor: &mut Editor, ctx: &egui::Context, doc: &mut Document, query: &str) {
+        frame(
+            editor,
+            ctx,
+            doc,
+            vec![key(egui::Key::F, egui::Modifiers::CTRL)],
+        );
+        frame(editor, ctx, doc, vec![egui::Event::Text(query.into())]);
+        assert_eq!(editor.query, query);
+    }
+    fn paints_match(editor: &Editor, output: &egui::FullOutput, range: Range<usize>) -> bool {
+        fn contains(shape: &egui::Shape, wanted: egui::Rect) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => r.rect == wanted && r.fill != egui::Color32::TRANSPARENT,
+                egui::Shape::Vec(shapes) => shapes.iter().any(|s| contains(s, wanted)),
+                _ => false,
+            }
+        }
+        let galley = editor.last_galley.as_ref().unwrap();
+        let offset = editor.last_galley_pos.unwrap().to_vec2();
+        let edge = |i| galley.pos_from_cursor(CCursor::new(i)).translate(offset);
+        let wanted = egui::Rect::from_min_max(edge(range.start).min, edge(range.end).max);
+        output.shapes.iter().any(|s| contains(&s.shape, wanted))
+    }
+    #[test]
+    fn repeated_enter_in_find_steps_visible_matches_without_editing() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        let mut doc = Document::new();
+        let original = "foo = 1;\nx = foo;\n";
+        doc.text = original.into();
+        frame(&mut editor, &ctx, &mut doc, vec![]);
+        open_find(&mut editor, &ctx, &mut doc, "foo");
+        let field = ctx.memory(|m| m.focused()).unwrap();
+        assert_ne!(field, id(doc.id));
+        for expected in [0..3, 13..16, 0..3] {
+            let output = frame(
+                &mut editor,
+                &ctx,
+                &mut doc,
+                vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+            );
+            assert!(paints_match(&editor, &output, expected.clone()));
+            // The match also stays visible on following idle frames.
+            let output = frame(&mut editor, &ctx, &mut doc, vec![]);
+            assert!(paints_match(&editor, &output, expected.clone()));
+            assert_eq!(editor.selection(&ctx, &doc), expected);
+            assert_eq!(doc.text, original);
+            assert!(ctx.memory(|m| m.has_focus(field)));
+        }
+        // A changed query no longer names the painted match; a miss keeps focus.
+        frame(
+            &mut editor,
+            &ctx,
+            &mut doc,
+            vec![egui::Event::Text("?".into())],
+        );
+        let output = frame(&mut editor, &ctx, &mut doc, vec![]);
+        assert!(!paints_match(&editor, &output, 0..3));
+        press(&mut editor, &ctx, &mut doc, egui::Key::Enter);
+        assert_eq!(editor.message, "No matches");
+        assert!(ctx.memory(|m| m.has_focus(field)));
+        assert_eq!(doc.text, original);
+    }
+    #[test]
+    fn enter_right_after_f3_belongs_to_the_script() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        let mut doc = Document::new();
+        doc.text = "foo foo".into();
+        frame(&mut editor, &ctx, &mut doc, vec![]);
+        open_find(&mut editor, &ctx, &mut doc, "foo");
+        press(&mut editor, &ctx, &mut doc, egui::Key::F3);
+        assert!(ctx.memory(|m| m.has_focus(id(doc.id))));
+        press(&mut editor, &ctx, &mut doc, egui::Key::Enter);
+        assert_eq!(doc.text, "\n foo");
+        assert!(ctx.memory(|m| m.has_focus(id(doc.id))));
+    }
+    #[test]
+    fn escape_returns_to_the_match_and_reopened_find_selects_the_query() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        let mut doc = Document::new();
+        let original = "x = foo;";
+        doc.text = original.into();
+        frame(&mut editor, &ctx, &mut doc, vec![]);
+        open_find(&mut editor, &ctx, &mut doc, "foo");
+        press(&mut editor, &ctx, &mut doc, egui::Key::Enter);
+        press(&mut editor, &ctx, &mut doc, egui::Key::Escape);
+        assert!(!editor.search_open);
+        assert!(ctx.memory(|m| m.has_focus(id(doc.id))));
+        frame(&mut editor, &ctx, &mut doc, vec![]);
+        assert_eq!(editor.selection(&ctx, &doc), 4..7);
+        // Typed text replaces the whole retained query, also when already open.
+        open_find(&mut editor, &ctx, &mut doc, "bar");
+        open_find(&mut editor, &ctx, &mut doc, "x");
+        assert_eq!(doc.text, original);
+        // Escape while the script itself has focus keeps it there.
+        press(&mut editor, &ctx, &mut doc, egui::Key::F3);
+        assert!(ctx.memory(|m| m.has_focus(id(doc.id))));
+        press(&mut editor, &ctx, &mut doc, egui::Key::Escape);
+        assert!(!editor.search_open);
+        assert!(ctx.memory(|m| m.has_focus(id(doc.id))));
+        frame(
+            &mut editor,
+            &ctx,
+            &mut doc,
+            vec![egui::Event::Text("y".into())],
+        );
+        assert_eq!(doc.text, "y = foo;");
+    }
+    #[test]
+    fn escape_from_an_unrelated_control_does_not_focus_the_script() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        let mut doc = Document::new();
+        doc.text = "foo".into();
+        let other = egui::Id::new("unrelated_control");
+        let mut other_text = String::new();
+        let mut run = |editor: &mut Editor, events| {
+            crate::headless::run(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700., 400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    editor.shortcuts(&root.ctx().clone());
+                    egui::CentralPanel::default().show(root, |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut other_text).id(other));
+                        editor.show(ui, &mut doc, None);
+                    });
+                },
+            );
+        };
+        run(&mut editor, vec![key(egui::Key::F, egui::Modifiers::CTRL)]);
+        ctx.memory_mut(|m| m.request_focus(other));
+        run(&mut editor, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(other)));
+        run(
+            &mut editor,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(!editor.search_open);
+        run(&mut editor, vec![egui::Event::Text("z".into())]);
+        assert!(!ctx.memory(|m| m.has_focus(id(doc.id))));
+        assert_eq!(doc.text, "foo");
+    }
+    #[test]
+    fn page_keys_move_and_select_by_visible_rows() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        let mut doc = Document::new();
+        let original = "x\n".repeat(200);
+        doc.text = original.clone();
+        editor.jump = Some((doc.id, 0..0));
+        frame(&mut editor, &ctx, &mut doc, vec![]);
+        let top = editor.last_galley_pos.unwrap().y;
+        press(&mut editor, &ctx, &mut doc, egui::Key::PageDown);
+        // Two characters per row; the 400 px window shows fewer than 40 rows.
+        let page = editor.selection(&ctx, &doc).start;
+        assert!(page % 2 == 0 && (10..80).contains(&page), "page={page}");
+        assert_eq!(editor.selection(&ctx, &doc), page..page);
+        frame(
+            &mut editor,
+            &ctx,
+            &mut doc,
+            vec![key(egui::Key::PageDown, egui::Modifiers::SHIFT)],
+        );
+        assert_eq!(editor.selection(&ctx, &doc), page..2 * page);
+        for _ in 0..60 {
+            frame(&mut editor, &ctx, &mut doc, vec![]);
+        }
+        assert!(
+            editor.last_galley_pos.unwrap().y < top,
+            "caret not revealed"
+        );
+        frame(
+            &mut editor,
+            &ctx,
+            &mut doc,
+            vec![key(egui::Key::PageUp, egui::Modifiers::SHIFT)],
+        );
+        assert_eq!(editor.selection(&ctx, &doc), page..page);
+        for _ in 0..2 {
+            press(&mut editor, &ctx, &mut doc, egui::Key::PageUp);
+            assert_eq!(editor.selection(&ctx, &doc), 0..0);
+        }
+        // Page keys typed in Find leave the script caret alone.
+        open_find(&mut editor, &ctx, &mut doc, "x");
+        press(&mut editor, &ctx, &mut doc, egui::Key::PageDown);
+        assert_eq!(editor.selection(&ctx, &doc), 0..0);
+        assert_eq!(doc.text, original);
+    }
+    #[test]
+    fn find_and_replace_all_click_preserve_backward_selection_per_document_and_undo() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        let mut doc = Document::new();
+        let original = "α = 1;\nα = 2;";
+        doc.text = original.into();
+        editor.jump = Some((doc.id, 13..13));
+        frame(&mut editor, &ctx, &mut doc, vec![]);
+        let ends = |doc: &Document| {
+            let state = TextEditState::load(&ctx, id(doc.id)).unwrap();
+            let range = state.cursor.char_range().unwrap();
+            (range.primary.index.0, range.secondary.index.0)
+        };
+        for (keycode, modifiers) in [
+            (egui::Key::Home, egui::Modifiers::SHIFT),
+            (egui::Key::F, egui::Modifiers::CTRL),
+            (egui::Key::H, egui::Modifiers::CTRL),
+        ] {
+            frame(&mut editor, &ctx, &mut doc, vec![key(keycode, modifiers)]);
+            assert_eq!(ends(&doc), (7, 13));
+        }
+        frame(
+            &mut editor,
+            &ctx,
+            &mut doc,
+            vec![egui::Event::Text("α".into())],
+        );
+        let mut other = Document::new();
+        other.text = "other".into();
+        frame(&mut editor, &ctx, &mut other, vec![]);
+        assert_eq!(editor.selection(&ctx, &other), 0..0);
+        editor.replacement = "sample".into();
+        click(&mut editor, &ctx, &mut doc, "sample");
+        frame(
+            &mut editor,
+            &ctx,
+            &mut doc,
+            vec![
+                key(egui::Key::A, egui::Modifiers::COMMAND),
+                egui::Event::Text("xyz".into()),
+            ],
+        );
+        assert_eq!(ends(&doc), (7, 13));
+        click(&mut editor, &ctx, &mut doc, "Replace all");
+        assert_eq!(doc.text, "xyz = 1;\nxyz = 2;");
+        assert_eq!(ends(&doc), (9, 17));
+        assert_eq!(editor.message, "Replaced 2 matches");
+        assert!(ctx.memory(|m| m.has_focus(id(doc.id))));
+        frame(
+            &mut editor,
+            &ctx,
+            &mut doc,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(doc.text, original);
+        assert_eq!(ends(&doc), (7, 13));
+        assert!(editor.message.is_empty());
+
+        click(&mut editor, &ctx, &mut doc, "Replace all");
+        assert_eq!(editor.message, "Replaced 2 matches");
+        frame(&mut editor, &ctx, &mut other, vec![]);
+        assert!(editor.message.is_empty());
     }
     #[test]
     fn search_replace_and_undo_use_the_actual_text_widget() {
@@ -894,10 +1457,18 @@ mod tests {
         );
         assert!(editor.search_open && editor.replace_open);
         editor.query = "a=".into();
-        editor.replacement = "value=".into();
         editor.find(&ctx, &doc, false);
         frame(&mut editor, &ctx, &mut doc, vec![]);
         assert_eq!(editor.selection(&ctx, &doc), 4..6);
+        editor.replacement = "a=".into();
+        assert!(!editor.replace(&ctx, &mut doc, false));
+        frame(&mut editor, &ctx, &mut doc, vec![]);
+        assert_eq!(editor.selection(&ctx, &doc), 9..11);
+        assert!(!doc.dirty);
+        editor.find(&ctx, &doc, true);
+        frame(&mut editor, &ctx, &mut doc, vec![]);
+        assert_eq!(editor.selection(&ctx, &doc), 4..6);
+        editor.replacement = "value=".into();
         assert!(editor.replace(&ctx, &mut doc, false));
         frame(&mut editor, &ctx, &mut doc, vec![]);
         assert_eq!(doc.text, "% α\nvalue=1; a=2;");
@@ -926,6 +1497,35 @@ mod tests {
             vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
         );
         assert_eq!(doc.text, "% α\nvalue=1; a=2;");
+    }
+    #[test]
+    fn replace_all_keeps_selection_in_long_unicode_script_and_undoes_once() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        let mut doc = Document::new();
+        let original = "α=1;\n".repeat(2_000);
+        doc.text = original.clone();
+        frame(&mut editor, &ctx, &mut doc, vec![]);
+        // Line 1001: select "1" (characters 5002..5003).
+        editor.jump = Some((doc.id, 5_002..5_003));
+        frame(&mut editor, &ctx, &mut doc, vec![]);
+        editor.query = "α".into();
+        editor.replacement = "α".into();
+        assert!(!editor.replace(&ctx, &mut doc, true));
+        assert!(!doc.dirty, "Identical replacement is not an edit");
+        editor.replacement = "βγ".into();
+        assert!(editor.replace(&ctx, &mut doc, true));
+        frame(&mut editor, &ctx, &mut doc, vec![]);
+        assert_eq!(doc.text, "βγ=1;\n".repeat(2_000));
+        assert_eq!(editor.selection(&ctx, &doc), 6_003..6_004);
+        frame(
+            &mut editor,
+            &ctx,
+            &mut doc,
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(doc.text, original);
+        assert_eq!(editor.selection(&ctx, &doc), 5_002..5_003);
     }
     #[test]
     fn text_buffer_enforces_byte_limit_without_splitting_utf8() {

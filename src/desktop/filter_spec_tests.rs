@@ -319,8 +319,12 @@ fn fir_minimum_order_and_least_squares() {
             s.astop = 50.;
             let c = run(&s);
             let (pass, stop) = mask_margin(&s, &c);
-            // Kaiser and Herrmann order formulas are estimates: allow 3 dB.
-            assert!(pass >= -4. && stop <= -47., "{}: {pass} {stop}", s.title());
+            // 1 dB from top to bottom is |H - 1| <= 0.0575: -0.5145 dB.
+            assert!(
+                pass >= -0.5146 && stop <= -50.,
+                "{}: {pass} {stop}",
+                s.title()
+            );
         }
     }
     let mut s = spec(Response::Lowpass, Method::LeastSquares);
@@ -361,17 +365,251 @@ fn every_combination_designs() {
 fn filter_type_switches_between_iir_and_fir_families() {
     let mut s = spec(Response::Bandpass, Method::Elliptic);
     assert_eq!(s.families(), (true, true));
+    s.order = 6;
     s.set_family(false);
-    assert_eq!(s.method, Method::Window);
+    // The method the designer opens with, not the first of the list.
+    assert_eq!(s.method, Method::Equiripple);
     s.set_method(Method::LeastSquares);
+    s.order = 90;
     s.set_family(false);
     assert_eq!(s.method, Method::LeastSquares);
+    // Back in a family, its last method and order are there again.
     s.set_family(true);
-    assert_eq!(s.method, Method::Butterworth);
+    assert_eq!((s.method, s.order), (Method::Elliptic, 6));
+    s.set_family(false);
+    assert_eq!((s.method, s.order), (Method::LeastSquares, 90));
+    // A method the new response does not offer gives its usual one.
+    let mut bessel = spec(Response::Lowpass, Method::Bessel);
+    bessel.set_family(false);
+    bessel.set_response(Response::Highpass);
+    bessel.set_family(true);
+    assert_eq!(bessel.method, Method::Butterworth);
+    let mut first = spec(Response::Lowpass, Method::Butterworth);
+    first.other_family = None;
+    first.set_family(false);
+    assert_eq!(first.method, Method::Equiripple);
     s.set_response(Response::Hilbert);
     assert_eq!(s.families(), (false, true));
     s.set_family(true);
     assert!(!s.method.iir());
     s.set_response(Response::Notch);
     assert_eq!(s.families(), (true, false));
+}
+
+/// Limits on a 1000 Hz lowpass: Fpass, Fstop, Apass, Astop.
+fn limits(method: Method, [fpass, fstop, apass, astop]: [f64; 4]) -> Spec {
+    let mut s = spec(Response::Lowpass, method);
+    s.minimum = true;
+    (s.fpass[0], s.fstop[0]) = (fpass, fstop);
+    (s.apass, s.astop) = (apass, astop);
+    s
+}
+
+// Expected orders: tool/refs/filter_designer/limits_and_delays.py (SciPy).
+#[test]
+fn an_odd_order_is_counted_right_in_sections() {
+    for (fstop, order) in [(120., 13), (100., 23)] {
+        for structure in [Structure::Sos, Structure::Direct] {
+            let mut s = limits(Method::Butterworth, [80., fstop, 1., 40.]);
+            s.structure = structure;
+            assert_eq!(run(&s).order(), order, "Fstop {fstop} {structure:?}");
+        }
+    }
+    // A pole pair beside a single zero and the reverse: 3 in all.
+    let sos = vec![[1., 2., 1., 1., -0.5, 0.], [1., 1., 0., 1., -1., 0.5]];
+    assert_eq!(Coefficients::Sos { sos, g: 1. }.order(), 3);
+}
+
+#[test]
+fn minimum_order_fir_is_the_smallest_that_holds_the_limits() {
+    for (method, astop, order) in [
+        (Method::Equiripple, 40., 39),
+        (Method::Window, 40., 56),
+        (Method::Window, 60., 92),
+        (Method::Window, 80., 130),
+    ] {
+        let s = limits(method, [80., 120., 1., astop]);
+        let c = run(&s);
+        assert_eq!(c.order(), order, "{} {astop} dB", s.title());
+        let (pass, stop) = mask_margin(&s, &c);
+        assert!(pass >= -0.5146 && stop <= -astop, "{pass} {stop}");
+    }
+    // The other responses, with the smallest orders of the same source. The
+    // search starts at the estimate, so it can end above them.
+    for (response, order) in [
+        (Response::Lowpass, 36),
+        (Response::Highpass, 34),
+        (Response::Bandpass, 71),
+        (Response::Bandstop, 72),
+    ] {
+        let mut s = spec(response, Method::Equiripple);
+        s.minimum = true;
+        (s.apass, s.astop) = (1., 50.);
+        (s.fpass, s.fstop) = match response {
+            Response::Lowpass => ([200., 0.], [250., 0.]),
+            Response::Highpass => ([250., 0.], [200., 0.]),
+            Response::Bandpass => ([175., 275.], [150., 300.]),
+            _ => ([150., 300.], [175., 275.]),
+        };
+        let c = run(&s);
+        let (pass, stop) = mask_margin(&s, &c);
+        assert!(
+            pass >= -0.5146 && stop <= -50.,
+            "{}: {pass} {stop}",
+            s.title()
+        );
+        let got = c.order();
+        assert!((order..=order + 3).contains(&got), "{}: {got}", s.title());
+    }
+}
+
+#[test]
+fn limits_no_order_can_hold_are_named() {
+    let s = limits(Method::Equiripple, [100., 101., 1., 80.]);
+    let error = design(&s, &mut matrust::Engine::default()).unwrap_err();
+    assert!(
+        error.starts_with("Equiripple needs an order above 256 for these limits. Move Fpass"),
+        "{error}"
+    );
+    let s = limits(Method::Window, [100., 101., 1., 80.]);
+    let error = design(&s, &mut matrust::Engine::default()).unwrap_err();
+    assert!(
+        error.starts_with("Window needs an order above 4096"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_order_search_leaves_no_helper_behind() {
+    for method in [Method::Equiripple, Method::Window, Method::Bessel] {
+        let mut s = limits(method, [80., 120., 1., 40.]);
+        s.fc = [100., 0.];
+        let mut engine = matrust::Engine::default();
+        engine.execute(&s.script().unwrap()).unwrap();
+        for helper in ["fgrid", "inpass", "instop", "Hgrid", "W3"] {
+            assert!(
+                !engine.variables.contains_key(helper),
+                "{method:?} {helper}"
+            );
+        }
+    }
+}
+
+#[test]
+fn bessel_is_3_db_down_at_its_cutoff() {
+    // SciPy besselap(4, norm = 'mag') and the bilinear transform at 100 Hz.
+    for structure in [Structure::Sos, Structure::Direct] {
+        let mut s = spec(Response::Lowpass, Method::Bessel);
+        s.minimum = false;
+        s.order = 4;
+        s.fc = [100., 0.];
+        s.structure = structure;
+        let c = run(&s);
+        for (f, level) in [
+            (80., -1.81608521),
+            (100., -3.01029996),
+            (120., -4.66536632),
+            (180., -12.82100918),
+        ] {
+            let got = db(&c, f / 500.);
+            assert!((got - level).abs() < 1e-5, "{f} Hz: {got}");
+        }
+    }
+    for order in [1, 2, 7, 25] {
+        let mut s = spec(Response::Lowpass, Method::Bessel);
+        (s.minimum, s.order, s.fc) = (false, order, [100., 0.]);
+        let got = db(&run(&s), 0.2);
+        assert!((got + 3.0103).abs() < 1e-3, "order {order}: {got}");
+    }
+}
+
+/// One edit in the panel: the change, then the repair it triggers.
+fn edit(s: &mut Spec, change: impl FnOnce(&mut Spec)) {
+    let before = s.clone();
+    change(s);
+    s.settle(&before);
+}
+
+#[test]
+fn a_hidden_value_fits_when_it_comes_into_view() {
+    // The designer as it opens, then 1000 Hz with 80 and 120 Hz.
+    let mut s = Spec::default();
+    edit(&mut s, |s| s.fs = 1000.);
+    edit(&mut s, |s| s.fpass[0] = 80.);
+    edit(&mut s, |s| s.fstop[0] = 120.);
+    assert!(s.problems().is_empty(), "{:?}", s.problems());
+    for change in [(|s: &mut Spec| s.minimum = false) as fn(&mut Spec), |s| {
+        s.set_family(true);
+        s.set_method(Method::Bessel);
+    }] {
+        let mut s = s.clone();
+        s.set_method(Method::Window);
+        edit(&mut s, change);
+        assert!(s.fields().contains(&Field::Fc));
+        assert_eq!(s.fc[0], 100., "halfway between the limits");
+        assert!(s.problems().is_empty(), "{:?}", s.problems());
+        run(&s);
+    }
+
+    // A cutoff the user typed brings limits on both sides of it.
+    let mut s = Spec::default();
+    s.set_method(Method::Window);
+    s.minimum = false;
+    edit(&mut s, |s| s.fs = 1000.);
+    edit(&mut s, |s| s.fc[0] = 100.);
+    edit(&mut s, |s| s.minimum = true);
+    assert!(s.fpass[0] < 100. && s.fstop[0] > 100., "{s:?}");
+    assert!(s.problems().is_empty(), "{:?}", s.problems());
+
+    // A value in view stays as typed, with its message.
+    edit(&mut s, |s| s.fpass[0] = 700.);
+    assert_eq!(s.fpass[0], 700.);
+    assert!(!s.problems().is_empty());
+
+    // The order of an FIR filter is no order for an IIR filter.
+    let mut s = Spec::default();
+    edit(&mut s, |s| s.minimum = false);
+    edit(&mut s, |s| s.order = 56);
+    edit(&mut s, |s| s.set_family(true));
+    edit(&mut s, |s| s.set_method(Method::Elliptic));
+    assert_eq!(s.order, 20);
+    assert!(s.problems().is_empty(), "{:?}", s.problems());
+    edit(&mut s, |s| s.set_family(false));
+    assert_eq!(s.order, 56);
+    edit(&mut s, |s| s.order = 3000);
+    assert_eq!(s.order, 3000, "a typed order stays, with its message");
+}
+
+#[test]
+fn hidden_values_fit_for_every_classic_response_and_rate() {
+    for response in [
+        Response::Lowpass,
+        Response::Highpass,
+        Response::Bandpass,
+        Response::Bandstop,
+    ] {
+        for fs in [8., 1000., 96000.] {
+            for iir in [false, true] {
+                let mut s = Spec::default();
+                edit(&mut s, |s| s.set_response(response));
+                edit(&mut s, |s| s.set_family(iir));
+                // The limits in view follow the rate by hand; then the others.
+                edit(&mut s, |s| s.fs = fs);
+                let share = |v: f64| v * fs / 48000.;
+                edit(&mut s, |s| s.fpass = s.fpass.map(share));
+                edit(&mut s, |s| s.fstop = s.fstop.map(share));
+                assert!(s.problems().is_empty(), "{:?}", s.problems());
+                edit(&mut s, |s| s.minimum = false);
+                for &method in response.methods() {
+                    let mut s = s.clone();
+                    edit(&mut s, |s| s.set_method(method));
+                    assert!(
+                        s.problems().is_empty(),
+                        "{response:?} {fs} {method:?}: {:?}",
+                        s.problems()
+                    );
+                }
+            }
+        }
+    }
 }

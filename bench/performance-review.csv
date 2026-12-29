@@ -1,0 +1,29 @@
+id,setup,op,check
+repelem_mask_base,"x=(1:16384)'; r=zeros(16384,1); r(137)=1;","y=repelem(x,r,8192);",sum(y)
+repelem_mask_alt,"x=(1:16384)'; r=zeros(16384,1); r(137)=1;","y=repmat(repelem(x,r),1,8192);",sum(y)
+repelem_dense_base,"x=(1:256)'; r=ones(256,1);","y=repelem(x,r,256);",sum(y(:))
+repelem_dense_alt,"x=(1:256)'; r=ones(256,1);","y=repmat(repelem(x,r),1,256);",sum(y(:))
+arrayfun_base,x=1:100000;,"y=arrayfun(@(t) t.*t+1,x);",sum(y)
+arrayfun_alt,x=1:100000;,y=x.*x+1;,sum(y)
+cell_store_base,,"y=cell(1,2048); for k=1:2048; y{k}=k; end;",y{2048}
+cell_store_alt,,y=num2cell(1:2048);,y{2048}
+nd_store_base,,"y=zeros(128,128,32); for k=1:256; y(k)=k; end;",sum(y(:))
+nd_store_alt,,"y=zeros(128,128,32); y(1:256)=1:256;",sum(y(:))
+sparse_store_base,,"y=speye(2048); for k=1:2048; y(k,k)=2; end;","full(y(2048,2048))"
+sparse_store_alt,,"y=speye(2048); y(1:2049:4194304)=2;","full(y(2048,2048))"
+conv_short_base,x=sin((1:128)*0.01); h=cos((1:128)*0.03);,"y=conv(x,h);",sum(abs(y))
+conv_short_alt,x=sin((1:128)*0.01); h=cos((1:128)*0.03);,"y=xcorr(x,fliplr(h));",sum(abs(y))
+conv_long_base,x=sin((1:32768)*0.01); h=cos((1:32768)*0.03);,"y=conv(x,h);",sum(abs(y))
+conv_long_alt,x=sin((1:32768)*0.01); h=cos((1:32768)*0.03);,"y=xcorr(x,fliplr(h));",sum(abs(y))
+conv_valid_base,x=sin((1:16384)*0.01); h=cos((1:16384)*0.03);,"y=conv(x,h,'valid');",y
+conv_valid_alt,x=sin((1:16384)*0.01); h=cos((1:16384)*0.03);,y=sum(x.*fliplr(h));,y
+conv2_base,"A=reshape(mod(1:16384,11),128,128); c=ones(129,1); r=c'; K=c*r;","y=conv2(A,K,'same');",sum(y(:))
+conv2_alt,"A=reshape(mod(1:16384,11),128,128); c=ones(129,1); r=c'; K=c*r;","y=conv2(c,r,A,'same');",sum(y(:))
+median_base,"x=mod((1:8192)*7919,100003);","y=medfilt1(x,2049,'truncate');",sum(y)
+median_alt,"x=mod((1:8192)*7919,100003);","y=movmedian(x,2049);",sum(y)
+uniquetol_base,"x=mod((1:4096)'*7919,10007);","[c,y]=uniquetol(x,1e-12,'OutputAllIndices',true);",sum(c)+y{10}
+uniquetol_alt,"x=mod((1:4096)'*7919,10007);","[c,i]=uniquetol(x,1e-12); y=num2cell(i);",sum(c)+y{10}
+regexprep_base,"s=compose(""item_%05d"",(1:2048)');","y=regexprep(s,'item_(\d+)','id_$1');",sum(strlength(y))
+regexprep_alt,"s=compose(""item_%05d"",(1:2048)');","y=string(regexprep(cellstr(s),'item_(\d+)','id_$1'));",sum(strlength(y))
+table_delete_base,"v=(1:32768)'; t=table(v);","y=t; y(1:2:32768,:)=[];",sum(y.v)
+table_delete_alt,"v=(1:32768)'; t=table(v);","y=t(2:2:32768,:);",sum(y.v)

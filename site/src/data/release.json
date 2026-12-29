@@ -1,27 +1,27 @@
 {
-  "version": "v0.1.4",
-  "url": "https://github.com/leoom-labs/matrust/releases/tag/v0.1.4",
+  "version": "v0.1.6",
+  "url": "https://github.com/leoom-labs/matrust/releases/tag/v0.1.6",
   "assets": [
     {
       "os": "windows",
-      "name": "MatRust-0.1.4-windows-x64.zip",
-      "size": 53642007,
-      "sha256": "e999387baf8ff9bdf83555455ddcce3c9f09293f414e9d0c219779b16f84985b",
-      "url": "https://github.com/leoom-labs/matrust/releases/download/v0.1.4/MatRust-0.1.4-windows-x64.zip"
+      "name": "MatRust-0.1.6-windows-x64.zip",
+      "size": 77356840,
+      "sha256": "7ed968c78446f664caa49c232e8c6276ca524733b7c334aeca7e1cdc7857d5c4",
+      "url": "https://github.com/leoom-labs/matrust/releases/download/v0.1.6/MatRust-0.1.6-windows-x64.zip"
     },
     {
       "os": "macos",
-      "name": "MatRust-0.1.4-macos-arm64.tar.gz",
-      "size": 46449948,
-      "sha256": "b2e2cfb20ee74b0a692d724057abfcd63ef71ebf982afba87708fc2e74b9c6b3",
-      "url": "https://github.com/leoom-labs/matrust/releases/download/v0.1.4/MatRust-0.1.4-macos-arm64.tar.gz"
+      "name": "MatRust-0.1.6-macos-arm64.tar.gz",
+      "size": 67742785,
+      "sha256": "7ea0621fe127279e87fc37e583ae9a338b1dce842f833fde3c780df39a1b1b9a",
+      "url": "https://github.com/leoom-labs/matrust/releases/download/v0.1.6/MatRust-0.1.6-macos-arm64.tar.gz"
     },
     {
       "os": "linux",
-      "name": "MatRust-0.1.4-linux-x64.tar.gz",
-      "size": 55549390,
-      "sha256": "9cc1282ee98c13966e7b462a1302e284796fa6d375b530d184c7b04758f09436",
-      "url": "https://github.com/leoom-labs/matrust/releases/download/v0.1.4/MatRust-0.1.4-linux-x64.tar.gz"
+      "name": "MatRust-0.1.6-linux-x64.tar.gz",
+      "size": 80565744,
+      "sha256": "d29b21417060d7e3ff5d92851ea3ed33206e52b13ffbdc0a32c32f30cd26115b",
+      "url": "https://github.com/leoom-labs/matrust/releases/download/v0.1.6/MatRust-0.1.6-linux-x64.tar.gz"
     }
   ]
 }

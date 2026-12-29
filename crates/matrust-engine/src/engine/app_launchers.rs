@@ -159,6 +159,65 @@ impl Launch {
     }
 }
 
+/// App commands whose own presentation hook carries the launch payload.
+const HOOK_LAUNCHERS: &[&str] = &[
+    "nnstart",
+    "nftool",
+    "nprtool",
+    "nctool",
+    "ntstool",
+    "bertool",
+    "wirelessWaveformGenerator",
+    "econometricModeler",
+    "fuzzyLogicDesigner",
+    "mpcDesigner",
+    "appdesigner",
+    "implay",
+    "dicomBrowser",
+    "registrationEstimator",
+    "cameraCalibrator",
+    "volumeViewer",
+    "pdeModeler",
+];
+
+pub(super) fn is_hook_launcher(name: &str) -> bool {
+    HOOK_LAUNCHERS.contains(&name)
+}
+
+/// A hook launcher called by name or handle with nargout = 0: the same hook,
+/// argument guards and errors as the plain statement.
+pub(super) fn open_hook(
+    e: &mut Engine,
+    name: &str,
+    args: &[Value],
+    out: &mut Execution,
+) -> Result<()> {
+    e.check_cancel()?;
+    #[cfg(target_arch = "wasm32")]
+    if super::browser::file_command(name, Some(args)) {
+        return Err(super::browser::NO_FILES.into());
+    }
+    // These check the class and shape of their inputs themselves.
+    if !matches!(name, "dicomBrowser" | "volumeViewer" | "pdeModeler") {
+        super::nd::guard(name, args)?;
+        super::string_class::guard(name, args)?;
+    }
+    match name {
+        "bertool" | "wirelessWaveformGenerator" => super::comm_app_hooks::open(name, args.len(), 0),
+        "appdesigner" => super::app_designer_model::hooks::open(e, args, 0),
+        "dicomBrowser"
+        | "registrationEstimator"
+        | "cameraCalibrator"
+        | "volumeViewer"
+        | "pdeModeler" => {
+            (super::hooks::hooks().graphics_fam_c.fl2_run)(e, name, args, 0, out).map(drop)
+        }
+        _ => (super::hooks::hooks().open_fam_app)(e, name, args, 0, out)?
+            .map(drop)
+            .ok_or_else(|| format!("Unknown app: {name}")),
+    }
+}
+
 thread_local! { static PENDING: RefCell<Option<Requests>> = const { RefCell::new(None) }; }
 
 /// Scoped to the desktop worker thread, like the other app presentation hooks.

@@ -247,7 +247,7 @@ fn iir_design_timing() {
                     "ellip_bandpass",
                     format!("[b,a]=ellip({order},1,40,[0.2 0.65],'bandpass')"),
                 ),
-                ("bessel_delay", format!("[z,p,k]=besself({order},1)")),
+                ("bessel", format!("[z,p,k]=besself({order},1)")),
                 ("butter_sos", format!("[s,g]=butter({order},0.2,'sos')")),
             ] {
                 let start = Instant::now();
@@ -316,7 +316,7 @@ fn root_fixture(e: &Engine, name: &str, expected: &Json, tolerance: f64) {
     }
 }
 #[test]
-fn bessel_high_orders_are_stable_and_match_scipy_delay_normalization() {
+fn bessel_high_orders_are_stable_and_match_the_butterworth_asymptotes() {
     let refs = fixture();
     for n in 11..=20 {
         let mut e = Engine::default();
@@ -651,4 +651,60 @@ fn review_s1113_tf2sos_short_numerator_has_no_extra_delay() {
     e.execute("y=filter([1 0 0],[1 -0.5 0],[1 0 0 0]);")
         .unwrap();
     assert_eq!(numeric(&e, "y"), vec![1., 0.5, 0.25, 0.125]);
+}
+
+#[test]
+fn roots_of_a_steep_bandpass_end_and_are_conjugate() {
+    // 12 zeros at +1 and 12 at -1: the root search used to run for ever.
+    let mut e = Engine::default();
+    e.execute(
+        "[n,Wn] = buttord([170 190]/500, [160 200]/500, 1, 60); [z,p,k] = butter(n, Wn, 'bandpass'); \
+         [b,a] = zp2tf(z, p, k); rb = roots(b); ra = roots(a); [zz,pp,kk] = tf2zpk(b, a); \
+         counts = [numel(rb) numel(ra) numel(zz) numel(pp)]; \
+         far = [max(abs(abs(rb) - 1)) max(abs(abs(pp) - abs(ra)))]; \
+         odd = [abs(sum(imag(rb))) abs(sum(imag(ra)))]; \
+         back = max(abs(poly(ra) - a/a(1))) / max(abs(a));",
+    )
+    .unwrap();
+    assert_eq!(e.variables["counts"].data(), &[24.; 4]);
+    // A 12-fold root moves by about eps^(1/12) = 0.05 when the coefficients are rounded.
+    assert!(e.variables["far"].data()[0] < 0.2);
+    // Conjugate pairs: only the order of the sum leaves rounding.
+    assert!(e.variables["odd"].data().iter().all(|v| *v < 1e-12));
+    assert!(e.variables["back"].data()[0] < 1e-9);
+}
+
+#[test]
+fn tf2zpk_and_isstable_read_digital_coefficients() {
+    let mut e = Engine::default();
+    // (1 + 0.5 z^-1)/(1 - 0.9 z^-1 + 0.2 z^-2) = z (z + 0.5)/((z - 0.5)(z - 0.4)).
+    e.execute(
+        "[z,p,k] = tf2zpk([2 1], [1 -0.9 0.2]); z = sort(z); p = sort(p); \
+         [z2,p2,k2] = tf2zpk([1 0 0 4], [1 0]); [z3,p3] = tf2zpk([1 2 0], [1 0.5 0]);",
+    )
+    .unwrap();
+    let close = |name: &str, want: &[f64]| {
+        let got = e.variables[name].data();
+        assert_eq!(got.len(), want.len(), "{name}: {got:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-12, "{name}: {got:?}");
+        }
+    };
+    close("z", &[-0.5, 0.]);
+    close("p", &[0.4, 0.5]);
+    close("k", &[2.]);
+    close("p2", &[0., 0., 0.]);
+    close("z3", &[-2.]);
+    close("p3", &[-0.5]);
+    e.execute(
+        "t = [isstable(1, [1 -0.9 0.2]), isstable([1 2], [1 -2.5 1]), isstable(1, [1 -1]), isstable([1 2 3], 1), \
+         isstable([1 0 0 1 -0.5 0; 1 0 0 1 0 0.81]), isstable([1 0 0 1 -0.5 0; 1 0 0 1 0 1.21])]; t = double(t);",
+    )
+    .unwrap();
+    assert_eq!(e.variables["t"].data(), &[1., 0., 0., 1., 1., 0.]);
+    assert!(
+        e.execute("isstable([1 2 3], [1 2; 3 4])")
+            .unwrap_err()
+            .contains("isstable(b,a)")
+    );
 }

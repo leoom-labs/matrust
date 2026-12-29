@@ -182,7 +182,7 @@ fn image_viewer_launchers_check_arguments_at_the_call() {
     let mut engine = Engine::default();
     engine
         .execute(&format!(
-            "obj = inputParser; imwrite(uint8(magic(4)*10), '{png}');"
+            "obj = inputParser; imwrite(uint8(magic(4)*10), '{png}'); file = '{png}'; zoom = 'fit';"
         ))
         .unwrap();
     for name in ["imtool", "imageViewer"] {
@@ -252,6 +252,18 @@ fn image_viewer_launchers_check_arguments_at_the_call() {
                 "expected a real M-by-N or M-by-N-by-3 uint8, uint16, single, double or logical image",
             ),
             ("1,2,3", "or {name}(filename), then Name,Value pairs"),
+            (
+                "string(missing)",
+                "text inputs must be character vectors or nonmissing string scalars",
+            ),
+            (
+                "[\"a.png\" \"b.png\"]",
+                "text inputs must be character vectors or nonmissing string scalars",
+            ),
+            (
+                "magic(4),\"Interpolation\",\"cubic\"",
+                "Interpolation must be 'nearest' or 'bilinear'",
+            ),
         ] {
             let call = format!("{name}({call})");
             let error = engine.execute(&call).unwrap_err();
@@ -279,6 +291,13 @@ fn image_viewer_launchers_check_arguments_at_the_call() {
             "magic(4),InitialMagnification='adaptive',Interpolation='bilinear'".into(),
             format!("'{png}'"),
             format!("'{png}',[20 100]"),
+            // String scalars and stored text mean the same as char literals.
+            format!("\"{}\"", png.replace("''", "'")),
+            format!("string('{png}'),[20 100]"),
+            "file".into(),
+            "magic(4),\"InitialMagnification\",\"fit\"".into(),
+            "magic(4),InitialMagnification=\"adaptive\",Interpolation=\"bilinear\"".into(),
+            "magic(4),'InitialMagnification',zoom".into(),
         ] {
             let call = format!("{name}({valid})");
             let error = engine.execute(&call).unwrap_err();
@@ -414,4 +433,175 @@ fn image_viewer_launch_reads_files_at_the_call() {
     assert_eq!(image.display_range, Some([10., 160.]));
     assert!(image.map.is_none());
     assert!(engine.variables.is_empty(), "no hidden variables");
+    for call in [
+        "imtool(\"gray.png\", [])",
+        "imageViewer(string('gray.png'), [])",
+        "f = 'gray.png'; imtool(f, [])",
+        "feval('imtool', \"gray.png\", [])",
+        "h = @imageViewer; h('gray.png', [])",
+    ] {
+        engine.execute(call).unwrap();
+        let image = presentation.take().image.expect(call);
+        assert!(
+            matches!(&image.source, ImageSource::File(file) if file == path),
+            "{call}"
+        );
+        assert_eq!(image.display_range, Some([10., 160.]), "{call}");
+    }
+}
+
+/// App commands with their own presentation hook, and their arity errors.
+const HOOK_LAUNCHERS: &[(&str, &str)] = &[
+    ("nnstart", "expected no inputs or outputs"),
+    ("nftool", "expected no inputs or outputs"),
+    ("nprtool", "expected no inputs or outputs"),
+    ("nctool", "expected no inputs or outputs"),
+    ("ntstool", "expected no inputs or outputs"),
+    ("bertool", "expected no inputs or outputs"),
+    ("wirelessWaveformGenerator", "expected no inputs or outputs"),
+    ("econometricModeler", "expected no inputs or outputs"),
+    (
+        "fuzzyLogicDesigner",
+        "expected zero or one input and no outputs",
+    ),
+    ("mpcDesigner", "expected zero or one input and no outputs"),
+    ("appdesigner", "expected zero or one input and no outputs"),
+    ("dicomBrowser", "Too many output arguments."),
+    ("implay", "expected zero, one or two inputs and no outputs"),
+    ("registrationEstimator", "and no outputs"),
+    ("cameraCalibrator", "and no outputs"),
+    ("volumeViewer", "and no outputs"),
+    ("pdeModeler", "and no outputs"),
+];
+
+#[test]
+fn hook_launchers_called_indirectly_request_no_output() {
+    let mut engine = Engine::default();
+    for (name, arity) in HOOK_LAUNCHERS {
+        engine.execute(&format!("h = @{name};")).unwrap();
+        for call in [
+            (*name).to_owned(),
+            format!("feval('{name}')"),
+            "feval(h)".into(),
+            "h()".into(),
+            format!("g = @() {name}; g()"),
+            format!("g = @() {name}(); g()"),
+        ] {
+            let error = engine.execute(&call).unwrap_err();
+            assert!(
+                error.ends_with(&format!("{name} requires the desktop")),
+                "{call}: {error}"
+            );
+        }
+        for call in [format!("x = feval('{name}');"), "x = h();".into()] {
+            let error = engine.execute(&call).unwrap_err();
+            assert!(error.ends_with(arity), "{name}: {call}: {error}");
+        }
+    }
+    for call in ["feval('bertool', 1)", "h = @bertool; h(1)"] {
+        let error = engine.execute(call).unwrap_err();
+        assert!(
+            error.ends_with("bertool: expected no inputs or outputs"),
+            "{call}: {error}"
+        );
+    }
+}
+
+#[test]
+fn hook_launchers_called_indirectly_open_the_app_once() {
+    use matrust::engine::{comm_app_hooks, neural_app_hooks};
+    use std::{cell::RefCell, rc::Rc};
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let (comm, neural, dicom) = (opened.clone(), opened.clone(), opened.clone());
+    let _comm = comm_app_hooks::present(move |app| {
+        comm.borrow_mut().push(format!("{app:?}"));
+        Ok(())
+    });
+    let _neural = neural_app_hooks::present(move |app| {
+        neural.borrow_mut().push(format!("{app:?}"));
+        Ok(())
+    });
+    let _dicom = matrust::present_dicom_browser(move |folder| {
+        dicom
+            .borrow_mut()
+            .push(format!("dicom {}", folder.is_some()));
+        Ok(())
+    });
+    let mut engine = Engine::default();
+    engine.execute("ans = 19;").unwrap();
+    for (call, expected) in [
+        ("feval('bertool')", "Ber"),
+        ("h = @wirelessWaveformGenerator; h()", "Waveform"),
+        ("g = @() nftool; g()", "Fitting"),
+        ("feval(@nnstart)", "Picker"),
+        ("feval('dicomBrowser')", "dicom false"),
+        ("h = @dicomBrowser; h('sub')", "dicom true"),
+    ] {
+        engine
+            .execute(call)
+            .unwrap_or_else(|error| panic!("{call}: {error}"));
+        assert_eq!(opened.take(), [expected], "{call}");
+    }
+    assert_eq!(engine.variables["ans"].data(), &[19.]);
+}
+
+/// Argument errors come before the missing desktop, as for imtool. Files are
+/// not read without a desktop.
+#[test]
+fn hook_launchers_check_arguments_before_the_desktop() {
+    let mut engine = Engine::default();
+    engine
+        .execute("plant = tf(1,[1 1]); controller = mpc(plant,0.1); fis = mamfis;")
+        .unwrap();
+    let app = "appdesigner: file name must be a character vector or nonmissing string scalar";
+    let fuzzy = "fuzzyLogicDesigner: expected a mamfis or sugfis object or a file name";
+    let mpc = "mpcDesigner: expected an ss, tf, zpk or mpc object";
+    for (call, expected) in [
+        ("appdesigner(123)", app),
+        ("appdesigner(string(missing))", app),
+        ("feval('appdesigner',123)", app),
+        ("fuzzyLogicDesigner(123)", fuzzy),
+        ("fuzzyLogicDesigner(string(missing))", fuzzy),
+        ("h = @fuzzyLogicDesigner; h(123)", fuzzy),
+        ("mpcDesigner(123)", mpc),
+        ("mpcDesigner('plant')", mpc),
+        (
+            "mpcDesigner(tf(1,[2 1]))",
+            "mpcDesigner: store the plant or controller in a workspace variable first",
+        ),
+        (
+            "dicomBrowser(123)",
+            "dicomBrowser: folder must be a character vector or string scalar",
+        ),
+        (
+            "dicomBrowser(string(missing))",
+            "dicomBrowser: folder must be a nonmissing string scalar",
+        ),
+        ("appdesigner('MyApp.m')", "appdesigner requires the desktop"),
+        (
+            "appdesigner(\"MyApp.m\")",
+            "appdesigner requires the desktop",
+        ),
+        (
+            "fuzzyLogicDesigner(fis)",
+            "fuzzyLogicDesigner requires the desktop",
+        ),
+        (
+            "fuzzyLogicDesigner(\"tipper.fis\")",
+            "fuzzyLogicDesigner requires the desktop",
+        ),
+        ("mpcDesigner(plant)", "mpcDesigner requires the desktop"),
+        (
+            "mpcDesigner(controller)",
+            "mpcDesigner requires the desktop",
+        ),
+        (
+            "feval('mpcDesigner',plant)",
+            "mpcDesigner requires the desktop",
+        ),
+        ("dicomBrowser(\"sub\")", "dicomBrowser requires the desktop"),
+    ] {
+        let error = engine.execute(call).unwrap_err();
+        assert!(error.ends_with(expected), "{call}: {error}");
+    }
 }

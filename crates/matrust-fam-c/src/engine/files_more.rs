@@ -94,9 +94,6 @@ fn fl2_dicom_browser(engine: &Engine, args: &[Value]) -> Result<()> {
     if args.len() > 1 {
         return Err("dicomBrowser: expected zero or one folder input and no outputs".into());
     }
-    if !DICOM_BROWSER_OPEN.with(|slot| slot.borrow().is_some()) {
-        return Err("dicomBrowser requires the desktop".into());
-    }
     let folder = args
         .first()
         .map(|value| -> Result<PathBuf> {
@@ -124,6 +121,9 @@ fn fl2_dicom_browser(engine: &Engine, args: &[Value]) -> Result<()> {
             Ok(PathBuf::from(super::env_files::envx_path_text(&path)))
         })
         .transpose()?;
+    if !DICOM_BROWSER_OPEN.with(|slot| slot.borrow().is_some()) {
+        return Err("dicomBrowser requires the desktop".into());
+    }
     DICOM_BROWSER_OPEN.with(|slot| slot.borrow_mut().as_mut().unwrap()(folder))
 }
 /// Largest file read or written, and largest total archive extraction.
@@ -2119,9 +2119,13 @@ impl FilesMoreExt for Engine {
                         vec![v]
                     }
                 })
-                .ok_or_else(|| format!("{name}: expected a video handle object")),
+                .ok_or_else(|| match name {
+                    // Tiff objects have a read method too.
+                    "read" => "read: expected a VideoReader or Tiff object".into(),
+                    _ => format!("{name}: expected a video handle object"),
+                }),
             "imwrite" => self.fl2_imwrite(args).map(|()| Vec::new()),
-            "imread" => self.fl2_imread(args, nargout),
+            "imread" => self.fl2_imread(args, nargout, out),
             "imfinfo" => self.fl2_imfinfo(args, out).map(|v| vec![v]),
             "dicomlookup" => fl2_dicomlookup(self, args),
             "dicomdict" => fl2_dicomdict(self, args, nargout),
@@ -2153,7 +2157,7 @@ impl FilesMoreExt for Engine {
             "audiowrite" => self.fl2_audiowrite(args, out).map(|()| Vec::new()),
             "audioread" => self.fl2_audioread(args),
             "audioinfo" => self.fl2_audioinfo(args).map(|v| vec![v]),
-            "importdata" => self.fl2_importdata(args),
+            "importdata" => self.fl2_importdata(args, out),
             "zip" | "tar" => self.fl2_pack(name, args, nargout),
             "unzip" | "untar" => self.fl2_unpack(name, args, nargout),
             "gzip" => self.fl2_gzip(args, nargout),
@@ -2213,7 +2217,12 @@ trait FilesMoreLocalExt {
         unknown: &str,
         missing: impl Fn(&str) -> String,
     ) -> Result<(PathBuf, Vec<u8>)>;
-    fn fl2_imread(&mut self, args: &[Value], nargout: usize) -> Result<Vec<Value>>;
+    fn fl2_imread(
+        &mut self,
+        args: &[Value],
+        nargout: usize,
+        out: &mut Execution,
+    ) -> Result<Vec<Value>>;
     fn fl2_png_values(&self, png: &Fl2Png, count: usize) -> Result<Vec<Value>>;
     fn fl2_imfinfo_struct(
         &self,
@@ -2229,7 +2238,7 @@ trait FilesMoreLocalExt {
     fn fl2_open_audio(&self, value: &Value) -> Result<(PathBuf, Fl2Wav)>;
     fn fl2_audioread(&mut self, args: &[Value]) -> Result<Vec<Value>>;
     fn fl2_audioinfo(&mut self, args: &[Value]) -> Result<Value>;
-    fn fl2_importdata(&mut self, args: &[Value]) -> Result<Vec<Value>>;
+    fn fl2_importdata(&mut self, args: &[Value], out: &mut Execution) -> Result<Vec<Value>>;
     fn fl2_import_text(
         &self,
         lines: &[&str],
@@ -3219,7 +3228,12 @@ impl FilesMoreLocalExt for Engine {
         }
     }
 
-    fn fl2_imread(&mut self, args: &[Value], nargout: usize) -> Result<Vec<Value>> {
+    fn fl2_imread(
+        &mut self,
+        args: &[Value],
+        nargout: usize,
+        out: &mut Execution,
+    ) -> Result<Vec<Value>> {
         if args.is_empty() {
             return Err("Too few input arguments.".into());
         }
@@ -3286,7 +3300,22 @@ impl FilesMoreLocalExt for Engine {
             if super::image_basic::hdf4::handles(format) {
                 return super::image_basic::hdf4::read(self, &bytes, None, nargout.max(1));
             }
-            return super::image_basic::codecs::read(self, &bytes, format, nargout.max(1));
+            let values = super::image_basic::codecs::read(self, &bytes, format, nargout.max(1))?;
+            #[cfg(feature = "plot-export")]
+            if format == "jpg" && super::image_jpeg_ext::cut_off(&bytes) {
+                self.lang_utils_call(
+                    "warning",
+                    &[
+                        fl2_str("MATLAB:imagesci:jpg:libraryMessage"),
+                        fl2_str("%s"),
+                        fl2_str(
+                            "The JPEG file ends before its picture is complete. The missing part is filled in.",
+                        ),
+                    ],
+                    out,
+                )?;
+            }
+            return Ok(values);
         }
         let png = fl2_png_decode(&bytes, true, &self.cancel)?;
         self.fl2_png_values(&png, nargout.max(1))
@@ -3968,7 +3997,7 @@ impl FilesMoreLocalExt for Engine {
 
     // ------------------------------------------------------------ importdata
 
-    fn fl2_importdata(&mut self, args: &[Value]) -> Result<Vec<Value>> {
+    fn fl2_importdata(&mut self, args: &[Value], out: &mut Execution) -> Result<Vec<Value>> {
         if args.is_empty() {
             return Err("Not enough input arguments.".into());
         }
@@ -3993,7 +4022,7 @@ impl FilesMoreLocalExt for Engine {
             // recognized formats on the image path (including its limits),
             // but let ordinary text with an image extension use text import.
             if Self::fl2_sniff(&signature).is_some() {
-                let mut values = self.fl2_imread(&args[..1], 1)?;
+                let mut values = self.fl2_imread(&args[..1], 1, out)?;
                 values.extend([fl2_str(""), fl2_num(0.)]);
                 return Ok(values);
             }

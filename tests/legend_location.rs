@@ -127,27 +127,27 @@ fn legend_location_exports_anchor_box_and_text_and_preserve_source_property() {
     let mut e = Engine::default();
     e.execute("plot([1 2],[3 4]);legend('Signal');").unwrap();
     for (location, x, y) in [
-        (LegendLocation::Northeast, 700, 70),
-        (LegendLocation::Northwest, 80, 70),
-        (LegendLocation::Southeast, 700, 446),
-        (LegendLocation::Southwest, 80, 446),
-        (LegendLocation::North, 390, 70),
-        (LegendLocation::South, 390, 446),
-        (LegendLocation::East, 700, 258),
-        (LegendLocation::West, 80, 258),
+        (LegendLocation::Northeast, 817., 70),
+        (LegendLocation::Northwest, 80., 70),
+        (LegendLocation::Southeast, 817., 446),
+        (LegendLocation::Southwest, 80., 446),
+        (LegendLocation::North, 448.5, 70),
+        (LegendLocation::South, 448.5, 446),
+        (LegendLocation::East, 817., 258),
+        (LegendLocation::West, 80., 258),
     ] {
         let f = e.figure.as_mut().unwrap();
         f.legend_location = location;
         let svg = f.svg();
         assert!(
             svg.contains(&format!(
-                "<rect x=\"{x}\" y=\"{y}\" width=\"220\" height=\"34\""
+                "<rect x=\"{x}\" y=\"{y}\" width=\"103\" height=\"34\""
             )),
             "{location:?}"
         );
         assert!(svg.contains(&format!(
             "<text x=\"{}\" y=\"{}\" fill=\"#242424\">Signal</text>",
-            x + 42,
+            x + 42.,
             y + 24
         )));
         let script = files::matlab_plot_script(f, &AtomicBool::new(false)).unwrap();

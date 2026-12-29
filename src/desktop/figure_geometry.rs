@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 // Retained caches share a two-maximum-cache byte budget; smaller caches can
 // coexist within it. Inactive geometry may be evicted without changing models.
 pub(super) const ONE_CACHE_BYTES: usize =
-    (2 * matrust::plot::MAX_POINTS + 65536) * std::mem::size_of::<PlotPoint>();
+    (2 * matrust::plot::MAX_POINTS + 4 * 65536) * std::mem::size_of::<PlotPoint>();
 pub(super) const CACHE_BYTES: usize = 2 * ONE_CACHE_BYTES;
 pub struct Ordinary {
     pub points: Vec<Vec<PlotPoint>>,
@@ -58,7 +58,7 @@ impl Geometry {
                 check(cancel)?;
                 let (pts, indices) = figure.axes.display_series_points_indexed_cancellable(
                     index,
-                    8192 / figure.series.len().max(1),
+                    super::figure_zoom::series_budget(figure.series.len()),
                     transforms,
                     cancel,
                 )?;

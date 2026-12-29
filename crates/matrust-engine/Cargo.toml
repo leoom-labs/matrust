@@ -21,7 +21,9 @@ matsym = { path = "../matsym" }
 nalgebra = { version = "0.34.1", default-features = false, features = ["std"] }
 quick-xml = { version = "=0.41.0", default-features = false }
 rayon = "1.11"
+fancy-regex = { version = "=0.22.0", default-features = false, features = ["std", "variable-lookbehinds"] }
 regex = { version = "=1.13.1", default-features = false, features = ["std", "perf", "unicode-case"] }
+regex-syntax = { version = "=0.8.11", default-features = false, features = ["std", "unicode-case"] }
 robust = "1"
 rustfft = "=6.4.1"
 serde = { version = "1", features = ["derive"] }

@@ -361,7 +361,8 @@ pub fn eval_outputs_branch_2(
             ));
         }
         if !crate::help::is_supported(name) {
-            return Err(user_functions::spath_unknown_function(engine, name));
+            let message = user_functions::spath_unknown_function(engine, name);
+            return Err(engine.raise(message, "MATLAB:UndefinedFunction".into()));
         }
         return Err(format!("{name} does not support {count} outputs"));
     }

@@ -7,8 +7,8 @@
 //! output. The grid is the engine's own read of the first rows with the same
 //! options, so it shows what the import creates.
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, unused_name};
+use crate::egui;
 use crate::theme::ThemedScrollArea;
-use eframe::egui;
 use std::path::{Path, PathBuf};
 
 /// Rows the preview grid reads.
@@ -391,6 +391,9 @@ pub struct Preview {
     pub text: Vec<matrust::StringArray>,
     /// Column-major, 1 where the cell becomes missing.
     pub missing: Vec<u8>,
+    /// Column-major, 1 where the file has no text at all. Only read when rows
+    /// with an unreadable cell go and rows with an empty one stay.
+    pub empty: Vec<u8>,
 }
 impl Preview {
     pub fn cell(&self, row: usize, col: usize) -> &str {
@@ -404,6 +407,19 @@ impl Preview {
         self.missing
             .get(col * self.rows + row)
             .is_some_and(|m| *m != 0)
+    }
+    /// Whether the omit rule leaves this row out. A cell that is missing but not
+    /// empty holds text the column's type cannot read.
+    pub fn omits(&self, row: usize, columns: &[Column], omit_empty: bool) -> bool {
+        (0..self.cols).any(|c| {
+            columns.get(c).is_some_and(|col| col.selected)
+                && self.is_missing(row, c)
+                && (omit_empty
+                    || self
+                        .empty
+                        .get(c * self.rows + row)
+                        .is_none_or(|empty| *empty == 0))
+        })
     }
     /// Cells that become missing among the selected columns.
     pub fn missing_count(&self, columns: &[Column]) -> usize {
@@ -509,6 +525,8 @@ pub struct ImportTool {
     pub last: String,
     /// Omit rows with unimportable or missing cells instead of filling them.
     pub omit_rows: bool,
+    /// With `omit_rows`: an empty cell costs its row too.
+    pub omit_empty: bool,
     /// None: a table, or a numeric matrix for a plain numeric file.
     pub output: Option<Output>,
     /// Row-times column (its current name) of a timetable.
@@ -542,6 +560,7 @@ impl Default for ImportTool {
             first: String::new(),
             last: String::new(),
             omit_rows: false,
+            omit_empty: true,
             output: None,
             row_times: String::new(),
             name: String::new(),
@@ -840,9 +859,10 @@ impl ImportTool {
             }
         }
         if self.omit_rows {
-            lines.push_str(&format!(
-                "{var}.MissingRule = 'omitrow';\n{var}.ImportErrorRule = 'omitrow';\n"
-            ));
+            if self.omit_empty {
+                lines.push_str(&format!("{var}.MissingRule = 'omitrow';\n"));
+            }
+            lines.push_str(&format!("{var}.ImportErrorRule = 'omitrow';\n"));
         }
         if output == Output::Strings {
             lines.push_str(&format!("{var} = setvartype({var}, 'string');\n"));
@@ -1130,12 +1150,16 @@ impl ImportTool {
             });
             crate::tokens::helper(
                 ui,
-                if self.omit_rows {
-                    "Rows with an empty or unreadable cell are left out"
-                } else {
-                    "NaN, NaT, <missing> or an empty text"
+                match (self.omit_rows, self.omit_empty) {
+                    (true, true) => "Rows with an empty or unreadable cell are left out",
+                    (true, false) => "Rows with an unreadable cell are left out",
+                    (false, _) => "NaN, NaT, <missing> or an empty text",
                 },
             );
+            if self.omit_rows {
+                ui.checkbox(&mut self.omit_empty, "Also rows with an empty cell")
+                    .on_hover_text("Off: an empty cell becomes missing and its row stays");
+            }
         });
     }
     fn output_ui(&mut self, ui: &mut egui::Ui) {
@@ -1185,21 +1209,29 @@ impl ImportTool {
     /// are not laid out, so wide and long files scroll freely.
     fn grid(&mut self, ui: &mut egui::Ui) {
         const COL: f32 = 152.;
+        // A format as long as dd/MM/yyyy HH:mm:ss fits in a datetime column.
+        const DATETIME_COL: f32 = 176.;
         const NUM: f32 = 48.;
         let row_h = crate::tokens::ROW;
         let p = crate::tokens::palette(ui.ctx());
-        let omit = self.omit_rows;
+        let (omit, omit_empty) = (self.omit_rows, self.omit_empty);
         let Some(columns) = &mut self.columns else {
             return;
         };
         let preview = self.preview.as_ref();
         let rows = preview.map_or(0, |v| v.rows);
         let count = columns.len().max(preview.map_or(0, |v| v.cols));
-        let width = NUM + count as f32 * COL;
+        // Where each column starts, and where the last one ends.
+        let mut left = vec![NUM];
+        for c in 0..count {
+            let datetime = columns.get(c).is_some_and(|col| col.kind == "datetime");
+            left.push(left[c] + if datetime { DATETIME_COL } else { COL });
+        }
+        let width = left[count];
         let header_h = 3. * (crate::tokens::CONTROL + crate::tokens::XS);
         let visible = |range: egui::Rangef| {
-            let lo = ((range.min - NUM) / COL).floor().max(0.) as usize;
-            let hi = (((range.max - NUM) / COL).ceil().max(0.) as usize + 1).min(count);
+            let lo = left[1..].partition_point(|end| *end <= range.min);
+            let hi = left[..count].partition_point(|start| *start < range.max);
             lo..hi.max(lo)
         };
         egui::ScrollArea::horizontal()
@@ -1218,8 +1250,8 @@ impl ImportTool {
                         continue;
                     };
                     let rect = egui::Rect::from_min_size(
-                        origin + egui::vec2(NUM + c as f32 * COL, 0.),
-                        egui::vec2(COL - crate::tokens::S, header_h),
+                        origin + egui::vec2(left[c], 0.),
+                        egui::vec2(left[c + 1] - left[c] - crate::tokens::S, header_h),
                     );
                     ui.scope_builder(
                         egui::UiBuilder::new()
@@ -1246,11 +1278,7 @@ impl ImportTool {
                 let cols = visible(viewport.x_range());
                 for r in lo..hi.max(lo) {
                     let y = origin.y + r as f32 * row_h;
-                    let omitted = omit
-                        && (0..preview.cols).any(|c| {
-                            columns.get(c).is_some_and(|col| col.selected)
-                                && preview.is_missing(r, c)
-                        });
+                    let omitted = omit && preview.omits(r, columns, omit_empty);
                     painter.hline(
                         egui::Rangef::new(origin.x, origin.x + width),
                         y + row_h - 0.5,
@@ -1265,8 +1293,8 @@ impl ImportTool {
                     );
                     for c in cols.clone() {
                         let rect = egui::Rect::from_min_size(
-                            egui::pos2(origin.x + NUM + c as f32 * COL, y),
-                            egui::vec2(COL, row_h),
+                            egui::pos2(origin.x + left[c], y),
+                            egui::vec2(left[c + 1] - left[c], row_h),
                         );
                         let included = columns.get(c).is_some_and(|col| col.selected);
                         if preview.is_missing(r, c) && included {
@@ -1512,6 +1540,14 @@ impl App for ImportTool {
              end\n\
              app_miss = ismissing(app_T);\n",
         );
+        let told_apart = self.omit_rows && !self.omit_empty;
+        if told_apart {
+            // Read as text, only a cell without any text is missing.
+            code.push_str(&format!(
+                "app_T = readtable({file}, setvartype(app_o, 'string'));\n\
+                 app_empty = ismissing(app_T(1:min({rows}, height(app_T)), :));\n"
+            ));
+        }
         let names = PROBE_COMMON
             .iter()
             .chain(if sheet {
@@ -1519,6 +1555,7 @@ impl App for ImportTool {
             } else {
                 PROBE_TEXT.as_slice()
             })
+            .chain(told_apart.then_some(&"app_empty"))
             .map(|s| (*s).to_owned())
             .collect();
         (code, names)
@@ -1615,17 +1652,19 @@ impl App for ImportTool {
             _ => return Err("Import Tool: the preview is not a cell array".into()),
         };
         let (rows, cols) = (text.first().map_or(0, |c| c.len()), text.len());
-        let missing = match outputs.get("app_miss") {
+        let flags = |name: &str| match outputs.get(name) {
             Some(matrust::Array::Logical(m)) if m.rows() == rows && m.cols() == cols => {
                 m.data().to_vec()
             }
             _ => vec![0; rows * cols],
         };
+        let (missing, empty) = (flags("app_miss"), flags("app_empty"));
         self.preview = Some(Preview {
             rows,
             cols,
             text,
             missing,
+            empty,
         });
         self.created = Some(Created {
             size: numbers(outputs, "app_size")?
@@ -1825,7 +1864,7 @@ impl crate::Workspace {
                 .and_then(|s| s.path.parent().map(Path::to_path_buf))
                 .filter(|p| p.is_dir())
                 .unwrap_or_else(|| self.folder.clone());
-            rfd::FileDialog::new()
+            crate::file_dialogs::FileDialog::new()
                 .set_directory(folder)
                 .add_filter("Text and spreadsheet files", &EXTENSIONS)
                 .add_filter("All files", &["*"])

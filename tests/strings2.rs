@@ -255,11 +255,8 @@ fn regexp_cell_inputs_keep_their_shape() {
 #[test]
 fn regexp_rejects_what_it_cannot_translate() {
     for (code, needle) in [
-        ("r = regexp('abab','(?<=a)b');", "lookahead and lookbehind"),
-        ("r = regexp('abcd','b(?=c)');", "lookahead and lookbehind"),
-        (r"r = regexp('abab','(ab)\1','match');", "backreferences"),
-        ("r = regexp('aaa','(?>a+)');", "atomic groups"),
-        ("r = regexp('aaa','a++');", "possessive"),
+        ("r = regexp('ab','(a)?(?(1)b|c)');", "conditional"),
+        (r"r = regexp('abab','(a)\2');", "there is no token 2"),
         ("r = regexp('abc');", "Not enough input arguments."),
         (
             "r = regexp(123,'1');",
@@ -275,7 +272,7 @@ fn regexp_rejects_what_it_cannot_translate() {
         ),
         ("r = regexp('ab','[a');", "unterminated"),
         (
-            "r = regexprep('abc','b','${upper($0)}');",
+            "r = regexprep('abc','b','${custom($0)}');",
             "dynamic replacement",
         ),
         ("r = regexprep('abc','b');", "Not enough input arguments."),
@@ -284,6 +281,66 @@ fn regexp_rejects_what_it_cannot_translate() {
         assert!(message.contains(needle), "{code}: {message}");
         assert!(!message.contains("panicked"), "{code}: {message}");
     }
+}
+
+/// The matches agree with Python's re module, which has the same rules here.
+#[test]
+fn regexp_look_around_and_references() {
+    for (code, expected) in [
+        ("regexp('abcd','b(?=c.)')", "double1x1 2"),
+        (
+            r"regexp('5 kg, 6 m, 70 kg','\d+(?= kg)','match')",
+            "cell1x2{char1x1'5',char1x2'70'}",
+        ),
+        (
+            r"regexp('a $15 b 20 $7','(?<=\$)\d+','match')",
+            "cell1x2{char1x2'15',char1x1'7'}",
+        ),
+        (
+            r"regexp('unsafe safe unit it','\<(?!un)\w+','match')",
+            "cell1x2{char1x4'safe',char1x2'it'}",
+        ),
+        (
+            r"regexprep('007 100 0x 05','(?<!\d)0+(?=\d)','')",
+            "char1x10'7 100 0x 5'",
+        ),
+        // A lookbehind may have parts of any length.
+        ("regexp('abab','(?<=a+)b')", "double1x2 [2 4]"),
+        (
+            r"regexp('aabbcd dd','(\w)\1','tokens')",
+            "cell1x3{cell1x1{char1x1'a'},cell1x1{char1x1'b'},cell1x1{char1x1'd'}}",
+        ),
+        (
+            r"regexp('ababxaxa','(a.)\1','match','once')",
+            "char1x4'abab'",
+        ),
+        (
+            "regexp('x1=x1; y2=y3','(?<v>[a-z]\\d)=\\k<v>','match','once')",
+            "char1x5'x1=x1'",
+        ),
+        ("regexp('aaab','(?>a+)b')", "double1x1 1"),
+        ("isempty(regexp('aaa','(?>a+)a'))", "logical1x1 true"),
+        ("isempty(regexp('aaa','a++a'))", "logical1x1 true"),
+        // Assertions alone match no characters, so there is nothing to give.
+        ("isempty(regexp('x','(?=x)'))", "logical1x1 true"),
+        ("regexp('xax','(?=a)','start','emptymatch')", "double1x1 2"),
+        // Positions count characters of the text, also behind longer ones.
+        ("regexp('\u{e9}\u{1f600}xy','x(?=y)')", "double1x1 4"),
+        (
+            "regexp('Ab aB','(?<=a)b','start','ignorecase')",
+            "double1x2 [2 5]",
+        ),
+    ] {
+        assert_eq!(v(code), expected, "{code}");
+    }
+}
+
+#[test]
+fn regexp_that_would_run_forever_stops() {
+    let start = std::time::Instant::now();
+    let message = err("r = regexp(repmat('a',1,200),'(?=a)(a+)+\\1b');");
+    assert!(message.contains("too many steps"), "{message}");
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
 
 #[test]
@@ -702,12 +759,95 @@ fn reference_conversions_and_classes() {
     );
 }
 
-/// Reference cases with known behavior differences in MatRust.
-const REFERENCE_DIFFERENCES: &[&str] = &[
-    "a30", "a31", "a44", "a49", "a50", "b06", "b20", "b33", "c19", "d18", "e04", "f01", "h17",
-];
+#[test]
+fn literal_contexts_and_references_preserve_overlaps_positions_and_tokens() {
+    assert_eq!(v("regexp('aaab','aa(?=b)')"), "double1x1 2");
+    assert_eq!(v("regexp('aaab','(?<=a)aa')"), "double1x1 2");
+    assert_eq!(
+        v("regexpi('AbaBa','(?<=a)(b)(?=A)','tokens')"),
+        "cell1x2{cell1x1{char1x1'b'},cell1x1{char1x1'B'}}"
+    );
+    assert_eq!(v("regexp('😀bbcb','(?<!😀)b(?!c)')"), "double1x1 6");
+    assert_eq!(v("regexprep('aaab','aa(?=b)','X')"), "char1x3'aXb'");
+    assert_eq!(
+        v("regexprep('abab','(?<=a)(b)','[$1]',2)"),
+        "char1x6'aba[b]'"
+    );
+    assert_eq!(v(r"regexprep('abba','(a)(b)\2\1','$2$1')"), "char1x2'ba'");
+    assert_eq!(v(r"regexp('étéété','(été)\1','end')"), "double1x1 6");
+    assert_eq!(v(r"regexp('aa','(a)?\1')"), "double1x1 1");
+    assert!(err(r"r=regexp('aa','(a)\10');").contains("backreferences"));
+}
 
-/// Every other reference case gives the reference's value.
+#[test]
+fn default_nonempty_matches_do_not_share_cache_entries_with_emptymatch() {
+    for _ in 0..2 {
+        assert_eq!(v("regexp('aab','a*?')"), "double1x2 [1 2]");
+        assert_eq!(v("regexp('aab','a*?','emptymatch')"), "double1x4 [1 2 3 4]");
+        assert_eq!(v("regexprep('aa','a*?','X',2)"), "char1x2'aX'");
+        assert_eq!(
+            v("regexprep('aa','a*?','X','emptymatch')"),
+            "char1x5'XaXaX'"
+        );
+        assert_eq!(v("regexp('ab','|b')"), "double1x1 2");
+        assert_eq!(
+            v("regexp('aaa','(a{0,2}?)','once','tokens')"),
+            "cell1x1{char1x1'a'}"
+        );
+        assert_eq!(v("regexp('aA','a')"), "double1x1 1");
+        assert_eq!(v("regexpi('aA','a')"), "double1x2 [1 2]");
+    }
+}
+
+#[test]
+fn case_transforms_cover_text_cells_string_arrays_and_output_bounds() {
+    for _ in 0..2 {
+        assert_eq!(v("regexprep('ABC','b','x','ignorecase')"), "char1x3'AxC'");
+        assert_eq!(v("regexprep('ABC','b','x','preservecase')"), "char1x3'AXC'");
+    }
+    assert_eq!(
+        v("regexprep('a A','a','xy','preservecase',2)"),
+        "char1x4'a XY'"
+    );
+    assert_eq!(
+        v("regexprep('ABC Abc abc aBc','abc','xY','preservecase')"),
+        "char1x11'XY Xy xy xY'"
+    );
+    assert_eq!(
+        v("regexprep({'B','b'},'b','x','preservecase')"),
+        "cell1x2{char1x1'X',char1x1'x'}"
+    );
+    assert_eq!(v("regexprep('ab','(a)|(b)','${upper($2)}')"), "char1x1'B'");
+    assert_eq!(
+        v("regexprep('ßÖ','(ß)(Ö)','${lower($2)}${upper($1)}')"),
+        "char1x3'öSS'"
+    );
+    assert_eq!(
+        v(r"regexprep('b','b','\${upper($0)}')"),
+        "char1x12'${upper($0)}'"
+    );
+    assert!(err("r=regexprep('a','a','${lower($2)}');").contains("unknown"));
+    assert!(err("r=regexprep('a','a','${upper($0)');").contains("dynamic"));
+    let mut engine = Engine::default();
+    engine
+        .execute(
+            r#"assert(isequal(regexprep(["ABC" "abc"],'b','q','preservecase'),["AQC" "aqc"]));"#,
+        )
+        .unwrap();
+    assert!(
+        engine
+            .execute("r=regexprep(repmat('ß',1,32769),'(.+)','${upper($1)}');")
+            .is_err()
+    );
+}
+
+#[test]
+fn str2double_reads_character_matrices_in_storage_order_but_cells_require_rows() {
+    let mut engine = Engine::default();
+    engine.execute("assert(str2double(['12';'34'])==1324); assert(str2double(['12';'+i'])==1+2i); assert(isnan(str2double(['1x';'20']))); t=str2double({['12';'34'],'2'}); assert(isnan(t(1)) && t(2)==2);").unwrap();
+}
+
+/// Every case is checked against its recorded class, shape and value.
 fn check_reference(cases: &str, matlab: &str) {
     let expected: std::collections::HashMap<&str, &str> = matlab
         .lines()
@@ -719,9 +859,6 @@ fn check_reference(cases: &str, matlab: &str) {
             continue;
         };
         let id = id.trim();
-        if REFERENCE_DIFFERENCES.contains(&id) {
-            continue;
-        }
         let shown = case_output(code.trim());
         if expected.get(id) != Some(&shown.as_str()) {
             wrong.push(format!(
@@ -747,4 +884,149 @@ fn reference_batch_b_matches_reference() {
         include_str!("fixtures/strings2/cases-b.txt"),
         include_str!("fixtures/strings2/batch-b-expected.txt"),
     );
+}
+
+#[test]
+fn regexprep_reuses_groups_across_unicode_empty_and_optional_matches() {
+    assert_eq!(
+        v("regexprep('a😄ba','(a*)','<$1>','emptymatch')"),
+        "char1x11'<a>😄<>b<a>'"
+    );
+    assert_eq!(v("regexprep('aaa','a*','-','emptymatch')"), "char1x1'-'");
+    assert_eq!(
+        v("regexprep('abc','(?<x>b)','$<missing>|$<x>')"),
+        "char1x4'a|bc'"
+    );
+    assert_eq!(
+        v("regexprep('abba','(?<a>a)|(b)','$<a>-$2')"),
+        "char1x8'a--b-ba-'"
+    );
+    assert_eq!(
+        v("regexprep('aaba','(a*)','[$0]',2,'emptymatch')"),
+        "char1x6'aab[a]'"
+    );
+}
+
+#[test]
+fn regexprep_char_row_fast_paths_preserve_captures_options_and_unicode() {
+    // Repeated char-row capture, named capture, literal, and unchanged calls
+    // exercise the cached rule and direct UTF-16 paths.
+    let mut e = Engine::default();
+    e.execute(
+        r"s = repmat('alpha,beta,gamma,', 1, 100);
+          for k = 1:5
+              t = regexprep(s, 'a(\w)', '$1A');
+              u = regexprep(s, 'a(?<v>\w)', '$<v>A');
+              l = regexprep(s, 'a', 'X');
+              n = regexprep(s, 'z(\w)', '$1Z');
+          end
+          ca = sum(t == 'A');
+          cu = sum(u == 'A');
+          cl = sum(l == 'X');
+          same = strcmp(t, u);
+          kept = strcmp(n, s);",
+    )
+    .unwrap();
+    assert_eq!(e.variables["ca"].data()[0], 200.);
+    assert_eq!(e.variables["cu"].data()[0], 200.);
+    assert_eq!(e.variables["cl"].data()[0], 500.);
+    assert_eq!(e.logical_variables["same"].data()[0], 1);
+    assert_eq!(e.logical_variables["kept"].data()[0], 1);
+
+    // Variable-length replacements, once/nth, ignorecase, and multi-rule chains
+    // transitioning ASCII -> non-ASCII -> ASCII.
+    assert_eq!(
+        v(r"regexprep(repmat('a1b2',1,2),'a(\d)','[$1]')"),
+        "char1x10'[1]b2[1]b2'"
+    );
+    assert_eq!(
+        v(r"regexprep('alpha,beta,gamma,','a(\w)','$1A',2)"),
+        "char1x17'alpha,beta,gmAma,'"
+    );
+    assert_eq!(
+        v(r"regexprep('aBaBa','a(b)','$1A','ignorecase')"),
+        "char1x5'BABAa'"
+    );
+    assert_eq!(
+        v(r"regexprep('aBaBa','a(b)','$1A','ignorecase',2)"),
+        "char1x5'aBBAa'"
+    );
+    assert_eq!(
+        v(r"regexprep(repmat('a1',1,3),{'\d','ü'},{'ü','!'})"),
+        "char1x6'a!a!a!'"
+    );
+
+    // Non-ASCII boundary, Unicode case folding (U+212A Kelvin sign),
+    // dotexceptnewline, backtracking (+ overlap), and lazy quantifiers.
+    assert_eq!(v(r"regexprep('a1é','a(\d)','$1A')"), "char1x3'1Aé'");
+    assert_eq!(v("regexprep('a😄ba','a.','X')"), "char1x3'Xba'");
+    assert_eq!(v(r"regexprep('a😄ba','a(\w)','$1A')"), "char1x5'a😄ba'");
+    assert_eq!(
+        v("regexprep(char(8490),'k','X','ignorecase')"),
+        "char1x1'X'"
+    );
+    assert_eq!(
+        v(r"regexprep(sprintf('a\nb'),'.','X','dotexceptnewline')"),
+        "char1x3'X\\nX'"
+    );
+    assert_eq!(v("regexprep('abbbbc','ab+','X')"), "char1x2'Xc'");
+    assert_eq!(v("regexprep('aaaa','a+a','X')"), "char1x1'X'");
+    assert_eq!(v(r"regexprep('a123b','(\w+)b','[$1]')"), "char1x6'[a123]'");
+    assert_eq!(
+        v(r"regexprep('a123b','(\d+?)','<$1>')"),
+        "char1x11'a<1><2><3>b'"
+    );
+    assert_eq!(
+        v(r"regexprep('cat scatter','\<cat\>','dog')"),
+        "char1x11'dog scatter'"
+    );
+    // Consecutive hyphens in a bracket expression do not create a
+    // second range extending from '-' through 'b' (which includes digits).
+    assert_eq!(v("regexprep('a1b-2z','[a-z--b]','X')"), "char1x6'X1XX2X'");
+    // Non-terminal `+` falls back to linear-time regex (no quadratic scan).
+    assert_eq!(
+        v("numel(regexprep(repmat('a',1,65536),'a+b','X'))"),
+        "double1x1 65536"
+    );
+}
+
+#[test]
+fn regexprep_fast_paths_respect_limits_and_cancellation() {
+    let e = err("r = regexprep(repmat('a',1,40000),'a','bb');");
+    assert!(e.contains("65536"), "{e}");
+    let e = err(r"r = regexprep(repmat('a1',1,25000),'a(\d)','[$1$1]');");
+    assert!(e.contains("65536"), "{e}");
+
+    let mut engine = Engine::default();
+    engine
+        .execute("s = repmat('alpha,beta,gamma,', 1, 300);")
+        .unwrap();
+    engine
+        .cancellation()
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let e = engine
+        .execute(r"r = regexprep(s, 'a(\w)', '$1A');")
+        .unwrap_err();
+    assert!(e.contains("cancelled"), "{e}");
+}
+
+#[test]
+fn repeated_literals_retain_overlaps_and_unicode_capture_offsets() {
+    let mut engine = Engine::default();
+    engine
+        .execute(
+            r#"
+        a=repmat('a',1,16384);
+        s=[a a a 'b'];
+        assert(isequal(regexp(s,a),[1 16385 32769]));
+        assert(regexp(s,[a '(?=b)'])==32769);
+        assert(isempty(regexp(s,[a '(?=c)'])));
+        assert(isequal(regexprep(s,['(' a ')(?=b)'],'[$1]'),[a a '[' a ']b']));
+        k=repmat('k',1,256);
+        t=[repmat(char(8490),1,255) 'K'];
+        assert(isequal(regexpi(['x' t 'y'],k,'end'),257));
+        assert(isequal(regexprep(['x' t 'y'],['(' k ')'],'[$1]','ignorecase'),['x[' t ']y']));
+    "#,
+        )
+        .unwrap();
 }

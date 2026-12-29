@@ -3,8 +3,9 @@
 //! `Engine::spath_folders` (current folder first, then these folders).
 use super::{Engine, Execution, Value, envx_arity, envx_path_text, envx_text};
 use crate::{Array, Matrix, Result};
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::BTreeSet;
 use std::{
-    collections::BTreeSet,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -23,6 +24,7 @@ const NAMES: &[&str] = &[
 /// Folders on the path and folders one genpath walk may return.
 const MAX_FOLDERS: usize = 10_000;
 /// Directory entries one genpath walk may inspect.
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_ENTRIES: usize = 1_000_000;
 /// Text of one path argument (a genpath result of many folders).
 const MAX_TEXT: usize = 8 * 1024 * 1024;
@@ -71,7 +73,8 @@ fn spath_absolute(engine: &Engine, path: PathBuf) -> Result<PathBuf> {
     }
 }
 
-fn spath_prefdir(engine: &Engine) -> Result<PathBuf> {
+/// The folder of `prefdir`: MatRust's settings and the desktop's session.
+pub fn preferences_folder(engine: &Engine) -> Result<PathBuf> {
     let path = if let Some(folder) = spath_env(engine, "MATRUST_PREFDIR") {
         PathBuf::from(folder)
     } else if let Some(file) = spath_env(engine, "MATRUST_SESSION_PATH") {
@@ -243,7 +246,7 @@ impl Engine {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut warnings = Vec::new();
-            let prefdir = match spath_prefdir(self) {
+            let prefdir = match preferences_folder(self) {
                 Ok(folder) => folder,
                 Err(e) => return vec![format!("Warning: {e}")],
             };
@@ -316,7 +319,8 @@ impl Engine {
         if entry.contains("://") {
             return None;
         }
-        let path = Path::new(entry);
+        let home = super::super::file_commands::home_path(entry);
+        let path = home.as_deref().unwrap_or_else(|| Path::new(entry));
         let path = if path.is_relative() {
             self.current_folder()?.join(path)
         } else {
@@ -395,11 +399,11 @@ impl Engine {
         let value = match name {
             "prefdir" => {
                 envx_arity(args, 0, 0)?;
-                envx_text(envx_path_text(&spath_prefdir(self)?))
+                envx_text(envx_path_text(&preferences_folder(self)?))
             }
             "userpath" => {
                 envx_arity(args, 0, 1)?;
-                let prefdir = spath_prefdir(self)?;
+                let prefdir = preferences_folder(self)?;
                 let old_userpath = spath_userpath(self, &prefdir)?;
                 if let Some(arg) = args.first() {
                     let text = self.spath_string("userpath", arg)?;
@@ -474,7 +478,7 @@ impl Engine {
                                 spath_absolute(self, PathBuf::from(file))?
                             }
                             Some(_) => return Err("savepath: filename is empty".into()),
-                            None => spath_prefdir(self)?.join("pathdef.m"),
+                            None => preferences_folder(self)?.join("pathdef.m"),
                         };
                         spath_write(&file, &spath_pathdef(self.spath_list())?)
                     })();
@@ -507,10 +511,15 @@ impl Engine {
                     return Ok(vec![envx_text(old)]);
                 }
                 #[cfg(target_arch = "wasm32")]
-                return Err(super::super::browser::NO_FILES.into());
-                let folders = self.spath_entries("path", args, out)?;
-                self.spath_store("path", folders)?;
-                envx_text(old)
+                {
+                    return Err(super::super::browser::NO_FILES.into());
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let folders = self.spath_entries("path", args, out)?;
+                    self.spath_store("path", folders)?;
+                    envx_text(old)
+                }
             }
             "addpath" => {
                 if args.is_empty() {
@@ -602,7 +611,10 @@ impl Engine {
                     let _ = text;
                     return Ok(vec![envx_text("")]);
                 }
-                envx_text(self.spath_genpath(&text)?)
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    envx_text(self.spath_genpath(&text)?)
+                }
             }
             _ => {
                 envx_arity(args, 0, 0)?;
@@ -620,6 +632,7 @@ impl Engine {
     /// The folder and its subfolders, depth first in sorted name order, each
     /// followed by pathsep; class (@), package (+), hidden (.), private and
     /// resources folders are left out. A missing folder gives ''.
+    #[cfg(not(target_arch = "wasm32"))]
     fn spath_genpath(&self, text: &str) -> Result<String> {
         if text.is_empty() || text.contains("://") {
             return Ok(String::new());

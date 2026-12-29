@@ -5,7 +5,8 @@
 use super::{
     App, AppKind, Outputs, Request, Runner, Snapshot, field, name_field, number, short, unused_name,
 };
-use eframe::egui;
+use crate::egui;
+use crate::response_plot::BoxZoom;
 use matrust::Array;
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -574,9 +575,11 @@ impl ModelReducer {
             "[mr_probe_y_0, mr_probe_t] = step({model});\n\
              [mr_probe_mag_0, mr_probe_ph_0, mr_probe_w] = bode({model});\n\
              mr_probe_h = freqresp({model}, mr_probe_w);\n\
-             mr_probe_dc = dcgain({model});\n"
+             mr_probe_dc = dcgain({model}); mr_probe_g = max(abs(mr_probe_dc(:)));\n"
         );
-        let mut outputs = vec!["mr_probe_t".to_owned(), "mr_probe_w".to_owned()];
+        let mut outputs = ["mr_probe_t", "mr_probe_w", "mr_probe_g"]
+            .map(String::from)
+            .to_vec();
         let models = std::iter::once((0, model.as_str()))
             .chain(plan.reduced.iter().map(|(id, v)| (*id, v.as_str())));
         for (id, m) in models {
@@ -657,6 +660,13 @@ impl App for ModelReducer {
         let read = |name: &str| numbers(outputs, name);
         let t = read("mr_probe_t")?;
         let w = read("mr_probe_w")?;
+        // A difference in the last digits of the gain is the rounding of the
+        // two calculations, not a property of the reduced model.
+        let gain = read("mr_probe_g")?.first().copied().unwrap_or(0.);
+        let beyond_rounding = |d: f64| {
+            let rounding = gain.is_finite() && d <= 1e-12 * gain;
+            if rounding { 0. } else { d }
+        };
         let curve = |id: u32, name: String, color: Option<usize>| -> Result<Response, String> {
             let part = |p: &str| read(&format!("mr_probe_{p}_{id}"));
             let y = part("y")?;
@@ -671,7 +681,7 @@ impl App for ModelReducer {
             } else {
                 (
                     part("e")?.first().copied().unwrap_or(f64::NAN),
-                    part("d")?.first().copied().unwrap_or(f64::NAN),
+                    beyond_rounding(part("d")?.first().copied().unwrap_or(f64::NAN)),
                 )
             };
             Ok(Response {
@@ -707,11 +717,7 @@ impl App for ModelReducer {
         Ok(())
     }
     fn prepare(&mut self, ws: &Snapshot) {
-        if self.model.is_empty()
-            && let Some((name, _)) = ws.lti_models().next()
-        {
-            self.model = name.to_owned();
-        }
+        super::keep_model(&mut self.model, ws);
         if self.model != self.last_model {
             // A new model: orders follow its suggestion, no state is
             // eliminated, and the old comparison no longer applies.
@@ -821,8 +827,7 @@ impl App for ModelReducer {
         let bars = (height * 0.3).clamp(120., 240.);
         self.hsv_chart(ui, &info, width, bars);
         ui.add_space(crate::tokens::S);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(crate::tokens::XS, crate::tokens::XS);
+        super::tab_row(ui, |ui| {
             for view in View::ALL {
                 if crate::tokens::tab(ui, self.view == view, view.label()).clicked() {
                     self.view = view;
@@ -836,12 +841,18 @@ impl App for ModelReducer {
             return;
         };
         match self.view {
-            View::Step => response_chart(ui, "mr_step", c, width, rest, Curve::Step),
+            View::Step => {
+                response_chart(ui, "mr_step", c, width, rest, Curve::Step, None);
+            }
             View::Bode => {
                 let half = ((rest - crate::tokens::S) / 2.).max(80.);
-                response_chart(ui, "mr_magnitude", c, width, half, Curve::Magnitude);
+                let mut column = crate::response_plot::Column::new(ui, ("mr_bode", &c.model));
+                let both = Some(&mut column);
+                response_chart(ui, "mr_magnitude", c, width, half, Curve::Magnitude, both);
                 ui.add_space(crate::tokens::S);
-                response_chart(ui, "mr_phase", c, width, half, Curve::Phase);
+                let both = Some(&mut column);
+                response_chart(ui, "mr_phase", c, width, half, Curve::Phase, both);
+                column.finish(ui);
             }
             View::PoleZero => roots_chart(ui, c, width, rest, info.ts != 0.),
         }
@@ -1116,7 +1127,8 @@ impl ModelReducer {
                 None => keep.push(bar),
             }
         }
-        let response = egui_plot::Plot::new("mr_hsv")
+        let legend = super::ChartLegend::new(ui, "mr_hsv");
+        let response = crate::response_plot::new_plot("mr_hsv")
             .width(width)
             .height(height)
             .show_background(false)
@@ -1125,28 +1137,26 @@ impl ModelReducer {
             .allow_zoom(false)
             .allow_boxed_zoom(false)
             .allow_double_click_reset(false)
-            .legend(egui_plot::Legend::default())
+            .legend(legend.place())
             .include_y(floor)
             .include_y(ceiling)
             .x_axis_label("State")
             .y_axis_label("Hankel singular value")
-            .y_axis_formatter(|mark, _| short(10_f64.powf(mark.value)))
-            .show(ui, |plot| {
-                let kept_label = if kept.is_some() { "Kept" } else { "Stable" };
-                plot.bar_chart(egui_plot::BarChart::new(kept_label, keep).color(p.accent));
-                if !drop.is_empty() {
-                    plot.bar_chart(
-                        egui_plot::BarChart::new("Removed", drop).color(p.text_disabled),
-                    );
-                }
-                if !unstable.is_empty() {
-                    plot.bar_chart(
-                        egui_plot::BarChart::new("Unstable (always kept)", unstable)
-                            .color(p.warning),
-                    );
-                }
-                plot.pointer_coordinate()
-            });
+            .x_grid_spacer(state_marks);
+        let response = crate::response_plot::log_y(response).show(ui, |plot| {
+            let kept_label = if kept.is_some() { "Kept" } else { "Stable" };
+            plot.bar_chart(egui_plot::BarChart::new(kept_label, keep).color(p.accent));
+            if !drop.is_empty() {
+                plot.bar_chart(egui_plot::BarChart::new("Removed", drop).color(p.text_disabled));
+            }
+            if !unstable.is_empty() {
+                plot.bar_chart(
+                    egui_plot::BarChart::new("Unstable (always kept)", unstable).color(p.warning),
+                );
+            }
+            plot.pointer_coordinate()
+        });
+        legend.settle(ui, &response.transform);
         if response.response.clicked()
             && let Some(point) = response.inner
         {
@@ -1224,6 +1234,18 @@ enum Curve {
     Phase,
 }
 
+/// Grid lines of the bar chart: states have whole numbers only.
+fn state_marks(input: egui_plot::GridInput) -> Vec<egui_plot::GridMark> {
+    let (from, to) = input.bounds;
+    let step = ((to - from) / 10.).ceil().max(1.);
+    ((from / step).ceil() as i64..=(to / step).floor() as i64)
+        .map(|k| egui_plot::GridMark {
+            value: k as f64 * step,
+            step_size: step,
+        })
+        .collect()
+}
+
 fn response_chart(
     ui: &mut egui::Ui,
     id: &str,
@@ -1231,65 +1253,76 @@ fn response_chart(
     width: f32,
     height: f32,
     curve: Curve,
+    mut column: Option<&mut crate::response_plot::Column>,
 ) {
     let p = crate::tokens::palette(ui.ctx());
     let log_x = curve != Curve::Step;
     let (x, y) = match curve {
-        Curve::Step => ("Time", "Amplitude"),
-        Curve::Magnitude => ("Frequency", "Magnitude (dB)"),
-        Curve::Phase => ("Frequency", "Phase (deg)"),
+        Curve::Step => ("Time (s)", "Amplitude"),
+        Curve::Magnitude => ("Frequency (rad/s)", "Magnitude (dB)"),
+        Curve::Phase => ("Frequency (rad/s)", "Phase (deg)"),
     };
-    egui_plot::Plot::new(id)
+    let left = ui.available_rect_before_wrap().left();
+    let legend = super::ChartLegend::new(ui, id);
+    let mut chart = crate::response_plot::new_plot(id)
         .width(width)
         .height(height)
         .show_background(false)
         .allow_scroll(false)
-        .legend(egui_plot::Legend::default())
+        .legend(legend.place())
         .x_axis_label(x)
         .y_axis_label(y)
-        .x_axis_formatter(move |mark, _| {
-            short(if log_x {
-                10_f64.powf(mark.value)
-            } else {
-                mark.value
-            })
-        })
-        .show(ui, |plot| {
-            for r in std::iter::once(&c.original).chain(&c.reduced) {
-                let points = match curve {
-                    Curve::Step => &r.step,
-                    Curve::Magnitude => &r.magnitude,
-                    Curve::Phase => &r.phase,
-                };
-                let points: Vec<[f64; 2]> = points
-                    .iter()
-                    .copied()
-                    .filter(|[a, b]| a.is_finite() && b.is_finite())
-                    .collect();
-                let line = egui_plot::Line::new(&r.name, points);
-                plot.line(match r.color {
-                    Some(k) => line.color(colour(k)).width(1.5),
-                    None => line
-                        .color(p.text)
-                        .width(1.5)
-                        .style(egui_plot::LineStyle::dashed_loose()),
-                });
-            }
-        });
+        .x_axis_formatter(|mark, _| short(mark.value));
+    if log_x {
+        chart = crate::response_plot::log_x(chart);
+    }
+    if let Some(column) = &column {
+        chart = column.align(chart);
+    }
+    let chart_shown = chart.show_box_zoom(ui, |plot| {
+        let entry = |r: &Response| (r.name.clone(), r.color.map_or(p.text, colour));
+        let curves: Vec<_> = std::iter::once(&c.original).chain(&c.reduced).collect();
+        legend.list(plot, curves.iter().map(|r| entry(r)));
+        for r in curves {
+            let points = match curve {
+                Curve::Step => &r.step,
+                Curve::Magnitude => &r.magnitude,
+                Curve::Phase => &r.phase,
+            };
+            let points: Vec<[f64; 2]> = points
+                .iter()
+                .copied()
+                .filter(|[a, b]| a.is_finite() && b.is_finite())
+                .collect();
+            let line = egui_plot::Line::new(&r.name, points);
+            plot.line(match r.color {
+                Some(k) => line.color(colour(k)).width(1.5),
+                None => line
+                    .color(p.text)
+                    .width(1.5)
+                    .style(egui_plot::LineStyle::dashed_loose()),
+            });
+        }
+    });
+    if let Some(column) = &mut column {
+        column.settle(left, &chart_shown.transform);
+    }
+    legend.settle(ui, &chart_shown.transform);
 }
 
 fn roots_chart(ui: &mut egui::Ui, c: &Comparison, width: f32, height: f32, discrete: bool) {
     let p = crate::tokens::palette(ui.ctx());
-    egui_plot::Plot::new("mr_roots")
+    let legend = super::ChartLegend::new(ui, "mr_roots");
+    let chart_shown = crate::response_plot::new_plot("mr_roots")
         .width(width)
         .height(height)
         .show_background(false)
         .allow_scroll(false)
         .data_aspect(1.)
-        .legend(egui_plot::Legend::default())
+        .legend(legend.place())
         .x_axis_label("Real")
         .y_axis_label("Imaginary")
-        .show(ui, |plot| {
+        .show_box_zoom(ui, |plot| {
             if discrete {
                 let circle: Vec<[f64; 2]> = (0..=180)
                     .map(|k| {
@@ -1326,4 +1359,5 @@ fn roots_chart(ui: &mut egui::Ui, c: &Comparison, width: f32, height: f32, discr
                 );
             }
         });
+    legend.settle(ui, &chart_shown.transform);
 }

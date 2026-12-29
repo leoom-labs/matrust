@@ -194,7 +194,7 @@ pub(super) fn scrollbar_handle(p: &tokens::Palette) -> egui::Color32 {
 
 /// egui paints the handle with the widget `bg_fill` (inactive, hovered on the
 /// handle, active while dragged) and the track with `extreme_bg_color`.
-fn apply_scrollbar_paint(style: &mut egui::Style, p: &tokens::Palette) {
+pub(super) fn apply_scrollbar_paint(style: &mut egui::Style, p: &tokens::Palette) {
     style.spacing.scroll = scroll_style();
     style.visuals.extreme_bg_color = egui::Color32::TRANSPARENT;
     let radius = egui::CornerRadius::same((style.spacing.scroll.bar_width * 0.5) as u8);

@@ -9,6 +9,8 @@ pub enum Action {
     Script(String),
     /// App Export: publish only after the complete script succeeds.
     ExportScript(String),
+    /// An app's "Apply to figure": the same rule, and the figures change.
+    ApplyAppScript(String),
     ExportVolumeSettings(Box<super::apps::volume_viewer::LabelSettingsExport>),
     /// A Filter Designer Apply script, published only if it completes.
     Apply(String),
@@ -85,6 +87,8 @@ pub struct Toolkits {
     last_node_edit_frame: Option<u64>,
     // An app command clicked in the Apps action row, handled with this frame's pass.
     row_action: Option<Action>,
+    /// Someone asked for an app: its window comes to the front.
+    pub raise_window: bool,
     pub message: String,
 }
 
@@ -104,6 +108,7 @@ impl Default for Toolkits {
             preview: Default::default(),
             last_node_edit_frame: None,
             row_action: None,
+            raise_window: false,
             message: String::new(),
         }
     }
@@ -133,6 +138,7 @@ impl Toolkits {
             Tool::App(kind) => self.apps.open(kind),
         }
         self.selected_tool = Some(tool);
+        self.raise_window = true;
     }
     /// Open tabs for the session layout; `None` when no tool is open.
     pub fn tab_layout(&self) -> Option<matrust::session::ToolTabs> {
@@ -169,6 +175,7 @@ impl Toolkits {
         if let Some(tool) = selected {
             self.select_tool(tool);
         }
+        self.raise_window = false;
         selected
     }
     /// Open tool tabs in opening order.

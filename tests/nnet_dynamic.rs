@@ -1324,3 +1324,35 @@ fn feedback_and_derived_metadata_setters_reject_changes() {
         );
     }
 }
+
+/// Fault 167: which input a weight plane shows, and near and far neighbours the
+/// right way round: the published page of plotsomnd has dark for far apart.
+#[test]
+fn som_figures_name_their_inputs_and_darken_long_distances() {
+    let mut e = Engine::default();
+    // Three neurons in a row, at 0, 1 and 9.
+    run(
+        &mut e,
+        "n=configure(selforgmap([3 1],100,3,'gridtop'),[0 9]); n=setwb(n,[0;1;9]); plotsomnd(n);",
+    );
+    let (_, axes) = e.figure.as_ref().unwrap().all_axes().next().unwrap();
+    let mut links: Vec<_> = axes
+        .series
+        .iter()
+        .filter(|s| s.label == "Distance")
+        .map(|s| (s.points.iter().next().unwrap()[0], s.color.map(i32::from)))
+        .collect();
+    links.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let [(_, near), (_, far)] = links[..] else {
+        panic!("{links:?}")
+    };
+    assert!(near[0] > far[0] + 60 && near[1] > far[1] + 60, "{links:?}");
+    run(
+        &mut e,
+        "n=configure(selforgmap([2 2]),[0 1 0;0 0 1;1 1 0]); f=plotsomplanes(n); a=findobj(f,'Type','axes'); t={}; for k=1:3, t{k}=get(get(a(4-k),'Title'),'String'); end; assert(isequal(t,{'Weights from Input 1','Weights from Input 2','Weights from Input 3'}));",
+    );
+    run(
+        &mut e,
+        "n=configure(selforgmap([2 2]),[0 1 0;0 0 1]); f=plotsompos(n); a=findobj(f,'Type','axes'); assert(strcmp(get(get(a,'XLabel'),'String'),'Weight 1') && strcmp(get(get(a,'YLabel'),'String'),'Weight 2'));",
+    );
+}

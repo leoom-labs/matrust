@@ -1141,9 +1141,6 @@ impl Workspace {
         let before = ui.memory(|m| m.focused());
         let (selection, changed) =
             editor.show_with_debug(ui, document, error_line, Some(&mut debug_gutter));
-        if let Some(response) = ui.ctx().read_response(editor::id(document.id)) {
-            focus_areas::register(ui, &response, focus_areas::Area::Editor(document.id));
-        }
         let focused = ui.memory(|m| m.has_focus(editor::id(document.id)))
             && before != Some(editor::id(document.id));
         if !debug_gutter.line_edits.is_empty() {

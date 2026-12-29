@@ -1017,6 +1017,63 @@ impl Figure {
         }
     }
 
+    /// The "Reset view" button of a figure window: the axes `id` and every axes
+    /// linked with it in x or y show all their data again, in both directions.
+    pub fn reset_view(&mut self, id: &crate::ObjectIdentity) {
+        let mut group = vec![id.clone()];
+        for link in self.layout.iter().flat_map(|l| &l.linked_axes) {
+            if link.axes.iter().any(|a| a.same_object(id)) {
+                for axes in &link.axes {
+                    if !group.iter().any(|g| g.same_object(axes)) {
+                        group.push(axes.clone());
+                    }
+                }
+            }
+        }
+        for axes in &group {
+            self.reset_axes_view(axes, true, true);
+        }
+    }
+
+    /// "Reset view" of one axes: automatic limits again. The axes linked with it
+    /// follow, and the whole group shares the range that holds all its data.
+    pub fn reset_axes_view(&mut self, id: &crate::ObjectIdentity, x: bool, y: bool) {
+        self.prune_linked_axes();
+        for (axis, wanted) in [x, y].into_iter().enumerate() {
+            if !wanted {
+                continue;
+            }
+            let mut group = vec![id.clone()];
+            for link in self.layout.iter().flat_map(|l| &l.linked_axes) {
+                if [link.x, link.y][axis] && link.axes.iter().any(|a| a.same_object(id)) {
+                    group.extend(link.axes.iter().cloned());
+                }
+            }
+            let linked = group.len() > 1;
+            let mut range: Option<[f64; 2]> = None;
+            let members = |axes: &Axes| group.iter().any(|g| g.same_object(&axes.identity));
+            for axes in self.all_axes_mut().filter(|a| members(a)) {
+                *[&mut axes.xlim, &mut axes.ylim][axis] = None;
+                // An axes without data has no range of its own.
+                if linked && !(axes.series.is_empty() && axes.extras.images.is_empty()) {
+                    let (x, y) = axes.bounds();
+                    let own = [x, y][axis];
+                    range = Some(range.map_or(own, |r| [r[0].min(own[0]), r[1].max(own[1])]));
+                }
+            }
+            if range.is_some() {
+                for axes in self.all_axes_mut().filter(|a| members(a)) {
+                    *[&mut axes.xlim, &mut axes.ylim][axis] = range;
+                }
+            }
+        }
+        if x && y {
+            for axes in self.all_axes_mut().filter(|a| a.identity.same_object(id)) {
+                axes.zlim = None;
+            }
+        }
+    }
+
     pub fn sync_linked_axes(
         &mut self,
         source_id: &crate::ObjectIdentity,
@@ -1068,11 +1125,14 @@ impl Figure {
         let apply = |axes: &mut Axes| {
             if let Some(xl) = new_xlim
                 && target_x_ids.iter().any(|id| id.same_object(&axes.identity))
+                // A logarithmic axis keeps its limits when it cannot show these.
+                && axes.xscale.validate_axis_limits(xl).is_ok()
             {
                 axes.xlim = Some(xl);
             }
             if let Some(yl) = new_ylim
                 && target_y_ids.iter().any(|id| id.same_object(&axes.identity))
+                && axes.yscale.validate_axis_limits(yl).is_ok()
             {
                 axes.ylim = Some(yl);
             }

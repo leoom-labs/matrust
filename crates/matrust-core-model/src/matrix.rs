@@ -48,6 +48,88 @@ pub fn expansion_shape(a: (usize, usize), b: (usize, usize)) -> Result<(usize, u
     Ok((expansion_extent(a.0, b.0)?, expansion_extent(a.1, b.1)?))
 }
 
+/// A dense matrix with one scalar per column. Keep the column traversal
+/// outside the arithmetic loop so LLVM can vectorize the contiguous load.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn broadcast_row_avx2(
+    matrix: &Matrix,
+    row: &Matrix,
+    f: impl Fn(f64, f64) -> f64 + Sync,
+    check: impl Fn() -> Result<()>,
+) -> Result<Matrix> {
+    let rows = matrix.rows();
+    let len = matrix.len();
+    // The public storage handles may have been replaced by a Rust caller.
+    if rows.checked_mul(matrix.cols()) != Some(len) || row.len() != matrix.cols() {
+        return Err("Data does not match matrix dimensions".into());
+    }
+    let mut data = Vec::with_capacity(len);
+    // The caller restricts this path to columns no longer than one chunk.
+    let columns = 8192 / rows;
+    let groups = matrix
+        .data()
+        .chunks(columns * rows)
+        .zip(row.data().chunks(columns));
+    // Memory bandwidth levels off around eight participants on a 12700KF.
+    let workers = if len >= 512 * 1024 {
+        crate::parallel::current_worker_count().min(8)
+    } else {
+        1
+    };
+    if workers <= 1 {
+        for (values, scalars) in groups {
+            for (column, &scalar) in values.chunks_exact(rows).zip(scalars) {
+                data.extend(column.iter().map(|&x| f(x, scalar)));
+            }
+            check()?;
+        }
+        return Matrix::from_column_vec(rows, matrix.cols(), data);
+    }
+
+    // Only claiming a group takes the lock. Each participant then owns
+    // disjoint whole columns, including the final short group.
+    let dest = &mut data.spare_capacity_mut()[..len];
+    let pending = std::sync::Mutex::new(Some(groups.zip(dest.chunks_mut(columns * rows))));
+    let fill_next = || {
+        let next = pending.lock().unwrap().as_mut().and_then(Iterator::next);
+        let Some(((values, scalars), out)) = next else {
+            return false;
+        };
+        for ((column, &scalar), dst) in values
+            .chunks_exact(rows)
+            .zip(scalars)
+            .zip(out.chunks_exact_mut(rows))
+        {
+            for (&x, slot) in column.iter().zip(dst) {
+                slot.write(f(x, scalar));
+            }
+        }
+        true
+    };
+    // The cancellation callback need not be Sync. Keep polling on the
+    // caller and stop handing out work as soon as it returns an error.
+    fill_next();
+    check()?;
+    rayon::in_place_scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(|_| while fill_next() {});
+        }
+        while fill_next() {
+            if let Err(err) = check() {
+                *pending.lock().unwrap() = None;
+                return Err(err);
+            }
+        }
+        Ok(())
+    })?;
+    check()?;
+    // SAFETY: validated lengths give one scalar per whole column and
+    // equal input/output groups. Success joins every write before set_len.
+    unsafe { data.set_len(len) };
+    Matrix::from_column_vec(rows, matrix.cols(), data)
+}
+
 /// Maps a column-major result index back to a compatible operand.
 pub fn expanded_2d_index(i: usize, output: (usize, usize), input: (usize, usize)) -> usize {
     match input {
@@ -486,19 +568,7 @@ impl Matrix {
         Ok(Self::from_owned(DMatrix::identity(rows, cols)))
     }
     pub fn map(&self, f: impl Fn(f64) -> f64 + Sync + Send) -> Self {
-        let mut out = DMatrix::zeros(self.rows(), self.cols());
-        if self.len() >= PAR_ELEMENTS {
-            out.as_mut_slice()
-                .par_iter_mut()
-                .zip(self.data().par_iter())
-                .for_each(|(o, &v)| *o = f(v));
-        } else {
-            out.as_mut_slice()
-                .iter_mut()
-                .zip(self.data())
-                .for_each(|(o, &v)| *o = f(v));
-        }
-        Self::from_owned(out)
+        self.chunk_map(f, PAR_ELEMENTS)
     }
     pub fn zip(&self, rhs: &Self, f: impl Fn(f64, f64) -> f64 + Sync + Send) -> Result<Self> {
         self.zip_checked(rhs, f, || Ok(()))
@@ -510,19 +580,38 @@ impl Matrix {
         check: impl Fn() -> Result<()>,
     ) -> Result<Self> {
         if self.len() == 1 {
-            return Ok(rhs.map(|b| f(self.data()[0], b)));
+            let a = self.data()[0];
+            return Ok(rhs.map(|b| f(a, b)));
         }
         if rhs.len() == 1 {
-            return Ok(self.map(|a| f(a, rhs.data()[0])));
+            let b = rhs.data()[0];
+            return Ok(self.map(|a| f(a, b)));
         }
         if (self.rows(), self.cols()) != (rhs.rows(), rhs.cols()) {
             let (rows, cols) =
                 expansion_shape((self.rows(), self.cols()), (rhs.rows(), rhs.cols()))?;
             let count = Self::checked_len(rows, cols)?;
             check()?;
+            #[cfg(target_arch = "x86_64")]
+            if (64..=8192).contains(&rows)
+                && count >= 8192
+                && self.cols() == rhs.cols()
+                && is_x86_feature_detected!("avx2")
+            {
+                // Equal column counts and mismatched shapes imply exactly
+                // one row operand. Preserve argument order for subtraction.
+                // SAFETY: AVX2 was detected above.
+                return unsafe {
+                    if rhs.rows() == 1 {
+                        broadcast_row_avx2(self, rhs, f, check)
+                    } else {
+                        broadcast_row_avx2(rhs, self, |x, y| f(y, x), check)
+                    }
+                };
+            }
             let mut data = Vec::with_capacity(count);
             if count != 0 {
-                let (a_row, b_row) = (usize::from(self.rows() != 1), usize::from(rhs.rows() != 1));
+                let (left, right) = (self.data(), rhs.data());
                 let (a_col, b_col) = (
                     if self.cols() == 1 { 0 } else { self.rows() },
                     if rhs.cols() == 1 { 0 } else { rhs.rows() },
@@ -531,9 +620,20 @@ impl Matrix {
                 for col in 0..cols {
                     let (a, b) = (col * a_col, col * b_col);
                     for first in (0..rows).step_by(8192) {
-                        data.extend((first..(first + 8192).min(rows)).map(|row| {
-                            f(self.data()[a + row * a_row], rhs.data()[b + row * b_row])
-                        }));
+                        // Broadcast one scalar per output column, or zip
+                        // contiguous slices. No stride math in the inner loop.
+                        let end = (first + 8192).min(rows);
+                        if self.rows() == 1 {
+                            let x = left[a];
+                            data.extend(right[b + first..b + end].iter().map(|&y| f(x, y)));
+                        } else if rhs.rows() == 1 {
+                            let y = right[b];
+                            data.extend(left[a + first..a + end].iter().map(|&x| f(x, y)));
+                        } else {
+                            let x = &left[a + first..a + end];
+                            let y = &right[b + first..b + end];
+                            data.extend(x.iter().zip(y).map(|(&x, &y)| f(x, y)));
+                        }
                         if data.len() >= next_check {
                             check()?;
                             next_check = data.len() + 8192;
@@ -576,26 +676,26 @@ impl Matrix {
             ));
         }
         Self::checked_len(self.rows(), rhs.cols())?;
-        let mut out = DMatrix::zeros(self.rows(), rhs.cols());
-        if out.is_empty() || self.cols() == 0 {
-            return Ok(Self::from_owned(out));
-        }
         let work = self
             .rows()
             .saturating_mul(self.cols())
             .saturating_mul(rhs.cols());
+        if work == 0 {
+            return Ok(Self::from_owned(DMatrix::zeros(self.rows(), rhs.cols())));
+        }
         let workers = rayon::current_num_threads();
         let parallel = work >= PAR_GEMM_WORK && workers > 1;
         // Tiny/vector and shallow-inner cases retain the existing kernel: packing
         // can cost more than it saves there. Larger products use GEMM's scheduling.
         if work >= FAST_GEMM_WORK && self.rows() > 1 && rhs.cols() > 1 && self.cols() >= 64 {
-            product::multiply(
+            return Ok(Self::from_owned(product::multiply(
                 self,
                 rhs,
-                out.as_mut_slice(),
                 if parallel { workers } else { 1 },
-            );
-        } else if work >= PAR_GEMM_WORK && rhs.cols() >= 32 && workers > 1 {
+            )));
+        }
+        let mut out = DMatrix::zeros(self.rows(), rhs.cols());
+        if parallel && rhs.cols() >= 32 {
             // Each worker owns contiguous output columns; no locks or partial-sum reductions.
             let columns = rhs.cols().div_ceil(rayon::current_num_threads()).max(32);
             out.as_mut_slice()

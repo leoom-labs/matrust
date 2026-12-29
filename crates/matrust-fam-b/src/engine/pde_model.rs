@@ -3,7 +3,7 @@
 use super::{
     Engine, Execution, Value,
     objects::{self, ObjExtAssign, ObjExtMethod, ObjectState},
-    pde_geometry::{GEdge, GKind, Geometry2},
+    pde_geometry::{GEdge, GKind, Geometry2, function_dl},
 };
 use crate::syntax::PathStep;
 use crate::{Array, GraphicsArray, GraphicsHandle, LogicalMatrix, Matrix, Result, StructArray};
@@ -91,7 +91,7 @@ pub fn call(
             Ok(if count == 0 { vec![] } else { vec![model] })
         }
         "geometryFromEdges" => {
-            let geom = geometry_from_edges(e, args)?;
+            let geom = geometry_from_edges(e, args, out)?;
             Ok(if count == 0 { vec![] } else { vec![geom] })
         }
         "pdegplot" => {
@@ -110,7 +110,7 @@ pub fn call(
         | "interpolateSolution"
         | "evaluateGradient" => super::pde_solve::call(e, name, args, count, out),
         "initmesh" | "refinemesh" | "pdeInterpolant" | "evaluate" | "sptarn" => {
-            super::pde_legacy::call(e, name, args, count)
+            super::pde_legacy::call(e, name, args, count, out)
         }
         _ => Err(format!("Unknown PDE model function {name}")),
     }
@@ -522,7 +522,7 @@ fn validate_dl(dl: &Matrix, who: &str) -> Result<Geometry2> {
     Geometry2::from_dl(dl).map_err(|msg| format!("{who}: {msg}"))
 }
 
-fn geometry_from_edges(e: &mut Engine, args: &[Value]) -> Result<Value> {
+fn geometry_from_edges(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Value> {
     if args.len() != 2 {
         return Err("geometryFromEdges: expected geometryFromEdges(model, dl)".into());
     }
@@ -535,7 +535,10 @@ fn geometry_from_edges(e: &mut Engine, args: &[Value]) -> Result<Value> {
                 .into(),
         );
     }
-    let dl = numeric_matrix(&args[1], "geometryFromEdges: dl")?;
+    let dl = match function_dl(e, &args[1], "geometryFromEdges", out)? {
+        Some(dl) => dl,
+        None => numeric_matrix(&args[1], "geometryFromEdges: dl")?,
+    };
     let geom = validate_dl(&dl, "geometryFromEdges")?;
     let analytic = Arc::new(AnalyticGeometry::from_geometry2(geom));
     let geom_val = pde_geometry_new(e, analytic.clone())?;
@@ -609,7 +612,11 @@ fn parse_plot_options(args: &[Value]) -> Result<PlotOptions> {
     Ok(opts)
 }
 
-fn extract_geometry(e: &Engine, v: &Value) -> Result<Arc<AnalyticGeometry>> {
+fn extract_geometry(
+    e: &mut Engine,
+    v: &Value,
+    out: &mut Execution,
+) -> Result<Arc<AnalyticGeometry>> {
     if let Some(g) = pde_geometry_value(e, v) {
         return Ok(g);
     }
@@ -622,10 +629,13 @@ fn extract_geometry(e: &Engine, v: &Value) -> Result<Arc<AnalyticGeometry>> {
             .map(|(g, _)| g.clone())
             .ok_or_else(|| "pdegplot: model has no geometry; call geometryFromEdges first".into());
     }
-    let dl = numeric_matrix(
-        v,
-        "pdegplot: first argument (expected PDEModel, AnalyticGeometry, or dl matrix)",
-    )?;
+    let dl = match function_dl(e, v, "pdegplot", out)? {
+        Some(dl) => dl,
+        None => numeric_matrix(
+            v,
+            "pdegplot: first argument (expected PDEModel, AnalyticGeometry, or dl matrix)",
+        )?,
+    };
     let geom = validate_dl(&dl, "pdegplot")?;
     Ok(Arc::new(AnalyticGeometry::from_geometry2(geom)))
 }
@@ -658,7 +668,7 @@ fn pdegplot(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Value
     if args.is_empty() {
         return Err("pdegplot: expected pdegplot(model | g | dl, ...)".into());
     }
-    let geom = extract_geometry(e, &args[0])?;
+    let geom = extract_geometry(e, &args[0], out)?;
     let opts = parse_plot_options(&args[1..])?;
 
     let old = (e.current_figure, e.figure.clone(), e.other_figures.clone());
@@ -700,6 +710,7 @@ fn draw_geometry(
     let mut handles: Vec<Arc<GraphicsHandle>> =
         Vec::with_capacity(if per_edge { num_edges } else { 1 });
     let mut first = true;
+    let gap = LABEL_GAP * drawn_size(&geom.geom);
 
     let draw_result = (|| -> Result<()> {
         if per_edge {
@@ -759,27 +770,35 @@ fn draw_geometry(
             e.call("hold", vec![ax.clone(), Value::Text("on".into())], out)?;
         }
 
+        // The middles of the names beside edges and vertices: a face name keeps
+        // clear of them.
+        let half_name = [
+            HALF_NAME[0] * drawn_size(&geom.geom),
+            HALF_NAME[1] * drawn_size(&geom.geom),
+        ];
+        let mut names = Vec::new();
         if opts.edge_labels {
             for (i, edge) in geom.geom.edges.iter().enumerate() {
                 e.check_cancel()?;
-                let p = edge.point_at(0.5);
-                e.call(
-                    "text",
-                    vec![
-                        ax.clone(),
-                        Value::Matrix(Matrix::scalar(p[0])),
-                        Value::Matrix(Matrix::scalar(p[1])),
-                        Value::Text(format!("E{}", i + 1)),
-                    ],
-                    out,
-                )?;
+                let label = format!("E{}", i + 1);
+                let (point, side) = (edge.point_at(0.5), edge_label_side(edge));
+                names.push(name_middle(point, side, gap, half_name));
+                label_beside(e, &ax, point, side, gap, label, out)?;
+            }
+        }
+        if opts.vertex_labels {
+            for (i, v) in geom.vertices.iter().enumerate() {
+                e.check_cancel()?;
+                let side = vertex_label_side(&geom.geom, *v, gap);
+                names.push(name_middle(*v, side, gap, half_name));
+                label_beside(e, &ax, *v, side, gap, format!("V{}", i + 1), out)?;
             }
         }
 
         if opts.face_labels {
             for f in 1..=geom.geom.num_faces {
                 e.check_cancel()?;
-                let p = face_interior_point(&geom.geom, f);
+                let p = face_name_point(&geom.geom, f, &names, half_name);
                 e.call(
                     "text",
                     vec![
@@ -787,22 +806,8 @@ fn draw_geometry(
                         Value::Matrix(Matrix::scalar(p[0])),
                         Value::Matrix(Matrix::scalar(p[1])),
                         Value::Text(format!("F{f}")),
-                    ],
-                    out,
-                )?;
-            }
-        }
-
-        if opts.vertex_labels {
-            for (i, v) in geom.vertices.iter().enumerate() {
-                e.check_cancel()?;
-                e.call(
-                    "text",
-                    vec![
-                        ax.clone(),
-                        Value::Matrix(Matrix::scalar(v[0])),
-                        Value::Matrix(Matrix::scalar(v[1])),
-                        Value::Text(format!("V{}", i + 1)),
+                        Value::Text("HorizontalAlignment".into()),
+                        Value::Text("center".into()),
                     ],
                     out,
                 )?;
@@ -824,6 +829,174 @@ fn draw_geometry(
 
     let arr = GraphicsArray::from_shared(handles.len(), 1, handles, &e.cancel)?;
     Ok(Value::Container(Array::Graphics(arr)))
+}
+
+// ---------------------------------------------------------------------------
+// Places of the edge and vertex names of pdegplot
+// ---------------------------------------------------------------------------
+
+/// Space between a name and its edge or vertex, as a share of the drawing.
+const LABEL_GAP: f64 = 0.012;
+
+/// The longer side of the box around all edges.
+fn drawn_size(geom: &Geometry2) -> f64 {
+    let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for edge in &geom.edges {
+        let (xs, ys) = sample_edge(edge);
+        for (k, values) in [xs, ys].iter().enumerate() {
+            for v in values {
+                low[k] = low[k].min(*v);
+                high[k] = high[k].max(*v);
+            }
+        }
+    }
+    (high[0] - low[0]).max(high[1] - low[1]).max(0.)
+}
+
+fn unit(v: [f64; 2]) -> [f64; 2] {
+    let length = v[0].hypot(v[1]);
+    if length > 0. {
+        [v[0] / length, v[1] / length]
+    } else {
+        [0., 0.]
+    }
+}
+
+/// Direction from the middle of an edge into the face its name belongs to:
+/// the inner side of an outer edge, the left side of an edge between faces.
+fn edge_label_side(edge: &GEdge) -> [f64; 2] {
+    let [tx, ty] = unit(edge.tangent_at(0.5));
+    if edge.left != 0 { [-ty, tx] } else { [ty, -tx] }
+}
+
+/// Direction from a vertex into the widest angle its edges leave free. An
+/// angle inside a face goes first when a name fits into it.
+fn vertex_label_side(geom: &Geometry2, vertex: [f64; 2], near: f64) -> [f64; 2] {
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    let at = |p: [f64; 2]| (p[0] - vertex[0]).hypot(p[1] - vertex[1]) <= near * 1e-6;
+    // Each edge that leaves the vertex: its angle and the face to its left.
+    let mut leaving: Vec<(f64, usize)> = Vec::new();
+    for edge in &geom.edges {
+        if at(edge.start) {
+            let [x, y] = edge.tangent_at(0.);
+            leaving.push((y.atan2(x), edge.left));
+        }
+        if at(edge.end) {
+            let [x, y] = edge.tangent_at(1.);
+            leaving.push(((-y).atan2(-x), edge.right));
+        }
+    }
+    leaving.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut best: Option<(bool, f64, f64)> = None;
+    for (i, &(from, face)) in leaving.iter().enumerate() {
+        let to = leaving.get(i + 1).map_or(leaving[0].0 + TAU, |next| next.0);
+        let angle = to - from;
+        let inside = face != 0 && angle >= FRAC_PI_2 - 1e-6;
+        if best.is_none_or(|b| (inside, angle) > (b.0, b.1 + 1e-9)) {
+            best = Some((inside, angle, from + angle / 2.));
+        }
+    }
+    best.map_or([1., 0.], |(_, _, middle)| [middle.cos(), middle.sin()])
+}
+
+/// Half the width and half the height of a name such as E10, as a share of the
+/// drawing.
+const HALF_NAME: [f64; 2] = [0.0225, 0.014];
+
+/// The middle of a name that `label_beside` writes.
+fn name_middle(point: [f64; 2], side: [f64; 2], gap: f64, half: [f64; 2]) -> [f64; 2] {
+    std::array::from_fn(|k| {
+        let grows = if side[k].abs() > 0.1 {
+            side[k].signum()
+        } else {
+            0.
+        };
+        point[k] + gap * side[k] + grows * half[k]
+    })
+}
+
+/// Where the name of a face goes: the point farthest from its edges or, when
+/// the names of the edges and vertices stand there, the freest place between them.
+fn face_name_point(geom: &Geometry2, face: usize, names: &[[f64; 2]], half: [f64; 2]) -> [f64; 2] {
+    let first = face_interior_point(geom, face);
+    // All lengths in halves of a name, so that a name is a square of side 2.
+    let scaled = |p: [f64; 2]| [p[0] / half[0], p[1] / half[1]];
+    let to_names = |p: [f64; 2]| {
+        let p = scaled(p);
+        names
+            .iter()
+            .map(|n| {
+                let n = scaled(*n);
+                (p[0] - n[0]).abs().max((p[1] - n[1]).abs()) - 2.
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    if to_names(first) >= 0.2 {
+        return first;
+    }
+    let segs = face_boundary_segments(geom, face);
+    let near: Vec<_> = segs.iter().map(|&(a, b)| (scaled(a), scaled(b))).collect();
+    let mut free = to_names(first);
+    let mut best = first;
+    let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for (a, _) in &segs {
+        for k in 0..2 {
+            low[k] = low[k].min(a[k]);
+            high[k] = high[k].max(a[k]);
+        }
+    }
+    const STEPS: u32 = 60;
+    for ix in 1..STEPS {
+        for iy in 1..STEPS {
+            let share = [f64::from(ix), f64::from(iy)].map(|v| v / f64::from(STEPS));
+            let p = std::array::from_fn(|k| low[k] + share[k] * (high[k] - low[k]));
+            let room = to_names(p);
+            if room > free + 1e-9 && winding_inside(&segs, p) {
+                let room = room.min(min_dist_sq(&near, scaled(p)).sqrt() - 1.);
+                if room > free + 1e-9 {
+                    (free, best) = (room, p);
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Writes a name beside a point, `gap` away on the given side. The text grows
+/// away from the point, so the line through it never crosses the name.
+fn label_beside(
+    e: &mut Engine,
+    ax: &Value,
+    point: [f64; 2],
+    side: [f64; 2],
+    gap: f64,
+    label: String,
+    out: &mut Execution,
+) -> Result<()> {
+    let grow = |v: f64, names: [&'static str; 3]| {
+        if v > 0.1 {
+            names[0]
+        } else if v < -0.1 {
+            names[2]
+        } else {
+            names[1]
+        }
+    };
+    e.call(
+        "text",
+        vec![
+            ax.clone(),
+            Value::Matrix(Matrix::scalar(point[0] + gap * side[0])),
+            Value::Matrix(Matrix::scalar(point[1] + gap * side[1])),
+            Value::Text(label),
+            Value::Text("HorizontalAlignment".into()),
+            Value::Text(grow(side[0], ["left", "center", "right"]).into()),
+            Value::Text("VerticalAlignment".into()),
+            Value::Text(grow(side[1], ["bottom", "middle", "top"]).into()),
+        ],
+        out,
+    )?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

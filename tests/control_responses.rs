@@ -538,3 +538,197 @@ fn lsim_accepts_long_vectors_within_memory_budget_and_rejects_above() {
         "{err}"
     );
 }
+
+/// Title, x name and y name of every axes, from the top down.
+fn axes_names(e: &Engine) -> Vec<[String; 3]> {
+    let f = e.figure.as_ref().expect("figure exists");
+    let mut all: Vec<_> = f.all_axes().collect();
+    all.sort_by(|a, b| span(a.0).0.total_cmp(&span(b.0).0));
+    all.iter()
+        .map(|(_, a)| [a.title.clone(), a.xlabel.clone(), a.ylabel.clone()])
+        .collect()
+}
+#[test]
+fn every_control_plot_has_a_title_axis_names_and_units() {
+    let time = "Time (seconds)";
+    let frequency = "Frequency (rad/s)";
+    let bode = [
+        ["Bode Diagram", "", "Magnitude (dB)"],
+        ["", frequency, "Phase (deg)"],
+    ];
+    for (code, expected) in [
+        ("step(G);", vec![["Step Response", time, "Amplitude"]]),
+        ("impulse(G);", vec![["Impulse Response", time, "Amplitude"]]),
+        (
+            "initial(ss(G),[1;0]);",
+            vec![["Response to Initial Conditions", time, "Amplitude"]],
+        ),
+        (
+            "lsim(G,sin(t),t);",
+            vec![["Linear Simulation Results", time, "Amplitude"]],
+        ),
+        ("bode(G);", bode.to_vec()),
+        (
+            "nyquist(G);",
+            vec![["Nyquist Diagram", "Real Axis", "Imaginary Axis"]],
+        ),
+        (
+            "nichols(G);",
+            vec![[
+                "Nichols Chart",
+                "Open-Loop Phase (deg)",
+                "Open-Loop Gain (dB)",
+            ]],
+        ),
+        (
+            "sigma(G);",
+            vec![["Singular Values", frequency, "Singular Values (dB)"]],
+        ),
+        (
+            "pzmap(G);",
+            vec![["Pole-Zero Map", "Real Axis", "Imaginary Axis"]],
+        ),
+        (
+            "rlocus(G);",
+            vec![["Root Locus", "Real Axis", "Imaginary Axis"]],
+        ),
+    ] {
+        let mut e = Engine::default();
+        e.execute("G=tf(1,[1 0.4 1]); t=(0:0.02:10)';").unwrap();
+        e.execute(code)
+            .unwrap_or_else(|err| panic!("{code}: {err}"));
+        assert_eq!(axes_names(&e), expected, "{code}");
+    }
+    // `margin` adds the two margins below the title. For 4/(s+1)^3 the phase
+    // is -180 degrees at sqrt(3) with gain 1/2; the gain is 1 where
+    // 1+w^2 = 4^(2/3), and the phase there is -3 atan(w).
+    let mut e = Engine::default();
+    e.execute("margin(tf(4,[1 3 3 1]));").unwrap();
+    let names = axes_names(&e);
+    let w = (4_f64.powf(2. / 3.) - 1.).sqrt();
+    let pm = 180. - 3. * w.atan().to_degrees();
+    assert_eq!(
+        names[0][0],
+        format!("Bode Diagram\nGm = 6.02 dB (at 1.73 rad/s), Pm = {pm:.1} deg (at {w:.2} rad/s)")
+    );
+    assert_eq!(names[1], bode[1]);
+}
+#[test]
+fn a_control_plot_takes_the_place_of_the_whole_picture_before_it() {
+    let prefix = "G=tf(1,[1 0.4 1]); P=ss([-1 0;0 -2],eye(2),eye(2),zeros(2)); ";
+    let run = |code: &str| {
+        let mut e = Engine::default();
+        e.execute(&(prefix.to_owned() + code))
+            .unwrap_or_else(|err| panic!("{code}: {err}"));
+        e
+    };
+    for code in [
+        "bode(G); step(G);",
+        "margin(G); step(G);",
+        "bode(P); step(G);",
+        "step(P); step(G);",
+        "bode(G); bode(G); step(G);",
+    ] {
+        let e = run(code);
+        let f = e.figure.as_ref().unwrap();
+        let spans: Vec<_> = f.all_axes().map(|(p, _)| span(p)).collect();
+        assert_eq!(spans, [(0., 1., 0., 1.)], "{code}");
+        assert_eq!(axes_names(&e)[0][0], "Step Response", "{code}");
+    }
+    for (code, title) in [
+        ("bode(G); nyquist(G);", "Nyquist Diagram"),
+        ("bode(G); nichols(G);", "Nichols Chart"),
+        ("bode(G); sigma(G);", "Singular Values"),
+        ("bode(G); pzmap(G);", "Pole-Zero Map"),
+        ("bode(G); rlocus(G);", "Root Locus"),
+    ] {
+        let e = run(code);
+        assert_eq!(e.figure.as_ref().unwrap().all_axes().count(), 1, "{code}");
+        assert_eq!(axes_names(&e)[0][0], title, "{code}");
+    }
+    // `hold on` draws the next system into the same two axes, also when the
+    // picture stands in a subplot cell; after `hold off` they go together.
+    plot_shape(&run("bode(G); hold on; bode(2*G);"), 2, 2);
+    let e = run("subplot(1,2,1); bode(G); hold on; bode(2*G); subplot(1,2,2); step(G);");
+    let mut curves: Vec<_> = (e.figure.as_ref().unwrap().all_axes())
+        .map(|(_, a)| a.series.len())
+        .collect();
+    curves.sort_unstable();
+    assert_eq!(curves, [1, 2, 2]);
+    let e = run("bode(G); hold on; bode(2*G); hold off; bode(G);");
+    plot_shape(&e, 2, 1);
+    // Inside a subplot cell only that cell is drawn anew.
+    let e = run("subplot(1,2,1); bode(G); step(G); subplot(1,2,2); step(G);");
+    let mut spans: Vec<_> = (e.figure.as_ref().unwrap().all_axes())
+        .map(|(p, _)| span(p))
+        .collect();
+    spans.sort_by(|a, b| a.2.total_cmp(&b.2));
+    assert_eq!(spans, [(0., 1., 0., 0.5), (0., 1., 0.5, 1.)]);
+    // `subplot` picks one half of the picture: the other half stays.
+    let e = run("bode(G); subplot(2,1,1); step(G);");
+    assert_eq!(e.figure.as_ref().unwrap().all_axes().count(), 2);
+    assert_eq!(axes_names(&e)[0][0], "Step Response");
+    assert_eq!(axes_names(&e)[1][2], "Phase (deg)");
+    // A plot into one half of a Bode diagram keeps its own limits, also ones
+    // that the logarithmic axis of the other half could not show.
+    for (code, limits) in [
+        ("bode(G); plot([-1 1],[1 2]);", [-1., 1.]),
+        ("bode(G); subplot(2,1,1); plot(1:3);", [1., 3.]),
+        (
+            "bode(G); subplot(2,1,1); bar(-1:1); xlim([-2 2]);",
+            [-2., 2.],
+        ),
+    ] {
+        let e = run(code);
+        let figure = e.figure.as_ref().unwrap();
+        assert_eq!(
+            figure.axes.xlim.unwrap_or(figure.axes.bounds().0),
+            limits,
+            "{code}"
+        );
+        let bode = run("bode(G);");
+        let kept = bode.figure.as_ref().unwrap().axes.xlim;
+        let other = figure
+            .all_axes()
+            .find(|(_, a)| !a.identity.same_object(&figure.axes.identity))
+            .unwrap()
+            .1;
+        assert_eq!(
+            (other.xlim, other.xscale),
+            (kept, matrust::plot::AxisScale::Log),
+            "{code}"
+        );
+    }
+}
+#[test]
+fn step_curves_in_one_picture_end_at_the_same_time() {
+    // Each system alone picks its own end; together all go on to the longest.
+    let ends = |code: &str| {
+        let mut e = Engine::default();
+        e.execute("A=tf(1,[1 1]); B=tf(1,[0.2 1]); D=c2d(B,0.1); U=tf(1,[1 -1]);")
+            .unwrap();
+        e.execute(code)
+            .unwrap_or_else(|err| panic!("{code}: {err}"));
+        let f = e.figure.as_ref().unwrap();
+        let axes = f.all_axes().next().unwrap().1;
+        (axes.series.iter())
+            .map(|s| s.points.iter().map(|p| p[0]).fold(0., f64::max))
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (ends("step(A);")[0], ends("step(B);")[0]);
+    assert!(b < 0.5 * a, "{a} {b}");
+    for code in ["step(A,B);", "step(B,A);"] {
+        assert_eq!(ends(code), [a, a], "{code}");
+    }
+    // A sampled system ends at a sample, at most one period off.
+    let (d, mixed) = (ends("step(D);")[0], ends("step(A,D);"));
+    assert!(
+        mixed.iter().all(|t| (t - a.max(d)).abs() <= 0.1 + 1e-9),
+        "{a} {d}: {mixed:?}"
+    );
+    assert!(ends("impulse(A,B);").windows(2).all(|w| w[0] == w[1]));
+    // A given end and a growing system stay as they are.
+    assert_eq!(ends("step(A,B,2);"), [2., 2.]);
+    let grown = ends("step(U);")[0];
+    assert_eq!(ends("step(U,A);")[0], grown);
+}

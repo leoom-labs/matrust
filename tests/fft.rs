@@ -129,6 +129,75 @@ fn typed_two_axis_padded_truncated_prime_transforms_match_independent_definition
 }
 
 #[test]
+fn vector_output_reuses_the_lane_without_changing_padding_or_class() {
+    let cancel = AtomicBool::new(false);
+    let mut e = Engine::default();
+    e.execute("a=[2 -3 0 7]; b=logical([1;0;0;1]); c=[1+2i 2-1i 3+4i -5i]; d=zeros(0,1);")
+        .unwrap();
+    for (name, dim) in [("a", 2), ("b", 1), ("c", 2), ("d", 1)] {
+        let input = e.array(name).unwrap();
+        let original = values(&input);
+        for n in [1, 3, 4, 7, 16] {
+            for direction in [TransformDirection::Forward, TransformDirection::Inverse] {
+                let inverse = direction == TransformDirection::Inverse;
+                let output = dsp::fourier(
+                    &input,
+                    FftOptions {
+                        length: Some(n),
+                        dimension: Some(dim),
+                    },
+                    direction,
+                    BUDGET,
+                    &cancel,
+                )
+                .unwrap();
+                let shape = if dim == 1 { (n, 1) } else { (1, n) };
+                assert_eq!((output.rows(), output.cols()), shape);
+                if !inverse || name == "c" {
+                    assert!(matches!(output, Array::Complex(_)));
+                }
+                compare(
+                    &values(&output),
+                    &definition(&input, n, dim, inverse),
+                    1e-12,
+                );
+            }
+        }
+        assert_eq!(values(&input), original);
+    }
+}
+
+#[test]
+fn reusable_plan_matches_fresh_transforms_across_shapes_directions_and_lengths() {
+    let cancel = AtomicBool::new(false);
+    let input: Array = Matrix::from_column_vec(2, 3, vec![1., 2., 3., 4., 5., 6.])
+        .unwrap()
+        .into();
+    let mut plan = None;
+    use TransformDirection::{Forward, Inverse};
+    for (n, dim, direction) in [
+        (4096, 1, Forward),
+        (4096, 2, Forward),
+        (4096, 2, Inverse),
+        (8192, 1, Inverse),
+        (4095, 1, Inverse),
+    ] {
+        let options = FftOptions {
+            length: Some(n),
+            dimension: Some(dim),
+        };
+        let actual = options
+            .fourier_with_plan(&input, direction, BUDGET, &cancel, &mut plan)
+            .unwrap();
+        let fresh = dsp::fourier(&input, options, direction, BUDGET, &cancel).unwrap();
+        assert_eq!((actual.rows(), actual.cols()), (fresh.rows(), fresh.cols()));
+        assert!(matches!(actual, Array::Complex(_)));
+        compare(&values(&actual), &values(&fresh), 0.);
+        assert_eq!(plan.is_some(), n.is_power_of_two());
+    }
+}
+
+#[test]
 fn inverse_real_class_requires_exact_effective_symmetry_in_every_lane() {
     let mut e = Engine::default();
     e.execute("A=[10 4; -2+2i 1+3i; -2 8; -2-2i 1-3i]; R=ifft(A); C=ifft([A [1;2;3;4]]); Row=ifft(A.',[],2); Pad=ifft([2 0],4); Trunc=ifft([2 0 3i],2); Almost=ifft([2 1+1i 0 1-1.0000000000000002i]);").unwrap();
@@ -208,7 +277,7 @@ fn unsupported_shapes_options_and_budget_errors_preserve_destination_and_aliases
         "fft([1 2],1.5)",
         "fft([1 2],Inf)",
         "fft([1 2],1048577)",
-        "fft([1 2],[],3)",
+        "fft([1 2],[],33)",
         "fft([1 2],[],0)",
         "ifft([1 2],[],1,'nonsymmetric')",
         "fft('abc')",
@@ -436,7 +505,7 @@ fn symmetric_inverse_reconstructs_conjugate_half_and_matches_numpy_reference() {
     // Invalid dimensions, oversize, and alias-preserving error handling
     e.execute("saved=[7 8];Alias=saved;").unwrap();
     for expression in [
-        "ifft([1 2],[],3,'symmetric')",
+        "ifft([1 2],[],33,'symmetric')",
         "ifft([1 2],[],0,'symmetric')",
         "ifft([1 2],1048577,'symmetric')",
         "ifft('symmetric')",
@@ -464,4 +533,93 @@ fn symmetric_inverse_reconstructs_conjugate_half_and_matches_numpy_reference() {
         dsp::fourier_symmetric(&input, FftOptions::default(), BUDGET, &stopped).unwrap_err(),
         "Calculation cancelled"
     );
+}
+
+#[test]
+fn grouped_short_transforms_preserve_lane_order_remainders_and_tight_budgets() {
+    // 16 full 512-row blocks plus a short final block. A single impulse at
+    // n/4 has the exact four-bin cycle 1, -i, -1, i, scaled by its amplitude.
+    const N: usize = 32;
+    const LANES: usize = 8195;
+    let cancel = AtomicBool::new(false);
+    for dim in [1, 2] {
+        let index = |lane: usize, k: usize| {
+            if dim == 1 {
+                lane * N + k
+            } else {
+                k * LANES + lane
+            }
+        };
+        let (rows, cols) = if dim == 1 { (N, LANES) } else { (LANES, N) };
+        let mut impulse = vec![0.; N * LANES];
+        for lane in 0..LANES {
+            impulse[index(lane, N / 4)] = (lane + 1) as f64;
+        }
+        let input: Array = Matrix::from_column_vec(rows, cols, impulse).unwrap().into();
+        let alias = input.clone();
+        let options = FftOptions {
+            length: None,
+            dimension: Some(dim),
+        };
+        let planning = 1024 * 1024 + N * 128;
+        let tight = planning + 4 * N * 16;
+        for (workers, headroom) in [(1, BUDGET / 2), (8, tight), (8, BUDGET / 2)] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            let spectrum = pool
+                .install(|| {
+                    dsp::fourier(
+                        &input,
+                        options,
+                        TransformDirection::Forward,
+                        16 * N * LANES + headroom,
+                        &cancel,
+                    )
+                })
+                .unwrap();
+            let Array::Complex(z) = &spectrum else {
+                panic!("expected complex FFT")
+            };
+            for lane in 0..LANES {
+                let a = (lane + 1) as f64;
+                let cycle = [(a, 0.), (0., -a), (-a, 0.), (0., a)];
+                for k in 0..N {
+                    let point = z.data()[index(lane, k)];
+                    assert_eq!((point.re, point.im), cycle[k % 4]);
+                }
+            }
+            let back = pool
+                .install(|| {
+                    dsp::fourier_symmetric(&spectrum, options, 8 * N * LANES + headroom, &cancel)
+                })
+                .unwrap();
+            let (Array::Numeric(original), Array::Numeric(restored)) = (&input, back) else {
+                panic!("expected real inverse")
+            };
+            assert_eq!((restored.rows(), restored.cols()), (rows, cols));
+            assert_eq!(original.data(), restored.data());
+            assert!(input.same_snapshot(&alias));
+        }
+    }
+}
+
+/// Expected numbers: numpy.fft.fft and ifft along axis 0, 1 and 2 of the same array.
+#[test]
+fn one_dimension_of_an_nd_array_is_transformed() {
+    let mut e = Engine::default();
+    e.execute(
+        "x=reshape([1 4 9 5 3 3 5 9 4 1 0 1 4 9 5 3 3 5 9 4 1 0 1 4],2,3,4); close=@(a,b) max(abs(a(:)-b(:)))<1e-13;\n\
+         f1=fft(x); assert(isequal(size(f1),[2 3 4])); assert(close(f1,[5 -3 14 4 6 0 14 -4 5 3 1 -1 13 -5 8 2 8 -2 13 5 1 1 5 -3]));\n\
+         f2=fft(x,[],2); r=sqrt(3); assert(isequal(size(f2),[2 3 4])); assert(close(f2(:,:,3),[12 17 -1i*r 5+1i*r 1i*r 5-1i*r]));\n\
+         f3=fft(x,[],3); assert(isequal(size(f3),[2 3 4])); assert(close(f3(2,:,:),[26 9 13 -5-5i 2-1i -2+3i 0 7 3 -5+5i 2+1i -2-3i]));\n\
+         n3=fft(x,3,3); assert(isequal(size(n3),[2 3 3])); assert(close(n3(1,2,:),[18 4.5+0.866025403784439i 4.5-0.866025403784439i]));\n\
+         i2=ifft(x,5,2); assert(isequal(size(i2),[2 5 4])); assert(close(i2(2,:,4),[1.6 0.152786404500042+0.470228201833979i 1.04721359549996-0.760845213036123i 1.04721359549996+0.760845213036123i 0.152786404500042-0.470228201833979i]));\n\
+         assert(close(ifft(f3,[],3),x)); b=ifft(f2,[],2,'symmetric'); assert(isreal(b) && close(b,x));\n\
+         s=fft(single(x),[],3); assert(isa(s,'single')); assert(max(abs(double(s(:))-f3(:)))<1e-5);\n\
+         m=[1 2;3 4]; assert(isequal(fft(m,[],3),m)); t=fft(m,2,3); assert(isequal(size(t),[2 2 2])); assert(isequal(t(:,:,2),m));",
+    )
+    .unwrap();
+    assert!(e.execute("fft(ones(2,2,2),[],0);").is_err());
 }

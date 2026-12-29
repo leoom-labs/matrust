@@ -949,6 +949,7 @@ struct DecodeCtx<'a, 'ast> {
     param_defaults: BTreeMap<&'ast str, TierMap<'ast>>,
     budget: DecodedBudget,
     cancel: &'a AtomicBool,
+    foreign: common::ForeignBlocks,
 }
 
 fn scan_inferred_modelref_dsts(
@@ -1083,8 +1084,14 @@ fn read_system(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("");
-        let row =
-            common::resolve_library_row(block_type, mask_type, &block_label, &base_props, true)?;
+        let Some(row) =
+            common::resolve_library_row(block_type, mask_type, &block_label, &base_props, true)?
+        else {
+            let path = common::path_in_model(parent_scope, name);
+            ctx.foreign
+                .add(&path, block_type, mask_type, &base_props, &block_label)?;
+            continue;
+        };
         let mut rec = BlockRec::from_library(row, name);
         rec.parent = parent_scope.to_owned();
 
@@ -1162,6 +1169,11 @@ fn read_system(
         if block_node.children_named("Port").next().is_some() {
             pending_ports.push((at, block_node));
         }
+    }
+
+    if !ctx.foreign.is_empty() {
+        // The file will not be opened; its lines may end at a missing block.
+        return Ok(());
     }
 
     let system_label = if parent_scope.is_empty() {
@@ -1283,8 +1295,12 @@ pub fn from_mdl_str(
         param_defaults,
         budget,
         cancel,
+        foreign: Default::default(),
     };
     read_system(&mut d, root_sys, "", handles, &mut ctx, 0)?;
+    if !ctx.foreign.is_empty() {
+        return Err(ctx.foreign.message());
+    }
 
     d.dirty = false;
     Ok(d)

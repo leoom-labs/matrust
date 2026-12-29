@@ -8,6 +8,7 @@ pub mod codegen;
 pub mod hooks;
 pub mod mlapp;
 pub mod parser;
+pub mod placement;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -603,7 +604,20 @@ impl AppModel {
     /// Generate a default callback method name for `(component, event)`.
     pub fn default_callback_method_name(&self, component: &str, event: &str) -> String {
         let suffix = event.strip_suffix("Fcn").unwrap_or(event);
-        let base = format!("{component}{suffix}");
+        // `LoadButton` and `ButtonPushed` make `LoadButtonPushed`, `Button2` makes
+        // `Button2Pushed`: a word at the end of the name is not said twice.
+        let first_word = suffix
+            .char_indices()
+            .skip(1)
+            .find(|(_, c)| c.is_ascii_uppercase())
+            .map_or(suffix, |(end, _)| &suffix[..end]);
+        let stem = component.trim_end_matches(|c: char| c.is_ascii_digit());
+        let rest = if stem.ends_with(first_word) {
+            &suffix[first_word.len()..]
+        } else {
+            suffix
+        };
+        let base = format!("{component}{rest}");
         let mut candidate = if base.len() > MAX_IDENTIFIER_LEN {
             base[..MAX_IDENTIFIER_LEN].to_string()
         } else {
@@ -618,6 +632,8 @@ impl AppModel {
         used.insert("startupFcn");
         used.insert("delete");
         used.insert(self.class_name.as_str());
+        // A method cannot have the name of a property.
+        used.extend(self.used_names());
         if !used.contains(candidate.as_str()) {
             return candidate;
         }
@@ -714,6 +730,9 @@ impl AppModel {
                 return Err(format!("Parent container '{}' does not exist.", parent));
             }
         }
+        if let Some(problem) = self.placement_problem(&comp) {
+            return Err(problem);
+        }
         if self.is_in_root_grid(&comp) {
             let row = comp
                 .grid_row
@@ -727,15 +746,27 @@ impl AppModel {
         Ok(())
     }
 
-    /// Remove a component by name. Callbacks targeting the removed component are
-    /// kept so `validate()` can report orphaned callbacks (or the UI can remove them).
+    /// Remove a component by name, with everything inside it. Callbacks targeting a
+    /// removed component are kept so `validate()` can report orphaned callbacks (or
+    /// the UI can remove them).
     pub fn remove_component(&mut self, name: &str) -> Result<AppComponent, String> {
         let idx = self
             .components
             .iter()
             .position(|c| c.name == name)
             .ok_or_else(|| format!("Component '{}' does not exist.", name))?;
-        Ok(self.components.remove(idx))
+        let removed = self.components.remove(idx);
+        let mut gone = vec![removed.name.clone()];
+        while let Some(container) = gone.pop() {
+            self.components.retain(|c| {
+                let inside = c.parent.as_deref() == Some(container.as_str());
+                if inside {
+                    gone.push(c.name.clone());
+                }
+                !inside
+            });
+        }
+        Ok(removed)
     }
 
     /// Move a component to a new grid cell or span.
@@ -861,7 +892,8 @@ impl AppModel {
                 for item in &items {
                     check_single_line_text(item, "Items")?;
                 }
-                comp.props.items = Some(items);
+                let old = comp.props.items.replace(items);
+                placement::follow_domain(comp, old.as_deref());
             }
             "Limits" => {
                 if !kind.supports_limits() {
@@ -877,6 +909,7 @@ impl AppModel {
                     return Err("Limits must be [min, max] with min < max.".into());
                 }
                 comp.props.limits = Some(lim);
+                placement::follow_domain(comp, None);
             }
             "ColumnName" => {
                 if !kind.supports_column_name() {
@@ -929,7 +962,19 @@ impl AppModel {
                         ));
                     }
                 };
-                comp.props.value = Some(val);
+                if kind == AppComponentKind::RadioButton {
+                    // One button of a group is chosen; without a choice it is the first.
+                    let chosen = val == AppValue::Bool(true);
+                    let group = comp.parent.clone();
+                    for other in &mut self.components {
+                        if other.kind == kind && other.parent == group {
+                            let this = other.name == component_name;
+                            other.props.value = (chosen && this).then_some(AppValue::Bool(true));
+                        }
+                    }
+                } else {
+                    comp.props.value = Some(val);
+                }
             }
             _ => {
                 return Err(format!("Unsupported property '{prop_name}'."));
@@ -1152,6 +1197,11 @@ impl AppModel {
                     ));
                 }
             }
+
+            if let Some(problem) = self.placement_problem(comp) {
+                problems.push(AppProblem::new("wrong_parent", problem));
+            }
+            problems.extend(placement::value_problem(comp));
 
             // Validate single-line text properties against newlines/NUL.
             if let Some(ref s) = comp.props.text

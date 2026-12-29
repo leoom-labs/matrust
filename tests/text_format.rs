@@ -1217,3 +1217,183 @@ fn sprintf_counts_arguments_before_copying_them() {
         assert!(allocated < 16 << 20, "{call}: allocated {allocated} bytes");
     }
 }
+
+#[test]
+fn num2str_scalar_fast_path_preserves_exact_formatting() {
+    for (expr, expected) in [
+        ("num2str(-1*0)", "0"),
+        ("num2str(-1*0, 4)", "-0"),
+        ("num2str(0, 0)", "0"),
+        ("num2str(3.14, 0)", "3"),
+        ("num2str(0.1, 20)", "0.10000000000000001"),
+        ("num2str(1.5047204674288635, 16)", "1.504720467428864"),
+        ("num2str(0.25, 1)", "0.3"),
+        ("num2str(0.35, 1)", "0.3"),
+        ("num2str(-2^63)", "-9223372036854775808"),
+        ("num2str(2^63)", "9.223372e+18"),
+        ("num2str(2^70)", "1.180592e+21"),
+        ("num2str(2^-10)", "0.00097656"),
+        ("num2str(2^-32)", "2.3283e-10"),
+        ("num2str(14998.5)", "14998.5"),
+        ("num2str(NaN, 4)", "NaN"),
+        ("num2str(-Inf, 4)", "-Inf"),
+        ("num2str(true, 4)", "1"),
+        ("num2str(false)", "0"),
+        ("int2str(-0.1)", "0"),
+        ("int2str(NaN)", "NaN"),
+        ("int2str(-Inf)", "-Inf"),
+        ("int2str(true)", "1"),
+    ] {
+        assert_eq!(s(expr), expected, "{expr}");
+    }
+    assert!(err("num2str(1, -1)").contains("precision"));
+    assert!(err("num2str(1, 65)").contains("precision"));
+    assert!(err("num2str(1, 1.5)").contains("precision"));
+
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "n = 0; for k = 1:1e4; n = n + numel(num2str(k * 1.5)); end;",
+    );
+    assert_eq!(numbers_of(&e, "n"), vec![52596.0]);
+
+    e.cancellation()
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let msg = e.execute("num2str(1.5)").unwrap_err();
+    assert!(msg.contains("cancelled"), "{msg}");
+}
+
+#[test]
+fn scalar_format_lengths_in_loops_respect_precision_shadowing_and_fallback() {
+    for (code, expected) in [
+        (
+            "a=[0.1 NaN Inf -Inf 12345678901 -0.1]; n=0; for k=1:6; n=n+length(num2str(a(k),20))+numel(int2str(a(k))); end;",
+            83.,
+        ),
+        (
+            "n=0; for k=1:3; n=n+length(num2str(k>1))+numel(num2str(k,'%04d')); end;",
+            15.,
+        ),
+        (
+            "n=0; for k=1:2; n=n+numel(num2str(k)); end; function r=num2str(x); r='ZZ'; end;",
+            4.,
+        ),
+        (
+            "n=0; for k=1:2; n=n+numel(num2str(k)); end; function r=numel(x); r=7; end;",
+            14.,
+        ),
+        (
+            "num2str=[88 99]; n=0; for k=1:2; n=n+numel(num2str(k)); end;",
+            2.,
+        ),
+        (
+            "numel=@(x) 27; n=0; for k=1:2; n=n+numel(num2str(k)); end;",
+            54.,
+        ),
+    ] {
+        let mut e = Engine::default();
+        run(&mut e, code);
+        assert_eq!(numbers_of(&e, "n"), vec![expected], "{code}");
+    }
+    let mut e = Engine::default();
+    let message = e
+        .execute("n=0; for k=1:3; n=n+numel(num2str(k,62+k)); end;")
+        .unwrap_err();
+    assert!(message.contains("precision"), "{message}");
+    assert_eq!(numbers_of(&e, "n"), vec![2.]);
+    assert_eq!(numbers_of(&e, "k"), vec![3.]);
+}
+
+#[test]
+fn strsplit_character_row_fast_path_preserves_semantics_and_bounds() {
+    // Benchmark workload (stored CharacterRow) and round-trip verification.
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "s = repmat('alpha,beta,gamma,', 1, 3000); c = strsplit(s, ','); sz = size(c); ok = strcmp(strjoin(c, ','), s); a1 = c{1}; a2 = c{2}; a3 = c{3}; a_last = c{9001};",
+    );
+    assert_eq!(numbers_of(&e, "sz"), vec![1.0, 9001.0]);
+    assert_eq!(logical_of(&e, "ok"), vec![true]);
+    assert_eq!(text_of(&e, "a1"), "alpha");
+    assert_eq!(text_of(&e, "a2"), "beta");
+    assert_eq!(text_of(&e, "a3"), "gamma");
+    assert_eq!(text_of(&e, "a_last"), "");
+
+    // Stored CharacterRow with default whitespace, variable delimiter, multi-char & collapse modes.
+    let cell_of = |code: &str| -> Vec<String> {
+        let mut eng = Engine::default();
+        run(&mut eng, code);
+        let Array::Cell(c) = eng.array("r").unwrap() else {
+            panic!("not a cell: {code}")
+        };
+        (0..c.len())
+            .map(|i| match c.get_linear(i).unwrap().as_ref() {
+                Array::Character(t) => t.to_utf8(&AtomicBool::new(false)).unwrap(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    run(&mut e, "d = ','; cv = strsplit(s, d); sz_v = size(cv);");
+    assert_eq!(numbers_of(&e, "sz_v"), vec![1.0, 9001.0]);
+    assert_eq!(
+        cell_of("w = sprintf('a\\tb\\n c\\rd\\fe\\vf'); r = strsplit(w);"),
+        vec!["a", "b", "c", "d", "e", "f"]
+    );
+    assert_eq!(
+        cell_of("t = 'a---b--c-d'; r = strsplit(t, {'-', '--'});"),
+        vec!["a", "b", "c", "d"]
+    );
+    assert_eq!(
+        cell_of("t = 'a---b--c-d'; r = strsplit(t, {'-', '--'}, 'CollapseDelimiters', false);"),
+        vec!["a", "", "b", "c", "d"]
+    );
+    assert_eq!(cell_of("t = ''; r = strsplit(t, ',');"), vec![""]);
+    assert_eq!(cell_of("t = blanks(0); r = strsplit(t, ',');"), vec![""]);
+    assert_eq!(cell_of("t = ',,,'; r = strsplit(t, ',');"), vec!["", ""]);
+    assert_eq!(
+        cell_of("t = ',,,'; r = strsplit(t, ',', 'CollapseDelimiters', false);"),
+        vec!["", "", "", ""]
+    );
+
+    // Non-BMP surrogate pairs stay intact; unpaired surrogates and char matrices error as before.
+    assert_eq!(
+        cell_of("u = char([55357 56832 44 97]); r = strsplit(u, ',');"),
+        vec!["\u{1f600}", "a"]
+    );
+    assert_eq!(
+        cell_of("u = char([97 55357 56832 98]); d = char([55357 56832]); r = strsplit(u, d);"),
+        vec!["a", "b"]
+    );
+    assert!(err("u = char(55296); strsplit(u, ',')").contains("unpaired UTF-16 surrogate"));
+    assert!(
+        err("m = reshape('abcd', 2, 2); strsplit(m, ',')")
+            .contains("strsplit: first argument must be a character row")
+    );
+
+    // All-unique tokens from a stored CharacterRow (cache misses produce exact values).
+    run(
+        &mut e,
+        "u = sprintf('tok%d,', 1:200); cu = strsplit(u, ','); sz_u = size(cu); u1 = cu{1}; u137 = cu{137}; u200 = cu{200}; u201 = cu{201};",
+    );
+    assert_eq!(numbers_of(&e, "sz_u"), vec![1.0, 201.0]);
+    assert_eq!(text_of(&e, "u1"), "tok1");
+    assert_eq!(text_of(&e, "u137"), "tok137");
+    assert_eq!(text_of(&e, "u200"), "tok200");
+    assert_eq!(text_of(&e, "u201"), "");
+
+    // Exact 65536 cell boundary succeeds; 65537 cells is rejected for stored CharacterRow too.
+    run(
+        &mut e,
+        "b_ok = blanks(65535); c_ok = strsplit(b_ok, ' ', 'CollapseDelimiters', false); sz_ok = size(c_ok);",
+    );
+    assert_eq!(numbers_of(&e, "sz_ok"), vec![1.0, 65536.0]);
+    assert!(
+        err("b_bad = blanks(65536); strsplit(b_bad, ' ', 'CollapseDelimiters', false)")
+            .contains("strsplit: result exceeds 65536 cells")
+    );
+
+    e.cancellation()
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let msg = e.execute("strsplit(s, ',')").unwrap_err();
+    assert!(msg.contains("cancelled"), "{msg}");
+}

@@ -652,7 +652,8 @@ mod distribution_fitter_tests {
         let mut host = four_fits();
         host.app.fits[2].export = false;
         let exported = host.app.exported(&ws);
-        assert_eq!(exported, ["pd2", "pd4", "pd5", "xg"]);
+        // The grid of the drawing belongs to the script, not to the export.
+        assert_eq!(exported, ["pd2", "pd4", "pd5"]);
     }
 
     fn open_fitter(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) -> egui::FullOutput {
@@ -725,6 +726,27 @@ mod distribution_fitter_tests {
         ] {
             assert!(painted(&output, label), "{label} not painted");
         }
+        // All three measures of the comparison are in view, for every fit.
+        let texts = clear_panes_texts(&output);
+        for r in app
+            .toolkits
+            .apps
+            .distribution
+            .app
+            .fits
+            .iter()
+            .filter_map(|fit| fit.result.as_ref())
+        {
+            for value in [r.nlogl, r.aic, r.bic] {
+                let value = apps::short(value);
+                assert!(
+                    texts
+                        .iter()
+                        .any(|t| t.text == value && t.clip.contains_rect(t.glyphs)),
+                    "{value} is out of view"
+                );
+            }
+        }
         let nlogl = apps::short(
             app.toolkits.apps.distribution.app.fits[1]
                 .result
@@ -763,6 +785,12 @@ mod distribution_fitter_tests {
             click_label_at(&mut app, &ctx, size, label);
             let output = frame_at(&mut app, &ctx, size, vec![]);
             assert!(painted(&output, label));
+            // The intervals of the parameters end inside the column.
+            for text in clear_panes_texts(&output) {
+                if text.text.contains('(') && text.text.contains(',') {
+                    assert!(text.glyphs.right() <= size.x, "{} is cut off", text.text);
+                }
+            }
         }
         let output = frame_at(&mut app, &ctx, size, vec![]);
         assert!(painted(&output, "At x values"));
@@ -800,6 +828,8 @@ mod distribution_fitter_tests {
             "pd1 is kept"
         );
         assert!(app.toolkits.apps.distribution.message.contains("pd2"));
+        assert!(!app.variables.contains_key("xg"));
+        assert!(app.figure.is_none(), "Export draws nothing");
         // The exported Weibull object (an engine object: read it in the
         // desktop's own engine) has the numbers the app shows.
         app.run("zz_values = pd3.ParameterValues; zz_nlogl = pd3.NLogL;".into());

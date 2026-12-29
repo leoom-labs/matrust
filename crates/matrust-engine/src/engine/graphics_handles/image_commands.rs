@@ -508,6 +508,7 @@ impl Engine {
                 "Use {name}(I), {name}(I,[low high]), {name}(X,cmap) or {name}(filename), then Name,Value pairs"
             )
         };
+        let args = viewer_arguments(self, name, args)?;
         let (first, rest) = args.split_first().ok_or_else(usage)?;
         let (source, image, file_map) = if is_text(first) {
             let file = super::text(first)?.to_owned();
@@ -619,6 +620,30 @@ impl Engine {
             bilinear,
         })
     }
+}
+
+/// Text of an Image Viewer call in one form: a string scalar or a stored
+/// character vector means the same as a character literal.
+fn viewer_arguments(e: &Engine, name: &str, args: &[Value]) -> Result<Vec<Value>> {
+    use crate::engine::string_class;
+    args.iter()
+        .map(|value| {
+            if let Value::Container(Array::Character(c)) = value
+                && c.is_text_row()
+            {
+                return Ok(Value::Text(c.to_utf8(&e.cancel)?));
+            }
+            if !string_class::is_string(value) {
+                return Ok(value.clone());
+            }
+            match string_class::view(value)?.data() {
+                [Some(text)] => Ok(Value::Text(text.to_string())),
+                _ => Err(format!(
+                    "{name}: text inputs must be character vectors or nonmissing string scalars"
+                )),
+            }
+        })
+        .collect()
 }
 
 fn colormap_rows(value: &Value) -> Result<Vec<[f64; 3]>> {

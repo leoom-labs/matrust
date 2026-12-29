@@ -3,9 +3,11 @@
 //! script (the decomposition call and the sum of the included columns) is the
 //! preview, the export and the saved script; private probe lines after it
 //! compute energies, centre frequencies and spectra. Rust only validates
-//! inputs, decimates for drawing and draws.
+//! inputs and draws.
+use super::wave_plots::{self, Curve};
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, short, unused_name};
-use eframe::egui;
+use crate::egui;
+use crate::response_plot::BoxZoom;
 use matrust::Array;
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -17,8 +19,6 @@ pub const MAX_LEVEL: usize = 20;
 pub const MAX_IMFS: usize = 32;
 pub const MAX_MODES: usize = 16;
 pub const MAX_PEAKS: usize = 32;
-/// Drawn points per line: longer lines are drawn as min/max per bucket.
-pub const BUCKETS: usize = 1024;
 
 /// Orthogonal wavelets offered for the MODWT.
 pub const WAVELETS: [&str; 12] = [
@@ -68,8 +68,7 @@ pub struct Decomposition {
     pub fs: f64,
     pub samples: usize,
     pub labels: Vec<String>,
-    /// N-by-K component matrix and N-by-1 reconstruction (shared storage;
-    /// the view draws their decimated lines, tests read them whole).
+    /// N-by-K component matrix and N-by-1 reconstruction, as tests read them.
     #[cfg_attr(not(test), allow(dead_code))]
     pub components: Array,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -78,11 +77,12 @@ pub struct Decomposition {
     pub centre: Vec<f64>,
     /// Max abs of the sum of all components minus the signal.
     pub error: f64,
-    /// Drawn lines: signal, reconstruction, one per component, spectra (dB).
-    pub signal_line: Vec<[f64; 2]>,
-    pub reconstruction_line: Vec<[f64; 2]>,
-    pub component_lines: Vec<Vec<[f64; 2]>>,
-    pub spectrum_lines: Vec<Vec<[f64; 2]>>,
+    /// What is drawn: the signal, the reconstruction, and of each component
+    /// its samples and its spectrum in dB.
+    pub signal: Curve,
+    pub sum: Curve,
+    pub curves: Vec<Curve>,
+    pub spectra: Vec<Curve>,
 }
 
 pub struct MultiresAnalyzer {
@@ -382,37 +382,6 @@ impl MultiresAnalyzer {
     }
 }
 
-/// `y` against sample times `k / fs`; long lines become min/max per bucket.
-pub fn decimate(y: &[f64], step: f64) -> Vec<[f64; 2]> {
-    let n = y.len();
-    if n <= 2 * BUCKETS {
-        return y
-            .iter()
-            .enumerate()
-            .map(|(k, v)| [k as f64 * step, *v])
-            .collect();
-    }
-    let mut out = Vec::with_capacity(2 * BUCKETS);
-    for b in 0..BUCKETS {
-        let (from, to) = (b * n / BUCKETS, (b + 1) * n / BUCKETS);
-        let (mut lo, mut hi) = (from, from);
-        for k in from..to {
-            if y[k] < y[lo] {
-                lo = k;
-            }
-            if y[k] > y[hi] {
-                hi = k;
-            }
-        }
-        let (a, b) = if lo <= hi { (lo, hi) } else { (hi, lo) };
-        out.push([a as f64 * step, y[a]]);
-        if b != a {
-            out.push([b as f64 * step, y[b]]);
-        }
-    }
-    out
-}
-
 fn numeric(outputs: &Outputs, name: &str) -> Result<(Array, Vec<usize>), String> {
     match outputs.get(name) {
         Some(a @ Array::Numeric(_)) if !a.is_complex() => Ok((a.clone(), a.dims().to_vec())),
@@ -497,21 +466,21 @@ impl App for MultiresAnalyzer {
         let fs = positive(&self.fs, "Sample rate")?;
         let step = 1. / fs;
         let cd = data(&components);
-        let component_lines = (0..k)
-            .map(|j| decimate(&cd[j * n..(j + 1) * n], step))
+        let curves = (0..k)
+            .map(|j| Curve::new(&cd[j * n..(j + 1) * n], 0., step))
             .collect();
         let rd = data(&reconstruction);
         let m = frequency.len();
         let fd = data(&frequency);
         let sd = data(&spectrum);
-        let spectrum_lines = (0..k)
+        let spectra = (0..k)
             .map(|j| {
                 let col = &sd[j * m..(j + 1) * m];
                 let peak = col.iter().fold(0f64, |a, b| a.max(*b));
                 let floor = if peak > 0. { peak * 1e-8 } else { 1e-300 };
                 let db: Vec<f64> = col.iter().map(|v| 20. * v.max(floor).log10()).collect();
-                let df = if m > 1 { fd[1] - fd[0] } else { 0. };
-                decimate(&db, df)
+                let df = if m > 1 { fd[1] - fd[0] } else { 1. };
+                Curve::new(db, 0., df)
             })
             .collect();
         let Some(signal) = self.signal_from(outputs).filter(|x| x.len() == n) else {
@@ -525,10 +494,10 @@ impl App for MultiresAnalyzer {
             energy: data(&energy).to_vec(),
             centre: data(&centre).to_vec(),
             error: data(&error).first().copied().unwrap_or(f64::NAN),
-            signal_line: decimate(&signal, step),
-            reconstruction_line: decimate(rd, step),
-            component_lines,
-            spectrum_lines,
+            signal: Curve::new(signal, 0., step),
+            sum: Curve::new(rd, 0., step),
+            curves,
+            spectra,
             components,
             reconstruction,
         });
@@ -644,7 +613,7 @@ impl App for MultiresAnalyzer {
             }
         });
         ui.add_space(crate::tokens::S);
-        let Some(d) = self.current.take() else {
+        let Some(mut d) = self.current.take() else {
             crate::tokens::helper(
                 ui,
                 "Choose a signal vector in INPUTS. The status line says what is missing.",
@@ -652,86 +621,121 @@ impl App for MultiresAnalyzer {
             return;
         };
         let p = crate::tokens::palette(ui.ctx());
-        let width = ui.available_width();
+        let spacing = ui.spacing().item_spacing.y;
+        // The components stand beside their scroll bar; the signal is as wide as they are.
+        let width = ui.available_width() - ui.spacing().scroll.allocated_width();
         let side = self.spectra && width >= 480.;
         let time_width = if side {
-            (width - crate::tokens::S) * 0.6
+            ((width - crate::tokens::S) * 0.6).floor()
         } else {
             width
         };
-        let row = 96.;
+        let mut time = wave_plots::Stack::new(ui, "mra_time", time_width, [0., d.signal.end()]);
+        let shown = ui
+            .horizontal(|ui| {
+                ui.label("Signal and reconstruction");
+                ui.add_space(crate::tokens::S);
+                let curves = [("Signal", p.text_muted), ("Reconstruction", p.accent)];
+                wave_plots::names(ui, "mra", curves)
+            })
+            .inner;
+        let limits = wave_plots::limits([&d.signal, &d.sum]);
+        let signal = shown[0].then(|| d.signal.points(time.shown()));
+        let sum = shown[1].then(|| d.sum.points(time.shown()));
+        let plot = time
+            .plot("mra_signal", 144., limits)
+            .x_axis_label("Time (s)")
+            .show_box_zoom(ui, |plot| {
+                if let Some(points) = signal {
+                    plot.line(egui_plot::Line::new("Signal", points).color(p.text_muted));
+                }
+                if let Some(points) = sum {
+                    plot.line(egui_plot::Line::new("Reconstruction", points).color(p.accent));
+                }
+            });
+        time.settle(ui, &plot.transform, false);
+        crate::tokens::helper(
+            ui,
+            if self.spectra {
+                "Components over the time of the signal; spectra: magnitude (dB) over frequency (Hz)."
+            } else {
+                "Components over the time of the signal."
+            },
+        );
+        let spectrum_width = if side {
+            width - time_width - crate::tokens::S
+        } else {
+            width
+        };
+        let highest = d.spectra.first().map_or(0., Curve::end);
+        let mut frequency =
+            wave_plots::Stack::new(ui, "mra_frequency", spectrum_width, [0., highest]);
+        let line = ui.text_style_height(&egui::TextStyle::Body);
+        // The numbers of the frequency under a spectrum, and of the time beside it.
+        let numbers = if self.spectra { line } else { 0. };
+        let caption = line.max(ui.spacing().interact_size.y) + 2. * spacing;
+        let each = if self.spectra && !side {
+            wave_plots::LEAST_FRAME
+        } else {
+            let room = ui.available_height();
+            wave_plots::whole_rows(room, d.labels.len(), caption + numbers)
+        };
         egui::ScrollArea::vertical()
             .id_salt("mra_rows")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.label("Signal and reconstruction");
-                chart("mra_signal", time_width, row + crate::tokens::XL, true).show(ui, |plot| {
-                    plot.line(
-                        egui_plot::Line::new("Signal", d.signal_line.clone()).color(p.text_muted),
-                    );
-                    plot.line(
-                        egui_plot::Line::new("Reconstruction", d.reconstruction_line.clone())
-                            .color(p.accent),
-                    );
-                });
                 for (k, label) in d.labels.iter().enumerate() {
-                    ui.add_space(crate::tokens::S);
                     let mut include = self.included(k);
-                    if ui
-                        .checkbox(&mut include, label.as_str())
+                    let check = time.caption(ui, |ui| ui.checkbox(&mut include, label.as_str()));
+                    if check
                         .on_hover_text("Include in the reconstruction")
                         .changed()
                     {
                         self.set_included(k, include);
                     }
-                    let draw_time =
-                        |ui: &mut egui::Ui| {
-                            chart(&format!("mra_component_{k}"), time_width, row, true).show(
-                                ui,
-                                |plot| {
-                                    plot.line(
-                                        egui_plot::Line::new(
-                                            label.as_str(),
-                                            d.component_lines[k].clone(),
-                                        )
-                                        .color(if include { p.accent } else { p.text_disabled }),
-                                    );
-                                },
-                            );
-                        };
-                    let draw_spectrum = |ui: &mut egui::Ui, w: f32| {
-                        chart(&format!("mra_spectrum_{k}"), w, row, false).show(ui, |plot| {
-                            plot.line(
-                                egui_plot::Line::new(
-                                    format!("{label} (dB)"),
-                                    d.spectrum_lines[k].clone(),
-                                )
-                                .color(if include {
-                                    p.accent
-                                } else {
-                                    p.text_disabled
-                                }),
-                            );
-                        });
+                    let color = if include { p.accent } else { p.text_disabled };
+                    let component = &mut d.curves[k];
+                    let spectrum = &mut d.spectra[k];
+                    let mut draw_time = |ui: &mut egui::Ui| {
+                        let limits = wave_plots::limits([&*component]);
+                        let points = component.points(time.shown());
+                        let plot = time
+                            .plot(("mra_component", k), each + numbers, limits)
+                            .show_axes([side, true])
+                            .show_box_zoom(ui, |plot| {
+                                plot.line(
+                                    egui_plot::Line::new(label.as_str(), points).color(color),
+                                );
+                            });
+                        time.settle(ui, &plot.transform, false);
+                    };
+                    let mut draw_spectrum = |ui: &mut egui::Ui| {
+                        let limits = wave_plots::limits([&*spectrum]);
+                        let points = spectrum.points(frequency.shown());
+                        let name = format!("{label} (dB)");
+                        let plot = frequency
+                            .plot(("mra_spectrum", k), each + numbers, limits)
+                            .y_axis_label("dB")
+                            .show_box_zoom(ui, |plot| {
+                                plot.line(egui_plot::Line::new(name, points).color(color));
+                            });
+                        frequency.settle(ui, &plot.transform, true);
                     };
                     if side {
                         ui.horizontal(|ui| {
                             draw_time(ui);
-                            draw_spectrum(ui, width - time_width - crate::tokens::S);
+                            draw_spectrum(ui);
                         });
                     } else {
                         draw_time(ui);
                         if self.spectra {
-                            ui.add_space(crate::tokens::XS);
-                            draw_spectrum(ui, width);
+                            draw_spectrum(ui);
                         }
                     }
                 }
-                crate::tokens::helper(
-                    ui,
-                    "Time in seconds; spectra are magnitude in dB against frequency in Hz.",
-                );
             });
+        time.finish(ui);
+        frequency.finish(ui);
         self.current = Some(d);
     }
     fn results(&self) -> Vec<(&'static str, String)> {
@@ -836,18 +840,4 @@ fn text_field(ui: &mut egui::Ui, label: &str, value: &mut String) {
                 .desired_width(ui.available_width()),
         );
     });
-}
-fn chart(id: &str, width: f32, height: f32, time: bool) -> egui_plot::Plot<'static> {
-    let plot = egui_plot::Plot::new(id.to_owned())
-        .width(width.max(120.))
-        .height(height)
-        .allow_scroll(false)
-        .show_background(false)
-        .y_axis_min_width(crate::tokens::XL * 2.)
-        .x_axis_label(if time { "Time (s)" } else { "Frequency (Hz)" });
-    if time {
-        plot.link_axis(egui::Id::new("mra_time_axes"), [true, false])
-    } else {
-        plot.link_axis(egui::Id::new("mra_frequency_axes"), [true, false])
-    }
 }

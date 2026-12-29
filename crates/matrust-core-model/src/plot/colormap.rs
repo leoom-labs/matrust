@@ -1,6 +1,7 @@
 //! Colormap tables. The default map is viridis (van der Walt and Smith, 2015,
 //! CC0, github.com/BIDS/colormap); `parula` is accepted as a name for it because
 //! MATLAB's own parula table is not published under terms we may reproduce.
+//! turbo is Google's published table (Mikhailov, 2019, Apache-2.0).
 //! The other maps are the classic closed-form ramps (gray, hot, cool, jet, hsv,
 //! bone, copper), written from their usual piecewise-linear definitions.
 //! winter, spring, summer, autumn, pink, lines, white, colorcube, prism and
@@ -8,12 +9,15 @@
 //! the default axes ColorOrder.
 use crate::Result;
 
+#[path = "colormap_turbo.rs"]
+mod turbo;
 #[path = "colormap_viridis.rs"]
 mod viridis;
 
 pub const DEFAULT_ROWS: usize = 256;
-pub const NAMES: [&str; 20] = [
+pub const NAMES: [&str; 21] = [
     "viridis",
+    "turbo",
     "parula",
     "gray",
     "hot",
@@ -58,6 +62,7 @@ pub fn named(name: &str, n: usize) -> Result<Option<Vec<[f64; 3]>>> {
     let name = name.to_ascii_lowercase();
     let rows: Vec<[f64; 3]> = match name.as_str() {
         "viridis" | "parula" | "default" => (0..n).map(|i| viridis_at(ramp(i, n))).collect(),
+        "turbo" => (0..n).map(|i| sample(&turbo::TURBO, ramp(i, n))).collect(),
         "gray" | "grey" => (0..n).map(|i| [ramp(i, n); 3]).collect(),
         "hot" => hot(n),
         "cool" => (0..n)

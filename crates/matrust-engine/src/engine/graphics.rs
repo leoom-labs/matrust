@@ -27,7 +27,7 @@ pub(in crate::engine) fn resolved_plot_box_aspect_ratio(
     figure: &Figure,
     axes: &crate::plot::Axes,
 ) -> Result<[f64; 3]> {
-    if let Some(ratio) = axes.extras.effective_plot_box_aspect_ratio() {
+    if let Some(ratio) = axes.plot_box_aspect() {
         return Ok(ratio);
     }
     let position = figure
@@ -279,6 +279,7 @@ impl Engine {
         }
         let axes_id = figure.axes.identity.clone();
         self.publish_graphics_figure(id, figure);
+        self.split_pictures();
         if sync_x || sync_y {
             sync_engine_linked_axes(self, &axes_id, sync_x, sync_y);
         }
@@ -481,12 +482,10 @@ impl Engine {
                         &self.cancel,
                     );
                 }
-                [Value::Text(option)] if option == "auto" => figure.zlim = None,
-                [Value::Text(option)] if option == "manual" => {
-                    figure.zlim = Some(figure.zbounds());
-                }
-                [Value::Text(_)] => {
-                    return Err("Use zlim auto, zlim manual or zlim([zmin zmax])".into());
+                [Value::Text(option)] => {
+                    if let Some(answer) = limit_word(&mut figure.axes, 2, option, name)? {
+                        return Ok(Value::Text(answer.into()));
+                    }
                 }
                 [value] => {
                     let vals = super::plot_time_axes::parse_ruler_values(
@@ -527,6 +526,7 @@ impl Engine {
                     figure.axes.extras.data_aspect_ratio = None;
                     figure.axes.extras.data_aspect_ratio_manual = false;
                     figure.axes.extras.equal_aspect = false;
+                    figure.axes.extras.tight_plot_box = false;
                 }
                 [Value::Text(opt)] if opt.eq_ignore_ascii_case("manual") => {
                     figure.axes.extras.data_aspect_ratio_manual = true;
@@ -654,9 +654,13 @@ impl Engine {
                         }
                         let extras = &mut figure.axes.extras;
                         match option.to_ascii_lowercase().as_str() {
-                            "equal" => extras.equal_aspect = true,
+                            "equal" => {
+                                extras.equal_aspect = true;
+                                extras.tight_plot_box = false;
+                            }
                             "image" => {
                                 extras.equal_aspect = true;
+                                extras.tight_plot_box = true;
                                 figure.xlim = None;
                                 figure.ylim = None;
                             }
@@ -671,6 +675,7 @@ impl Engine {
                             // never does.
                             "normal" | "fill" => {
                                 extras.equal_aspect = false;
+                                extras.tight_plot_box = false;
                                 extras.square_plot_box = false;
                                 extras.plot_box_aspect_ratio = None;
                                 extras.plot_box_aspect_ratio_manual = false;
@@ -680,14 +685,28 @@ impl Engine {
                             "xy" => extras.y_reversed = false,
                             "off" => extras.axis_off = true,
                             "on" => extras.axis_off = false,
-                            "tight" | "auto" => {
+                            "auto" | "tight" | "padded" | "tickaligned" => {
+                                // `auto` is the default method.
+                                let method =
+                                    crate::plot::LimitMethod::parse(option).unwrap_or_default();
+                                extras.limit_methods[0] = method;
+                                extras.limit_methods[2] = method;
+                                match extras.yy.as_mut().filter(|yy| yy.active_right) {
+                                    Some(yy) => {
+                                        yy.right_limit_method = method;
+                                        yy.right_ylim = None;
+                                    }
+                                    None => {
+                                        extras.limit_methods[1] = method;
+                                        figure.ylim = None;
+                                    }
+                                }
                                 figure.xlim = None;
-                                figure.ylim = None;
                                 figure.zlim = None;
                             }
                             other => {
                                 return Err(format!(
-                                    "axis {other} is not supported; use auto, manual, tight, equal, image, square, normal, fill, vis3d, ij, xy, on, off or [xmin xmax ymin ymax]"
+                                    "axis {other} is not supported; use auto, manual, tight, padded, tickaligned, equal, image, square, normal, fill, vis3d, ij, xy, on, off or [xmin xmax ymin ymax]"
                                 ));
                             }
                         }
@@ -704,17 +723,10 @@ impl Engine {
                     return Err("Axis controls take one argument".into());
                 }
                 if let Value::Text(option) = &args[0] {
-                    if option != "auto" && !(name == "axis" && option == "tight") {
-                        return Err("Use auto, axis tight, or numeric limits".into());
-                    }
-                    if name != "ylim" {
-                        figure.xlim = None;
-                    }
-                    if name != "xlim" {
-                        figure.ylim = None;
-                    }
-                    if name == "axis" {
-                        figure.zlim = None;
+                    // Text for `axis` was handled above.
+                    let axis = usize::from(name == "ylim");
+                    if let Some(answer) = limit_word(&mut figure.axes, axis, option, name)? {
+                        return Ok(Value::Text(answer.into()));
                     }
                 } else if name == "xlim" || name == "ylim" {
                     let axis = usize::from(name == "ylim");
@@ -759,6 +771,51 @@ impl Engine {
         sync_engine_linked_axes(self, &axes_id, sync_x, sync_y);
         Ok(Value::Void)
     }
+}
+
+/// The text forms of `xlim`, `ylim` and `zlim` (`axis` counts 0, 1, 2):
+/// `auto` and `manual` set the mode, `tight`, `padded` and `tickaligned` choose
+/// how automatic limits follow the data, `mode` and `method` answer.
+pub(super) fn limit_word(
+    axes: &mut crate::plot::Axes,
+    axis: usize,
+    option: &str,
+    who: &str,
+) -> Result<Option<&'static str>> {
+    let option = option.to_ascii_lowercase();
+    let shown = |axes: &crate::plot::Axes| match axis {
+        0 => axes.bounds().0,
+        1 => axes.bounds().1,
+        _ => axes.zbounds(),
+    };
+    let stored = match axis {
+        0 => axes.xlim,
+        1 => axes.ylim,
+        _ => axes.zlim,
+    };
+    let limits = match option.as_str() {
+        "mode" => {
+            return Ok(Some(if stored.is_some() { "manual" } else { "auto" }));
+        }
+        "method" => return Ok(Some(axes.extras.limit_methods[axis].as_str())),
+        "auto" => None,
+        "manual" => Some(shown(axes)),
+        method => {
+            let Some(method) = crate::plot::LimitMethod::parse(method) else {
+                return Err(format!(
+                    "Use {who} auto, manual, tight, padded, tickaligned, mode or method, or {who}([min max])"
+                ));
+            };
+            axes.extras.limit_methods[axis] = method;
+            None
+        }
+    };
+    match axis {
+        0 => axes.xlim = limits,
+        1 => axes.ylim = limits,
+        _ => axes.zlim = limits,
+    }
+    Ok(None)
 }
 
 /// `axis([xmin xmax ymin ymax])` or the six-element 3-D form.
@@ -1317,11 +1374,14 @@ pub(in crate::engine) fn sync_engine_linked_axes(
         for axes in fig.all_axes_mut() {
             if let Some(xl) = new_xlim
                 && target_x_ids.iter().any(|id| id.same_object(&axes.identity))
+                // A logarithmic axis keeps its limits when it cannot show these.
+                && axes.xscale.validate_axis_limits(xl).is_ok()
             {
                 axes.xlim = Some(xl);
             }
             if let Some(yl) = new_ylim
                 && target_y_ids.iter().any(|id| id.same_object(&axes.identity))
+                && axes.yscale.validate_axis_limits(yl).is_ok()
             {
                 axes.ylim = Some(yl);
             }

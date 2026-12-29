@@ -12,19 +12,19 @@ One-minute demo (MP4, 0.6 MB, no sound). Try it in your browser at [matrust.dev/
 
 - Language: scripts, functions in `.m` or `.mr` files, control flow, structs, cells, function handles, `try/catch` and `switch`, `arguments` blocks, and `classdef` value and handle classes with inheritance.
 - Numeric types: double, single, `int8` to `uint64`, logical, char and complex; N-D arrays; tables, `timetable` and `categorical`; sparse matrices in part (solves, `ichol`, `ilu`, iterative solvers).
-- Over 750 functions have a help page (`help <name>` or `assets/help/functions.md`). Help gives syntax and examples; many entries also describe differences.
+- Browse over 2,700 [function reference pages](https://matrust.dev/docs/#functions) or type `help <name>` for syntax, examples and compatibility notes.
 - Plotting, with figure export to image and vector formats.
 - MAT files and CSV files (`save`, `load`, `readmatrix`, `writematrix`). Strings, `datetime`, `duration` and objects cannot be saved to MAT files yet.
 - The desktop Apps menu has 46 apps, including App Designer, which saves a runnable `.m` file. In the desktop Command Window, try `pidTuner`, `imtool` or `nftool`. UI components (`uifigure`, `uibutton`, `uiaxes` and others) work in code.
 - Subsets of toolboxes: part of the 2-D PDE toolbox, shallow neural networks, fuzzy logic, communications, econometrics, model predictive control, and image, video and DICOM.
 - Sound output (`sound`, `audioplayer`) and recording (`audiorecorder`). Playback without an output device continues silently; recording needs an input device.
-- A discrete-time Block Simulation tool in the desktop app.
+- The desktop [Block Diagram editor](docs/guide/user-guide.md#block-diagram) supports native models, limited `.slx` import and export, and `.mdl` import.
 - The command-line program `matrust` uses the same engine as the desktop app.
 
 ## What does not work yet
 
 - Most toolbox functions. The subsets above are partial.
-- Simulink. The block tool is small and discrete-time only.
+- Full Simulink compatibility. Check the imported blocks and connections before running a model.
 - 3-D PDE, `uihtml`, GUIDE `.fig` files, `?Name` metaclass syntax and enumeration object arrays.
 - Many option flags. Some unsupported options raise errors; others warn or are ignored. If a script gives a wrong answer silently, that is a bug, please report it.
 - App windows open on the desktop only. Browser scripts can create UI objects and read their properties, and `createpde` works.
@@ -81,7 +81,7 @@ matrust --eval "disp(magic(3))"
 
 Built and tested with Rust 1.99; older versions are untested. `Cargo.lock` pins the dependencies.
 
-Linux, with the desktop app (sound output needs the ALSA headers: `sudo apt install libasound2-dev`; without sudo, `bash tool/alsa-dev.sh setup` then `eval "$(bash tool/alsa-dev.sh env)"`):
+Linux, with the desktop app (sound output needs the ALSA headers: `sudo apt install libasound2-dev`):
 
 ```
 cargo build --release --features desktop

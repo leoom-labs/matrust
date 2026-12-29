@@ -1,6 +1,6 @@
 use super::{App, AppKind, Host, Outputs, Snapshot, dicom_browser, number};
+use crate::egui;
 use crate::{panels::PaneBorder, theme::ThemedScrollArea, tokens, toolkits::Action};
-use eframe::egui;
 use matrust::{
     Array, Engine, NumericClass, Result,
     engine::volume_viewer_app_hooks::{
@@ -216,7 +216,17 @@ struct ViewSettings {
     zoom: f64,
     background: [u8; 3],
     alphamap: [f64; ALPHAMAP_LEN],
+    /// The slices that the planes of the style Slice planes go through, in
+    /// the order of `PLANES`; other styles do not depend on them.
+    planes: Option<[usize; 3]>,
     overlay: Option<OverlayRenderSettings>,
+}
+
+/// The planes a*x + b*y + c*z + d = 0 through the centres of these slices. x
+/// counts the columns of the volume, y its rows and z its pages, from 1.
+fn plane_values([z, x, y]: [usize; 3]) -> [[f64; 4]; 3] {
+    let [x, y, z] = [x, y, z].map(|slice| -(slice as f64));
+    [[1., 0., 0., x], [0., 1., 0., y], [0., 0., 1., z]]
 }
 
 impl Default for ViewSettings {
@@ -232,6 +242,7 @@ impl Default for ViewSettings {
             zoom: 1.0,
             background: [27, 30, 36],
             alphamap,
+            planes: None,
             overlay: None,
         }
     }
@@ -281,10 +292,14 @@ impl ViewSettings {
         } else {
             String::new()
         };
+        let planes = self.planes.map_or_else(String::new, |slices| {
+            let rows = plane_values(slices).map(|row| row.map(number).join(" "));
+            format!(", 'SlicePlaneValues', [{}]", rows.join("; "))
+        });
         format!(
             "struct('RenderingStyle', '{style}', 'Colormap', {}(256), \
              'Alphamap', {alpha_expr}, 'IsosurfaceValue', {}, 'ScaleFactors', [{x} {y} {z}], \
-             'CameraPosition', [{az} {el}], 'Zoom', {}, 'BackgroundColor', [{r} {g} {b}]{overlay_fields})",
+             'CameraPosition', [{az} {el}], 'Zoom', {}, 'BackgroundColor', [{r} {g} {b}]{planes}{overlay_fields})",
             self.cmap,
             number(self.iso),
             number(self.zoom),
@@ -458,6 +473,7 @@ impl VolumeViewer {
             view.alphamap.fill(0.0);
         } else {
             view.alphamap = sample_alphamap(&self.alpha_points);
+            view.planes = (view.style == RenderingStyle::SlicePlanes).then_some(self.numbers);
         }
         view.overlay = self.labels.as_ref().map(|labels| labels.render_settings());
         view
@@ -1274,17 +1290,24 @@ fn submit_views(host: &mut Host<VolumeViewer>, ctx: &egui::Context) {
     if app.requested_view.as_ref() == Some(&(settings.clone(), slices)) {
         return;
     }
-    app.requested_view = Some((settings.clone(), slices));
     let update_render = app
         .render
         .as_ref()
         .is_none_or(|render| render.settings != settings);
     let update_slices = app.slice_settings != Some(slices);
     if !update_render && !update_slices {
+        app.requested_view = Some((settings, slices));
         host.runner.stop();
         app.pending = None;
         return;
     }
+    // A drawing in progress is finished and shown, and only the newest request
+    // waits for it. Cancelled at every step of the pointer, a drawing that
+    // takes longer than such a step was never seen: the view stood still.
+    if app.pending.is_some() {
+        return;
+    }
+    app.requested_view = Some((settings.clone(), slices));
     let kind = if update_render {
         JobKind::Render
     } else {
@@ -1304,6 +1327,9 @@ fn submit_views(host: &mut Host<VolumeViewer>, ctx: &egui::Context) {
         volume.transformation = settings.scale;
         volume.rendering_style = settings.style;
         volume.isosurface_value = settings.iso;
+        if let Some(slices) = settings.planes {
+            volume.slice_plane_values = plane_values(slices).to_vec();
+        }
         if let Some(ov) = &settings.overlay {
             volume.overlay_data = overlay_data;
             volume.overlay_rendering_style = OverlayRenderingStyle::LabelOverlay;
@@ -1500,13 +1526,18 @@ impl App for VolumeViewer {
         } else {
             (String::new(), "")
         };
+        let planes_arg = if rendered.settings.planes.is_some() {
+            ", 'SlicePlaneValues', vv_settings.SlicePlaneValues"
+        } else {
+            ""
+        };
         Ok(format!(
             "{load}vv_settings = {settings};\n\
              {legend}figure;\n\
              vv_transform = diag([vv_settings.ScaleFactors 1]);\n\
              vv_object = volshow(vv_volume, 'RenderingStyle', vv_settings.RenderingStyle, \
              'Colormap', vv_settings.Colormap, 'Alphamap', vv_settings.Alphamap, \
-             'IsosurfaceValue', vv_settings.IsosurfaceValue, 'Transformation', vv_transform{overlay_args});\n\
+             'IsosurfaceValue', vv_settings.IsosurfaceValue, 'Transformation', vv_transform{planes_arg}{overlay_args});\n\
              view(vv_settings.CameraPosition);\n\
              vv_dims = size(vv_volume);\n\
              vv_whd = vv_dims([2 1 3]);\n\
@@ -1691,7 +1722,7 @@ impl App for VolumeViewer {
 fn pick_folder(_folder: Option<&Path>) -> Option<PathBuf> {
     #[cfg(not(test))]
     {
-        let mut dialog = rfd::FileDialog::new();
+        let mut dialog = crate::file_dialogs::FileDialog::new();
         if let Some(folder) = _folder {
             dialog = dialog.set_directory(folder);
         }
@@ -1709,6 +1740,7 @@ pub(crate) fn show(
     action: &mut Option<Action>,
 ) {
     refresh(host, ui.ctx());
+    host.publish(ui, ws, busy);
     if !host.app.export_name_initialized {
         host.app.export_name = super::unused_name("renderingSettings", |name| ws.contains(name));
         host.app.export_name_initialized = true;
@@ -1878,6 +1910,7 @@ pub(crate) fn show(
         && let Some(rendered) = host.app.current_render()
     {
         let script = format!("{name} = {};\n", rendered.settings.struct_expression());
+        host.own.started(vec![name.clone()], ws);
         *action = Some(if let Some(labels) = &host.app.labels {
             Action::ExportVolumeSettings(Box::new(LabelSettingsExport {
                 name,

@@ -9,6 +9,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+mod selection;
+pub use selection::select_scalar;
+
 const CHUNK: usize = 8192;
 // Double-input/output kernels benefit earlier than byte-only operations.
 // Release threshold measurements are retained under research/performance/.

@@ -135,6 +135,9 @@ impl crate::Workspace {
             self.complete_app_script_save(kind, result);
             return;
         }
+        if result.is_ok() {
+            self.refresh_folder();
+        }
         self.toolkits.finish_design_save(result);
         self.status = self.toolkits.message.clone();
     }

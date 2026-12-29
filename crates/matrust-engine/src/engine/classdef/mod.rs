@@ -2605,7 +2605,11 @@ impl Engine {
             return Ok(None);
         };
         if a.is_empty() {
-            let body = format!("  {}x{} empty {class_name} array\n", a.rows(), a.cols());
+            let body = format!(
+                "  {}\u{00d7}{} empty {class_name} array\n",
+                a.rows(),
+                a.cols()
+            );
             return Ok(Some(match label {
                 None => body,
                 Some(label) => crate::display_format::wrap(label, true, &body, &self.display),
@@ -2619,7 +2623,7 @@ impl Engine {
             }));
         }
         if let Some((rows, cols, members)) = events::enum_array_names(a) {
-            let mut body = format!("  {rows}x{cols} {class_name} enumeration array\n\n");
+            let mut body = format!("  {rows}\u{00d7}{cols} {class_name} enumeration array\n\n");
             for r in 0..rows {
                 body.push_str("    ");
                 for c in 0..cols {
@@ -3235,12 +3239,16 @@ impl Engine {
             Some(Value::Container(a)) => object_class(a),
             _ => None,
         };
+        let unknown = |engine: &mut Self| {
+            let message = super::user_functions::spath_unknown_function(engine, name);
+            engine.raise(message, "MATLAB:UndefinedFunction".into())
+        };
         let Some(class_name) = class_name else {
-            return Err(crate::help::unknown_function(name));
+            return Err(unknown(self));
         };
         let (program, class) = self.cls_require(&class_name, out)?;
         if class.instance_method(name)?.is_none() {
-            return Err(crate::help::unknown_function(name));
+            return Err(unknown(self));
         }
         let method = self.cls_method(&class, name)?.expect("method");
         let (target, index) = self.cls_target(&program, method)?;

@@ -42,6 +42,7 @@ struct ReadCtx<'a, 'bd> {
     global_sids: BTreeSet<String>,
     budget: DecodedBudget,
     cancel: &'a AtomicBool,
+    foreign: common::ForeignBlocks,
 }
 
 fn strip_leading_slash(path: &str) -> &str {
@@ -878,8 +879,14 @@ fn read_system(
         };
         let block_label = format!("SLX block SID {sid} ('{name}')");
         let mask_type = mask_type_from_block(block_el, &base_props, &block_label)?;
-        let row =
-            common::resolve_library_row(block_type, mask_type, &block_label, &base_props, false)?;
+        let Some(row) =
+            common::resolve_library_row(block_type, mask_type, &block_label, &base_props, false)?
+        else {
+            let path = common::path_in_model(parent_scope, name);
+            ctx.foreign
+                .add(&path, block_type, mask_type, &base_props, &block_label)?;
+            continue;
+        };
         let mut rec = BlockRec::from_library(row, name);
         rec.parent = parent_scope.to_owned();
 
@@ -978,6 +985,11 @@ fn read_system(
         if block_el.children_named("Port").next().is_some() {
             pending_ports.push((at, block_el));
         }
+    }
+
+    if !ctx.foreign.is_empty() {
+        // The file will not be opened; its lines may end at a missing block.
+        return Ok(());
     }
 
     let system_label = if parent_scope.is_empty() {
@@ -1197,8 +1209,12 @@ pub fn from_slx_bytes(
         global_sids: BTreeSet::new(),
         budget,
         cancel,
+        foreign: Default::default(),
     };
     read_system(&mut d, root_sys, "", None, handles, &mut ctx, 0, false)?;
+    if !ctx.foreign.is_empty() {
+        return Err(ctx.foreign.message());
+    }
 
     if !ctx.charts.is_empty() {
         return Err("SLX: unlinked Stateflow chart records".into());

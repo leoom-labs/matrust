@@ -3,6 +3,14 @@ use super::*;
 use std::cell::Cell;
 use std::sync::{Arc, atomic::AtomicBool};
 
+/// The reference below gives the range of the data, without round numbers.
+fn data_range_limits() -> AxesExtras {
+    AxesExtras {
+        limit_methods: [LimitMethod::Tight; 3],
+        ..Default::default()
+    }
+}
+
 impl Axes {
     fn scalar_reference_bounds(
         &self,
@@ -298,6 +306,7 @@ fn face_once_matches_frozen_scalar_for_storage_variants_exceptional_domains_and_
                         series: vec![candidate.clone()],
                         xlim,
                         ylim,
+                        extras: data_range_limits(),
                         ..Default::default()
                     };
                     let expected = axes
@@ -321,6 +330,7 @@ fn face_once_matches_frozen_scalar_for_storage_variants_exceptional_domains_and_
         assert_eq!(series.display_points(1), Vec::<[f64; 2]>::new());
         let axes = Axes {
             series: vec![series],
+            extras: data_range_limits(),
             ..Default::default()
         };
         assert_eq!(
@@ -360,6 +370,7 @@ fn face_once_keeps_malformed_public_models_on_the_exact_scalar_fallback() {
         );
         let axes = Axes {
             series: vec![series],
+            extras: data_range_limits(),
             ..Default::default()
         };
         assert_eq!(
@@ -415,6 +426,7 @@ fn face_once_preserves_every_scalar_checkpoint_and_retry_alias() {
         );
         let axes = Axes {
             series: vec![series],
+            extras: data_range_limits(),
             ..Default::default()
         };
         counter.set(0);
@@ -452,6 +464,7 @@ fn face_once_bounds_preserve_baselines_manual_modes_and_complete_outlined_svg() 
                 axes: Axes {
                     xscale: scale,
                     yscale: scale,
+                    extras: data_range_limits(),
                     ..Axes::default()
                 },
                 ..Figure::default()

@@ -228,7 +228,8 @@ impl History {
         if self.entries.is_empty() {
             return None;
         }
-        if self.cursor == self.entries.len() {
+        if !self.showing_entry(current) {
+            self.cursor = self.entries.len();
             self.draft = current.into();
         }
         self.cursor = self.cursor.saturating_sub(1);
@@ -236,6 +237,21 @@ impl History {
     }
     pub fn browsing(&self) -> bool {
         self.cursor < self.entries.len()
+    }
+    fn showing_entry(&self, current: &str) -> bool {
+        self.entries.get(self.cursor).is_some_and(|s| s == current)
+    }
+    /// An edited recall becomes the live draft. Down must leave it in place.
+    pub fn next_from(&mut self, current: &str) -> Option<String> {
+        if !self.browsing() {
+            return None;
+        }
+        if self.showing_entry(current) {
+            return Some(self.next_entry());
+        }
+        self.cursor = self.entries.len();
+        self.draft = current.into();
+        None
     }
     pub fn next_entry(&mut self) -> String {
         self.cursor = (self.cursor + 1).min(self.entries.len());
@@ -250,6 +266,23 @@ impl History {
         self.cursor = 0;
         self.draft.clear();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn edited_recall_becomes_the_draft_without_changing_history() {
+    let mut history = History::from_entries(vec!["first".into(), "second".into()]);
+    assert_eq!(history.previous("draft").as_deref(), Some("second"));
+    assert_eq!(history.next_from("second + 1"), None);
+    assert!(!history.browsing());
+    assert_eq!(history.next_entry(), "second + 1");
+    assert_eq!(history.previous("second + 1").as_deref(), Some("second"));
+    assert_eq!(history.next_from("second").as_deref(), Some("second + 1"));
+    assert_eq!(history.previous("").as_deref(), Some("second"));
+    assert_eq!(history.previous("second").as_deref(), Some("first"));
+    assert_eq!(history.previous("edited").as_deref(), Some("second"));
+    assert_eq!(history.next_from("second").as_deref(), Some("edited"));
+    assert_eq!(history.entries, ["first", "second"]);
 }
 
 /// egui cursor offsets count Unicode characters, not bytes.

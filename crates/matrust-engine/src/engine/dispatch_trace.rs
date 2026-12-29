@@ -103,6 +103,11 @@ const OFF: u8 = 0;
 const NESTED: u8 = 1;
 const TOP: u8 = 2;
 
+/// Let expression optimizations fall back to recording the individual calls.
+pub(super) fn enabled() -> bool {
+    TRACING_THREADS.load(Ordering::Relaxed) != 0 && STATE.with_borrow(Option::is_some)
+}
+
 /// Handle of one dispatch-chain call; `Copy`, a single byte.
 #[derive(Clone, Copy)]
 pub(crate) struct Tracer(u8);

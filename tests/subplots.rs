@@ -282,3 +282,39 @@ fn equivalent_positions_and_overlap_rules_are_stable() {
     assert_eq!(f.all_axes().count(), 2);
     assert!(f.all_axes().all(|(_, a)| a.title != "Keep"));
 }
+
+/// Plots under each other share the height of an exported picture: only a row
+/// with a title or an x label gets the room for it, and all are equally high.
+#[test]
+fn exported_rows_leave_room_only_for_titles_and_labels() {
+    let boxes = |commands: &str| -> Vec<[f64; 2]> {
+        let mut e = Engine::default();
+        e.execute(commands).unwrap();
+        let svg = e.figure.as_ref().unwrap().svg();
+        svg.split("<clipPath id=\"axes")
+            .skip(1)
+            .map(|part| {
+                let number = |name: &str| {
+                    let rest = part.split_once(name).unwrap().1;
+                    rest.split_once('"').unwrap().0.parse::<f64>().unwrap()
+                };
+                [number(" y=\""), number(" height=\"")]
+            })
+            .collect()
+    };
+    let plots = "subplot(3,1,1); plot(1:3); title('top'); subplot(3,1,2); plot(1:3); \
+                 subplot(3,1,3); plot(1:3); xlabel('time');";
+    let rows = boxes(plots);
+    let tops = rows.iter().map(|r| r[0]).collect::<Vec<_>>();
+    assert_eq!(tops, [60., 20., 20.]);
+    // 560 px at the scale 560/3/220: 660 units less 60+20+20 above the plots
+    // and 40+40+70 below them leave 410 for three plots.
+    for [_, height] in rows {
+        assert!((height - 410. / 3.).abs() < 1e-9, "{height}");
+    }
+    let titled = boxes(&format!("{plots} subplot(3,1,2); title('middle');"));
+    assert_eq!(titled.iter().filter(|r| r[0] == 60.).count(), 2);
+    for [_, height] in titled {
+        assert!((height - 370. / 3.).abs() < 1e-9, "{height}");
+    }
+}

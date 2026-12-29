@@ -1,0 +1,6 @@
+id,setup,op,check
+prefix_sum_row,"x=sin((1:1000000)*0.01);",y=diff(cumsum(x));,sum(y)
+prefix_product_col,"x=1+sin((1:1000000)'*0.01)*1e-5;",y=diff(cumprod(x));,sum(abs(y))
+prefix_product_row,"x=1+sin((1:1000000)*0.01)*1e-5;",y=diff(cumprod(x));,sum(abs(y))
+prefix_sum_chunk,"x=sin((1:8193)'*0.01);",y=diff(cumsum(x));,sum(y)
+prefix_product_chunk,"x=1+sin((1:8193)'*0.01)*1e-5;",y=diff(cumprod(x));,sum(abs(y))

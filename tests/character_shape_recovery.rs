@@ -36,6 +36,30 @@ fn session(values: BTreeMap<String, Array>) -> Session {
 }
 
 #[test]
+fn text_over_the_row_limit_is_left_out_without_blocking_the_checkpoint() {
+    let stop = AtomicBool::new(false);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    let row = |n: usize| -> Array {
+        CharacterRow::from_bounded_text(&"a".repeat(n), n, &stop)
+            .unwrap()
+            .into()
+    };
+    let nested = CellArray::from_shared(1, 1, vec![Arc::new(row(65_537))], &stop).unwrap();
+    let values = BTreeMap::from([
+        ("Fits".to_owned(), row(65_536)),
+        ("Long".to_owned(), row(65_537)),
+        ("Nested".to_owned(), nested.into()),
+    ]);
+    SessionStore::new(&path).save(session(values)).unwrap();
+    let manifest = Session::load(&path).unwrap().workspace_manifest.unwrap();
+    assert_eq!(manifest.skipped, ["Long", "Nested"]);
+    let restored = workspace::restore(&path, &manifest, &stop).unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored["Fits"].len(), 65_536);
+}
+
+#[test]
 fn character_recovery_v5_keeps_view_shapes_payload_aliases_and_legacy_row_wire() {
     let stop = AtomicBool::new(false);
     let dir = tempfile::tempdir().unwrap();

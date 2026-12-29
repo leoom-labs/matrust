@@ -22,6 +22,8 @@ mod bd_library;
 mod bd_logs;
 #[path = "desktop/bd_params.rs"]
 mod bd_params;
+#[path = "desktop/bd_restore.rs"]
+mod bd_restore;
 #[path = "desktop/bd_run.rs"]
 mod bd_run;
 #[path = "desktop/bd_scope.rs"]
@@ -41,6 +43,8 @@ mod cell_replace_tests;
 mod cell_replace_ui;
 #[path = "desktop/chrome.rs"]
 mod chrome;
+#[path = "desktop/combo_box.rs"]
+mod combo_box;
 #[path = "desktop/command_window.rs"]
 mod command_window;
 #[cfg(test)]
@@ -64,6 +68,8 @@ mod editor;
 mod editor_columns;
 #[path = "desktop/editor_window.rs"]
 mod editor_window;
+#[path = "desktop/egui.rs"]
+mod egui;
 #[path = "desktop/eps_capture.rs"]
 mod eps_capture;
 #[path = "desktop/eps_load.rs"]
@@ -102,6 +108,10 @@ mod figure_view;
 mod figure_view_latex_date_tests;
 #[path = "desktop/figure_volumes.rs"]
 mod figure_volumes;
+#[path = "desktop/figure_zoom.rs"]
+mod figure_zoom;
+#[path = "desktop/file_dialogs.rs"]
+mod file_dialogs;
 #[path = "desktop/filter_spec.rs"]
 mod filter_spec;
 #[path = "desktop/focus_areas.rs"]
@@ -232,7 +242,7 @@ mod workspace_edit;
 mod workspace_import;
 #[path = "desktop/workspace_tools.rs"]
 mod workspace_tools;
-use eframe::egui::{self, Color32, RichText};
+use self::egui::{Color32, RichText};
 use egui_plot::PlotPoint;
 use matrust::session::{self, FolderEntry, History, Session};
 use matrust::{document::Document, plot::Figure};
@@ -306,6 +316,8 @@ struct Workspace {
     /// Command mode: the Command Window owns the work area even when a
     /// script is open (the editor waits in Editor mode).
     command_only: bool,
+    /// A layout preset without a figure was chosen; the next plot shows it again.
+    figure_hidden: bool,
     /// Apps mode with no tool selected: the app launcher fills the work area.
     apps_home: bool,
     navigation: navigation::State,
@@ -356,6 +368,8 @@ struct Workspace {
     console: Vec<String>,
     console_rows: command_window::ConsoleRows,
     variables: BTreeMap<String, matrust::Array>,
+    /// Class names of the objects among `variables`.
+    object_classes: BTreeMap<String, String>,
     figure: Option<Figure>,
     figure_editor: Option<figure_editor::Editor>,
     figure_documents: BTreeMap<u32, worker::FigureStatus>,
@@ -464,6 +478,11 @@ impl Workspace {
         iir_capture: Option<screenshot_options::IirDesignerCase>,
     ) -> Self {
         theme::configure(&ctx);
+        ctx.add_plugin(input::KeysAfterClicks::default());
+        ctx.add_plugin(input::HeldClicks);
+        // The usual time of other desktops. A shorter one also misses quick double
+        // clicks when a slow frame lies between the two.
+        ctx.options_mut(|o| o.input_options.max_double_click_delay = 0.5);
         if std::env::args().any(|a| a == "--legend-keyboard-demo") {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("legend_keyboard_capture"), 0_u8));
         }
@@ -476,7 +495,7 @@ impl Workspace {
             folder_search: Default::default(),
             all_figures: Default::default(), recovery_manifest: None, workspace_manifest: None, recovering_session: false,
             recovery_blocked: false, quit_discarded_figures: Default::default(), quit_save_scripts: false,
-            layout_presets: Default::default(), named_layout: Default::default(), layout: session::DesktopLayout::fresh_desktop(), compact_figure: false, command_only: false, apps_home: false, navigation: Default::default(), focus_areas: Default::default(), document_save: Default::default(), script_conflict: None, script_reload: None, script_run: Default::default(), global_search: Default::default(), display_format: Default::default(), selected_display: None, script_io: Default::default(), script_save_queue: None, script_tab_reveal: None, ui_dispatch_frame: None, sample_inspector: Default::default(), figure_conflict: None,
+            layout_presets: Default::default(), named_layout: Default::default(), layout: session::DesktopLayout::fresh_desktop(), compact_figure: false, command_only: false, figure_hidden: false, apps_home: false, navigation: Default::default(), focus_areas: Default::default(), document_save: Default::default(), script_conflict: None, script_reload: None, script_run: Default::default(), global_search: Default::default(), display_format: Default::default(), selected_display: None, script_io: Default::default(), script_save_queue: None, script_tab_reveal: None, ui_dispatch_frame: None, sample_inspector: Default::default(), figure_conflict: None,
             large_import_demo:std::env::args().any(|a|a=="--large-mat-import-demo"),
             workspace_import:None,root_open:Default::default(),pending_edits:Default::default(),root_figure_save:Default::default(), designer_save:Default::default(), pending_image:None, pending_page:None, image_view:None, preview_restore:None, image_loading:false, eps_preview:eps_preview::Settings::configured(forced_isolated), eps_capture:None, image_action:false, original_copy:Default::default(), single_export:Default::default(), image_ignore_result:false,
             figure_export:None, plot_data:None, plot_data_demo_pending:std::env::args().any(|a|a=="--plot-data-demo"), export_settings:Default::default(),
@@ -490,7 +509,7 @@ impl Workspace {
             history:History::default(),recent:vec![],open_queue:Default::default(),folder:std::env::current_dir().unwrap_or_else(|_|PathBuf::from(".")),folder_text:String::new(),folder_navigation:Default::default(),entries:vec![],selection:None,suggestions:vec![],completion_range:None,recovery:None,recovery_dirty:false,recovery_due:Instant::now()+Duration::from_secs(2),
             console: chrome::banner(),
             console_rows: Default::default(),
-            variables: BTreeMap::new(), figure: None, figure_editor:None, properties_demo_pending:std::env::args().any(|a|matches!(a.as_str(),"--properties-demo"|"--series-properties-demo"|"--layout-properties-demo"|"--line-width-properties-demo")), selected: None, workspace_tools: workspace_tools::Tools::new(), workspace_mat_save:Default::default(), cell_error:None,cell_job:None,editing_variable:None,typed_inspector:Default::default(),numeric_editor:Default::default(),edit_row:1,edit_col:1,edit_value:String::new(),first_col:1, subplot_canvas:Default::default(),detached:Default::default(),detached_capture:None, layout_grid:[2,2], plot_points: Vec::new(), plot_point_indices: Vec::new(), frame_reveal: Default::default(), worker, toolkits:Default::default(),
+            variables: BTreeMap::new(), object_classes: BTreeMap::new(), figure: None, figure_editor:None, properties_demo_pending:std::env::args().any(|a|matches!(a.as_str(),"--properties-demo"|"--series-properties-demo"|"--layout-properties-demo"|"--line-width-properties-demo")), selected: None, workspace_tools: workspace_tools::Tools::new(), workspace_mat_save:Default::default(), cell_error:None,cell_job:None,editing_variable:None,typed_inspector:Default::default(),numeric_editor:Default::default(),edit_row:1,edit_col:1,edit_value:String::new(),first_col:1, subplot_canvas:Default::default(),detached:Default::default(),detached_capture:None, layout_grid:[2,2], plot_points: Vec::new(), plot_point_indices: Vec::new(), frame_reveal: Default::default(), worker, toolkits:Default::default(),
             busy: false, answer: Default::default(), debug_ui: Default::default(), dialog_windows: Default::default(), ui_windows: Default::default(), pointer_policies: None, ui_events_pending: false, status: "Ready".into(), chrome: Default::default(),
             screenshot_theme_override: None,
             screenshot_path: std::env::args().skip_while(|a|a!="--screenshot").nth(1).map(Into::into),
@@ -560,10 +579,10 @@ impl Workspace {
             let path = std::env::var_os("MATRUST_SESSION_PATH")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| {
-                    std::env::var_os("LOCALAPPDATA")
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| workspace.folder.clone())
-                        .join("MatRust/session.json")
+                    default_session_file(
+                        &workspace.folder,
+                        std::env::var_os("LOCALAPPDATA").is_some(),
+                    )
                 });
             let path = std::path::absolute(&path).unwrap_or(path);
             match recovery::Recovery::open(path.clone()) {
@@ -916,7 +935,7 @@ impl Workspace {
         }
     }
     fn run_document(&mut self, selected: Option<std::ops::Range<usize>>) {
-        if self.busy {
+        if self.busy || self.protect_variable_draft() {
             return;
         }
         let doc = &self.documents[self.active];
@@ -945,8 +964,7 @@ impl Workspace {
             title: doc.title(),
             source: Arc::from(doc.text.as_str()),
         };
-        // Echo what ran, as a typed command would: a saved script as the
-        // `run` call that repeats it, otherwise a comment naming the tab.
+        // F5 executes the editor snapshot. Even a clean tab can differ from disk.
         let name = doc.title().trim_end_matches(" *").to_owned();
         let echo = match (&selection, &doc.path) {
             (Some(_), _) => format!(">> % Run selection of {name}"),
@@ -956,7 +974,8 @@ impl Workspace {
                 } else {
                     path.display().to_string()
                 };
-                format!(">> run('{}')", shown.replace('\'', "''"))
+                let edits = if doc.dirty { " (unsaved changes)" } else { "" };
+                format!(">> % Run editor buffer {shown}{edits}")
             }
             (None, None) => format!(">> % Run {name}"),
         };
@@ -1109,7 +1128,7 @@ impl Workspace {
         }
         let current = self.documents[index].suggested_save_path(&self.folder);
         let (filters, file_name) = script_save_choices(current.as_deref());
-        let mut dialog = rfd::FileDialog::new().set_directory(
+        let mut dialog = crate::file_dialogs::FileDialog::new().set_directory(
             current
                 .as_deref()
                 .and_then(|path| path.parent())
@@ -1308,6 +1327,9 @@ impl Workspace {
         }
     }
     fn inspect_variable(&mut self, name: String) {
+        if self.protect_variable_draft() {
+            return;
+        }
         self.numeric_editor.invalidate(false);
         self.typed_inspector = Default::default();
         if self.variables.contains_key(&name) {
@@ -1357,6 +1379,7 @@ impl Workspace {
             Job::ScriptInFolder(..)
                 | Job::UnsavedDocumentInFolder(..)
                 | Job::ExportAppScript(..)
+                | Job::ApplyAppScript(..)
                 | Job::ExportVolumeSettings(..)
                 | Job::DocumentInFolder(..)
                 | Job::SelectionInFolder(..)
@@ -1428,8 +1451,7 @@ impl Workspace {
             }
         }
         if !self.console_rows.has_length(self.console.len()) {
-            worker::keep_newest_output(&mut self.console);
-            self.console_rows.invalidate();
+            self.console_rows.retain_output(&mut self.console);
         }
         while let Ok(request) = self.worker.input.try_recv() {
             self.answer.begin(&mut self.console, request);
@@ -1440,9 +1462,9 @@ impl Workspace {
         while let Ok(mut ticket) = self.worker.dialogs.try_recv() {
             if ticket.clear {
                 self.console.clear();
+                self.console_rows.invalidate();
             }
             self.console.append(&mut ticket.output);
-            self.console_rows.invalidate();
             if let Some(ticket) = self.ui_windows.receive_dialog(ticket) {
                 self.dialog_windows.receive(ticket);
             }
@@ -1458,6 +1480,12 @@ impl Workspace {
             let detached_prepared = reply.detached_prepared;
             let selected_existing = reply.selected_existing;
             self.busy = false;
+            // Some replies (including folder search) finish in their own panels.
+            // Retire the busy prompt before any of those handlers returns early.
+            if self.status == chrome::RUNNING {
+                self.status.clear();
+            }
+            self.toolkits.apps.workspace.failed = reply.result.is_err();
             self.toolkits.apps.mpc.app.catalogue = reply.mpc_catalogue;
             self.toolkits.apps.fuzzy.app.catalogue = reply.fuzzy_catalogue;
             self.toolkits.apps.registration.app.catalogue = reply.registration_catalogue;
@@ -1477,7 +1505,6 @@ impl Workspace {
             // nobody waits for any more are dropped.
             while let Ok(mut ticket) = self.worker.dialogs.try_recv() {
                 self.console.append(&mut ticket.output);
-                self.console_rows.invalidate();
                 if ticket.reply.is_none()
                     && let Some(ticket) = self.ui_windows.receive_dialog(ticket)
                 {
@@ -1500,6 +1527,10 @@ impl Workspace {
             // Handle it before the editors, or the missing payload clears
             // an uncommitted edit and its selection.
             self.toolkits.bd.note_dirty_models(reply.dirty_block_models);
+            // Callbacks of the model (PreLoadFcn, CloseFcn) may set variables.
+            let callbacks = reply.block_diagram_open.is_some()
+                || reply.block_diagram_reload.is_some()
+                || reply.block_diagram_close.is_some();
             if self.bd_receive(
                 reply.block_revision,
                 reply.block_diagram,
@@ -1511,6 +1542,11 @@ impl Workspace {
                 reply.block_diagram_open,
                 reply.result.as_ref().err().map(String::as_str),
             ) {
+                if callbacks {
+                    self.variables = reply.vars;
+                    self.object_classes = reply.object_classes;
+                    self.reconcile_workspace_change(None, None);
+                }
                 return;
             }
             self.receive_variable_edit(reply.variable_revision, reply.variable_edit);
@@ -1543,6 +1579,10 @@ impl Workspace {
                 self.complete_open(prepared);
                 return;
             }
+            self.toolkits
+                .apps
+                .app_designer
+                .on_started(reply.result.as_ref().err());
             if self.image_action {
                 if let Some(viewer) = &mut self.image_view {
                     match &reply.result {
@@ -1552,7 +1592,8 @@ impl Workspace {
                 }
                 self.image_action = false;
             }
-            if self.image_loading {
+            let preview_request = self.image_loading;
+            if preview_request {
                 if let Some(path) = self.eps_preview.loading.take()
                     && !self.image_ignore_result
                     && !self.worker.cancel.load(Ordering::Relaxed)
@@ -1611,6 +1652,9 @@ impl Workspace {
                 None => (self.current_figure, self.figure.as_ref()),
             };
             let reveal_changed_figure = !restored
+                // A subplot can commit its view after the user has returned
+                // to an app. Keep the view, but leave the chosen tab in front.
+                && (!reply.figure_view_update || self.docked_tool().is_none())
                 && self.toolkits.selected_tool()
                     != Some(toolkits::Tool::App(apps::AppKind::DataStatistics))
                 && reply.result.is_ok()
@@ -1694,6 +1738,7 @@ impl Workspace {
                     reply.vars.get(name).is_none_or(|v| !value.same_snapshot(v))
                 });
             self.variables = reply.vars;
+            self.object_classes = reply.object_classes;
             self.reconcile_workspace_change(reply.workspace_change, reply.result.as_ref().err());
             if std::env::args().any(|a| a == "--logical-inspector-demo")
                 && self.editing_variable.is_none()
@@ -1807,22 +1852,25 @@ impl Workspace {
                     }
                 }
             }
-            self.console_rows.invalidate();
             match reply.result {
                 Ok(result) => {
                     if result.clear_console {
                         self.console.clear();
+                        self.console_rows.invalidate();
                     }
                     self.console.extend(result.output);
                 }
                 Err(error) => {
-                    self.status = if self.figure_conflict.is_some() {
+                    self.status = if preview_request && error == "Cancelled" {
+                        "Image preview cancelled".into()
+                    } else if preview_request || self.figure_conflict.is_some() {
                         error.clone()
                     } else {
                         "Calculation stopped".into()
                     };
                     if reply.partial_output.clear_console {
                         self.console.clear();
+                        self.console_rows.invalidate();
                     }
                     self.console.extend(reply.partial_output.output);
                     if let Some(file) = reply.file_diagnostic {
@@ -1860,7 +1908,7 @@ impl Workspace {
             if std::env::args().any(|a| a == "--function-error-demo") {
                 self.jump_to_error();
             }
-            worker::keep_newest_output(&mut self.console);
+            self.console_rows.retain_output(&mut self.console);
             self.refresh_folder();
             let mut detached = std::mem::take(&mut self.detached);
             detached.complete(self, selected_existing, detached_prepared);
@@ -1936,6 +1984,10 @@ impl Workspace {
             self.ui_dispatch_frame = Some(frame);
             self.desktop_scale_shortcuts(ctx);
             self.receive();
+            if file_dialogs::take_missing() {
+                self.status = "No file dialog is available on this system".into();
+                self.console.push(file_dialogs::NO_DIALOG.into());
+            }
             self.workspace_tools_demo();
             self.advance_script_saves(ctx);
             let dropped = ctx.input(|i| {
@@ -2221,6 +2273,9 @@ impl Workspace {
                 toolkits::Action::Script(s) => self.run(s),
                 toolkits::Action::ExportScript(s) => {
                     self.submit(Job::ExportAppScript(s, self.folder.clone()));
+                }
+                toolkits::Action::ApplyAppScript(s) => {
+                    self.submit(Job::ApplyAppScript(s, self.folder.clone()));
                 }
                 toolkits::Action::ExportVolumeSettings(settings) => {
                     self.submit(Job::ExportVolumeSettings(settings, self.folder.clone()));
@@ -2578,6 +2633,8 @@ impl Workspace {
         if self.ui_events_pending && !self.busy {
             self.ui_events_pending = false;
             self.submit(Job::DrainUiEvents);
+        } else if !self.busy {
+            self.ui_windows.settle(ctx);
         }
         if !ctx.will_discard()
             && self.detached_capture.is_none()
@@ -2673,6 +2730,9 @@ impl Workspace {
         self.finish_root_figure_save(ctx);
         self.finish_designer_save(ctx);
         self.finish_app_script_save(ctx);
+        if self.toolkits.apps.batch.take_wrote() {
+            self.refresh_folder();
+        }
         self.finish_import_pick(ctx);
         self.finish_folder_browse(ctx);
         // Existing accepted rail/history/focus actions own navigation. Mirror
@@ -2739,9 +2799,25 @@ impl Drop for Workspace {
         self.worker.shutdown();
     }
 }
+/// Where the session is kept when MATRUST_SESSION_PATH does not say so: the
+/// settings folder of the user, the one `prefdir` names. Up to 0.1.5 systems
+/// without LOCALAPPDATA kept it in the start folder; such a session stays in use.
+fn default_session_file(start: &std::path::Path, local_app_data: bool) -> PathBuf {
+    let in_start_folder = start.join("MatRust/session.json");
+    if !local_app_data && in_start_folder.is_file() {
+        return in_start_folder;
+    }
+    matrust::engine::preferences_folder(&matrust::Engine::default())
+        .map_or(in_start_folder, |folder| folder.join("session.json"))
+}
+
 fn workspace_type_label(value: &matrust::Array) -> &'static str {
-    if value.is_complex() {
-        "complex double"
+    if let matrust::Array::Complex(m) = value {
+        if m.is_single() {
+            "complex single"
+        } else {
+            "complex double"
+        }
     } else if let matrust::Array::Sparse(s) = value {
         if s.is_logical() {
             "sparse logical"
@@ -3059,6 +3135,7 @@ mod ui_tests {
     include!("desktop/app_model_reducer_tests.rs");
     include!("desktop/regression_learner_tests.rs");
     include!("desktop/ui_window_tests.rs");
+    include!("desktop/ui_component_look_tests.rs");
     include!("desktop/window_designer_tests.rs");
     include!("desktop/spline_tool_tests.rs");
     include!("desktop/image_segmenter_tests.rs");
@@ -3082,6 +3159,7 @@ mod ui_tests {
     include!("desktop/optimize_app_tests.rs");
     include!("desktop/solve_ode_app_tests.rs");
     include!("desktop/filter_visualizer_tests.rs");
+    include!("desktop/wave_plots_frames.rs");
     include!("desktop/wavelet_denoiser_tests.rs");
     include!("desktop/multires_analyzer_tests.rs");
     include!("desktop/wavelet_tf_analyzer_tests.rs");
@@ -3093,6 +3171,7 @@ mod ui_tests {
     include!("desktop/shell_tests.rs");
     include!("desktop/chrome_density_tests.rs");
     include!("desktop/navigation_tests.rs");
+    include!("desktop/main_window_details_tests.rs");
     include!("desktop/editor_columns_tests.rs");
     include!("desktop/focus_areas_tests.rs");
     include!("desktop/workspace_mat_save_tests.rs");

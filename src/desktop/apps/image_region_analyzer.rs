@@ -6,8 +6,8 @@
 use super::{
     App, AppKind, Outputs, Request, Runner, Snapshot, field, name_field, number, short, unused_name,
 };
+use crate::egui;
 use crate::theme::ThemedScrollArea;
-use eframe::egui;
 use matrust::Array;
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -166,8 +166,26 @@ pub struct Analysis {
     /// Table columns: n x width, column-major.
     pub columns: Vec<(Property, Vec<f64>)>,
     generation: u64,
+    /// The picture it was computed from.
+    picture: u64,
 }
 impl Analysis {
+    /// One pixel (row, column) of `region`.
+    fn pixel_of(&self, region: usize) -> Option<(usize, usize)> {
+        use matrust::typed_array::TypedData;
+        let label = region + 1;
+        let at = match &self.labels {
+            Array::Typed(t) => match t.data() {
+                TypedData::Uint8(v) => v.iter().position(|&l| l as usize == label),
+                TypedData::Uint16(v) => v.iter().position(|&l| l as usize == label),
+                TypedData::Uint32(v) => v.iter().position(|&l| l as usize == label),
+                _ => None,
+            },
+            Array::Numeric(m) => m.data().iter().position(|&l| l == label as f64),
+            _ => None,
+        }?;
+        Some((at % self.rows, at / self.rows))
+    }
     /// Region (0-based) at a full-size pixel, if any.
     pub fn region_at(&self, row: usize, col: usize) -> Option<usize> {
         let v = self.labels.scalar(row, col).ok()?.into_real().ok()?;
@@ -205,6 +223,8 @@ pub struct ImageRegionAnalyzer {
     pub running: bool,
     stopped: Option<u64>,
     generation: u64,
+    /// The picture the inputs name now.
+    picture: u64,
     scroll_to_selected: bool,
     texture: Option<(u64, egui::TextureHandle)>,
     outline_runner: Runner,
@@ -244,6 +264,7 @@ impl Default for ImageRegionAnalyzer {
             running: false,
             stopped: None,
             generation: 0,
+            picture: 0,
             scroll_to_selected: false,
             texture: None,
             outline_runner: Runner::default(),
@@ -387,7 +408,8 @@ impl ImageRegionAnalyzer {
             _ => Err(format!("{what}: enter an integer from 1 to {MAX_KEEP}")),
         }
     }
-    fn plan(&self, ws: &Snapshot) -> Result<Plan, String> {
+    /// `tidy` clears the copy of the source, which only the private run reads again.
+    fn plan(&self, ws: &Snapshot, tidy: bool) -> Result<Plan, String> {
         self.output_names()?;
         let columns = self.columns();
         if columns.is_empty() {
@@ -440,6 +462,9 @@ impl ImageRegionAnalyzer {
              [{}, {}] = {function}({bw});\n",
             self.bw_name, self.table_name
         ));
+        if tidy {
+            script.push_str(&format!("clear {bw}\n"));
+        }
         // The local function: the steps of the app, reusable on other masks.
         script.push_str(&format!(
             "\nfunction [BW_out, properties] = {function}(BW_in)\n\
@@ -665,7 +690,17 @@ impl App for ImageRegionAnalyzer {
         if self.is_stopped() {
             return Err("Image Region Analyzer: stopped. Change an input or press Run.".into());
         }
-        Ok(self.plan(ws)?.script)
+        Ok(self.plan(ws, true)?.script)
+    }
+    /// The private run keeps the copy of the source: the view reads it.
+    fn execution_script(&self, ws: &Snapshot) -> Result<String, String> {
+        if self.is_stopped() {
+            return Err("Image Region Analyzer: stopped. Change an input or press Run.".into());
+        }
+        Ok(self.plan(ws, false)?.script)
+    }
+    fn export_code(&self, ws: &Snapshot) -> Result<String, String> {
+        self.script(ws)
     }
     fn inputs(&self) -> Vec<String> {
         match self.source {
@@ -696,7 +731,7 @@ impl App for ImageRegionAnalyzer {
         code
     }
     fn probe(&self, ws: &Snapshot) -> (String, Vec<String>) {
-        let Ok(plan) = self.plan(ws) else {
+        let Ok(plan) = self.plan(ws, false) else {
             return (String::new(), Vec::new());
         };
         let (bw, out, conn) = (&plan.bw, &plan.bw_out, self.connectivity);
@@ -764,10 +799,13 @@ impl App for ImageRegionAnalyzer {
         }
         let count = count.unwrap_or(0);
         self.generation += 1;
-        if self.selected.is_some_and(|s| s >= count) {
-            self.selected = None;
-        }
-        self.current = Some(Analysis {
+        // Filters renumber the regions: the selection stays with its object.
+        let object = self
+            .current
+            .as_ref()
+            .filter(|a| (a.picture, a.rows, a.cols) == (self.picture, rows, cols))
+            .and_then(|a| a.pixel_of(self.selected?));
+        let current = self.current.insert(Analysis {
             rows,
             cols,
             labels,
@@ -776,10 +814,20 @@ impl App for ImageRegionAnalyzer {
             view,
             columns: table,
             generation: self.generation,
+            picture: self.picture,
         });
+        self.selected = object.and_then(|(row, col)| current.region_at(row, col));
         Ok(())
     }
-    fn prepare(&mut self, _ws: &Snapshot) {
+    fn prepare(&mut self, ws: &Snapshot) {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        match self.source {
+            Source::Workspace => {
+                (&self.variable, ws.version(self.variable.trim())).hash(&mut hasher)
+            }
+            Source::File => (&self.file, self.prelude(ws)).hash(&mut hasher),
+        }
+        self.picture = hasher.finish();
         if self.stopped.is_some() && !self.is_stopped() {
             self.stopped = None;
         }
@@ -991,11 +1039,15 @@ impl App for ImageRegionAnalyzer {
         egui::CollapsingHeader::new("Filters")
             .id_salt("ira_filters")
             .default_open(true)
-            .show(ui, |ui| self.filters_ui(ui));
+            .show(ui, |ui| {
+                super::steady(ui, "filters", |ui| self.filters_ui(ui))
+            });
         ui.add_space(crate::tokens::S);
-        name_field(ui, "Filtered mask", &mut self.bw_name, ws);
-        name_field(ui, "Properties table", &mut self.table_name, ws);
-        super::expression_message(ui, self.output_names());
+        super::steady(ui, "output_names", |ui| {
+            name_field(ui, "Filtered mask", &mut self.bw_name, ws);
+            name_field(ui, "Properties table", &mut self.table_name, ws);
+            super::expression_message(ui, self.output_names());
+        });
     }
     fn exported(&self, _ws: &Snapshot) -> Vec<String> {
         vec![self.bw_name.clone(), self.table_name.clone()]
@@ -1003,8 +1055,9 @@ impl App for ImageRegionAnalyzer {
     fn summary(&self) -> Option<String> {
         self.current.as_ref().map(|a| {
             format!(
-                "Image Region Analyzer: {} regions · {}-connected",
-                a.count, self.connectivity
+                "Image Region Analyzer: {} · {}-connected",
+                super::count(a.count, "region"),
+                self.connectivity
             )
         })
     }
@@ -1062,18 +1115,28 @@ impl ImageRegionAnalyzer {
         let font = egui::FontId::proportional(crate::tokens::BODY);
         let row = crate::tokens::ROW;
         let index_w = 40.;
-        let cell_w = 88.;
-        // Display columns: (property, part, header).
+        // Display columns: (property, part, header, width). A header is never cut,
+        // also with the mark of a sorted column.
         let mut cells = Vec::new();
+        let mut add = |prop: Property, part: usize, header: &str| {
+            let sorted = format!("{header} ↓");
+            let text = ui
+                .painter()
+                .layout_no_wrap(sorted, font.clone(), p.text)
+                .size()
+                .x;
+            let width = (text + 2. * crate::tokens::XS).ceil().max(88.);
+            cells.push((prop, part, header.to_owned(), width));
+        };
         for (prop, _) in &a.columns {
             if *prop == Property::Centroid {
-                cells.push((*prop, 0, "Centroid x".to_owned()));
-                cells.push((*prop, 1, "Centroid y".to_owned()));
+                add(*prop, 0, "Centroid x");
+                add(*prop, 1, "Centroid y");
             } else {
-                cells.push((*prop, 0, prop.name().to_owned()));
+                add(*prop, 0, prop.name());
             }
         }
-        let total = index_w + cell_w * cells.len() as f32;
+        let total = index_w + cells.iter().map(|cell| cell.3).sum::<f32>();
         let order = self.sorted_rows();
         let count = a.count;
         let mut clicked_header = None;
@@ -1098,7 +1161,7 @@ impl ImageRegionAnalyzer {
                             font.clone(),
                             p.text_muted,
                         );
-                        for (prop, part, header) in &cells {
+                        for (prop, part, header, width) in &cells {
                             let mark = match self.sort {
                                 Some((sp, sk, d)) if sp == *prop && sk == *part => {
                                     if d {
@@ -1110,7 +1173,7 @@ impl ImageRegionAnalyzer {
                                 _ => "",
                             };
                             let (rect, response) = ui
-                                .allocate_exact_size(egui::vec2(cell_w, row), egui::Sense::click());
+                                .allocate_exact_size(egui::vec2(*width, row), egui::Sense::click());
                             ui.painter().with_clip_rect(rect.shrink(2.)).text(
                                 egui::pos2(rect.right() - crate::tokens::XS, rect.center().y),
                                 egui::Align2::RIGHT_CENTER,
@@ -1157,14 +1220,13 @@ impl ImageRegionAnalyzer {
                                 font.clone(),
                                 p.text_muted,
                             );
-                            for (j, (prop, part, _)) in cells.iter().enumerate() {
+                            let mut left = rect.left() + index_w;
+                            for (prop, part, _, width) in &cells {
                                 let cell = egui::Rect::from_min_size(
-                                    egui::pos2(
-                                        rect.left() + index_w + cell_w * j as f32,
-                                        rect.top(),
-                                    ),
-                                    egui::vec2(cell_w, row),
+                                    egui::pos2(left, rect.top()),
+                                    egui::vec2(*width, row),
                                 );
+                                left += width;
                                 let v = a.value(*prop, region, *part).unwrap_or(f64::NAN);
                                 painter.with_clip_rect(cell.shrink(2.)).text(
                                     egui::pos2(cell.right() - crate::tokens::XS, cell.center().y),

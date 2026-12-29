@@ -455,6 +455,19 @@ impl PaneBorder for egui::Panel {
     }
 }
 
+/// The room the size label takes. It has no frame, so no padding is added: with
+/// one, `10000x1` missed the room beside VALUE at the usual panel width.
+pub(super) fn chip_size(ui: &Ui, text: &str) -> Vec2 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::monospace(tokens::CAPTION),
+            egui::Color32::PLACEHOLDER,
+        )
+        .size()
+        .max(Vec2::new(tokens::SIZE_CHIP_MIN_WIDTH, 0.))
+}
+
 /// Mono size label in the chip's place (right-aligned, text 2, no frame).
 pub(super) fn chip(ui: &Ui, right_center: egui::Pos2, text: &str, clip: Rect) -> Rect {
     let p = palette(ui.ctx());
@@ -463,8 +476,7 @@ pub(super) fn chip(ui: &Ui, right_center: egui::Pos2, text: &str, clip: Rect) ->
         egui::FontId::monospace(tokens::CAPTION),
         p.text_muted,
     );
-    let size = (galley.size() + Vec2::new(tokens::M, tokens::XS / 2.))
-        .max(Vec2::new(tokens::SIZE_CHIP_MIN_WIDTH, 0.));
+    let size = chip_size(ui, text);
     let rect = Rect::from_min_size(
         egui::pos2(right_center.x - size.x, right_center.y - size.y * 0.5),
         size,
@@ -482,62 +494,75 @@ pub(super) fn chip(ui: &Ui, right_center: egui::Pos2, text: &str, clip: Rect) ->
     rect
 }
 
-/// Card for the welcome row; `soft` is the accent_soft example card.
-fn start_card(ui: &mut Ui, title: &str, detail: &str, soft: bool) -> Response {
+/// Keep the three actions on one row down to the minimum window at 150%.
+/// Drop the icon before the label, then use the detail as a tooltip.
+fn start_card(ui: &mut Ui, width: f32, icon: icons::Icon, title: &str, detail: &str) -> Response {
     let p = palette(ui.ctx());
-    // A plain card; the suggested example only colours its code line, so it
-    // never reads as a selected row.
-    let (fill, title_color) = (p.surface_sunken, p.text);
-    // Code is mono only (plan section 6): the example line is 13 mono text 2.
-    let detail_color = p.text_muted;
-    let detail_font = if soft {
-        egui::FontId::monospace(tokens::CODE)
-    } else {
-        egui::FontId::proportional(tokens::CAPTION)
-    };
-    let title_galley = ui.painter().layout_no_wrap(
-        title.to_owned(),
-        semibold_font(ui, tokens::BODY),
-        title_color,
+    let title_galley =
+        ui.painter()
+            .layout_no_wrap(title.to_owned(), semibold_font(ui, tokens::BODY), p.text);
+    let detail_galley = ui.painter().layout_no_wrap(
+        detail.to_owned(),
+        egui::FontId::proportional(tokens::CAPTION),
+        p.text_muted,
     );
-    let detail_galley = ui
-        .painter()
-        .layout_no_wrap(detail.to_owned(), detail_font, detail_color);
-    let width = (title_galley.size().x.max(detail_galley.size().x) + 2. * tokens::M).max(150.);
-    // One 48 px row on the 8 px grid; the two lines centre in it.
+    let icon_size = 20.;
+    let icon_space = icon_size + tokens::S;
+    let padding = if width >= 176. { tokens::M } else { tokens::S };
+    let available = width - 2. * padding;
+    let text_width = title_galley.size().x.max(detail_galley.size().x);
+    // Change all three icons together so their labels stay aligned.
+    let with_icon = width >= 176. && text_width + icon_space <= available;
+    let with_detail = text_width <= available;
     let lines = title_galley.size().y + detail_galley.size().y + 2.;
-    let height = 48_f32.max((lines + 2. * tokens::XS).ceil());
+    let height = 56_f32.max((lines + 2. * tokens::S).ceil());
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), title)
     });
-    let stroke = if response.hovered() {
-        Stroke::new(1., p.accent)
+    let (fill, border) = if response.hovered() {
+        (p.accent_soft, p.accent)
     } else {
-        Stroke::new(1., p.border)
+        (p.surface_sunken, p.border)
     };
     ui.painter().rect(
         rect,
         tokens::CONTROL_RADIUS,
         fill,
-        stroke,
+        Stroke::new(1., border),
         StrokeKind::Inside,
     );
     focus_ring(ui, &response);
-    let top = rect.left_top() + Vec2::new(tokens::M, ((height - lines) / 2.).round());
+    let mut x = rect.left() + padding;
+    if with_icon {
+        icons::paint(
+            ui,
+            Rect::from_center_size(
+                egui::pos2(x + icon_size / 2., rect.center().y),
+                Vec2::splat(icon_size),
+            ),
+            icon,
+            p.accent,
+        );
+        x += icon_space;
+    }
     let title_height = title_galley.size().y;
-    ui.painter().galley(top, title_galley, title_color);
-    ui.painter().galley(
-        top + Vec2::new(0., title_height + 2.),
-        detail_galley,
-        detail_color,
-    );
-    response
+    let ink_height = if with_detail { lines } else { title_height };
+    let top = egui::pos2(x, (rect.center().y - ink_height * 0.5).round());
+    ui.painter().galley(top, title_galley, p.text);
+    if with_detail {
+        ui.painter().galley(
+            top + Vec2::new(0., title_height + 2.),
+            detail_galley,
+            p.text_muted,
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 impl Workspace {
     /// Status bar on the canvas: state dot, status and run time on the left;
-    /// variable count, current folder and encoding on the right.
+    /// current folder, variable count and encoding on the right.
     pub(super) fn status_bar(&mut self, ui: &mut Ui, compact: bool) {
         let p = palette(ui.ctx());
         ui.style_mut().override_text_style = Some(egui::TextStyle::Small);
@@ -569,35 +594,43 @@ impl Workspace {
                 ui.colored_label(p.error, "Recovery disabled")
                     .on_hover_text("Session recovery was incomplete. The earlier checkpoint is preserved. Save current work explicitly; see the command window for details.");
             }
-            // The open app's status (filter design summary) sits here, not
-            // in its work area.
-            if self.mode() == crate::modes::Mode::Apps
-                && let Some(tool) = self.toolkits.selected_tool()
-                && let Some((text, status)) = self.toolkits.app_status(tool, self.busy)
-            {
-                if status == toolkits::AppStatus::Plain {
-                    ui.label(text);
-                } else {
-                    ui.colored_label(status.color(ui.ctx()), text);
-                }
-            }
-            let status_text = if bd_paused && (self.status.is_empty() || self.status == chrome::RUNNING) {
-                "Paused"
-            } else {
-                self.status.as_str()
-            };
-            if !status_text.is_empty() {
-                ui.add(egui::Label::new(status_text).truncate());
-            }
+            // Claim the fixed labels first. A long path and a long message
+            // each get a bounded single line, with the full text on hover.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label("UTF-8");
-                if !compact {
-                    ui.add(
-                        egui::Label::new(crate::path_label::display(&self.folder).to_string())
-                            .truncate(),
-                    );
-                }
                 ui.label(chrome::variable_count(self.variables.len()));
+                if !compact {
+                    let size = Vec2::new(ui.available_width() / 3., ui.available_height());
+                    ui.allocate_ui(size, |ui| {
+                        ui.add(
+                            egui::Label::new(crate::path_label::display(&self.folder).to_string())
+                                .truncate(),
+                        );
+                    });
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let status_text = if bd_paused && (self.status.is_empty() || self.status == chrome::RUNNING) {
+                        "Paused"
+                    } else {
+                        self.status.as_str()
+                    };
+                    if self.mode() == crate::modes::Mode::Apps
+                        && let Some(tool) = self.toolkits.selected_tool()
+                        && let Some((text, status)) = self.toolkits.app_status(tool, self.busy)
+                    {
+                        let mut size = ui.available_size();
+                        if !status_text.is_empty() {
+                            size.x *= 0.6;
+                        }
+                        ui.allocate_ui(size, |ui| {
+                            let text = RichText::new(text).color(status.color(ui.ctx()));
+                            ui.add(egui::Label::new(text).truncate());
+                        });
+                    }
+                    if !status_text.is_empty() {
+                        ui.add(egui::Label::new(status_text).truncate());
+                    }
+                });
             });
         });
     }
@@ -624,26 +657,54 @@ impl Workspace {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(format!("MatRust {}", matrust::VERSION))
-                            .font(semibold_font(ui, tokens::HEADING))
+                        tokens::title(ui.ctx(), format!("MatRust {}", matrust::VERSION))
                             .color(p.text),
                     );
-                    ui.label(
-                        RichText::new("alpha · subset of the MATLAB language").color(p.text_muted),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("alpha · subset of the MATLAB language")
+                                .color(p.text_muted),
+                        )
+                        .truncate(),
                     );
                 });
                 ui.add_space(tokens::XS);
+                let width = ((ui.available_width() - 2. * tokens::S) / 3.)
+                    .clamp(112., 208.)
+                    .floor();
                 ui.horizontal_wrapped(|ui| {
-                    if start_card(ui, "New script", "Ctrl N", false).clicked() {
+                    ui.spacing_mut().item_spacing.x = tokens::S;
+                    if start_card(ui, width, icons::Icon::FilePlus, "New script", "Ctrl N")
+                        .on_hover_text("Create a new script in the editor (Ctrl N)")
+                        .clicked()
+                    {
                         self.new_document("");
                     }
-                    if start_card(ui, "Open folder", "Your .m files and data", false).clicked() {
-                        let ctx = ui.ctx().clone();
-                        if self.folder_browse_context(&ctx) {
-                            self.queue_folder_browse(&ctx);
-                        }
+                    if start_card(
+                        ui,
+                        width,
+                        icons::Icon::FolderOpen,
+                        "Open folder",
+                        if width >= 140. {
+                            "Your .m files and data"
+                        } else {
+                            "Scripts and data"
+                        },
+                    )
+                    .on_hover_text("Browse for a folder of scripts and data")
+                    .clicked()
+                    {
+                        self.queue_folder_browse(ui.ctx());
                     }
-                    if start_card(ui, "Try an example", "plot(x, sin(2*pi*5*x))", true).clicked()
+                    if start_card(
+                        ui,
+                        width,
+                        icons::Icon::ChartLine,
+                        "Try an example",
+                        "Plot a sine wave",
+                    )
+                    .on_hover_text(EXAMPLE)
+                    .clicked()
                         && !self.busy
                     {
                         let command = EXAMPLE.to_owned();
@@ -651,6 +712,30 @@ impl Workspace {
                         self.history.push(command.clone());
                         self.recovery_dirty = true;
                         self.run(command);
+                    }
+                });
+                ui.add_space(tokens::XS);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Insert a command").color(p.text_muted));
+                    let enabled = self.command.is_empty()
+                        && !self.busy
+                        && !self.file_action_pending()
+                        && !self.recovering_session
+                        && !self.allow_close;
+                    for command in ["A = [1 2; 3 4]; A * A", "help plot"] {
+                        let label = RichText::new(command)
+                            .font(egui::FontId::monospace(tokens::SMALL_CODE));
+                        if ui
+                            .add_enabled(enabled, egui::Button::new(label))
+                            .on_hover_text("Insert into the prompt, then press Enter to run")
+                            .on_disabled_hover_text("The prompt must be empty and ready")
+                            .clicked()
+                        {
+                            self.command = command.to_owned();
+                            self.suggestions.clear();
+                            command_window::set_cursor(ui.ctx(), command.chars().count());
+                            self.queue_pane_focus(ui.ctx(), navigation::FocusPane::Command);
+                        }
                     }
                 });
             })

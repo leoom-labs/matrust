@@ -121,8 +121,7 @@ fn binary_models(
         } else {
             e.ctl_combine(op, system, &expanded, out)?
         };
-        result.input = system.input.clone();
-        result.output = system.output.clone();
+        result.set_signals(system.inputs(), system.outputs());
         return e.ctl_convert(&result, kind, out);
     }
     e.ctl_combine(op, a, b, out)
@@ -168,6 +167,7 @@ fn expand_siso(
     expanded.model = ss_model(a, b, c, d)?;
     expanded.input = empty_names(e, nu)?;
     expanded.output = empty_names(e, ny)?;
+    expanded.props.units = [None, None];
     if diagonal {
         expanded.props.state = None;
     }
@@ -233,14 +233,15 @@ fn make_result(
     states: &[usize],
     ts: f64,
     matrices: Realization,
-    names: (Array, Array),
+    (inputs, outputs): (Signals, Signals),
     out: &mut Execution,
 ) -> Result<Lti> {
     let kind = strongest(systems);
     let mut result = new(e, matrices.into_model()?, ts)?;
-    (result.input, result.output) = names;
+    result.set_signals(inputs, outputs);
     // Keep the variables and metadata used by the normal model conversions.
     copy_metadata(&mut result, &systems[0], systems.last().unwrap());
+    result.props.time_unit = properties::common_time_unit(systems);
     if kind == "ss" {
         result.props.state =
             properties::state_names(e, systems.iter().zip(states.iter().copied()))?;
@@ -314,15 +315,43 @@ fn stack_names(
     systems: &[Lti],
     maps: &[PortMaps],
     (ny, nu): (usize, usize),
-) -> Result<(Array, Array)> {
+) -> Result<(Signals, Signals)> {
     let names = systems.iter().zip(maps);
     let input = mapped_names(
         e,
         nu,
         names.clone().map(|(s, m)| (&s.input, m.inputs.as_slice())),
     )?;
-    let output = mapped_names(e, ny, names.map(|(s, m)| (&s.output, m.outputs.as_slice())))?;
-    Ok((input, output))
+    let output = mapped_names(
+        e,
+        ny,
+        names
+            .clone()
+            .map(|(s, m)| (&s.output, m.outputs.as_slice())),
+    )?;
+    let units = |side: usize, count| -> Result<Option<Array>> {
+        let known: Vec<_> = names
+            .clone()
+            .filter_map(|(s, m)| {
+                let map = if side == 0 { &m.inputs } else { &m.outputs };
+                Some((s.props.units[side].as_ref()?, map.as_slice()))
+            })
+            .collect();
+        if known.is_empty() {
+            return Ok(None);
+        }
+        mapped_names(e, count, known).map(Some)
+    };
+    Ok((
+        Signals {
+            names: input,
+            units: units(0, nu)?,
+        },
+        Signals {
+            names: output,
+            units: units(1, ny)?,
+        },
+    ))
 }
 
 fn stack(
@@ -426,14 +455,14 @@ fn concatenate(e: &mut Engine, systems: Vec<Lti>, mode: Stack, out: &mut Executi
     }
 
     let ts = stack_timebase(&systems)?;
-    let (input, output) = stack_names(e, &systems, &maps, (ny, nu))?;
+    let (inputs, outputs) = stack_names(e, &systems, &maps, (ny, nu))?;
     let mut result = Lti {
         ts,
-        input,
-        output,
         ..systems[0].clone()
     };
+    result.set_signals(inputs, outputs);
     copy_metadata(&mut result, &systems[0], systems.last().unwrap());
+    result.props.time_unit = properties::common_time_unit(&systems);
     result.model = mimo::concatenate_rational(
         e,
         systems
@@ -615,7 +644,7 @@ fn series(
         &[n1, n2],
         ts,
         r,
-        (first.input.clone(), second.output.clone()),
+        (first.inputs(), second.outputs()),
         out,
     )
 }
@@ -725,7 +754,7 @@ fn feedback(
         &[ng, nh],
         ts,
         r,
-        (plant.input.clone(), plant.output.clone()),
+        (plant.inputs(), plant.outputs()),
         out,
     )
 }

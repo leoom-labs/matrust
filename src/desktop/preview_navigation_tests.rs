@@ -79,3 +79,66 @@ fn preview_navigation_reload_retains_offsets_but_page_and_source_changes_reset_t
     finish(&mut app); frame(&mut app,&ctx,vec![]);
     assert_eq!(app.image_view.as_ref().unwrap().navigation.scroll,[0.;2]);
 }
+
+#[test]
+fn preview_failed_switch_names_the_rejected_file_and_preserves_displayed_pixels() {
+    let ctx = egui::Context::default();
+    let mut app = legacy_sample_desktop(ctx.clone(), true);
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/preview/tiff-preview/reference-1.png");
+    app.submit(Job::OpenImage(source));
+    finish(&mut app);
+    frame(&mut app, &ctx, vec![]);
+    let view = app.image_view.as_ref().unwrap();
+    let original = view.path.clone();
+    let pixels = view.pixels.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let broken = dir.path().join("broken.png");
+    std::fs::write(&broken, b"bad image").unwrap();
+    app.submit(Job::OpenImage(broken));
+    finish(&mut app);
+    assert!(
+        app.status.contains("Could not preview broken.png"),
+        "{}",
+        app.status
+    );
+    assert!(app.status.contains("Unrecognized image data"));
+    frame(&mut app, &ctx, vec![]);
+    let view = app.image_view.as_ref().unwrap();
+    assert_eq!(view.path, original);
+    assert!(Arc::ptr_eq(&pixels, &view.pixels));
+    assert!(view.error.as_deref().unwrap().contains("broken.png"));
+    let unsafe_name = std::path::Path::new("broken\nname.png");
+    assert!(!image_load::open_error(unsafe_name, "invalid".into()).contains('\n'));
+    assert_eq!(
+        image_load::open_error(unsafe_name, "Cancelled".into()),
+        "Cancelled"
+    );
+}
+
+#[test]
+fn preview_minimum_window_keeps_pixels_visible_under_long_filename_and_error() {
+    let ctx = egui::Context::default();
+    let mut app = legacy_sample_desktop(ctx.clone(), true);
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/preview/tiff-preview/reference-1.png");
+    app.submit(Job::OpenImage(source));
+    finish(&mut app);
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let view = app.image_view.as_mut().unwrap();
+    view.path = PathBuf::from(format!("{}.png", "X".repeat(223)));
+    view.error = Some("Long message ".repeat(45));
+    view.navigation.window = Some(matrust::session::PreviewWindow {
+        position: [30., 30.],
+        size: [360., 220.],
+    });
+    view.restore_window = true;
+    for _ in 0..4 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let view = app.image_view.as_ref().unwrap();
+    assert!(preview_rect(&ctx).height() < 300.);
+    assert!(view.fit && view.zoom * view.preview_size[1] as f32 >= 24.);
+}

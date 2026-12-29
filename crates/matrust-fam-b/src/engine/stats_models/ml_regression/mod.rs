@@ -287,7 +287,12 @@ fn inputs(
     Ok((xx, yy, names, response, used))
 }
 
-pub(in crate::engine) fn fit(e: &mut Engine, name: &str, args: &[Value]) -> Result<Vec<Value>> {
+pub(in crate::engine) fn fit(
+    e: &mut Engine,
+    name: &str,
+    args: &[Value],
+    out: &mut Execution,
+) -> Result<Vec<Value>> {
     let (x, y, names, response, used) = inputs(e, name, args)?;
     let mut opts = match name {
         "fitrtree" => FitOptions::Tree(TreeOptions::default()),
@@ -522,6 +527,14 @@ pub(in crate::engine) fn fit(e: &mut Engine, name: &str, args: &[Value]) -> Resu
         tree.splits = 20_000;
     }
     let m = train(e, x, y, names, response, opts)?;
+    let converged = match &m.kind {
+        Kind::Svm(s) => s.converged,
+        Kind::Linear(l) => l.converged,
+        _ => true,
+    };
+    if !converged {
+        super::svm_margin::warn(e, name, out)?;
+    }
     mlr_new(e, m).map(|m| vec![m])
 }
 fn train(

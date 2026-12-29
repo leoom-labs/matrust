@@ -72,6 +72,10 @@ pub(super) const ND_AWARE: &[&str] = &[
     "isnumeric",
     "isinteger",
     "isfloat",
+    "ischar",
+    "iscell",
+    "iscellstr",
+    "isstruct",
     "int8",
     "uint8",
     "int16",
@@ -86,6 +90,8 @@ pub(super) const ND_AWARE: &[&str] = &[
     "cumprod",
     "find",
     "sort",
+    "maxk",
+    "mink",
     "shiftdim",
     "circshift",
     "fftshift",
@@ -135,6 +141,8 @@ pub(super) const ND_AWARE: &[&str] = &[
     "getAxesHandles",
     "validateattributes",
     "mvnrnd",
+    "fft",
+    "ifft",
     "fftn",
     "ifftn",
     // gpuArray sets provenance on a dense real double; gather clears it. No device.
@@ -205,19 +213,23 @@ fn expanding_function(name: &str) -> bool {
         || super::elementary::binary_function(name).is_some()
 }
 
-/// `feval` forwards admitted image, camera and legacy resampling targets to their
-/// own N-D guard; unrelated targets keep the existing N-D refusal.
+/// `feval` takes the N-D arrays its target takes. A function file, an anonymous
+/// function or an unknown name answers for itself.
 fn feval_forwards(name: &str, args: &[Value]) -> bool {
     if name != "feval" {
         return false;
     }
+    let admitted = |target: &str| {
+        let target = target.trim_start_matches('@');
+        !crate::help::is_supported(target) || guard(target, &args[1..]).is_ok()
+    };
     match args.first() {
-        Some(Value::Text(s) | Value::QuotedString(s)) => image_function(s.trim()),
+        Some(Value::Text(s) | Value::QuotedString(s)) => admitted(s.trim()),
         Some(Value::Container(Array::Character(c))) if c.dims().len() == 2 && c.dims()[0] == 1 => {
             let s = String::from_utf16_lossy(c.units());
-            image_function(s.trim())
+            admitted(s.trim())
         }
-        Some(Value::Container(Array::Handle(h))) => image_function(h.func2str()),
+        Some(Value::Container(Array::Handle(h))) => admitted(h.func2str()),
         _ => false,
     }
 }
@@ -249,17 +261,24 @@ pub(super) fn arguments(
     expressions: &[crate::syntax::Expr],
     out: &mut Execution,
 ) -> Result<Vec<Value>> {
-    let args = engine.function_arguments(expressions, None, out)?;
+    let args = match engine.function_arguments(expressions, None, out) {
+        Err(err)
+            if err == super::COLON_OUTSIDE_INDEX
+                && expressions
+                    .iter()
+                    .any(|e| matches!(e, crate::syntax::Expr::All)) =>
+        {
+            return Err(super::user_functions::refused_call(engine, name, &[], err));
+        }
+        args => args?,
+    };
     if args.iter().any(Value::is_nd)
         && engine.resolve_function(name)?.is_none()
         && let Err(err) = guard(name, &args)
     {
-        if !crate::help::is_supported(name)
-            && let Some(msg) = super::user_functions::spath_case_mismatch_error(engine, name)
-        {
-            return Err(engine.raise(msg, "MATLAB:UndefinedFunction".into()));
-        }
-        return Err(err);
+        return Err(super::user_functions::refused_call(
+            engine, name, &args, err,
+        ));
     }
     Ok(args)
 }
@@ -504,7 +523,7 @@ pub(super) fn assign(
     if args.is_empty() || args.len() > 32 {
         return Err("Indexed assignment requires between one and 32 subscripts".into());
     }
-    let old = engine.array(name);
+    let mut old = engine.array(name);
     let original_dims = old
         .as_ref()
         .map_or_else(|| vec![0, 0], |a| a.dims().into_owned());
@@ -610,6 +629,54 @@ pub(super) fn assign(
     if rhs.len() != 1 && !subsasgn_shape_agrees(&subs, &subsasgn_rhs_dims(&value, rhs.len())) {
         return Err("Subscripted assignment dimensions must agree".into());
     }
+    let mut strides = Vec::with_capacity(dims.len());
+    let mut stride = 1usize;
+    for &d in &dims {
+        strides.push(stride);
+        stride = stride.saturating_mul(d.max(1));
+    }
+    let change = |linear: usize| {
+        let mut q = linear;
+        let mut pos = 0;
+        for (axis, sub) in subs.iter().enumerate() {
+            let coord = q % sub.len();
+            q /= sub.len();
+            pos += sub.at(coord) * strides[axis];
+        }
+        (pos, rhs[if rhs.len() == 1 { 0 } else { linear }])
+    };
+    // Reuse the 2-D bounded commit for short writes. The full result was
+    // preflighted above, so the list of (offset, value) pairs fits as well.
+    if quiet
+        && (1..=8192).contains(&targets)
+        && targets <= count / 2
+        && dims == original_dims
+        && let Some(Array::Numeric(snapshot)) = &old
+        && super::indexed_assignment::unchanged_write_fits(engine, name)
+        && engine.variables.get(name).is_some_and(|live| {
+            !live.is_gpu()
+                && live.dims().as_ref() == dims.as_slice()
+                && std::sync::Arc::ptr_eq(&snapshot.storage, &live.storage)
+        })
+    {
+        // Subscript evaluation may have changed the workspace. Only drop
+        // the original snapshot once the same binding is confirmed.
+        drop(old);
+        let batch = (targets > 1).then(|| (0..targets).map(change).collect::<Vec<_>>());
+        engine.check_cancel()?;
+        let live = engine
+            .variables
+            .get_mut(name)
+            .expect("checked numeric binding");
+        let committed = match batch {
+            Some(changes) => live.write_unique(&changes),
+            None => live.write_unique(&[change(0)]),
+        };
+        if committed {
+            return Ok(());
+        }
+        old = Some(Array::Numeric(live.clone()));
+    }
     let old_data: Vec<f64> = match old.as_ref() {
         Some(source) if source.dims().as_ref() == dims.as_slice() => source_reals(source)?,
         Some(Array::Cell(_)) => return Err(CELL_ND.into()),
@@ -631,12 +698,6 @@ pub(super) fn assign(
     };
     if let Some(source) = old.as_ref().filter(|_| !same_shape) {
         let old_dims = source.dims();
-        let mut new_strides = Vec::with_capacity(dims.len());
-        let mut new_stride = 1usize;
-        for &d in &dims {
-            new_strides.push(new_stride);
-            new_stride = new_stride.saturating_mul(d.max(1));
-        }
         let old_values = source_reals(source)?;
         for (linear, value) in old_values.into_iter().enumerate() {
             if linear % 8192 == 0 {
@@ -647,29 +708,17 @@ pub(super) fn assign(
             for axis in 0..old_dims.len() {
                 let coord = q % old_dims[axis].max(1);
                 q /= old_dims[axis].max(1);
-                destination += coord * new_strides[axis];
+                destination += coord * strides[axis];
             }
             data[destination] = value;
         }
-    }
-    let mut strides = Vec::with_capacity(dims.len());
-    let mut stride = 1usize;
-    for &d in &dims {
-        strides.push(stride);
-        stride = stride.saturating_mul(d.max(1));
     }
     for linear in 0..targets {
         if linear % 8192 == 0 {
             engine.check_cancel()?;
         }
-        let mut q = linear;
-        let mut pos = 0;
-        for (axis, sub) in subs.iter().enumerate() {
-            let coord = q % sub.len().max(1);
-            q /= sub.len().max(1);
-            pos += sub.at(coord) * strides[axis];
-        }
-        data[pos] = rhs[if rhs.len() == 1 { 0 } else { linear }];
+        let (pos, v) = change(linear);
+        data[pos] = v;
     }
     let canonical = crate::array::normalize_dims(&dims)?;
     let array = match old {
@@ -875,7 +924,7 @@ fn array_value(value: &Value) -> Result<Array> {
     }
 }
 
-fn value_from_array(value: Array) -> Value {
+pub(super) fn value_from_array(value: Array) -> Value {
     match value {
         Array::Numeric(a) => Value::Matrix(a),
         Array::Logical(a) => Value::Logical(a),
@@ -926,6 +975,8 @@ pub fn call(
             | "getAxesHandles"
             | "validateattributes"
             | "mvnrnd"
+            | "fft"
+            | "ifft"
             | "fftn"
             | "ifftn"
             | "nnz"
@@ -933,6 +984,19 @@ pub fn call(
         || expanding_function(name)
     {
         return Ok(None);
+    }
+    // N-D storage holds numeric, logical, character or categorical data, never
+    // cells or structs. Other argument counts keep the ordinary arity error.
+    if matches!(name, "ischar" | "iscell" | "iscellstr" | "isstruct")
+        && args.iter().any(Value::is_nd)
+    {
+        let [input] = args else {
+            return Ok(None);
+        };
+        let text = matches!(input, Value::Container(Array::Character(_)));
+        return Ok(Some(Value::Logical(LogicalMatrix::scalar(
+            name == "ischar" && text,
+        ))));
     }
     // Two-input dense grouping reads N-D sources itself and validates its own
     // dimension list; with one input an N-D source keeps the refusal below.
@@ -1932,7 +1996,7 @@ pub(super) fn circshift(engine: &Engine, args: &[Value]) -> Result<Value> {
     })
 }
 
-fn permute(engine: &Engine, name: &str, args: &[Value]) -> Result<Option<Value>> {
+pub(super) fn permute(engine: &Engine, name: &str, args: &[Value]) -> Result<Option<Value>> {
     let input = &args[0];
     let dims = input.dims().into_owned();
     if name == "squeeze" {

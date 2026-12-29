@@ -320,11 +320,25 @@ pub(super) fn image_segment_partition(
                     break;
                 }
             }
-            if online {
+            if online && iterations == maxiter {
+                // No iterations left for the requested online phase.
+                converged = false;
+            } else if online {
                 // Sequential exact objective updates: move one observation at
                 // a time only when recomputing both affected centers improves it.
                 converged = false;
                 let remaining = maxiter.saturating_sub(iterations);
+                let mut counts = vec![0usize; k];
+                for (i, &label) in labels.iter().enumerate() {
+                    if i.is_multiple_of(4096) {
+                        e.check_cancel()?;
+                    }
+                    counts[label] += 1;
+                }
+                // Only an accepted move changes the baseline. Keep the exact
+                // row-order sum rather than accumulating rounded cost deltas.
+                let mut baseline = objective(e, &x, &centers, &labels, &metric)?;
+                let guard = online_move_guard(e, &x, &metric)?;
                 for _ in 0..remaining {
                     e.check_cancel()?;
                     iterations += 1;
@@ -332,19 +346,39 @@ pub(super) fn image_segment_partition(
                     for i in 0..n {
                         e.check_cancel()?;
                         let old = labels[i];
-                        if labels.iter().filter(|&&v| v == old).count() <= 1 {
+                        if counts[old] <= 1 {
                             continue;
                         }
-                        let baseline = objective(&x, &centers, &labels, &metric);
+                        // Removing a point from m observations reduces their
+                        // squared error by m/(m-1) times its squared distance
+                        // to the mean. Adding to r costs r/(r+1) times that
+                        // distance. Only reject moves certain to increase cost.
+                        let screen = guard.filter(|_| baseline.is_finite()).map(|margin| {
+                            let point = row(&x, i);
+                            let m = counts[old] as f64;
+                            let saving = metric.pair(&point, &centers[old]) * (m / (m - 1.));
+                            (point, saving, margin)
+                        });
                         let mut best_move = None;
                         let mut best = baseline;
                         for target in 0..k {
+                            if target.is_multiple_of(256) {
+                                e.check_cancel()?;
+                            }
                             if target == old || !active[target] {
                                 continue;
                             }
+                            if let Some((point, saving, margin)) = &screen {
+                                let r = counts[target] as f64;
+                                let cost = metric.pair(point, &centers[target]) * (r / (r + 1.));
+                                let delta = cost - *saving;
+                                if delta.is_finite() && delta > *margin {
+                                    continue;
+                                }
+                            }
                             labels[i] = target;
                             let trial = centroids(&x, &labels, &active, &metric.name);
-                            let cost = objective(&x, &trial, &labels, &metric);
+                            let cost = objective(e, &x, &trial, &labels, &metric)?;
                             if cost < best - 1e-12 * baseline.abs().max(1.) {
                                 best = cost;
                                 best_move = Some((target, trial));
@@ -353,7 +387,10 @@ pub(super) fn image_segment_partition(
                         labels[i] = old;
                         if let Some((target, trial)) = best_move {
                             labels[i] = target;
+                            counts[old] -= 1;
+                            counts[target] += 1;
                             centers = trial;
+                            baseline = best;
                             changed = true;
                         }
                     }
@@ -413,9 +450,9 @@ pub(super) fn image_segment_partition(
             e.emit(
                 out,
                 format!(
-                    "{name}: replicate {}, {} iterations, total distance {cost}",
+                    "{name}: replicate {}, {}, total distance {cost}",
                     rep + 1,
-                    iterations
+                    crate::display_format::counted(iterations, "iteration")
                 ),
             )?;
         }
@@ -587,10 +624,44 @@ fn centroids(x: &Matrix, labels: &[usize], active: &[bool], metric: &str) -> Vec
     }
     centers
 }
-fn objective(x: &Matrix, centers: &[Vec<f64>], labels: &[usize], metric: &Metric) -> f64 {
-    (0..x.rows())
-        .map(|i| metric.pair(&row(x, i), &centers[labels[i]]))
-        .sum()
+/// Absolute roundoff allowance for the two complete sums and the move
+/// estimate. With |x| <= s, sequential means have absolute error below
+/// 2(n+1) eps s, and squared residuals are bounded by roughly 4s². Allow
+/// 128 eps (n+p+4) s² per coordinate for both means, residual arithmetic,
+/// the p- and n-term sums and the two scaled distances. The dimension caps
+/// keep (n+p) eps tiny. The scale floor also covers underflow. If even the
+/// bound overflows, use the exact trial loop for every candidate.
+fn online_move_guard(e: &Engine, x: &Matrix, metric: &Metric) -> Result<Option<f64>> {
+    if !matches!(metric.name.as_str(), "sqeuclidean" | "squaredeuclidean") {
+        return Ok(None);
+    }
+    let mut scale = 1.0_f64;
+    for chunk in x.data().chunks(4096) {
+        e.check_cancel()?;
+        for &v in chunk {
+            scale = scale.max(v.abs());
+        }
+    }
+    let magnitude = scale * scale * x.len() as f64;
+    let margin = magnitude * (128. * f64::EPSILON * (x.rows() + x.cols() + 4) as f64);
+    Ok(margin.is_finite().then_some(margin))
+}
+
+fn objective(
+    e: &Engine,
+    x: &Matrix,
+    centers: &[Vec<f64>],
+    labels: &[usize],
+    metric: &Metric,
+) -> Result<f64> {
+    let mut cost = 0.;
+    for (i, &label) in labels.iter().enumerate() {
+        if i.is_multiple_of(256) {
+            e.check_cancel()?;
+        }
+        cost += metric.pair(&row(x, i), &centers[label]);
+    }
+    Ok(cost)
 }
 fn repair_empty(
     name: &str,

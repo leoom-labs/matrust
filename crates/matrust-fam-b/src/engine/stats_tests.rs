@@ -5,6 +5,7 @@ use crate::{Array, LogicalMatrix, Matrix, Result};
 use std::sync::Arc;
 mod anova;
 mod chi;
+mod crosstab;
 mod ks;
 mod rank;
 mod sampling;
@@ -16,6 +17,7 @@ const NAMES: &[&str] = &[
     "anova2",
     "kstest",
     "chi2gof",
+    "crosstab",
     "ranksum",
     "signrank",
     "trimmean",
@@ -54,7 +56,7 @@ impl StatsTestsExt for Engine {
             return Err(format!("{name}: RandStream input is not supported yet"));
         }
         let max = match name {
-            "ttest" | "ttest2" | "kstest" => 4,
+            "ttest" | "ttest2" | "kstest" | "crosstab" => 4,
             "anova1" | "anova2" | "chi2gof" | "ranksum" | "signrank" => 3,
             "bootstrp" | "datasample" => 2,
             _ => 1,
@@ -69,6 +71,7 @@ impl StatsTestsExt for Engine {
             "anova1" | "anova2" => anova::test(self, name, args, out)?,
             "kstest" => ks::test(self, args, count)?,
             "chi2gof" => chi::test(self, args, out)?,
+            "crosstab" => crosstab::call(self, args, count)?,
             _ => sampling::call(self, name, args, out)?,
         };
         v.truncate(count.max(1));

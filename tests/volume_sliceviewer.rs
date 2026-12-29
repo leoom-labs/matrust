@@ -1,3 +1,4 @@
+#[cfg(feature = "plot-export")]
 use matrust::plot::colormap;
 use matrust::{Array, Engine};
 
@@ -8,6 +9,7 @@ fn char_text(arr: &Array) -> String {
     }
 }
 
+#[cfg(feature = "plot-export")]
 fn build_v_script(ny: usize, nx: usize, nz: usize) -> String {
     format!(
         "V = zeros({ny}, {nx}, {nz});
@@ -21,6 +23,7 @@ fn build_v_script(ny: usize, nx: usize, nz: usize) -> String {
     )
 }
 
+#[cfg(feature = "plot-export")]
 fn non_white_bbox(img: &image::RgbImage) -> (u32, u32, u32, u32) {
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
     for (x, y, p) in img.enumerate_pixels() {
@@ -35,6 +38,7 @@ fn non_white_bbox(img: &image::RgbImage) -> (u32, u32, u32, u32) {
     (x0, y0, x1 + 1, y1 + 1)
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn volume_sliceviewer_default_slice_and_exported_pixels_match_colormap() {
     let (ny, nx, nz) = (12usize, 9usize, 7usize);
@@ -89,6 +93,7 @@ fn volume_sliceviewer_default_slice_and_exported_pixels_match_colormap() {
     }
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn volume_sliceviewer_directions_x_and_y_orientation() {
     let (ny, nx, nz) = (12usize, 9usize, 7usize);
@@ -214,6 +219,7 @@ fn volume_sliceviewer_errors_and_properties() {
     assert_eq!(e.variables["dr"].data(), &[1.0, 4.0]);
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn volume_orthosliceviewer_panes_and_crosshair() {
     let (ny, nx, nz) = (12usize, 9usize, 7usize);
@@ -552,4 +558,52 @@ fn dot_parent_moves_all_three_panes_and_retires_empty_old_axes() {
                assert(isequal(o.SliceNumbers,[1 2 1]));",
     )
     .unwrap();
+}
+
+#[test]
+fn volume_sliceviewer_and_orthosliceviewer_dot_syntax_errors_and_isprop() {
+    let mut e = Engine::default();
+    e.execute(
+        "V = reshape(1:24, 2, 3, 4);
+         s = sliceViewer(V);
+         assert(isprop(s, 'SliceNumber') && isprop(s, 'SliceDirection'));
+         assert(isprop(s, 'Colormap') && isprop(s, 'DisplayRange') && isprop(s, 'ScaleFactors'));
+         assert(~isprop(s, 'NotAProp') && ~isprop(s, 'XData'));",
+    )
+    .unwrap();
+    let err = e.execute("s.SliceNumber = 9;").unwrap_err();
+    assert!(
+        err.contains("SliceNumber must be an integer between 1 and 4"),
+        "{err}"
+    );
+    let err = e.execute("s.SliceDirection = 'invalid';").unwrap_err();
+    assert!(err.contains("SliceDirection must be"), "{err}");
+    let err = e.execute("s.NotAProp = 1;").unwrap_err();
+    assert!(
+        err.contains("Unrecognized property 'NotAProp' for class 'SliceViewer'"),
+        "{err}"
+    );
+
+    e.execute(
+        "o = orthosliceViewer(V);
+         assert(isprop(o, 'SliceNumbers') && isprop(o, 'CrosshairEnabled'));
+         assert(isprop(o, 'Colormap') && isprop(o, 'DisplayRange') && isprop(o, 'ScaleFactors'));
+         assert(~isprop(o, 'NotAProp') && ~isprop(o, 'XData'));",
+    )
+    .unwrap();
+    let err = e.execute("o.SliceNumbers = [9 1 1];").unwrap_err();
+    assert!(
+        err.contains("SliceNumbers(1): value must be an integer between 1 and 3"),
+        "{err}"
+    );
+    let err = e.execute("o.CrosshairEnabled = 'maybe';").unwrap_err();
+    assert!(
+        err.contains("CrosshairEnabled must be 'on' or 'off'"),
+        "{err}"
+    );
+    let err = e.execute("o.NotAProp = 1;").unwrap_err();
+    assert!(
+        err.contains("Unrecognized property 'NotAProp' for class 'OrthosliceViewer'"),
+        "{err}"
+    );
 }

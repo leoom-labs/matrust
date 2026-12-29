@@ -65,8 +65,10 @@ pub fn perform(engine: &mut Engine, revision: &Token, request: Request) -> Finis
             Action::CopyText => {
                 variable_edit::copy_text_row(engine, &request.target).map(Effect::Copied)
             }
-            Action::Copy => variable_edit::copy_tsv(engine, &request.target, request.rectangle)
-                .map(Effect::Copied),
+            Action::Copy => {
+                variable_edit::copy_for_clipboard(engine, &request.target, request.rectangle)
+                    .map(Effect::Copied)
+            }
         }
     };
     Finished {

@@ -560,7 +560,7 @@ fn column_display_and_disp() {
     let shown = output(&mut e, "C=categorical({'a';'bb';''})");
     assert_eq!(
         shown,
-        "C = \n\n  3x1 categorical array\n\n     a \n     bb \n     <undefined> \n"
+        "C = \n\n  3×1 categorical array\n\n     a \n     bb \n     <undefined> \n"
     );
     assert_eq!(
         output(&mut e, "disp(C)"),
@@ -669,7 +669,7 @@ fn save_rejected_clearly() {
     fails_with(
         &mut e,
         "save('categorical.mat','C')",
-        "categorical is not supported by save yet",
+        "save: 'C' has the class categorical, which MAT files cannot hold yet; save cellstr(...)",
     );
 }
 #[test]

@@ -136,3 +136,67 @@ fn current_color_underlays_follow_nested_axes_viewports_and_keep_cancellation_at
     engine.cancellation().store(false, Ordering::Relaxed);
     assert_eq!(std::fs::read(&path).unwrap(), b"original");
 }
+
+#[test]
+fn hidden_axes_exportgraphics_omits_axes_underlays_like_saveas() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut engine = Engine::default();
+    engine.set_file_directory(directory.path()).unwrap();
+    let white_rects = |file: &str| {
+        let svg = std::fs::read_to_string(directory.path().join(file)).unwrap();
+        let doc = resvg::usvg::roxmltree::Document::parse(&svg).unwrap();
+        doc.descendants()
+            .filter(|n| n.has_tag_name("rect") && n.attribute("fill") == Some("white"))
+            .count()
+    };
+    engine
+        .execute(
+            "V = reshape(1:24, [2 3 4]);
+             f1 = figure('Visible', 'off'); orthosliceViewer(V, 'Parent', f1);
+             saveas(f1, 'ortho_save.svg'); exportgraphics(f1, 'ortho_exp.svg');
+             f2 = figure('Visible', 'off'); sliceViewer(V, 'Parent', f2);
+             saveas(f2, 'slice_save.svg'); exportgraphics(f2, 'slice_exp.svg');
+             f3 = figure('Visible', 'off'); imshow(uint8(magic(4)));
+             saveas(f3, 'imshow_save.svg'); exportgraphics(f3, 'imshow_exp.svg');
+             f4 = figure('Visible', 'off'); set(f4, 'Color', [.2 .4 .6]); plot([0 1], [0 1]); axis off;
+             saveas(f4, 'axisoff_save.svg'); exportgraphics(f4, 'axisoff_exp.svg');",
+        )
+        .unwrap();
+    for stem in ["ortho", "slice", "imshow", "axisoff"] {
+        assert_eq!(white_rects(&format!("{stem}_save.svg")), 0, "{stem} saveas");
+        assert_eq!(
+            white_rects(&format!("{stem}_exp.svg")),
+            0,
+            "{stem} exportgraphics"
+        );
+    }
+
+    // Mixed layout: one hidden axes and one visible axes paints only the visible axes box.
+    engine
+        .execute(
+            "f5 = figure('Visible', 'off'); set(f5, 'Color', [.2 .4 .6]);
+             subplot(1, 2, 1); plot([1 2]); axis off;
+             subplot(1, 2, 2); plot([2 1]);
+             saveas(f5, 'mixed_save.svg'); exportgraphics(f5, 'mixed_exp.svg');",
+        )
+        .unwrap();
+    assert_eq!(white_rects("mixed_save.svg"), 1);
+    assert_eq!(white_rects("mixed_exp.svg"), 1);
+    let mixed_svg = std::fs::read_to_string(directory.path().join("mixed_exp.svg")).unwrap();
+    let mixed_doc = resvg::usvg::roxmltree::Document::parse(&mixed_svg).unwrap();
+    let nested: Vec<_> = mixed_doc
+        .descendants()
+        .filter(|n| n.has_tag_name("svg") && n != &mixed_doc.root_element())
+        .collect();
+    assert_eq!(nested.len(), 2);
+    let panel_white: Vec<usize> = nested
+        .iter()
+        .map(|panel| {
+            panel
+                .children()
+                .filter(|n| n.has_tag_name("rect") && n.attribute("fill") == Some("white"))
+                .count()
+        })
+        .collect();
+    assert_eq!(panel_white, vec![0, 1]);
+}

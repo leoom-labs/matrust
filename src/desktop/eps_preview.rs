@@ -59,7 +59,12 @@ impl Workspace {
             }
         } else {
             self.eps_preview.pending = Some(path);
-            self.status = "Choose Ghostscript to preview EPS files".into();
+            self.status = if cfg!(windows) {
+                "Choose Ghostscript to preview EPS files"
+            } else {
+                "EPS preview requires Windows. Open an SVG or PNG for a local preview."
+            }
+            .into();
         }
     }
     pub(super) fn eps_preview_ui(&mut self, ctx: &egui::Context) {
@@ -76,7 +81,11 @@ impl Workspace {
                 let filename = path.file_name().map(std::path::Path::new).unwrap_or(path.as_path());
                 ui.add(egui::Label::new(format!("File: {}", crate::path_label::display(filename))).truncate())
                     .on_hover_ui(|ui| { ui.label(crate::path_label::display(&path).to_string()); });
-                ui.label("Select your installed Ghostscript console executable. EPS previews are read-only fitted images.");
+                if cfg!(windows) {
+                    ui.label("Select your installed Ghostscript console executable. EPS previews are read-only fitted images.");
+                } else {
+                    ui.label("EPS preview requires Windows. You can still export EPS here and use SVG or PNG for preview.");
+                }
                 if let Some(renderer) = &self.eps_preview.renderer {
                     let filename = renderer.file_name().map(std::path::Path::new).unwrap_or(renderer.as_path());
                     ui.add(egui::Label::new(format!("Renderer: {}", crate::path_label::display(filename))).truncate())
@@ -85,7 +94,7 @@ impl Workspace {
                 ui.weak("Your renderer choice is saved with workspace recovery. EPS files are rendered only when you open or reopen them.");
                 if let Some(error) = &self.eps_preview.error { ui.colored_label(ui.visuals().error_fg_color, error); }
                 ui.horizontal(|ui| {
-                    choose = ui.add_enabled(enabled, egui::Button::new("Choose Ghostscript...")).clicked();
+                    choose = ui.add_enabled(enabled && cfg!(windows), egui::Button::new("Choose Ghostscript...")).clicked();
                     render = ui.add_enabled(enabled && self.eps_preview.renderer.is_some(), egui::Button::new("Open preview")).clicked();
                     close = ui.button("Cancel").clicked();
                 });
@@ -232,7 +241,7 @@ impl Workspace {
             return;
         }
         if matches!(action, Action::Choose)
-            && let Some(renderer) = rfd::FileDialog::new()
+            && let Some(renderer) = crate::file_dialogs::FileDialog::new()
                 .add_filter("Ghostscript console", &["exe"])
                 .pick_file()
         {

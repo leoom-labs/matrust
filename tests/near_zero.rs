@@ -206,7 +206,7 @@ fn functions_and_indexed_variables_keep_precedence_and_argument_evaluation_polic
         );
         assert_eq!(builtin.figure_ids(), vec![10, 11]);
         assert!(matrust::session::FUNCTIONS.contains(&name));
-        assert!(matrust::engine::HELP.contains(name));
+        assert!(Engine::default().execute(&format!("help {name}")).is_ok());
     }
 }
 

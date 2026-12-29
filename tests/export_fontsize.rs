@@ -488,12 +488,12 @@ fn default_svg_coordinates_match_baseline() {
     );
     assert!(
         svg.contains(
-            r##"<rect x="700" y="91" width="220" height="34" fill="white" stroke="#aaa"/>"##
+            r##"<rect x="846" y="91" width="74" height="34" fill="white" stroke="#aaa"/>"##
         ),
         "{svg}"
     );
     assert!(
-        svg.contains(r#"<rect x="742" y="97" width="168" height="22"/>"#),
+        svg.contains(r#"<rect x="888" y="97" width="22" height="22"/>"#),
         "{svg}"
     );
 }

@@ -302,6 +302,55 @@ impl Axes {
             &self.extras.subtitle,
             self.extras.title_style,
         );
+        let Ok((axes, (x, y))) =
+            self.display_axes_cancellable(cancel.unwrap_or(&AtomicBool::new(false)))
+        else {
+            return String::new();
+        };
+        // Leave room for long automatic numeric ticks at the edge of the
+        // canvas. Keep explicit placements and ordinary tick layouts intact.
+        let mut tile_margins = tile_margins;
+        if position.is_none()
+            && self.placement.is_none()
+            && !self.extras.axis_off
+            && !self.ticks_hidden
+            && !self.frame_hidden
+        {
+            let mut margins = tile_margins.unwrap_or([70., 60., 40., 70.]);
+            for (i, range) in [x, y].into_iter().enumerate() {
+                let ruler = &self.extras.rulers[i];
+                if !ruler.kind.is_numeric()
+                    || ruler.ticks.is_some()
+                    || ruler.tick_labels.is_some()
+                    || ruler.tick_label_format.is_some()
+                    || ruler.exponent != 0
+                    || axes[i].scale == AxisScale::Log
+                    || (i == 0 && self.extras.leaf_ticks.is_some())
+                    || (range[1] - range[0]).abs() * 100. >= range[0].abs().max(range[1].abs())
+                {
+                    continue;
+                }
+                let (values, step) = numbers(range, [width, height][i], i == 0);
+                let digits = values
+                    .iter()
+                    .map(|&v| tick_text(v, step).len())
+                    .max()
+                    .unwrap_or(0);
+                if digits > 8 {
+                    // Arial 12px decimal digits occupy about 6.7px each.
+                    let label = digits as f64 * 7.5;
+                    if i == 0 {
+                        let edge = (label / 2. + 6.).min(width / 4.);
+                        margins[0] = margins[0].max(edge);
+                        margins[2] = margins[2].max(edge);
+                    } else {
+                        let padding = if self.ylabel.is_empty() { 14. } else { 44. };
+                        margins[0] = margins[0].max((label + padding).min(width / 3.));
+                    }
+                    tile_margins = Some(margins);
+                }
+            }
+        }
         let geometry = match self.export_legend_geometry_for_headings(
             width,
             height,
@@ -320,7 +369,7 @@ impl Axes {
         let [reserve_right, reserve_bottom] = extras::reserve(self);
         let right = (right - reserve_right).max(left + 1.);
         let bottom = (bottom - reserve_bottom).max(top + 1.);
-        let pba = self.extras.effective_plot_box_aspect_ratio();
+        let pba = self.plot_box_aspect();
         let [left, top, right, bottom] = if let Some([px, py, _]) = pba {
             let avail_w = right - left;
             let avail_h = bottom - top;
@@ -413,8 +462,6 @@ impl Axes {
                 }
             );
         }
-        let (x, y) = self.bounds();
-        let axes = self.axis_transforms();
         let (x, y) = super::image::equal_aspect(self, x, y, [right - left, bottom - top]);
         let tx = x.map(|v| axes[0].forward(v));
         let ty = y.map(|v| axes[1].forward(v));
@@ -587,7 +634,12 @@ impl Axes {
                     0.,
                 )
             } else {
-                ticks(range)
+                let length = if horizontal {
+                    right - left
+                } else {
+                    bottom - top
+                };
+                numbers(range, length, horizontal)
             };
             if self.minor_grid[usize::from(!horizontal)] && leaves.is_none() {
                 let minor: Vec<f64> = if axis.scale == AxisScale::Log {
@@ -746,8 +798,8 @@ impl Axes {
             if horizontal
                 && ruler.tick_label_format.is_none()
                 && ruler.tick_labels.is_none()
-                && matches!(ruler.kind, super::RulerKind::Datetime { .. })
-                && let Some(date_label) = super::time_axes::secondary_date_label(range)
+                && let super::RulerKind::Datetime { format, .. } = &ruler.kind
+                && let Some(date_label) = super::time_axes::secondary_date_label(range, format)
             {
                 let y = bottom + 38.;
                 SvgMarkup::new(
@@ -809,8 +861,15 @@ impl Axes {
         } else {
             tick_paths
         };
+        // A point on the frame is drawn in full, as long as nothing goes on
+        // beyond the frame.
+        let series_group = if self.data_fits(axes, x, y) {
+            "<g>".to_owned()
+        } else {
+            format!("<g clip-path=\"url(#{clip_id})\">")
+        };
         if self.frame_hidden || axis_off {
-            let _ = write!(svg, "</g><g clip-path=\"url(#{clip_id})\">");
+            let _ = write!(svg, "</g>{series_group}");
         } else if intent.x.is_some() || intent.y.is_some() {
             let x_color = color_hex(colors.x);
             let y_color = color_hex(colors.y);
@@ -825,13 +884,13 @@ impl Axes {
             };
             let _ = write!(
                 svg,
-                "</g><path d=\"{x_top}M{left} {bottom}H{right}{}\" fill=\"none\" stroke=\"{x_color}\"{axis_sw}/><path d=\"M{left} {top}V{bottom}{y_right}{}\" fill=\"none\" stroke=\"{y_color}\"{axis_sw}/><g clip-path=\"url(#{clip_id})\">",
+                "</g><path d=\"{x_top}M{left} {bottom}H{right}{}\" fill=\"none\" stroke=\"{x_color}\"{axis_sw}/><path d=\"M{left} {top}V{bottom}{y_right}{}\" fill=\"none\" stroke=\"{y_color}\"{axis_sw}/>{series_group}",
                 tick_paths[0], tick_paths[1]
             );
         } else if !self.box_outline {
             let _ = write!(
                 svg,
-                "</g><path d=\"M{left} {top}V{bottom}H{right}{}{}\" fill=\"none\" stroke=\"{axis_color}\"{axis_sw}/><g clip-path=\"url(#{clip_id})\">",
+                "</g><path d=\"M{left} {top}V{bottom}H{right}{}{}\" fill=\"none\" stroke=\"{axis_color}\"{axis_sw}/>{series_group}",
                 tick_paths[0], tick_paths[1]
             );
         } else {
@@ -843,7 +902,7 @@ impl Axes {
             };
             let _ = write!(
                 svg,
-                "</g><rect x=\"{left}\" y=\"{top}\" width=\"{}\" height=\"{}\" fill=\"none\" stroke=\"{axis_color}\"{axis_sw}/>{tick_el}<g clip-path=\"url(#{clip_id})\">",
+                "</g><rect x=\"{left}\" y=\"{top}\" width=\"{}\" height=\"{}\" fill=\"none\" stroke=\"{axis_color}\"{axis_sw}/>{tick_el}{series_group}",
                 right - left,
                 bottom - top
             );
@@ -1062,7 +1121,12 @@ impl Axes {
                     let values = s.patch_corner_values(face_index);
                     let triangulated = width > 4 || values.is_some();
                     let triangles = if triangulated {
-                        super::triangulate_patch_face(transformed)
+                        let Some(triangles) =
+                            super::patch::triangulate_checked(transformed, || svg.stopped(0))
+                        else {
+                            return String::new();
+                        };
+                        triangles
                     } else {
                         Vec::new()
                     };
@@ -1092,7 +1156,13 @@ impl Axes {
                                     svg,
                                     "<polygon fill=\"{color}\" fill-opacity=\"{opacity}\" stroke=\"none\" points=\""
                                 );
-                            } else if width == 3 || s.face_colors.is_some() || values.is_some() {
+                            } else if width == 3
+                                || s.face_colors.is_some()
+                                || values.is_some()
+                                || s.patch_face_count() > 1
+                            {
+                                // Neighbours overlap a little: the soft edges of
+                                // two polygons that only touch show a pale seam.
                                 let _ = write!(
                                     svg,
                                     "<polygon fill=\"{color}\" stroke=\"{color}\" stroke-width=\"0.6\" stroke-linejoin=\"round\" points=\""
@@ -1442,16 +1512,89 @@ pub(super) fn ticks(range: [f64; 2]) -> (Vec<f64>, f64) {
         (values, step)
     }
 }
-pub(super) fn tick_text(value: f64, step: f64) -> String {
-    if value == 0. {
-        "0".into()
-    } else if value.abs() >= 1e5 || value.abs() < 1e-3 {
-        format!("{value:.2e}")
-    } else {
-        let decimals = (-step.abs().log10().floor()).clamp(0., 8.) as usize;
-        format!("{value:.decimals$}")
+/// The numbers of one exported axis: as many as on the screen, at most ten
+/// intervals with room for the text of each.
+fn numbers(range: [f64; 2], length: f64, horizontal: bool) -> (Vec<f64>, f64) {
+    let span = range[1] - range[0];
+    let step = super::number_step(span, |step| {
+        let need = if horizontal {
+            let longest = super::axis_numbers(range, step)
+                .iter()
+                .map(|&v| tick_text(v, step).len())
+                .max()
+                .unwrap_or(0);
+            // Arial 12px decimal digits occupy about 6.7px each.
+            longest as f64 * 6.7 + 14.
+        } else {
+            26.
+        };
+        step / span * length >= need
+    });
+    match step.map(|step| (super::axis_numbers(range, step), step)) {
+        Some((values, step)) if values.len() >= 2 => (values, step),
+        _ => ticks(range),
     }
 }
+pub(super) fn tick_text(value: f64, step: f64) -> String {
+    if value == 0. {
+        return "0".into();
+    }
+    // A small interval at a large offset needs enough digits to show the
+    // step. Seventeen significant digits suffice to round-trip any f64 and
+    // keep even a signed scientific label with a negative exponent at 24 chars.
+    let step_exp = step.abs().log10().floor();
+    if value.abs() >= 1e5 || value.abs() < 1e-3 {
+        let decimals = (value.abs().log10().floor() - step_exp).clamp(2., 16.) as usize;
+        format!("{value:.decimals$e}")
+    } else {
+        let mut decimals = (-step_exp).clamp(0., 19.) as usize;
+        if decimals > 8 {
+            decimals = decimals.min((16. - value.abs().log10().floor()) as usize);
+        }
+        let text = format!("{value:.decimals$}");
+        // "1" beside "0.5", as the figure window writes it.
+        match text.contains('.') {
+            true => text.trim_end_matches('0').trim_end_matches('.').into(),
+            false => text,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tick_label_tests {
+    use super::tick_text;
+
+    #[test]
+    fn fine_steps_at_large_offsets_remain_distinct() {
+        assert_eq!(tick_text(1e9, 0.01), "1.00000000000e9");
+        assert_eq!(tick_text(1e9 + 0.01, 0.01), "1.00000000001e9");
+        assert_eq!(tick_text(1e15 + 1., 1.), "1.000000000000001e15");
+        assert_eq!(tick_text(1., 5e-16), "1");
+        assert_eq!(tick_text(1. + f64::EPSILON, 5e-16), "1.0000000000000002");
+    }
+
+    #[test]
+    fn ordinary_ticks_keep_their_spelling() {
+        assert_eq!(tick_text(-0., 0.01), "0");
+        assert_eq!(tick_text(1.25, 0.01), "1.25");
+        assert_eq!(tick_text(25., 0.5), "25");
+        assert_eq!(tick_text(25.5, 0.5), "25.5");
+        assert_eq!(tick_text(20., 10.), "20");
+        assert_eq!(tick_text(1e6, 1e5), "1.00e6");
+        assert_eq!(tick_text(5e-8, 1e-8), "5.00e-8");
+    }
+
+    #[test]
+    fn extreme_tick_precision_stays_bounded() {
+        let step = f64::from_bits(1);
+        for value in [-f64::MAX, -f64::MIN_POSITIVE, -step, -0.001, 1., 99999.] {
+            let label = tick_text(value, step);
+            assert!(label.len() <= 24, "{label}");
+            assert_eq!(label.parse::<f64>().unwrap(), value);
+        }
+    }
+}
+
 fn color_hex(c: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
@@ -1838,10 +1981,29 @@ fn inline_markup(nodes: &[text_markup::Node], x: f64, bold: bool, italic: bool) 
     result
 }
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut text = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => text.push_str("&amp;"),
+            '<' => text.push_str("&lt;"),
+            '>' => text.push_str("&gt;"),
+            '"' => text.push_str("&quot;"),
+            // XML 1.0 forbids these even as numeric character references.
+            '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {
+                text.push(char::REPLACEMENT_CHARACTER);
+            }
+            _ => text.push(ch),
+        }
+    }
+    text
+}
+
+#[test]
+fn svg_text_keeps_unicode_but_replaces_forbidden_xml_characters() {
+    assert_eq!(
+        escape("a\0\u{1}\t\n\r\u{b}\u{1f}\u{fffe}\u{ffff}😀<&>\""),
+        "a��\t\n\r����😀&lt;&amp;&gt;&quot;"
+    );
 }
 
 impl Figure {
@@ -2111,11 +2273,12 @@ impl Figure {
                 );
             }
         }
+        let rows = grid_rows(&panels, layout, canvas_height / scale);
         for (i, (p, a)) in panels.into_iter().enumerate() {
             if target.is_some_and(|selected| p != selected) {
                 continue;
             }
-            let [left, top, right, bottom] = p.rectangle();
+            let [left, mut top, right, mut bottom] = p.rectangle();
             if p.custom.is_some() {
                 let inner = a.svg_positioned(
                     [fig_w, fig_h],
@@ -2145,9 +2308,15 @@ impl Figure {
                 }
                 continue;
             }
+            let mut tile_margins = layout.tiled_svg_margins(p);
+            if let Some(rows) = &rows {
+                let [first, last] = [usize::from(p.top), usize::from(p.bottom)];
+                [top, bottom] = [rows.edges[first], rows.edges[last]];
+                let [above, below] = [rows.above[first], rows.below[last - 1]];
+                tile_margins = Some([70., above, 40., below]);
+            }
             let width = canvas_width * (right - left) / scale;
             let height = canvas_height * (bottom - top) / scale;
-            let tile_margins = layout.tiled_svg_margins(p);
             let inner = a.svg_positioned(
                 [width, height],
                 None,
@@ -2186,6 +2355,60 @@ impl Figure {
         result.push_str("</svg>");
         result.finish()
     }
+}
+
+/// The rows of a grid of plots in an exported picture. Like in the window, a
+/// row without titles or x labels leaves no room for them, and the plots of all
+/// rows are equally high.
+struct GridRows {
+    /// Upper edge of every row and the end of the last one, from 0 to 1.
+    edges: Vec<f64>,
+    /// Room above and below the plots of a row, in the units of its tiles.
+    above: Vec<f64>,
+    below: Vec<f64>,
+}
+
+fn grid_rows(
+    panels: &[(super::Position, &Axes)],
+    layout: &super::Layout,
+    height: f64,
+) -> Option<GridRows> {
+    let rows = usize::from(panels.first()?.0.rows);
+    let plain = |(p, a): &(super::Position, &Axes)| {
+        p.custom.is_none()
+            && usize::from(p.rows) == rows
+            && a.placement.is_none()
+            && !a.legend_location.is_outside()
+            && layout.tiled_svg_margins(*p).is_none()
+    };
+    if rows < 2 || !panels.iter().all(plain) {
+        return None;
+    }
+    let (mut above, mut below) = (vec![20_f64; rows], vec![40_f64; rows]);
+    for (p, a) in panels {
+        let [x, y, _] = &a.extras.rulers;
+        let numbers = |ruler: &super::AxisRuler| {
+            ruler.kind.is_numeric() && ruler.exponent == 0 && ruler.tick_labels.is_none()
+        };
+        let flat = !a.is_3d() && a.extras.yy.is_none();
+        if !(flat && numbers(y) && a.title.is_empty() && a.extras.subtitle.string.is_empty()) {
+            above[usize::from(p.top)] = 60.;
+        }
+        if !(flat && numbers(x) && a.xlabel.is_empty() && a.extras.leaf_ticks.is_none()) {
+            below[usize::from(p.bottom) - 1] = 70.;
+        }
+    }
+    let around = above.iter().chain(&below).sum::<f64>();
+    let plot = (height - around) / rows as f64;
+    let mut edges = vec![0.];
+    for (a, b) in above.iter().zip(&below) {
+        edges.push(edges.last()? + (a + plot + b) / height);
+    }
+    Some(GridRows {
+        edges,
+        above,
+        below,
+    })
 }
 
 fn draw_marker(

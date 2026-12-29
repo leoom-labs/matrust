@@ -150,6 +150,7 @@ name	BinEdges
 name	BinLimits
 name	BinMethod
 name	BinWidth
+name	BinaryLearners
 name	BitDepth
 name	BitRate
 name	Bits8
@@ -498,6 +499,7 @@ name	GroupRead
 name	GroupWrite
 name	GroupingVariables
 name	GrowthFactor
+name	H
 name	HH
 name	HalfPowerFrequency
 name	HalfPowerFrequency1
@@ -565,6 +567,7 @@ name	Inf
 name	InitBarrierParam
 name	InitDamping
 name	InitTrustRegionRadius
+name	InitialCondition
 name	InitialConditions
 name	InitialIMFs
 name	InitialIntrinsicMatrix
@@ -918,6 +921,7 @@ name	OrangeYellow
 name	Ordinal
 name	Orientation
 name	OrientationAxes
+name	OrthosliceViewer
 name	OtherExecute
 name	OtherRead
 name	OtherText
@@ -1227,6 +1231,7 @@ name	SizeChangedFcn
 name	Skew
 name	SkewError
 name	SlantedEdgeROIs
+name	SliceViewer
 name	SmoothEdges
 name	SmoothingParam
 name	Software
@@ -1321,6 +1326,7 @@ name	TiledChartLayout
 name	Time
 name	TimeBandwidth
 name	TimeInfo
+name	TimeUnit
 name	TimeZone
 name	Timeout
 name	Title
@@ -1484,6 +1490,7 @@ name	XIntrinsicLimits
 name	XLabel
 name	XLim
 name	XLimMode
+name	XLimitMethod
 name	XMP
 name	XMinorGrid
 name	XOffset
@@ -1519,6 +1526,7 @@ name	YIntrinsicLimits
 name	YLabel
 name	YLim
 name	YLimMode
+name	YLimitMethod
 name	YMinorGrid
 name	YOffset
 name	YPosition
@@ -1541,6 +1549,7 @@ name	ZIntrinsicLimits
 name	ZLabel
 name	ZLim
 name	ZLimMode
+name	ZLimitMethod
 name	ZMinorGrid
 name	ZScale
 name	ZTick
@@ -1775,6 +1784,7 @@ name	basis
 name	basisfunction
 name	batch
 name	bayes
+name	bdIsLoaded
 name	bdclose
 name	bdroot
 name	be
@@ -1972,6 +1982,7 @@ name	cancelrequested
 name	cancelstring
 name	canceltext
 name	canny
+name	canon
 name	capsize
 name	care
 name	cart2pol
@@ -2058,6 +2069,7 @@ name	chunksize
 name	cie94
 name	ciede2000
 name	cielab
+name	circleg
 name	circshift
 name	circular
 name	circumcenter
@@ -2151,6 +2163,7 @@ name	commentstyle
 name	commonrange
 name	compactness
 name	compan
+name	companion
 name	compare
 name	comparisonwindowsize
 name	compass
@@ -2228,6 +2241,7 @@ name	countdensity
 name	counterclockwise
 name	cov
 name	covariance
+name	cp1252
 name	cp2tform
 name	cpcorr
 name	cplxpair
@@ -2252,6 +2266,7 @@ name	crosscorr
 name	crossentropy
 name	crosshairenabled
 name	crossoverfraction
+name	crosstab
 name	crossval
 name	crout
 name	crw
@@ -2416,6 +2431,7 @@ name	delete_line
 name	deletefcn
 name	delimitedtext
 name	delimiter
+name	delsq
 name	deltaE
 name	demosaic
 name	den
@@ -2508,6 +2524,7 @@ name	displaywindow
 name	disposalmethod
 name	dist
 name	distance
+name	distanceweight
 name	distributed
 name	distribution
 name	distributionFitter
@@ -3095,6 +3112,7 @@ name	gradientweight
 name	gradobj
 name	gram
 name	graphic
+name	graphical
 name	gray
 name	gray2ind
 name	graycomatrix
@@ -3571,8 +3589,10 @@ name	isdatetime
 name	isdiag
 name	isdicom
 name	isdir
+name	isdistributed
 name	isduration
 name	isempty
+name	isenum
 name	isequal
 name	isequaln
 name	isequalwithequalnans
@@ -3592,6 +3612,7 @@ name	isicc
 name	isinf
 name	isinputlab
 name	isinteger
+name	isjava
 name	iskeyword
 name	isletter
 name	islinear
@@ -3949,6 +3970,10 @@ name	matern32
 name	matern52
 name	mathml
 name	matlab
+name	matlab.graphics.axis.decorator.CategoricalRuler
+name	matlab.graphics.axis.decorator.DatetimeRuler
+name	matlab.graphics.axis.decorator.DurationRuler
+name	matlab.graphics.axis.decorator.NumericRuler
 name	matlab.io.CategoricalVariableImportOptions
 name	matlab.io.DatetimeVariableImportOptions
 name	matlab.io.DurationVariableImportOptions
@@ -4005,6 +4030,7 @@ name	maximumiterations
 name	maximumlimit
 name	maxiter
 name	maxiterations
+name	maxk
 name	maxnodes
 name	maxnumsplits
 name	maxpcgiter
@@ -4060,6 +4086,7 @@ name	mfilename
 name	mft1
 name	mft2
 name	michol
+name	microseconds
 name	millimeter
 name	millimeters
 name	millisecond
@@ -4074,6 +4101,7 @@ name	minimax
 name	minimaxi
 name	minimumeigenvalue
 name	minimumlimit
+name	mink
 name	minkowski
 name	minleafsize
 name	minor
@@ -4211,6 +4239,7 @@ name	namelengthmax
 name	names
 name	nan
 name	naninf
+name	nanoseconds
 name	nargchk
 name	nargin
 name	narginchk
@@ -4362,6 +4391,7 @@ name	numel
 name	numeric
 name	numfields
 name	numfrequencybins
+name	numgrid
 name	numheaderlines
 name	numintensitylevels
 name	numiterations
@@ -4492,6 +4522,7 @@ name	packages
 name	packbits
 name	pad
 name	padarray
+name	padded
 name	padding
 name	pade
 name	padmethod
@@ -5177,6 +5208,7 @@ name	shading
 name	shape
 name	sharpnessthreshold
 name	sheet
+name	sheetnames
 name	shiftdim
 name	short
 name	shortname
@@ -5347,6 +5379,7 @@ name	square
 name	squaredeuclidean
 name	squaredexponential
 name	squareform
+name	squareg
 name	squeeze
 name	sr
 name	sr2
@@ -5571,6 +5604,7 @@ name	tf
 name	tf2sos
 name	tf2ss
 name	tf2zp
+name	tf2zpk
 name	tfdata
 name	tfest
 name	tfestimate
@@ -5600,6 +5634,7 @@ name	thselect
 name	thumbnailinterpolation
 name	thumbnailsize
 name	tic
+name	tickaligned
 name	tickdir
 name	ticklabelformat
 name	ticklabelinterpreter
@@ -5728,6 +5763,7 @@ name	tsearchn
 name	ttest
 name	ttest2
 name	tukeywin
+name	turbo
 name	tustin
 name	tvos
 name	twelfth
@@ -5862,6 +5898,7 @@ name	varargin
 name	varargout
 name	varfun
 name	variable
+name	variabledescriptionsline
 name	variablenames
 name	variablenamesline
 name	variablenamingrule
@@ -5957,6 +5994,7 @@ name	webwrite
 name	wedgeenhanced
 name	wedgeextended
 name	weekday
+name	weeks
 name	weibull
 name	weightcutoff
 name	weighted
@@ -5998,7 +6036,6 @@ name	wordwrap
 name	worldToImage
 name	worldToIntrinsic
 name	worldToSubscript
-name	wrap
 name	wrcoef
 name	write
 name	writeDirectory
@@ -6036,6 +6073,8 @@ name	xdir
 name	xgrid
 name	xlabel
 name	xlim
+name	xlimitmethod
+name	xlimmode
 name	xline
 name	xls
 name	xlsb
@@ -6091,6 +6130,8 @@ name	yesterday
 name	ygrid
 name	ylabel
 name	ylim
+name	ylimitmethod
+name	ylimmode
 name	yline
 name	ymax
 name	ymd
@@ -6126,6 +6167,7 @@ name	zip
 name	zips
 name	zlabel
 name	zlim
+name	zlimitmethod
 name	zlimmode
 name	zmax
 name	zmf

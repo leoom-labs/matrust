@@ -81,19 +81,22 @@ pub mod text_markup;
 pub mod time_axes;
 pub mod view3d;
 pub mod volume;
-pub use axis::{AxisScale, AxisTransform, MAX_MINOR_TICKS, MINOR_GRID_ALPHA, minor_ticks};
+pub use axis::{
+    AxisScale, AxisTransform, MAX_MINOR_TICKS, MINOR_GRID_ALPHA, axis_numbers, minor_ticks,
+    number_step, tick_aligned_limits,
+};
 pub use canvas::Canvas;
 pub use graphics_extras::{
-    AxesExtras, AxesLayer, AxisRuler, Colorbar, ColorbarLocation, ConstantLineHAlign,
-    ConstantLineObject, ConstantLineVAlign, InterceptAxis, LabelStyle, MAX_COLOR_ORDER_ROWS,
-    MAX_COLORMAP_ROWS, MAX_CONSTANT_LINES, MAX_RECTANGLES, MAX_TEXT_BYTES, MAX_TEXTS, MAX_TICKS,
-    RectangleObject, RulerKind, Subtitle, TextObject, TickDir, VerticalAlign, YyAxis,
-    default_color_order, horizontal_name, parse_horizontal, validate_font_size,
+    AxesExtras, AxesLayer, AxesPart, AxisRuler, Colorbar, ColorbarLocation, ConstantLineHAlign,
+    ConstantLineObject, ConstantLineVAlign, InterceptAxis, LabelStyle, LimitMethod,
+    MAX_COLOR_ORDER_ROWS, MAX_COLORMAP_ROWS, MAX_CONSTANT_LINES, MAX_RECTANGLES, MAX_TEXT_BYTES,
+    MAX_TEXTS, MAX_TICKS, RectangleObject, RulerKind, Subtitle, TextObject, TickDir, VerticalAlign,
+    YyAxis, default_color_order, horizontal_name, parse_horizontal, validate_font_size,
     validate_tick_labels, validate_tick_length, validate_ticks,
 };
 pub use image::{
-    ImageDataClass, ImageMapping, ImageObject, MAX_IMAGE_PIXELS, base64, direct_colormap_index,
-    encode_png, encode_png_rgba, screen_raster,
+    ImageDataClass, ImageMapping, ImageObject, MAX_IMAGE_PIXELS, MAX_IMAGES, base64,
+    direct_colormap_index, encode_png, encode_png_rgba, screen_raster,
 };
 pub use sample::{SampleHit, SampleQuery};
 pub use slice_viewer::{OrthosliceViewerObject, SliceDirection, SliceViewerObject};
@@ -324,6 +327,10 @@ pub struct Series {
     pub indexed_patch: Option<patch::IndexedPatch>,
     /// Scalar CData of a contourslice patch. Its geometry is an open polyline.
     pub slice_contour_level: Option<f64>,
+    /// X and Y range of the data behind the points when that is wider than the
+    /// points: the grid of a contour, whose lines end before it does. Automatic
+    /// limits include it.
+    pub data_range: Option<[[f64; 2]; 2]>,
     /// Scalar CData of a fill/patch series when mapped through axes CLim and colormap.
     pub patch_cdata: Option<f64>,
     /// Per-vertex scalar CData of a fill drawn with FaceColor 'interp'
@@ -414,6 +421,7 @@ impl Series {
             patch: None,
             indexed_patch: None,
             slice_contour_level: None,
+            data_range: None,
             patch_cdata: None,
             patch_vertex_cdata: None,
             base_value: None,
@@ -648,6 +656,61 @@ impl Series {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<IndexedDisplayPoints> {
         self.display_points_axes_indexed_checked(max_points, axes, &|| display_check(cancel))
+    }
+    /// The samples that a view of the x range `[lo, hi]` (data units) needs,
+    /// with one neighbour on each side so that lines reach its edges, and
+    /// thinned only when they exceed `max_points` themselves. None when the
+    /// series is drawn with all its samples anyway or lies in view completely.
+    /// A scatter series also returns the original point indices.
+    pub fn display_points_in_view(
+        &self,
+        max_points: usize,
+        axes: [AxisTransform; 2],
+        [lo, hi]: [f64; 2],
+    ) -> Option<IndexedDisplayPoints> {
+        if !self.visible || matches!(self.kind, PlotKind::Bar | PlotKind::Patch) || lo >= hi {
+            return None;
+        }
+        let points = self.points.dense()?;
+        if points.len() <= max_points {
+            return None;
+        }
+        let inside = |p: &[f64; 2]| p[0] >= lo && p[0] <= hi;
+        let joined = matches!(self.kind, PlotKind::Line | PlotKind::Stairs);
+        // A line between two samples crosses the view when their x range does.
+        let crosses = |i: usize| {
+            joined
+                && points.get(i..i + 2).is_some_and(|pair| {
+                    pair[0][0].max(pair[1][0]) >= lo && pair[0][0].min(pair[1][0]) <= hi
+                })
+        };
+        let (mut part, mut source) = (Vec::new(), Vec::new());
+        let mut before = false;
+        for (i, p) in points.iter().enumerate() {
+            let after = crosses(i);
+            if inside(p) || before || after {
+                if joined && source.last().is_some_and(|&last| last + 1 != i) {
+                    part.push([f64::NAN; 2]);
+                    source.push(i - 1);
+                }
+                part.push(*p);
+                source.push(i);
+            }
+            before = after;
+        }
+        if part.len() >= points.len() {
+            return None;
+        }
+        let mut view = self.clone();
+        view.points = part.into();
+        let (output, kept) = view
+            .display_points_axes_indexed_checked(max_points, axes, &|| Ok(()))
+            .ok()?;
+        let indices = (self.kind == PlotKind::Scatter).then(|| match kept {
+            Some(kept) => kept.into_iter().map(|i| source[i]).collect(),
+            None => source,
+        });
+        Some((output, indices))
     }
     /// Only complete, admitted face shapes enter the fixed-scratch traversal.
     /// Invalid public model combinations keep the preexisting scalar behavior.
@@ -1197,12 +1260,15 @@ impl Axes {
             && self.series.len() == other.series.len()
             && self.series.iter().zip(&other.series).all(|(a, b)| {
                 a.label == b.label
+                    && a.tag == b.tag
+                    && a.handle_visibility == b.handle_visibility
                     && match (&a.quiver, &b.quiver) {
                         (None, None) => true, (Some(a), Some(b)) => a.same_metadata(b), _ => false,
                     }
                     && a.kind == b.kind
                     && a.patch == b.patch
                     && a.slice_contour_level == b.slice_contour_level
+                    && a.data_range == b.data_range
                     && a.patch_cdata == b.patch_cdata
                     && a.patch_vertex_cdata == b.patch_vertex_cdata
                     && a.bar_baseline_visible == b.bar_baseline_visible
@@ -1525,6 +1591,27 @@ impl Axes {
         axes: [AxisTransform; 2],
         check: &impl Fn() -> Result<()>,
     ) -> Result<([f64; 2], [f64; 2])> {
+        let (x, y) = self.data_extent(axes, check)?;
+        Ok((self.limits(0, x, axes[0]), self.limits(1, y, axes[1])))
+    }
+    /// Whether nothing the axes draws leaves the shown ranges `x` and `y`.
+    /// Then points and lines on the frame can be drawn in full.
+    fn data_fits(&self, axes: [AxisTransform; 2], x: [f64; 2], y: [f64; 2]) -> bool {
+        let inside = |data: [f64; 2], shown: [f64; 2], axis: AxisTransform| {
+            let [low, high] = shown.map(|v| axis.forward(v));
+            let slack = (high - low) * 1e-9;
+            data[0] > data[1]
+                || (axis.forward(data[0]) >= low - slack && axis.forward(data[1]) <= high + slack)
+        };
+        self.data_extent(axes, &|| Ok(()))
+            .is_ok_and(|(a, b)| inside(a, x, axes[0]) && inside(b, y, axes[1]))
+    }
+    /// The range of all that the axes draws, before limits are chosen.
+    fn data_extent(
+        &self,
+        axes: [AxisTransform; 2],
+        check: &impl Fn() -> Result<()>,
+    ) -> Result<([f64; 2], [f64; 2])> {
         check()?;
         if self.baselines.len() > MAX_BASELINES {
             return Err("Baseline record bound exceeded".into());
@@ -1534,6 +1621,14 @@ impl Axes {
             [f64::INFINITY, f64::NEG_INFINITY],
         );
         for (series_index, s) in self.series.iter().enumerate().filter(|(_, s)| s.visible) {
+            if let Some([across, up]) = s.data_range {
+                for v in across.into_iter().filter(|v| axes[0].accepts(*v)) {
+                    x = [x[0].min(v), x[1].max(v)];
+                }
+                for v in up.into_iter().filter(|v| axes[1].accepts(*v)) {
+                    y = [y[0].min(v), y[1].max(v)];
+                }
+            }
             let baseline = matches!(s.kind, PlotKind::Bar | PlotKind::Stem)
                 .then(|| self.render_baseline(series_index, axes[1]))
                 .transpose()?;
@@ -1636,10 +1731,66 @@ impl Axes {
             }
         }
         check()?;
-        Ok((
-            resolve_limits(self.xlim, x, axes[0]),
-            resolve_limits(self.ylim, y, axes[1]),
-        ))
+        Ok((x, y))
+    }
+    /// Shown limits of `axis` (0 = X, 1 = Y, 2 = Z) for the range of its data.
+    fn limits(&self, axis: usize, data: [f64; 2], transform: AxisTransform) -> [f64; 2] {
+        let manual = [self.xlim, self.ylim, self.zlim][axis];
+        if manual.is_some() {
+            // Beside one fixed end the other is the end of the data.
+            return resolve_limits(manual, data, transform);
+        }
+        let tight = automatic_limits(data, transform);
+        if !data.iter().all(|v| v.is_finite()) {
+            return tight;
+        }
+        match self.limit_method(axis) {
+            LimitMethod::Tight => tight,
+            LimitMethod::Padded => {
+                let [low, high] = tight.map(|v| transform.forward(v));
+                let margin = (high - low) * 0.07;
+                let padded = [low - margin, high + margin].map(|v| transform.inverse(v));
+                if padded.iter().all(|v| transform.accepts(*v)) {
+                    padded
+                } else {
+                    tight
+                }
+            }
+            LimitMethod::TickAligned => match &self.extras.rulers[axis].kind {
+                RulerKind::Categorical { categories, .. } if !categories.is_empty() => [
+                    tight[0].min(0.5),
+                    tight[1].max(categories.len() as f64 + 0.5),
+                ],
+                RulerKind::Categorical { .. } => tight,
+                kind @ (RulerKind::Datetime { .. } | RulerKind::Duration { .. }) => {
+                    let format = self.extras.rulers[axis].tick_label_format.as_deref();
+                    time_axes::tick_aligned_limits(tight, kind, format)
+                }
+                RulerKind::Numeric if data[0] == data[1] => {
+                    let center = transform.forward(data[0]);
+                    let around = |d: f64| [center - d, center + d].map(|v| transform.inverse(v));
+                    if transform.scale == AxisScale::Log {
+                        tick_aligned_limits(around(0.5), transform)
+                    } else {
+                        around((center.abs() * 1e-3).max(1.)).map(|v| v.clamp(-f64::MAX, f64::MAX))
+                    }
+                }
+                RulerKind::Numeric => tick_aligned_limits(tight, transform),
+            },
+        }
+    }
+    /// The method the automatic limits of `axis` use. Images fill the axes
+    /// exactly, and so do charts with their own grid and `axis image`.
+    fn limit_method(&self, axis: usize) -> LimitMethod {
+        let fills = self.ticks_hidden
+            || self.frame_hidden
+            || self.extras.images.iter().any(|i| i.visible)
+            || self.extras.volumes.iter().any(|v| v.visible)
+            || (self.extras.equal_aspect && (self.extras.tight_plot_box || self.is_3d()));
+        match self.extras.limit_methods[axis] {
+            LimitMethod::TickAligned if fills => LimitMethod::Tight,
+            method => method,
+        }
     }
     pub fn axis_transforms(&self) -> [AxisTransform; 2] {
         self.axis_transforms_checked(&|| Ok(()))
@@ -1796,6 +1947,20 @@ pub(crate) fn manual_tick_step(ticks: &[f64]) -> f64 {
 }
 
 impl Axes {
+    /// Shape of the plot box: set by `pbaspect` or `axis square`, or the shape
+    /// of the limits after `axis image`.
+    pub fn plot_box_aspect(&self) -> Option<[f64; 3]> {
+        self.extras.effective_plot_box_aspect_ratio().or_else(|| {
+            let linear = self.xscale == AxisScale::Linear && self.yscale == AxisScale::Linear;
+            if !self.extras.tight_plot_box || !linear || self.is_3d() {
+                return None;
+            }
+            let (x, y) = self.bounds();
+            let (width, height) = (x[1] - x[0], y[1] - y[0]);
+            let ratio = width / height;
+            (ratio.is_finite() && ratio > 0.).then_some([width, height, 1.])
+        })
+    }
     /// Effective tick values and step for `axis` (0 = X, 1 = Y, 2 = Z).
     pub fn effective_ticks(&self, axis: usize) -> (Vec<f64>, f64) {
         if let Some(manual) = &self.extras.rulers[axis].ticks {
@@ -1890,6 +2055,23 @@ impl Axes {
             .collect()
     }
 
+    fn axis_range(&self, axis: usize) -> [f64; 2] {
+        match axis {
+            0 => self.bounds().0,
+            1 => self.bounds().1,
+            _ => self.zbounds(),
+        }
+    }
+    /// The format the tick labels of a datetime `axis` have when none is set.
+    pub fn date_tick_format(&self, axis: usize) -> String {
+        match &self.extras.rulers[axis].kind {
+            RulerKind::Datetime { format, .. } => {
+                time_axes::date_tick_format(self.axis_range(axis), format).into()
+            }
+            _ => String::new(),
+        }
+    }
+
     /// Format one automatic tick value for `axis`, applying Exponent and TickLabelFormat.
     pub fn format_tick_label(
         &self,
@@ -1901,21 +2083,9 @@ impl Axes {
         let ruler = &self.extras.rulers[axis];
         match &ruler.kind {
             RulerKind::Datetime { format, .. } => {
-                let fmt = if let Some(explicit) = &ruler.tick_label_format {
-                    explicit.as_str()
-                } else {
-                    let range = match axis {
-                        0 => self.bounds().0,
-                        1 => self.bounds().1,
-                        _ => self.zbounds(),
-                    };
-                    let (_, _, auto_fmt) = time_axes::datetime_ticks(range);
-                    if auto_fmt == crate::datetime_array::DEFAULT_DATE_FORMAT && !format.is_empty()
-                    {
-                        format.as_str()
-                    } else {
-                        auto_fmt
-                    }
+                let fmt = match &ruler.tick_label_format {
+                    Some(explicit) => explicit.as_str(),
+                    None => time_axes::date_tick_format(self.axis_range(axis), format),
                 };
                 return time_axes::format_datetime_tick(value, fmt);
             }

@@ -858,9 +858,15 @@ fn reconstruction_retains_per_axes_auto_modes_and_later_plot_growth_twice() {
                             let (x, y) = grown.bounds();
                             assert_eq!(x[1], if manual_x { 4. } else { 11. });
                             if !manual_y {
+                                // The next number of the axis: 30, or a decade.
+                                let end = if grown.yscale == matrust::plot::AxisScale::Log {
+                                    100.
+                                } else {
+                                    30.
+                                };
                                 assert_eq!(
                                     if domain == -1 { y[0] } else { y[1] },
-                                    if domain == -1 { -30. } else { 30. }
+                                    if domain == -1 { -end } else { end }
                                 );
                             }
                         }

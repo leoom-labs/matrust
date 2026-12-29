@@ -15,10 +15,10 @@ pub mod blocksim;
 pub mod engine {
     pub(crate) use matrust_core_model::syntax::Expr;
     pub(crate) use matrust_engine::engine::{
-        Engine, Execution, Fma, Value, arrays_more, classdef, complex_values, graphics, indexing,
-        lang_more, lang_utils, limits, lti_class, nd_reduce, objects, poly_interp, profiler,
-        random, shape_arguments, sparse_solve, special_fns, string_class, table_fns, timeseries,
-        user_functions,
+        Engine, Execution, Fma, Value, arrays_more, classdef, complex_values, graphics,
+        graphics_pictures, indexing, lang_more, lang_utils, limits, lti_class, nd_reduce, objects,
+        poly_interp, profiler, random, shape_arguments, sparse_solve, special_fns, string_class,
+        table_fns, timeseries, user_functions,
     };
 
     pub mod blocksim;

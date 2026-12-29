@@ -20,6 +20,7 @@ pub mod editor;
 pub mod engine {
     #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
     pub use matrust_engine::engine::audio_output_sample;
+    pub use matrust_engine::engine::env_files::preferences_folder;
     pub use matrust_engine::engine::{
         DebugBreakpoint, DebugBreakpointOp, DebugFrame, DebugHoverValue, DebugStack, DebugVariable,
         DialogReply, DialogRequest, Engine, Execution, FigureButtonEvent, FigureButtonPhase,
@@ -27,8 +28,8 @@ pub mod engine {
         FigurePointerRequest, FileDiagnostic, FileFilter, GraphicsFrame, GridSpan, GridTrack, HELP,
         HostIo, Limits, MAX_FIGURE_POINTS, MessageIcon, ParforCutoffGuard, ParforCutoffOverride,
         ParforPath, RoiAction, RoiActionKind, RoiGeometry, RoiPart, UiEvent, UiKind, UiLayout,
-        UiNodeSnapshot, UiSnapshot, UiTableCell, UiWidgetSnapshot, UiWindowSnapshot, Value,
-        app_designer_model, app_launchers, apply_figure_button_event, apply_roi_action,
+        UiLiveValue, UiNodeSnapshot, UiSnapshot, UiTableCell, UiWidgetSnapshot, UiWindowSnapshot,
+        Value, app_designer_model, app_launchers, apply_figure_button_event, apply_roi_action,
         capture_ui_snapshot, comm_app_hooks, compare, compare_builtin, debug_apply_breakpoint_op,
         debug_bp_ops_pending, debug_breakpoints, debug_clear_breakpoint,
         debug_clear_file_breakpoints, debug_hover_lookup, debug_set_breakpoint,

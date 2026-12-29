@@ -136,12 +136,14 @@ impl Dictionary {
         let found = self.lookup(tag)?;
         (found.field_name(tag) == name).then_some(tag)
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_standard_vrs(&self) -> Self {
         match self {
             Self::Factory | Self::StandardVrs(_) => self.clone(),
             Self::Custom(_) => Self::StandardVrs(Arc::new(self.clone())),
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn is_custom(&self) -> bool {
         matches!(self, Self::Custom(_) | Self::StandardVrs(_))
     }

@@ -6,7 +6,8 @@
 //! number shown from engine builtins (`numel`, `min`, `max`, `mean`, `rms`,
 //! `std`). Drawing alone thins long lines to their min/max envelope.
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, short, unused_name};
-use eframe::egui;
+use crate::egui;
+use crate::response_plot::BoxZoom;
 use matrust::Array;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,7 +23,7 @@ const MAX_RATIO_TERM: u64 = 1000;
 /// Spectral lengths the engine accepts.
 const MAX_LENGTH: usize = 1 << 20;
 /// Width of the spectrogram colour scale with its labels.
-const SCALE_WIDTH: f32 = 72.;
+pub(super) const SCALE_WIDTH: f32 = 72.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -105,7 +106,16 @@ impl Step {
             Self::Extract(..) => "ext",
         }
     }
-    /// Plain words for the signal list; `hz` = the input has a rate.
+    /// The note beside the name in the signal list. `describe` says the same in
+    /// full below, once the signal is selected.
+    fn note(&self, hz: bool) -> String {
+        match self {
+            Self::Detrend { linear: true } => "detrended".into(),
+            Self::Resample(r) if hz => format!("at {} Hz", short(*r)),
+            _ => self.describe(hz),
+        }
+    }
+    /// The step in plain words; `hz` = the input has a rate.
     pub fn describe(&self, hz: bool) -> String {
         let edge = |w: f64| {
             if hz {
@@ -631,6 +641,12 @@ fn thinned(x: impl Fn(usize) -> f64, y: &[f64], range: std::ops::Range<usize>) -
     points
 }
 
+/// The colour of the `k`th signal.
+fn colour(k: usize) -> egui::Color32 {
+    let [r, g, b] = matrust::plot::COLORS[k % matrust::plot::COLORS.len()];
+    egui::Color32::from_rgb(r, g, b)
+}
+
 /// The samples of `trace` inside the x range (one more on each side).
 fn trace_points(trace: &Trace, range: Option<[f64; 2]>) -> Vec<[f64; 2]> {
     let y = trace.y.data();
@@ -719,6 +735,8 @@ pub struct SignalAnalyzer {
     /// Last good run; errors keep it on screen.
     pub current: Option<Analysis>,
     generation: u64,
+    /// Variables of the workspace that Export wrote.
+    own: BTreeSet<String>,
     /// Spectrogram texture and its colour limits, by analysis generation.
     texture: Option<(u64, egui::TextureHandle, [f64; 2])>,
 }
@@ -755,6 +773,7 @@ impl Default for SignalAnalyzer {
             plan: None,
             current: None,
             generation: 0,
+            own: BTreeSet::new(),
             texture: None,
         }
     }
@@ -764,9 +783,18 @@ impl SignalAnalyzer {
     pub fn derived(&self, name: &str) -> Option<&Derived> {
         self.derived.iter().find(|d| d.name == name)
     }
-    /// A name a new output or derived signal must avoid.
+    /// A name a new output or derived signal must avoid. The next export may
+    /// write its own results again.
     fn taken(&self, ws: &Snapshot, name: &str) -> bool {
-        ws.contains(name) || self.derived(name).is_some()
+        (ws.contains(name) && !self.result(name)) || self.derived(name).is_some()
+    }
+    /// Whether the workspace variable `name` is a result of this app that
+    /// nobody works with as a signal.
+    fn result(&self, name: &str) -> bool {
+        self.own.contains(name)
+            && !self.ticked.contains(name)
+            && self.selected.as_deref() != Some(name)
+            && self.derived.iter().all(|d| d.source != name)
     }
     /// The signal named `name`, following derived signals to the workspace.
     pub fn resolve(&self, ws: &Snapshot, name: &str) -> Result<Resolved, String> {
@@ -843,13 +871,14 @@ impl SignalAnalyzer {
     }
     /// Every signal in list order: workspace signals by name, then derived
     /// signals as made. A workspace variable named like a derived signal (an
-    /// earlier export) is shown once, as the derived signal.
+    /// earlier export) is shown once, as the derived signal; the spectra this
+    /// app exported are no new signals.
     pub fn order(&self, ws: &Snapshot) -> Vec<String> {
         let mut names: Vec<String> = ws
             .variables()
             .filter(|(name, array)| {
                 self.derived(name).is_none()
-                    && (source(array).is_some()
+                    && ((source(array).is_some() && !self.result(name))
                         || self.ticked.contains(*name)
                         || self.selected.as_deref() == Some(*name))
             })
@@ -1245,6 +1274,9 @@ impl App for SignalAnalyzer {
         }
         (code, outputs)
     }
+    fn own_exports(&mut self, names: Vec<String>) {
+        self.own = names.into_iter().collect();
+    }
     fn prepare(&mut self, ws: &Snapshot) {
         // Rates: 1 Hz, or the timetable's row times, until the user types one.
         for (name, array) in ws.variables() {
@@ -1368,13 +1400,16 @@ impl App for SignalAnalyzer {
             }
             for name in &order {
                 let (info, problem) = match self.derived(name) {
-                    Some(d) => (d.step.describe(d.hz), false),
+                    Some(d) => (d.step.note(d.hz), false),
                     None => match ws.get(name).and_then(source) {
                         Some(kind) => (kind.info(), false),
                         None => ("not a numeric vector".to_owned(), true),
                     },
                 };
-                ui.horizontal(|ui| {
+                let note =
+                    egui::RichText::new(info).color(if problem { p.error } else { p.text_muted });
+                let left = ui.cursor().left();
+                let below = ui.horizontal(|ui| {
                     let mut ticked = self.ticked.contains(name);
                     if ui
                         .add(egui::Checkbox::without_text(&mut ticked))
@@ -1388,22 +1423,35 @@ impl App for SignalAnalyzer {
                         }
                     }
                     let on = self.selected.as_deref() == Some(name.as_str());
-                    if ui
+                    let row = ui
                         .selectable_label(on, name)
-                        .on_hover_text("Preprocess, measure and spectrogram this signal")
-                        .clicked()
-                    {
+                        .on_hover_text("Preprocess, measure and spectrogram this signal");
+                    if row.clicked() {
                         self.select(name);
                     }
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(info).color(if problem {
-                            p.error
-                        } else {
-                            p.text_muted
-                        }))
-                        .truncate(),
-                    );
+                    let width = egui::WidgetText::from(note.clone())
+                        .into_galley(
+                            ui,
+                            Some(egui::TextWrapMode::Extend),
+                            f32::INFINITY,
+                            egui::TextStyle::Body,
+                        )
+                        .size()
+                        .x;
+                    if width <= ui.available_width() {
+                        ui.label(note.clone());
+                        None
+                    } else {
+                        Some(row.rect.left() - left)
+                    }
                 });
+                // No room beside a long name: the note goes under it, whole.
+                if let Some(indent) = below.inner {
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(indent);
+                        ui.add(egui::Label::new(note).wrap());
+                    });
+                }
             }
         });
         let Some(selected) = self.selected.clone() else {
@@ -1490,8 +1538,7 @@ impl App for SignalAnalyzer {
         "SIGNAL"
     }
     fn main_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(crate::tokens::XS, crate::tokens::XS);
+        super::tab_row(ui, |ui| {
             for view in View::ALL {
                 let tab = crate::tokens::tab(ui, self.view == view, view.label());
                 if view == View::Time {
@@ -1844,7 +1891,8 @@ impl SignalAnalyzer {
         let overflow = each * groups.len() as f32 > height;
         let mut draw = |ui: &mut egui::Ui| {
             for (g, group) in groups.iter().enumerate() {
-                let mut chart = egui_plot::Plot::new(("signal_analyzer_time", g))
+                let mut chart = crate::response_plot::new_plot(("signal_analyzer_time", g))
+                    .id(egui::Id::new(("signal_analyzer_time", g)))
                     .height(each)
                     .allow_drag(false)
                     .allow_scroll(false)
@@ -1862,29 +1910,44 @@ impl SignalAnalyzer {
                 if g + 1 == groups.len() {
                     chart = chart.x_axis_label(x_label);
                 }
+                chart = crate::response_plot::YAxis::amplitudes(
+                    group
+                        .iter()
+                        .flat_map(|&k| a.traces[k].y.data().iter().copied()),
+                )
+                .set(chart);
+                let legend = super::ChartLegend::new(ui, ("signal_analyzer_time", g));
                 if !*stacked && group.len() > 1 {
-                    chart = chart.legend(egui_plot::Legend::default());
+                    chart = chart.legend(legend.place());
                 }
-                let response = chart.show(ui, |plot_ui| {
+                let response = chart.show_box_zoom(ui, |plot_ui| {
                     if reset {
                         plot_ui.set_auto_bounds(true);
                     }
+                    // The full view takes its limits from what is drawn here,
+                    // so it needs every sample and not those of the last frame.
+                    let full =
+                        reset || plot_ui.auto_bounds().x || plot_ui.response().double_clicked();
                     let bounds = plot_ui.plot_bounds();
-                    let range = [bounds.min()[0], bounds.max()[0]];
+                    let range = (!full).then(|| [bounds.min()[0], bounds.max()[0]]);
+                    legend.list(
+                        plot_ui,
+                        group.iter().map(|&k| (a.traces[k].name.clone(), colour(k))),
+                    );
                     for &k in group {
                         let trace = &a.traces[k];
-                        let [r, g, b] = matrust::plot::COLORS[k % matrust::plot::COLORS.len()];
                         plot_ui.line(
-                            egui_plot::Line::new(
-                                trace.name.clone(),
-                                trace_points(trace, Some(range)),
-                            )
-                            .color(egui::Color32::from_rgb(r, g, b))
-                            .width(1.),
+                            egui_plot::Line::new(trace.name.clone(), trace_points(trace, range))
+                                .color(colour(k))
+                                .width(1.),
                         );
                     }
                     let response = plot_ui.response().clone();
-                    let pointer = plot_ui.pointer_coordinate();
+                    // PlotUi::pointer_coordinate allows for a drag that moves the plot;
+                    // here nothing moves, and it would be one frame late.
+                    let pointer = response
+                        .interact_pointer_pos()
+                        .map(|pos| plot_ui.plot_from_screen(pos));
                     if let (Some([t1, t2]), Some(pointer)) = (cursors.as_mut(), pointer) {
                         let nearest = || {
                             let x = |t: f64| {
@@ -1892,7 +1955,9 @@ impl SignalAnalyzer {
                                     .screen_from_plot(egui_plot::PlotPoint::new(t, pointer.y))
                                     .x
                             };
-                            let px = x(pointer.x);
+                            // A drag takes the cursor at which it began.
+                            let from = super::drag_origin(&response).map(|pos| pos.x);
+                            let px = from.unwrap_or_else(|| x(pointer.x));
                             if (x(*t1) - px).abs() <= (x(*t2) - px).abs() {
                                 0
                             } else {
@@ -1904,7 +1969,10 @@ impl SignalAnalyzer {
                         {
                             *dragging = Some(nearest());
                         }
-                        if response.dragged_by(egui::PointerButton::Primary) || response.clicked() {
+                        if response.dragged_by(egui::PointerButton::Primary)
+                            || response.drag_stopped_by(egui::PointerButton::Primary)
+                            || response.clicked()
+                        {
                             match *dragging {
                                 Some(0) => *t1 = pointer.x,
                                 Some(_) => *t2 = pointer.x,
@@ -1918,8 +1986,10 @@ impl SignalAnalyzer {
                     if let Some(cursors) = cursors.as_ref() {
                         let ink = crate::tokens::palette(plot_ui.ctx()).text;
                         for (k, t) in cursors.iter().enumerate() {
+                            // Without a name: the legend lists the signals.
                             plot_ui.vline(
-                                egui_plot::VLine::new(format!("t{}", k + 1), *t)
+                                egui_plot::VLine::new("", *t)
+                                    .id(egui::Id::new(("cursor", k)))
                                     .color(ink)
                                     .width(1.)
                                     .style(egui_plot::LineStyle::dashed_dense()),
@@ -1928,7 +1998,14 @@ impl SignalAnalyzer {
                     }
                     range
                 });
-                *view_range = Some(response.inner);
+                legend.settle(ui, &response.transform);
+                let bounds = response.transform.bounds();
+                let range = [bounds.min()[0], bounds.max()[0]];
+                // A zoom or a drag showed samples that were not drawn yet.
+                if response.inner.is_some_and(|drawn| drawn != range) {
+                    ui.ctx().request_repaint();
+                }
+                *view_range = Some(range);
                 if g + 1 < groups.len() {
                     ui.add_space(crate::tokens::S);
                 }
@@ -1961,7 +2038,8 @@ impl SignalAnalyzer {
         );
         let height = (ui.available_height() - crate::tokens::S).max(160.);
         let p = crate::tokens::palette(ui.ctx());
-        egui_plot::Plot::new("signal_analyzer_spectrum")
+        let legend = super::ChartLegend::new(ui, "signal_analyzer_spectrum");
+        let chart_shown = crate::response_plot::new_plot("signal_analyzer_spectrum")
             .height(height)
             .allow_scroll(false)
             .allow_boxed_zoom(true)
@@ -1969,35 +2047,42 @@ impl SignalAnalyzer {
             .show_background(false)
             .x_axis_label(frequency_label(hz))
             .y_axis_label(power_label(hz))
-            .legend(egui_plot::Legend::default())
-            .show(ui, |plot_ui| {
+            .legend(legend.place())
+            .show_box_zoom(ui, |plot_ui| {
+                let colour_of = |(k, line): (usize, &Line)| {
+                    let shown = a.plan.shown.iter().position(|s| s.name == line.name);
+                    colour(shown.unwrap_or(k))
+                };
+                let mut entries: Vec<_> = (a.spectra.iter().enumerate())
+                    .map(|(k, line)| (line.name.clone(), colour_of((k, line))))
+                    .collect();
+                if a.peak_db.is_finite() {
+                    entries.push(("Peak".to_owned(), p.text));
+                }
+                legend.list(plot_ui, entries.into_iter());
                 for (k, line) in a.spectra.iter().enumerate() {
-                    let colour = a
-                        .plan
-                        .shown
-                        .iter()
-                        .position(|s| s.name == line.name)
-                        .unwrap_or(k);
-                    let [r, g, b] = matrust::plot::COLORS[colour % matrust::plot::COLORS.len()];
                     plot_ui.line(
                         egui_plot::Line::new(
                             line.name.clone(),
                             thinned(|i| line.f[i], &line.db, 0..line.db.len().min(line.f.len())),
                         )
-                        .color(egui::Color32::from_rgb(r, g, b))
+                        .color(colour_of((k, line)))
                         .width(1.),
                     );
                 }
                 if a.peak_db.is_finite() {
+                    // One entry of the legend for the marker and its text.
+                    let peak = egui::Id::new("signal_analyzer_peak");
                     plot_ui.points(
                         egui_plot::Points::new("Peak", vec![[a.peak_frequency, a.peak_db]])
+                            .id(peak)
                             .shape(egui_plot::MarkerShape::Circle)
                             .radius(4.)
                             .color(p.text),
                     );
                     plot_ui.text(
                         egui_plot::Text::new(
-                            "Peak label",
+                            "",
                             egui_plot::PlotPoint::new(a.peak_frequency, a.peak_db),
                             format!(
                                 "  {} {}",
@@ -2005,11 +2090,13 @@ impl SignalAnalyzer {
                                 if hz { "Hz" } else { "rad/sample" }
                             ),
                         )
+                        .id(peak)
                         .anchor(egui::Align2::LEFT_BOTTOM)
                         .color(p.text),
                     );
                 }
             });
+        legend.settle(ui, &chart_shown.transform);
     }
     fn spectrogram_view(&mut self, ui: &mut egui::Ui) {
         let Some(a) = &self.current else {
@@ -2076,16 +2163,18 @@ impl SignalAnalyzer {
         let height = (ui.available_height() - crate::tokens::S).max(160.);
         let plot_width = (ui.available_width() - SCALE_WIDTH - crate::tokens::S).max(120.);
         ui.horizontal(|ui| {
-            egui_plot::Plot::new("signal_analyzer_spectrogram")
+            crate::response_plot::new_plot("signal_analyzer_spectrogram")
                 .width(plot_width)
                 .height(height)
                 .allow_scroll(false)
                 .allow_boxed_zoom(true)
                 .allow_double_click_reset(true)
                 .show_background(false)
+                // egui_plot paints an image first and its grid lines on top.
+                .show_grid(false)
                 .x_axis_label(if hz { "Time (s)" } else { "Samples" })
                 .y_axis_label(frequency_label(hz))
-                .show(ui, |plot_ui| {
+                .show_box_zoom(ui, |plot_ui| {
                     plot_ui.image(
                         egui_plot::PlotImage::new(
                             "Spectrogram",
@@ -2096,17 +2185,18 @@ impl SignalAnalyzer {
                         .allow_hover(false),
                     );
                 });
-            colour_scale(ui, &map, limits, height, p);
+            colour_scale(ui, &map, limits, height, "dB", p);
         });
     }
 }
 
-/// A vertical colour bar with its dB limits.
-fn colour_scale(
+/// A vertical colour bar with its limits in `unit`.
+pub(super) fn colour_scale(
     ui: &mut egui::Ui,
     map: &[[f64; 3]],
     [lo, hi]: [f64; 2],
     height: f32,
+    unit: &str,
     p: &crate::tokens::Palette,
 ) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(SCALE_WIDTH, height), egui::Sense::hover());
@@ -2151,7 +2241,7 @@ fn colour_scale(
     painter.text(
         egui::pos2(bar.left(), rect.bottom() - crate::tokens::XS),
         egui::Align2::LEFT_BOTTOM,
-        "dB",
+        unit,
         font,
         p.text_muted,
     );

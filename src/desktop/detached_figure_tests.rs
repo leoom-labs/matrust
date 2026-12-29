@@ -40,6 +40,26 @@ fn setup() -> (Workspace, egui::Context, tempfile::TempDir) {
     finish(&mut app);
     (app, ctx, dir)
 }
+/// Changes the title as Properties does. Closing a figure that only commands have
+/// drawn asks nothing.
+fn edit_by_hand(app: &mut Workspace, ctx: &egui::Context, id: u32) {
+    let current = app.current_figure;
+    app.run(format!("figure({id});"));
+    settle(app, ctx);
+    let original = app.all_figures[&id].clone();
+    let mut updated = original.clone();
+    updated.title = "By hand".into();
+    app.submit(Job::EditFigure(Box::new(worker::FigureEdit {
+        view_before: None,
+        id,
+        original,
+        updated,
+    })));
+    settle(app, ctx);
+    assert!(app.figure_documents[&id].by_hand, "{}", app.status);
+    app.run(format!("figure({current});"));
+    settle(app, ctx);
+}
 fn child_frame(
     app: &mut Workspace,
     ctx: &egui::Context,
@@ -184,6 +204,7 @@ fn deferred_dirty_x_cancel_then_discard_retains_window_and_shared_history_until_
     let (mut app, ctx, _dir) = setup();
     app.undock_figure(1, &ctx);
     settle(&mut app, &ctx);
+    edit_by_hand(&mut app, &ctx, 1);
     let original = app.all_figures[&1].clone();
     let documents = app.figure_documents.clone();
     let history = app.figure_history.clone();
@@ -359,6 +380,7 @@ fn dirty_child_close_picker_cancel_save_failure_and_real_save_preserve_then_clos
     let (mut app, ctx, dir) = setup();
     app.undock_figure(1, &ctx);
     settle(&mut app, &ctx);
+    edit_by_hand(&mut app, &ctx, 1);
     let original = app.all_figures[&1].clone();
     child_frame(&mut app, &ctx, 1, true, false, vec![]);
     settle(&mut app, &ctx);
@@ -428,6 +450,7 @@ fn root_quit_uses_all_documents_while_child_close_targets_only_one() {
     app.undock_figure(1, &ctx);
     app.undock_figure(2, &ctx);
     settle(&mut app, &ctx);
+    edit_by_hand(&mut app, &ctx, 1);
     app.request_quit(&ctx);
     assert!(matches!(
         app.figure_close.as_ref().map(|flow| flow.action),
@@ -1222,4 +1245,167 @@ fn explicit_restore_rejects_busy_modal_and_reused_figure_identity() {
     assert!(replacement.same_snapshot(&app.all_figures[&1]));
     settle(&mut app, &ctx);
     assert!(!app.detached.contains(1));
+}
+
+/// The window asked for a click while its display was already being computed.
+#[test]
+fn a_window_whose_display_is_being_computed_does_not_ask_for_a_click() {
+    let (mut app, ctx, _dir) = setup();
+    app.undock_figure(1, &ctx);
+    settle(&mut app, &ctx);
+    {
+        let mut child = app.detached.windows[&1].lock().unwrap();
+        child.geometry = None;
+        child.geometry_source = None;
+        child.prepare_requested = false;
+        child.preparing = true;
+    }
+    // A running command keeps the coordinator from preparing it at once.
+    app.busy = true;
+    let shows = |output: &egui::FullOutput, text: &str| {
+        output
+            .shapes
+            .iter()
+            .any(|shape| position(&shape.shape, text).is_some())
+    };
+    let ask = "Activate this window to refresh its display.";
+    let output = child_frame(&mut app, &ctx, 1, false, false, vec![]);
+    assert!(shows(&output, "Preparing figure display..."));
+    assert!(!shows(&output, ask));
+    app.detached.windows[&1].lock().unwrap().preparing = false;
+    let output = child_frame(&mut app, &ctx, 1, false, false, vec![]);
+    assert!(shows(&output, ask));
+    app.busy = false;
+}
+
+/// The size a figure window opens with on a screen of 1536 x 864 points, for
+/// `imshow` of an image with these rows and columns.
+fn imshow_window(rows: usize, columns: usize) -> (egui::Vec2, egui::Vec2) {
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(false);
+    let mut app = Workspace::with_context(ctx.clone(), true);
+    app.run(format!(
+        "figure(1); imshow(zeros({rows}, {columns}, 'uint8'));"
+    ));
+    finish(&mut app);
+    app.undock_figure(1, &ctx);
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1440., 800.),
+        )),
+        ..Default::default()
+    };
+    let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    root.monitor_size = Some(egui::vec2(1536., 864.));
+    let output = crate::headless::run(&ctx, input, |ui| app.ui(ui));
+    let child = app.detached.windows[&1].lock().unwrap();
+    let [width, height] = child.presentation.figure.export_svg_size();
+    let builder = &output.viewport_output[&child.viewport].builder;
+    (
+        builder.inner_size.unwrap(),
+        egui::vec2(width as f32, height as f32),
+    )
+}
+
+#[test]
+fn a_figure_larger_than_the_screen_opens_smaller_in_its_own_shape() {
+    let room = egui::vec2(1536. - 32., 864. - 96.);
+    // A photo: the height decides. A very wide picture: the width decides.
+    for (rows, columns, height_decides) in [(1944, 2592, true), (1500, 6000, false)] {
+        let (window, figure) = imshow_window(rows, columns);
+        assert!(figure.x > room.x && figure.y > room.y, "{figure:?}");
+        assert!(
+            window.x <= room.x && window.y <= room.y,
+            "{window:?} on {room:?}"
+        );
+        let (used, all) = if height_decides {
+            (window.y, room.y)
+        } else {
+            (window.x, room.x)
+        };
+        assert!(all - used < 1.5, "{window:?} leaves room");
+        // Same shape: a point more or less from rounding.
+        assert!(
+            (window.x * figure.y / figure.x - window.y).abs() < 1.5,
+            "{window:?} for {figure:?}"
+        );
+    }
+    // A figure that fits keeps its size.
+    let (window, figure) = imshow_window(400, 700);
+    assert_eq!(window, figure);
+}
+
+/// `egui_plot` widens the limits of an equal-units view to the shape of its
+/// frame. Doing that again and again made a wide picture smaller with every
+/// change of the window, and already while the window opened.
+#[test]
+fn a_wide_picture_fills_the_width_after_every_change_of_its_window() {
+    let mut engine = matrust::Engine::default();
+    engine
+        .execute("imshow(zeros(300, 3600, 'uint8'));")
+        .unwrap();
+    let figure = engine.figure.unwrap();
+    let axes = figure.axis_transforms();
+    let ctx = egui::Context::default();
+    let show = |size: egui::Vec2, restored: Option<&figure_view::View>, events| {
+        let mut figure = figure.clone();
+        if let Some(old) = restored {
+            let [left, right, low, high] = old.bounds;
+            figure.xlim = (!old.auto[0]).then_some([left, right]);
+            figure.ylim = (!old.auto[1]).then_some([low, high]);
+        }
+        let mut shown = None;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        crate::headless::run(&ctx, input, |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                shown = Some(figure_view::show_interactive(
+                    ui,
+                    &figure,
+                    &[],
+                    axes,
+                    restored.is_some(),
+                    None,
+                ));
+            });
+        });
+        shown.unwrap()
+    };
+    // Rows and columns 1 to n: a picture ends half a pixel outside.
+    let whole = |bounds: [f64; 4]| {
+        (bounds[0] - 0.5).abs() < 1. && (bounds[1] - 3600.5).abs() < 1. && bounds[2] < 0.5
+    };
+    let sizes = [[1200., 700.], [600., 900.], [1500., 400.], [1200., 700.]];
+    let mut last = show(sizes[0].into(), None, vec![]);
+    for size in sizes {
+        // The new size shows first. It is also a new `Position`, so the window
+        // prepares the figure again and puts back the view from before.
+        for restored in [None, Some(&last), None] {
+            let bounds = show(size.into(), restored, vec![]).bounds;
+            assert!(whole(bounds), "{size:?}: {bounds:?}");
+        }
+        last = show(size.into(), None, vec![]);
+    }
+    // A view moved by hand is not put back.
+    let at = |x: f32| egui::Event::PointerMoved(egui::pos2(x, 350.));
+    let button = |x: f32, pressed: bool| egui::Event::PointerButton {
+        pos: egui::pos2(x, 350.),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let size = egui::vec2(1200., 700.);
+    show(size, None, vec![at(600.), button(600., true)]);
+    show(size, None, vec![at(700.)]);
+    show(size, None, vec![at(800.)]);
+    let moved = show(size, None, vec![button(800., false)]);
+    assert!(moved.bounds[0] < -100., "{:?}", moved.bounds);
+    for restored in [None, Some(&moved), None] {
+        let after = show(egui::vec2(1000., 700.), restored, vec![]).bounds;
+        assert!(!whole(after) && after[0] < -100., "{after:?}");
+    }
 }

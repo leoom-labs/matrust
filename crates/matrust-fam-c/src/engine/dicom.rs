@@ -1,5 +1,6 @@
 //! DICOM metadata projection. The shared, UI-independent parser lives below;
 //! this adapter alone knows Engine values, workspace budgets and file paths.
+#[cfg(not(target_arch = "wasm32"))]
 mod anon_table;
 pub mod collection;
 pub(in crate::engine) mod contours;

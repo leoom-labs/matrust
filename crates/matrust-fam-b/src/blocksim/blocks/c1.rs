@@ -3,8 +3,11 @@
 //! State-Space and First Order Hold. Behaviour follows each block's public
 //! reference page; the options a later piece adds are refused by name.
 use super::linear::transport_delay_sample;
+use super::pid::Limiter;
 use super::{Params, common_dims};
-use crate::blocksim::block::{Ctx, Ports, R, RunInfo, SampleTime, SimBlock, reached, whole_steps};
+use crate::blocksim::block::{
+    Ctx, Ports, R, RunInfo, SampleTime, SimBlock, ZcControl, reached, whole_steps,
+};
 use crate::blocksim::signal::{Dims, Signal, at};
 use std::collections::VecDeque;
 
@@ -333,8 +336,9 @@ impl SimBlock for VariableDelay {
 /// multiplies all three branches by P. As in the 1-DOF block the integrator
 /// state integrates `I w_i` and the filter state F integrates
 /// `d = N (D w_d - F)`, with `w_i = scale (r - y)`, `w_d = scale (c r - y)`
-/// and scale = P in the ideal form. Discrete time, output saturation,
-/// anti-windup, external reset and external initial conditions are refused.
+/// and scale = P in the ideal form. Output limits and anti-windup as in the
+/// 1-DOF block ([`Limiter`]). Discrete time, external reset and external
+/// initial conditions are refused.
 pub struct Pid2dof {
     scale: Signal,
     prop: Signal,
@@ -348,6 +352,7 @@ pub struct Pid2dof {
     has_i: bool,
     has_d: bool,
     feedthrough: bool,
+    limiter: Option<Limiter>,
     width: usize,
 }
 
@@ -358,13 +363,6 @@ impl Pid2dof {
                 "a discrete-time PID Controller (2DOF) is not supported yet (only 'Continuous-time')"
                     .into(),
             );
-        }
-        off_only(p, "LimitOutput", "output saturation")?;
-        if p.choice("AntiWindupMode", &["none", "back-calculation", "clamping"])? != 0 {
-            return Err(format!(
-                "anti-windup ('AntiWindupMode' = '{}') is not supported yet for the PID Controller (2DOF) (only 'none')",
-                p.text("AntiWindupMode")?.trim()
-            ));
         }
         p.default_only("ExternalReset")?;
         p.default_only("InitialConditionSource")?;
@@ -418,12 +416,29 @@ impl Pid2dof {
             has_i,
             has_d,
             feedthrough: has_p || has_d,
+            limiter: Limiter::new(p, has_i)?,
             width: 1,
         })
     }
 
     fn filter_at(&self) -> usize {
         if self.has_i { self.width } else { 0 }
+    }
+
+    /// For element `i` with the inputs `r` and `y` and the states `x`: the
+    /// sum of the branches before the limits, the input of the integrator
+    /// before the anti-windup and the input of the filter state.
+    fn branches(&self, (r, y): (f64, f64), x: &[f64], i: usize) -> (f64, f64, f64) {
+        let s = at(&self.scale.data, i);
+        let mut pre = if self.has_i { x[i] } else { 0. };
+        pre += at(&self.prop.data, i) * s * (at(&self.b.data, i) * r - y);
+        let mut d = 0.;
+        if self.has_d {
+            let wd = s * (at(&self.c.data, i) * r - y);
+            d = at(&self.n.data, i) * (at(&self.kd.data, i) * wd - x[self.filter_at() + i]);
+            pre += d;
+        }
+        (pre, at(&self.ki.data, i) * s * (r - y), d)
     }
 }
 
@@ -435,7 +450,7 @@ impl SimBlock for Pid2dof {
         SampleTime::Continuous
     }
     fn dims(&mut self, inputs: &[Dims]) -> R<Vec<Dims>> {
-        let params = [
+        let mut params = vec![
             &self.scale,
             &self.prop,
             &self.b,
@@ -446,9 +461,21 @@ impl SimBlock for Pid2dof {
             &self.x0_integrator,
             &self.x0_filter,
         ];
+        params.extend(self.limiter.iter().flat_map(Limiter::params));
         let dims = common_dims(&params, true, inputs)?;
         self.width = dims.len();
+        if let Some(l) = &mut self.limiter {
+            l.resize(dims.len());
+        }
         Ok(vec![dims])
+    }
+    fn n_zc(&self) -> usize {
+        self.limiter.as_ref().map_or(0, Limiter::n_zc)
+    }
+    fn locate_zero_crossings(&mut self, control: ZcControl) {
+        if let Some(l) = &mut self.limiter {
+            l.locate(control);
+        }
     }
     fn n_cstates(&self) -> usize {
         self.width * (usize::from(self.has_i) + usize::from(self.has_d))
@@ -465,42 +492,53 @@ impl SimBlock for Pid2dof {
         }
     }
     fn outputs(&mut self, c: &mut Ctx) -> R<()> {
-        let (w, f) = (self.width, self.filter_at());
-        let x = c.xc;
-        let (r, y) = if self.feedthrough {
-            (c.u(0), c.u(1))
+        let (r, y, x) = if self.feedthrough {
+            (c.u(0), c.u(1), c.xc)
         } else {
-            (&[][..], &[][..])
+            (&[0.][..], &[0.][..], c.xc)
         };
-        let mut out = vec![0.; w];
-        for (i, o) in out.iter_mut().enumerate() {
-            let s = at(&self.scale.data, i);
-            let mut v = if self.has_i { x[i] } else { 0. };
-            if self.feedthrough {
-                let (ri, yi) = (at(r, i), at(y, i));
-                v += at(&self.prop.data, i) * s * (at(&self.b.data, i) * ri - yi);
-                if self.has_d {
-                    let wd = s * (at(&self.c.data, i) * ri - yi);
-                    v += at(&self.n.data, i) * (at(&self.kd.data, i) * wd - x[f + i]);
-                }
+        for i in 0..self.width {
+            let mut out = self.branches((at(r, i), at(y, i)), x, i).0;
+            if let Some(l) = &mut self.limiter {
+                out = l.output(c, i, out);
             }
-            *o = v;
+            c.y(0)[i] = out;
         }
-        c.y(0).copy_from_slice(&out);
+        Ok(())
+    }
+    fn update(&mut self, c: &mut Ctx) -> R<()> {
+        let (r, y) = (c.u(0), c.u(1));
+        for i in 0..self.width {
+            let (pre, raw, _) = self.branches((at(r, i), at(y, i)), c.xc, i);
+            if let Some(l) = &mut self.limiter {
+                l.hold(i, pre, raw);
+            }
+        }
+        Ok(())
+    }
+    fn zero_crossings(&mut self, c: &mut Ctx, z: &mut [f64]) -> R<()> {
+        let (r, y) = (c.u(0), c.u(1));
+        for i in 0..self.width {
+            let pre = self.branches((at(r, i), at(y, i)), c.xc, i).0;
+            if let Some(l) = &self.limiter {
+                l.zero_crossings(i, pre, z);
+            }
+        }
         Ok(())
     }
     fn derivatives(&mut self, c: &mut Ctx, dx: &mut [f64]) -> R<()> {
         let (w, f) = (self.width, self.filter_at());
         let (r, y) = (c.u(0), c.u(1));
         for i in 0..w {
-            let s = at(&self.scale.data, i);
-            let (ri, yi) = (at(r, i), at(y, i));
+            let (pre, raw, d) = self.branches((at(r, i), at(y, i)), c.xc, i);
             if self.has_i {
-                dx[i] = at(&self.ki.data, i) * s * (ri - yi);
+                dx[i] = match &self.limiter {
+                    Some(l) => l.integrand(i, pre, raw),
+                    None => raw,
+                };
             }
             if self.has_d {
-                let wd = s * (at(&self.c.data, i) * ri - yi);
-                dx[f + i] = at(&self.n.data, i) * (at(&self.kd.data, i) * wd - c.xc[f + i]);
+                dx[f + i] = d;
             }
         }
         Ok(())

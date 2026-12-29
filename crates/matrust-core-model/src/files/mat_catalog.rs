@@ -98,6 +98,10 @@ impl MatCatalog {
     pub fn path(&self) -> &Path {
         &self.path
     }
+    /// The file has the version 7.3 (HDF5) format.
+    pub fn is_v73(&self) -> bool {
+        self.v73
+    }
     pub fn file_bytes(&self) -> u64 {
         self.stamp.bytes
     }

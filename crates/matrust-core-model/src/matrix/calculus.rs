@@ -3,10 +3,11 @@
 use super::{MAX_ELEMENTS, Matrix};
 use crate::Result;
 use rayon::prelude::*;
+use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const CHUNK: usize = 8192;
-// Provisional only: parent must measure this family before promoting a claim.
+// Keep the existing threshold for independent output chunks.
 const PAR_CALCULUS: usize = 512 * 1024;
 const MAX_DIFF_WORK: u128 = 16 * MAX_ELEMENTS as u128;
 
@@ -30,32 +31,75 @@ fn parallel(len: usize) -> bool {
     len >= PAR_CALCULUS && rayon::current_num_threads() > 1
 }
 
-fn difference_pass(
+// All slices have the same length. These unit-stride loops allow LLVM to
+// vectorize the subtractions without changing the order of the operations.
+#[inline]
+fn subtract<const STEP: usize>(input: &[f64], stride: usize, dst: &mut [MaybeUninit<f64>]) {
+    let n = dst.len();
+    let a = &input[..n];
+    let b = &input[stride..stride + n];
+    if STEP == 2 {
+        let c = &input[2 * stride..2 * stride + n];
+        for (((&x, &y), &z), slot) in a.iter().zip(b).zip(c).zip(dst) {
+            slot.write((z - y) - (y - x));
+        }
+    } else {
+        for ((&x, &y), slot) in a.iter().zip(b).zip(dst) {
+            slot.write(y - x);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn subtract_avx2<const STEP: usize>(input: &[f64], stride: usize, dst: &mut [MaybeUninit<f64>]) {
+    subtract::<STEP>(input, stride, dst);
+}
+
+/// Difference pass of order `STEP` (1 or 2). Order 2 computes `(x2 - x1) - (x1 - x0)`,
+/// matching two order-1 passes bitwise without allocating an intermediate buffer.
+fn difference_pass_uninit<const STEP: usize>(
     input: &[f64],
     rows: usize,
     dim: usize,
-    output: &mut [f64],
+    output: &mut [MaybeUninit<f64>],
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let out_rows = if dim == 1 { rows - 1 } else { rows };
-    let work = |(chunk, dst): (usize, &mut [f64])| -> Result<()> {
+    #[cfg(target_arch = "x86_64")]
+    let avx2 = is_x86_feature_detected!("avx2");
+    let out_rows = if dim == 1 { rows - STEP } else { rows };
+    let contiguous_stride = if dim == 2 {
+        Some(rows)
+    } else if output.len() == out_rows {
+        Some(1)
+    } else {
+        None
+    };
+    let apply = |src: usize, stride: usize, dst: &mut [MaybeUninit<f64>]| {
+        let input = &input[src..];
+        #[cfg(target_arch = "x86_64")]
+        if avx2 && dst.len() >= 16 {
+            // SAFETY: the runtime feature check above guards this call.
+            unsafe { subtract_avx2::<STEP>(input, stride, dst) };
+            return;
+        }
+        subtract::<STEP>(input, stride, dst);
+    };
+    let work = |(chunk, dst): (usize, &mut [MaybeUninit<f64>])| -> Result<()> {
         check(cancel)?;
         let first = chunk * CHUNK;
-        if dim == 2 {
-            for (i, out) in dst.iter_mut().enumerate() {
-                *out = input[first + i + rows] - input[first + i];
-            }
+        if let Some(stride) = contiguous_stride {
+            apply(first, stride, dst);
         } else {
             let mut done = 0;
+            let mut col = first / out_rows;
+            let mut row = first % out_rows;
             while done < dst.len() {
-                let index = first + done;
-                let row = index % out_rows;
-                let source = index / out_rows * rows + row;
                 let count = (out_rows - row).min(dst.len() - done);
-                for (i, out) in dst[done..done + count].iter_mut().enumerate() {
-                    *out = input[source + i + 1] - input[source + i];
-                }
+                apply(col * rows + row, 1, &mut dst[done..done + count]);
                 done += count;
+                col += 1;
+                row = 0;
             }
         }
         Ok(())
@@ -132,6 +176,48 @@ fn scale(output: &mut [f64], spacing: Spacing<'_>, cancel: &AtomicBool) -> Resul
 }
 
 impl Matrix {
+    /// Consume a temporary vector for a first difference. A named variable or
+    /// a view still has another owner and uses the usual read-only kernel.
+    pub fn into_difference(
+        mut self,
+        order: usize,
+        dim: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        check(cancel)?;
+        let (rows, cols) = (self.rows(), self.cols());
+        if order != 1 || self.len() < 2 || !((dim == 1 && cols == 1) || (dim == 2 && rows == 1)) {
+            return self.difference(order, dim, cancel);
+        }
+        if rows.checked_mul(cols) != Some(self.len()) {
+            return Err("Data does not match matrix dimensions".into());
+        }
+        let storage = match std::sync::Arc::try_unwrap(self.storage) {
+            Ok(storage) => storage,
+            Err(shared) => {
+                self.storage = shared;
+                return self.difference(order, dim, cancel);
+            }
+        };
+        let mut data: Vec<f64> = storage.data.into();
+        let n = data.len() - 1;
+        for start in (0..n).step_by(CHUNK) {
+            check(cancel)?;
+            // The final sample is read only. It starts the following chunk.
+            let part = &mut data[start..=(start + CHUNK).min(n)];
+            let mut previous = part[0];
+            for i in 0..part.len() - 1 {
+                let next = part[i + 1];
+                part[i] = next - previous;
+                previous = next;
+            }
+        }
+        check(cancel)?;
+        data.truncate(n);
+        let (rows, cols) = if dim == 1 { (n, 1) } else { (1, n) };
+        Self::from_column_vec(rows, cols, data)
+    }
+
     /// Fixed-axis diff policy. Higher-dimensional empties are unsupported.
     pub fn difference(&self, order: usize, dim: usize, cancel: &AtomicBool) -> Result<Self> {
         check(cancel)?;
@@ -162,36 +248,36 @@ impl Matrix {
                 "Repeated differences exceed the {MAX_DIFF_WORK}-subtraction work limit"
             ));
         }
-        let mut rows = self.rows();
-        let mut cols = self.cols();
-        let first_len = (length - 1) * lanes;
-        let mut a = vec![0.; first_len];
-        difference_pass(self.data(), rows, dim, &mut a, cancel)?;
-        if dim == 1 {
-            rows -= 1;
-        } else {
-            cols -= 1;
-        }
-        if order > 1 {
-            let mut b = vec![0.; (length - 2) * lanes];
-            for _ in 1..order {
-                check(cancel)?;
-                let next_len = if dim == 1 {
-                    (rows - 1) * cols
-                } else {
-                    rows * (cols - 1)
-                };
-                b.truncate(next_len);
-                difference_pass(&a, rows, dim, &mut b, cancel)?;
-                std::mem::swap(&mut a, &mut b);
-                if dim == 1 {
-                    rows -= 1;
-                } else {
-                    cols -= 1;
-                }
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        let mut done = 0;
+        while done < order {
+            check(cancel)?;
+            let rows = if dim == 1 {
+                self.rows() - done
+            } else {
+                self.rows()
+            };
+            let step = (order - done).min(2);
+            let len = (length - done - step) * lanes;
+            let input = if done == 0 { self.data() } else { &a };
+            b.clear();
+            b.try_reserve_exact(len)
+                .map_err(|_| "Cannot allocate difference output")?;
+            let dst = &mut b.spare_capacity_mut()[..len];
+            if step == 2 {
+                difference_pass_uninit::<2>(input, rows, dim, dst, cancel)?;
+            } else {
+                difference_pass_uninit::<1>(input, rows, dim, dst, cancel)?;
             }
+            // SAFETY: on success each chunk was filled completely, either as
+            // one contiguous range or in segments ending at column boundaries.
+            // subtract writes one value per slot, with all operands sliced to
+            // that length. Cancellation returns before exposing any partial data.
+            unsafe { b.set_len(len) };
+            std::mem::swap(&mut a, &mut b);
+            done += step;
         }
-        check(cancel)?;
         Self::from_column_vec(shape.0, shape.1, a)
     }
 

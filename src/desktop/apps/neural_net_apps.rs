@@ -2,8 +2,9 @@
 //! Clean-room contracts: MathWorks public nftool/nprtool/nctool/ntstool documentation. Examples
 //! are synthetic constructions, not copies of vendor datasets or layouts.
 use super::{App, AppKind, Host, Outputs, Request, Runner, Snapshot, field, name_field, short};
+use crate::egui;
+use crate::response_plot::BoxZoom;
 use crate::{theme::ThemedScrollArea, toolkits::Action};
-use eframe::egui;
 use matrust::{
     Array,
     engine::{neural_app_hooks, nnet::train},
@@ -15,6 +16,9 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+#[path = "neural_net_apps/charts.rs"]
+pub(crate) mod charts;
+use charts::Chart;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -40,7 +44,7 @@ impl Mode {
             Self::TimeSeries => "narxnet",
         }
     }
-    fn views(self) -> &'static [&'static str] {
+    fn views(self, problem: Problem) -> &'static [&'static str] {
         match self {
             Self::Clustering => &[
                 "Neighbour distances",
@@ -48,6 +52,15 @@ impl Mode {
                 "Weight positions",
                 "Weight planes",
                 "Topology",
+            ],
+            // Without an external input nothing can go together with the errors.
+            Self::TimeSeries if problem == Problem::Nar => &[
+                "Performance",
+                "Training state",
+                "Error histogram",
+                "Response",
+                "Error autocorrelation",
+                "Prediction",
             ],
             Self::TimeSeries => &[
                 "Performance",
@@ -172,10 +185,30 @@ impl Spec {
         if !algorithms().contains(&self.algorithm.as_str()) {
             return Err("Neural network: choose a registered training algorithm".into());
         }
+        if let Some(request) = self.request() {
+            return Err(request.into());
+        }
         for name in self.inputs() {
             checked_name(&name)?;
         }
         Ok(())
+    }
+    /// What the app still asks for before it can train.
+    fn request(&self) -> Option<&'static str> {
+        self.inputs()
+            .iter()
+            .any(String::is_empty)
+            .then_some(match self.mode {
+                Mode::Clustering => "Choose the predictors, or use the synthetic example",
+                Mode::TimeSeries if self.problem == Problem::Nar => {
+                    "Choose the responses, or use the synthetic example"
+                }
+                _ => "Choose the predictors and the responses, or use the synthetic example",
+            })
+    }
+    /// The script turns the class labels of the target into rows of 0 and 1.
+    fn labelled(&self) -> bool {
+        self.mode == Mode::PatternRecognition && self.classes && !self.example
     }
 }
 pub fn algorithms() -> Vec<&'static str> {
@@ -194,6 +227,8 @@ fn checked_name(name: &str) -> Result<(), String> {
     super::check_export_name(name)
 }
 const EXTRA: [&str; 3] = ["app_nn_metrics", "app_nn_confusion", "app_nn_targets"];
+/// The names of the classes, when the target holds labels.
+const CLASSES: &str = "app_nn_classes";
 
 /// The sole script builder for training, preview, export and script save.
 /// A local function isolates temporary names and workspace function shadowing.
@@ -221,10 +256,14 @@ pub fn build_script(
     let mut destinations = names.to_vec();
     if include_results {
         destinations.extend(EXTRA.map(str::to_owned));
+        if spec.labelled() {
+            destinations.push(CLASSES.into());
+        }
     }
     let mut code = format!(
-        "[{}] = app_nn_run({args});\nfunction [net,tr,y,e,metrics,cm,t] = app_nn_run({})\nrng({});\n",
+        "[{}] = app_nn_run({args});\nfunction [net,tr,y,e,metrics,cm,t{}] = app_nn_run({})\nrng({});\n",
         destinations.join(", "),
+        if spec.labelled() { ",names" } else { "" },
         if spec.example { "" } else { "x,t" },
         spec.seed
     );
@@ -243,11 +282,24 @@ pub fn build_script(
                 code += "t = t.';\n";
             }
         }
-        if spec.mode == Mode::PatternRecognition && spec.classes {
-            code += "if ~isvector(t), error('Class targets must be a vector'); end\nif isnumeric(t) && (any(~isfinite(t(:))) || any(t(:) ~= fix(t(:)))), error('Class labels must be finite integers'); end\nt = full(ind2vec(double(categorical(t(:))).'));\n";
+        code += "if ~isnumeric(x) || ~isreal(x) || isempty(x) || ndims(x)>2, error('The predictors must be a nonempty real matrix'); end\n";
+        if spec.labelled() {
+            code += "if isstring(t), t = cellstr(t); end\nif ~isvector(t), error('Class labels must be one row or one column'); end\nif isnumeric(t) && (any(~isfinite(t(:))) || any(t(:) ~= fix(t(:)))), error('Class labels must be whole numbers or text'); end\nlabels = categorical(t(:));\nif any(isundefined(labels)), error('Some class labels are missing: remove those samples first'); end\nnames = categories(labels);\nt = full(ind2vec(double(labels).'));\nnames = names(1:size(t,1));\n";
+        } else if spec.mode == Mode::PatternRecognition {
+            code += "if isstring(t) || ~isnumeric(t), error('The responses are names of classes: tick \"Targets are class labels\"'); end\n";
         }
+        // A matrix that lies the wrong way is the usual mistake. The message
+        // gives the sizes and, where the other way would fit, says so.
+        code += &format!(
+            "if ~isnumeric(t) || ~isreal(t) || isempty(t) || ndims(t)>2, error('The responses must be a nonempty real matrix'); end\nhint = 'Are the samples in {}?';\nif size(x,2) ~= size(t,2)\nif size(x,1) ~= {}, hint = ''; end\nerror('Predictors and responses must have the same sample count, not %d and %d. %s', size(x,2), size(t,2), hint);\nend\nif size(x,1)>256 || size(t,1)>256, error('%d values per sample are too many (at most 256). %s', max(size(x,1),size(t,1)), hint); end\nif size(x,2)==1 && size(x,1)>1, error('This is a single sample with %d values. %s', size(x,1), hint); end\nif size(x,2)>50000 || numel(x)+numel(t)>2000000, error('%d samples are too many: at most 50000 samples and 2000000 values', size(x,2)); end\n",
+            other_way(spec.rows),
+            if spec.labelled() {
+                "size(t,2)"
+            } else {
+                "size(t,1)"
+            },
+        );
     }
-    code += "if ~isnumeric(x) || ~isreal(x) || ~isnumeric(t) || ~isreal(t) || isempty(x) || isempty(t) || ndims(x)>2 || ndims(t)>2, error('Predictors and targets must be nonempty real matrices'); end\nif size(x,2) ~= size(t,2), error('Predictors and targets must have the same sample count'); end\nif size(x,2)>50000 || size(x,1)>256 || size(t,1)>256 || numel(x)+numel(t)>2000000, error('Neural app data limit: 50000 samples, 256 rows, 2000000 elements'); end\n";
     code += &format!(
         "net = {}({}, '{}');\nnet.divideFcn = 'dividerand';\nnet.divideParam.trainRatio = {};\nnet.divideParam.valRatio = {};\nnet.divideParam.testRatio = {};\nnet.trainParam.epochs = {};\nnet.trainParam.max_fail = {};\nnet.trainParam.showWindow = false;\n[net,tr] = train(net,x,t);\n",
         spec.mode.constructor(),
@@ -285,14 +337,53 @@ pub fn build_script(
              else\nplotconfusion(t,y);\nend\nplotroc(t,y);\n"
         }
     };
+    if spec.labelled() {
+        code = code
+            .replace(
+                "heatmap(cm.',",
+                "heatmap(names,names,cm.',",
+            )
+            .replace(
+                "plotconfusion(t,y);",
+                "plotconfusion(categorical(names(vec2ind(t)),names),categorical(names(vec2ind(y)),names));",
+            )
+            .replace("plotroc(t,y);", "plotroc(t,y);\nlegend(names);");
+    }
     code += "end\n";
     if code.len() > 1024 * 1024 {
         return Err("Neural network: generated script exceeds 1 MiB".into());
     }
     Ok(code)
 }
+/// The other direction of the samples, for the question in a message.
+fn other_way(rows: bool) -> &'static str {
+    if rows { "columns" } else { "rows" }
+}
+/// The message of a script error without the places in the hidden script, which
+/// a user of the app never sees.
+fn plain_message(error: String) -> String {
+    let mut rest = error.as_str();
+    loop {
+        let place = |text: &str| {
+            let (line, after) = text.strip_prefix("Line ")?.split_once(", column ")?;
+            let (column, after) = after.split_once(": ")?;
+            let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            (number(line) && number(column)).then_some(after.len())
+        };
+        let function = |text: &str| {
+            let (name, after) = text
+                .strip_prefix("In ")?
+                .split_once(" (submitted source): ")?;
+            name.starts_with("app_nn_").then_some(after.len())
+        };
+        match place(rest).or_else(|| function(rest)) {
+            Some(left) => rest = &rest[rest.len() - left..],
+            None => return rest.trim_end().to_owned(),
+        }
+    }
+}
 /// Matrix and one-stream cell inputs share the same bounded training contract.
-const SERIES_MATRIX: &str = "function v=app_nn_matrix(v,rows)\nif iscell(v)\nif ~isvector(v) || numel(v)>50000, error('Use one cell per time step, at most 50000 steps'); end\ntotal=0;\nfor j=1:numel(v)\na=v{j};\nif ~isnumeric(a) || ~isreal(a) || isempty(a) || size(a,2)~=1 || size(a,1)>256, error('Each time step must be a real column vector with at most 256 channels'); end\ntotal=total+numel(a);\nif total>1000000, error('Time series element limit: 1000000'); end\nend\nv=cell2mat(v(:).');\nelseif rows\nv=v.';\nend\nif ~isnumeric(v) || ~isreal(v) || isempty(v) || ndims(v)>2 || size(v,1)>256 || size(v,2)>50000 || numel(v)>1000000 || any(~isfinite(v(:))), error('Use a finite real matrix: at most 256 channels, 50000 steps, 1000000 elements'); end\nend\n";
+const SERIES_MATRIX: &str = "function v=app_nn_matrix(v,rows)\nif iscell(v)\nif ~isvector(v) || numel(v)>50000, error('Use one cell per time step, at most 50000 steps'); end\ntotal=0;\nfor j=1:numel(v)\na=v{j};\nif ~isnumeric(a) || ~isreal(a) || isempty(a) || size(a,2)~=1 || size(a,1)>256, error('Each time step must be a real column vector with at most 256 values'); end\ntotal=total+numel(a);\nif total>1000000, error('The series has too many values: at most 1000000'); end\nend\nv=cell2mat(v(:).'); hint='';\nelseif rows\nv=v.'; hint='Are the samples in columns?';\nelse\nhint='Are the samples in rows?';\nend\nif ~isnumeric(v) || ~isreal(v) || isempty(v) || ndims(v)>2, error('The data must be a nonempty real matrix'); end\nif size(v,1)>256, error('%d values per sample are too many (at most 256). %s',size(v,1),hint); end\nif size(v,2)==1 && size(v,1)>1, error('This is a single sample with %d values. %s',size(v,1),hint); end\nif size(v,2)>50000 || numel(v)>1000000, error('%d samples are too many: at most 50000 samples and 1000000 values',size(v,2)); end\nif any(~isfinite(v(:))), error('The data has missing or infinite values (NaN, Inf): remove or fill them first'); end\nend\n";
 
 fn extended_script(
     spec: &Spec,
@@ -354,7 +445,8 @@ fn extended_script(
     };
     if som {
         code += &format!(
-            "if size(x,1)>16, error('SOM views support at most 16 input channels'); end\nif size(x,1)*{}*4>10000, error('SOM weight-plane limit: 10000 faces'); end\nif size(x,2)*{}>8000000, error('SOM output limit: 8000000 neuron-samples'); end\nnet=selforgmap([{} {}],100,3,'{}');\nnet.trainParam.epochs={epochs};\nnet.trainParam.showWindow=false;\n[net,tr]=train(net,x);\n",
+            "if size(x,1)>16, error('%d values per sample are too many for the map views (at most 16). Are the samples in {}?',size(x,1)); end\nif size(x,1)*{}*4>10000, error('SOM weight-plane limit: 10000 faces'); end\nif size(x,2)*{}>8000000, error('SOM output limit: 8000000 neuron-samples'); end\nnet=selforgmap([{} {}],100,3,'{}');\nnet.trainParam.epochs={epochs};\nnet.trainParam.showWindow=false;\n[net,tr]=train(net,x);\n",
+            other_way(spec.rows),
             spec.map_rows * spec.map_cols,
             spec.map_rows * spec.map_cols,
             spec.map_rows,
@@ -367,7 +459,7 @@ fn extended_script(
         code += "if size(x,1)==2\nplotsompos(net,x);\nelse\nfigure; title('Weight positions require two input channels');\nend\nplotsomplanes(net);\nplotsomtop(net);\nend\n";
     } else {
         if !nar {
-            code += "if size(x,2)~=size(t,2), error('Inputs and targets must have the same sample count'); end\n";
+            code += "if size(x,2)~=size(t,2), error('Predictors and responses must have the same sample count, not %d and %d',size(x,2),size(t,2)); end\n";
         }
         let taps = match spec.problem {
             Problem::Narx => format!(
@@ -420,14 +512,20 @@ fn extended_script(
         } else {
             format!("future=con2seq(repmat(x(:,end),1,{}));\n", spec.horizon)
         };
-        code += "prediction=cell2mat(e(future,xic,aic));\nplotperform(tr);\nplottrainstate(tr);\nploterrhist(err);\nfigure;\nsubplot(2,1,1); shown=1:min(8,size(t,1)); plot(t(shown,:).','DisplayName','Targets'); hold on; plot(y(shown,:).','DisplayName','Open-loop outputs'); title('Targets and open-loop responses');\nsubplot(2,1,2); plot(err(shown,:).'); title('Response errors'); xlabel('Prepared time step');\nfigure;\n";
-        code += "for k=1:min(8,size(err,1))\nsubplot(min(8,size(err,1)),1,k); [c,lags]=xcorr(err(k,:),min(20,size(err,2)-1),'biased'); stem(lags,c); title('Error autocorrelation (biased)'); xlabel('Lag');\nend\nfigure;\n";
-        if nar {
-            code += "title('NAR has no external input');\n";
-        } else {
-            code += "aligned=x(:,end-size(err,2)+1:end);\nfor k=1:min(8,size(err,1))\nsubplot(min(8,size(err,1)),1,k); hold on;\nfor j=1:min(8,size(aligned,1))\n[c,lags]=xcorr(aligned(j,:),err(k,:),min(20,size(err,2)-1),'biased'); stem(lags,c);\nend\ntitle('Input-error cross-correlation (biased)'); xlabel('Lag');\nend\n";
+        // Every curve says what it is; several channels are numbered.
+        code += "prediction=cell2mat(e(future,xic,aic));\nplotperform(tr);\nplottrainstate(tr);\nploterrhist(err);\nshown=1:min(8,size(t,1)); part=repmat({''},1,8);\nif numel(shown)>1, for k=1:8, part{k}=sprintf(' %d',k); end, end\nfigure;\nsubplot(2,1,1); hold on;\nfor k=shown, plot(t(k,:),'DisplayName',['Targets' part{k}]); end\nfor k=shown, plot(y(k,:),'--','DisplayName',['Open-loop outputs' part{k}]); end\ntitle('Targets and open-loop responses');\nsubplot(2,1,2); hold on;\nfor k=shown, plot(err(k,:),'DisplayName',['Error' part{k}]); end\ntitle('Response errors'); xlabel('Prepared time step');\n";
+        code += "figure;\nfor k=shown\nsubplot(numel(shown),1,k); [c,lags]=xcorr(err(k,:),min(20,size(err,2)-1),'biased'); stem(lags,c,'DisplayName','Autocorrelation'); title(['Error' part{k} ' autocorrelation (biased)']); xlabel('Lag');\nend\n";
+        if !nar {
+            code += "figure;\naligned=x(:,end-size(err,2)+1:end);\nfor k=shown\nsubplot(numel(shown),1,k); hold on;\nfor j=1:min(8,size(aligned,1))\n[c,lags]=xcorr(aligned(j,:),err(k,:),min(20,size(err,2)-1),'biased'); stem(lags,c,'DisplayName',sprintf('Input %d',j));\nend\ntitle(['Input-error' part{k} ' cross-correlation (biased)']); xlabel('Lag');\nend\n";
         }
-        code += "figure; plot(prediction(shown,:).'); title('Multi-step prediction'); xlabel('Future step (external inputs held at last value)');\nend\n";
+        code += &format!(
+            "figure; hold on;\nfor k=shown, plot(prediction(k,:),'DisplayName',['Forecast' part{{k}}]); end\ntitle('Multi-step prediction'); xlabel('{}');\nend\n",
+            if nar {
+                "Future step"
+            } else {
+                "Future step (external inputs held at last value)"
+            }
+        );
     }
     code += SERIES_MATRIX;
     if code.len() > 1024 * 1024 {
@@ -437,30 +535,29 @@ fn extended_script(
 }
 
 #[derive(Clone)]
-pub struct Curve {
-    label: String,
-    points: Vec<[f64; 2]>,
-    scatter: bool,
-    bars: bool,
-    patch: bool,
-    corners: usize,
-    intensity: f32,
-}
-#[derive(Clone)]
-pub struct Chart {
-    title: String,
-    x: String,
-    y: String,
-    curves: Vec<Curve>,
-}
-#[derive(Clone)]
 pub struct ResultView {
     pub outputs: Outputs,
     pub metrics: Vec<f64>,
     pub confusion: Vec<f64>,
     pub stop: String,
     pub charts: Vec<Vec<Chart>>,
+    /// The names of the classes; empty when the targets have none.
+    pub classes: Vec<String>,
     checkpoint: Result<String, String>,
+    views: &'static [&'static str],
+    /// Which training this is. The plots of the next one start afresh.
+    run: u64,
+    hidden: Vec<charts::Hidden>,
+}
+impl ResultView {
+    /// The name of class `k` (from 0), or its number.
+    fn class(&self, k: usize) -> String {
+        match self.classes.get(k) {
+            // One name per class, or the matrix is not the one of the names.
+            Some(name) if self.classes.len().pow(2) == self.confusion.len() => name.clone(),
+            _ => (k + 1).to_string(),
+        }
+    }
 }
 fn values(o: &Outputs, name: &str) -> Result<Vec<f64>, String> {
     match o.get(name) {
@@ -540,13 +637,6 @@ fn snapshot(code: &mut String, name: &str, a: &Array) -> Result<(), String> {
     Ok(())
 }
 
-fn axis_label(label: &str, scale: matrust::plot::AxisScale) -> String {
-    if scale == matrust::plot::AxisScale::Linear {
-        label.into()
-    } else {
-        format!("log10({label})")
-    }
-}
 struct Prepared {
     charts: Vec<Vec<Chart>>,
     checkpoint: Result<String, String>,
@@ -617,6 +707,13 @@ impl NeuralNet {
             train_requested: false,
         }
     }
+    /// The views of the shown result, or those the inputs will lead to.
+    fn views(&self) -> &'static [&'static str] {
+        self.current.as_ref().map_or_else(
+            || self.spec.mode.views(self.spec.problem),
+            |result| result.views,
+        )
+    }
     pub fn start(&mut self, ws: &Snapshot) -> Result<(), String> {
         build_script(&self.spec, &self.names, "", true)?;
         let frozen = self
@@ -647,6 +744,130 @@ impl NeuralNet {
         self.progress = Arc::default();
         self.pending = Arc::default();
         Ok(())
+    }
+}
+/// `text`, cut short with an ellipsis where it is wider than `width`.
+fn shortened(ui: &egui::Ui, text: String, width: f32) -> String {
+    let fits = |text: &str| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let ink = egui::Color32::PLACEHOLDER;
+        ui.painter().layout_no_wrap(text.into(), font, ink).size().x <= width
+    };
+    if fits(&text) {
+        return text;
+    }
+    let mut kept: Vec<char> = text.chars().collect();
+    while kept.len() > 1 {
+        kept.pop();
+        let cut = kept.iter().collect::<String>().trim_end().to_owned() + "…";
+        if fits(&cut) {
+            return cut;
+        }
+    }
+    text.chars().take(1).collect()
+}
+/// The confusion matrix, target classes to the right and predicted ones up.
+fn confusion_ui(ui: &mut egui::Ui, result: &ResultView) {
+    /// The longest class name beside the matrix in points.
+    const NAME: f32 = 120.;
+    let n = (result.confusion.len() as f64).sqrt() as usize;
+    let palette = crate::tokens::palette(ui.ctx());
+    let max = result.confusion.iter().copied().fold(1., f64::max);
+    let classes = |_: egui_plot::GridInput| {
+        (1..=n)
+            .map(|class| egui_plot::GridMark {
+                value: class as f64,
+                step_size: 1.,
+            })
+            .collect()
+    };
+    let id = ui.make_persistent_id("nn_confusion");
+    // A name under the matrix has the width of its cell in the last frame.
+    let cell = egui_plot::PlotMemory::load(ui.ctx(), id).map_or(NAME, |memory| {
+        memory.transform().dpos_dvalue_x().abs() as f32 - 2. * crate::tokens::XS
+    });
+    // Class marks are one unit apart. Let egui_plot check each class's
+    // actual glyph width/height instead of fading ticks below 60 points.
+    let class_axis = |axis, title, width: f32| {
+        let names: Vec<_> = (0..n)
+            .map(|k| shortened(ui, result.class(k), width))
+            .collect();
+        egui_plot::AxisHints::new(axis)
+            .label(title)
+            .label_spacing(0.0..=1.0)
+            .formatter(move |mark, _| {
+                names
+                    .get((mark.value.round() as usize).wrapping_sub(1))
+                    .cloned()
+                    .unwrap_or_default()
+            })
+    };
+    let axes = [
+        class_axis(egui_plot::Axis::X, "Target class", cell.min(NAME)),
+        class_axis(egui_plot::Axis::Y, "Predicted class", NAME),
+    ];
+    let [x_axis, y_axis] = axes;
+    // Another training: a moved or zoomed matrix starts whole again.
+    let shown = id.with("run");
+    let fresh = ui.data_mut(|d| {
+        let old = d.get_temp::<u64>(shown);
+        d.insert_temp(shown, result.run);
+        old.is_some_and(|old| old != result.run)
+    });
+    let mut labels = Vec::with_capacity(n * n);
+    let mut plot = crate::response_plot::new_plot("nn_confusion")
+        .id(id)
+        .allow_scroll(false)
+        .custom_x_axes(vec![x_axis])
+        .custom_y_axes(vec![y_axis])
+        .x_grid_spacer(classes)
+        .y_grid_spacer(classes)
+        .show_grid(false)
+        .data_aspect(1.);
+    if fresh {
+        plot = plot.reset();
+    }
+    let response = plot.show_box_zoom(ui, |plot| {
+        for predicted in 0..n {
+            for target in 0..n {
+                // confusion stores target rows and output columns; the plot
+                // places output classes vertically, matching plotconfusion.
+                let count = result.confusion[target + predicted * n];
+                let (x, y) = ((target + 1) as f64, (predicted + 1) as f64);
+                let corners = vec![
+                    [x - 0.5, y - 0.5],
+                    [x + 0.5, y - 0.5],
+                    [x + 0.5, y + 0.5],
+                    [x - 0.5, y + 0.5],
+                ];
+                let fill = palette
+                    .surface
+                    .lerp_to_gamma(palette.accent, (0.1 + 0.9 * count / max) as f32);
+                plot.polygon(
+                    egui_plot::Polygon::new(
+                        format!(
+                            "Target {}, predicted {}: {count:.0}",
+                            result.class(target),
+                            result.class(predicted)
+                        ),
+                        corners,
+                    )
+                    .fill_color(fill)
+                    .stroke(egui::Stroke::new(1., palette.accent)),
+                );
+                let ink = charts::ink_on(fill);
+                labels.push((egui_plot::PlotPoint::new(x, y), count, ink));
+            }
+        }
+    });
+    // The final transform includes this frame's axes, aspect ratio and zoom.
+    let transform = response.transform;
+    let painter = ui.painter().with_clip_rect(*transform.frame());
+    let width = transform.dpos_dvalue_x().abs() as f32 - crate::tokens::XS;
+    for (point, count, ink) in labels {
+        let galley = confusion_label(&painter, count, width, ink);
+        let center = transform.position_from_point(&point);
+        painter.galley(center - galley.size() * 0.5, galley, ink);
     }
 }
 /// Prefer the exact integer. If even 9 pt is too wide, the app's limit of
@@ -714,6 +935,10 @@ impl App for NeuralNet {
             false,
         )
     }
+    fn idle_hint(&self) -> Option<&'static str> {
+        // Nothing went wrong yet: the variables are still to be chosen.
+        self.active.is_none().then(|| self.spec.request()).flatten()
+    }
     fn inputs(&self) -> Vec<String> {
         vec![]
     }
@@ -726,6 +951,12 @@ impl App for NeuralNet {
             EXTRA
                 .into_iter()
                 .chain((self.spec.mode == Mode::TimeSeries).then_some("app_nn_prediction"))
+                .chain(
+                    self.active
+                        .as_ref()
+                        .is_some_and(Spec::labelled)
+                        .then_some(CLASSES),
+                )
                 .chain(["app_nn_record", "app_nn_weights"])
                 .map(str::to_owned)
                 .chain(self.names.clone())
@@ -760,65 +991,18 @@ impl App for NeuralNet {
                         ControlFlow::Continue(())
                     }
                 });
-                let outputs = super::run(engine, request)?;
+                let outputs = super::run(engine, request).map_err(plain_message)?;
                 let mut figures = engine.figures().collect::<Vec<_>>();
                 figures.sort_by_key(|(id, _)| *id);
-                let charts = figures
+                let mut charts: Vec<_> = figures
                     .into_iter()
-                    .map(|(_, f)| {
-                        f.all_axes()
-                            .map(|(_, a)| Chart {
-                                title: a.title.clone(),
-                                x: axis_label(&a.xlabel, a.xscale),
-                                y: axis_label(
-                                    if mode == Mode::PatternRecognition
-                                        && a.ylabel == "Mean Squared Error (mse)"
-                                    {
-                                        "Cross-entropy"
-                                    } else {
-                                        &a.ylabel
-                                    },
-                                    a.yscale,
-                                ),
-                                curves: a
-                                    .series
-                                    .iter()
-                                    .map(|s| Curve {
-                                        label: s.label.clone(),
-                                        points: s.display_points_axes(
-                                            2000,
-                                            [
-                                                matrust::plot::AxisTransform {
-                                                    scale: a.xscale,
-                                                    negative: false,
-                                                },
-                                                matrust::plot::AxisTransform {
-                                                    scale: a.yscale,
-                                                    negative: false,
-                                                },
-                                            ],
-                                        ),
-                                        scatter: s.pattern == matrust::plot::LinePattern::None
-                                            || s.kind == matrust::plot::PlotKind::Scatter,
-                                        bars: s.kind == matrust::plot::PlotKind::Bar,
-                                        patch: s.kind == matrust::plot::PlotKind::Patch,
-                                        corners: s.patch.map_or(4, |p| p.vertices_per_face()),
-                                        // SOM scalar bins encode distance as [a,a,0] and
-                                        // weight as [min(2a,1),max(2a-1,0),0]. Their
-                                        // average recovers a for a single-accent scale.
-                                        intensity: if mode == Mode::Clustering && s.color[2] == 0 {
-                                            0.15 + 0.8
-                                                * (f32::from(s.color[0]) + f32::from(s.color[1]))
-                                                / 510.
-                                        } else {
-                                            0.2
-                                        },
-                                    })
-                                    .collect(),
-                            })
-                            .collect()
-                    })
+                    .map(|(_, figure)| charts::read(figure))
                     .collect();
+                if mode == Mode::PatternRecognition {
+                    for chart in charts.iter_mut().flatten() {
+                        chart.y = chart.y.replace("Mean Squared Error (mse)", "Cross-entropy");
+                    }
+                }
                 let checkpoint = prepare_checkpoint(&outputs);
                 *pending.lock().unwrap() = Some(Prepared { charts, checkpoint });
                 Ok(outputs)
@@ -842,13 +1026,30 @@ impl App for NeuralNet {
         } else {
             Ok(String::new())
         };
+        let classes = match o.get(CLASSES) {
+            Some(Array::Cell(names)) => (0..names.len())
+                .map(|i| text(names.get_linear(i)?))
+                .collect::<Result<_, _>>()?,
+            _ => vec![],
+        };
+        let problem = self.active.as_ref().unwrap_or(&self.spec).problem;
+        let views = self.spec.mode.views(problem);
+        // The view stays open; its place among the tabs may be another one.
+        let open = self.views().get(self.view).copied();
+        self.view = open
+            .and_then(|open| views.iter().position(|view| *view == open))
+            .unwrap_or(0);
         let result = ResultView {
             outputs: o.clone(),
             metrics,
             confusion: values(o, EXTRA[1])?,
             stop,
             charts: prepared.charts,
+            classes,
             checkpoint: prepared.checkpoint,
+            views,
+            run: self.serial,
+            hidden: vec![],
         };
         self.checkpoint = checkpoint;
         self.current = Some(result);
@@ -910,6 +1111,9 @@ impl App for NeuralNet {
                                         || (self.spec.mode == Mode::TimeSeries
                                             && matches!(a, Array::Cell(_)))
                                         || (target && matches!(a, Array::Categorical(_)))
+                                        || (target
+                                            && self.spec.mode == Mode::PatternRecognition
+                                            && matches!(a, Array::Str(_) | Array::Cell(_)))
                                     {
                                         ui.selectable_value(name, n.to_owned(), n);
                                     }
@@ -970,10 +1174,23 @@ impl App for NeuralNet {
                 });
             }
             if self.spec.mode == Mode::TimeSeries {
-                for (label, value) in [
-                    ("Input delays (1 to N)", &mut self.spec.input_delay),
-                    ("Feedback delays (1 to N)", &mut self.spec.feedback_delay),
+                let external = self.spec.problem != Problem::Nar;
+                let feedback = self.spec.problem != Problem::InputOutput;
+                for (label, value, used) in [
+                    (
+                        "Input delays (1 to N)",
+                        &mut self.spec.input_delay,
+                        external,
+                    ),
+                    (
+                        "Feedback delays (1 to N)",
+                        &mut self.spec.feedback_delay,
+                        feedback,
+                    ),
                 ] {
+                    if !used {
+                        continue;
+                    }
                     neural_number_field(ui, true, label, |ui| {
                         ui.add(egui::DragValue::new(value).range(1..=128));
                     });
@@ -981,7 +1198,9 @@ impl App for NeuralNet {
                 neural_number_field(ui, time_series, "Prediction horizon", |ui| {
                     ui.add(egui::DragValue::new(&mut self.spec.horizon).range(1..=1000));
                 });
-                ui.label("Future external inputs stay at their last observed value.");
+                if external {
+                    ui.label("Future external inputs stay at their last observed value.");
+                }
                 ui.label("Retrain to apply a new horizon.");
             }
             if self.spec.mode != Mode::Clustering {
@@ -1039,190 +1258,81 @@ impl App for NeuralNet {
     }
     fn main_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            for (i, label) in self.spec.mode.views().iter().enumerate() {
+            for (i, label) in self.views().iter().enumerate() {
                 ui.selectable_value(&mut self.view, i, *label);
             }
         });
-        let Some(result) = &self.current else {
+        let Some(result) = &mut self.current else {
             ui.label("Choose data and train a network to view results.");
             return;
         };
         if self.spec.mode == Mode::PatternRecognition && self.view == 3 {
-            let n = (result.confusion.len() as f64).sqrt() as usize;
-            let palette = crate::tokens::palette(ui.ctx());
-            let max = result.confusion.iter().copied().fold(1., f64::max);
-            let classes = |_: egui_plot::GridInput| {
-                (1..=n)
-                    .map(|class| egui_plot::GridMark {
-                        value: class as f64,
-                        step_size: 1.,
-                    })
-                    .collect()
-            };
-            // Class marks are one unit apart. Let egui_plot check each integer's
-            // actual glyph width/height instead of fading ticks below 60 points.
-            let class_axis = |axis, title| {
-                egui_plot::AxisHints::new(axis)
-                    .label(title)
-                    .label_spacing(0.0..=1.0)
-            };
-            let mut labels = Vec::with_capacity(n * n);
-            let response = egui_plot::Plot::new("nn_confusion")
-                .custom_x_axes(vec![class_axis(egui_plot::Axis::X, "Target class")])
-                .custom_y_axes(vec![class_axis(egui_plot::Axis::Y, "Predicted class")])
-                .x_grid_spacer(classes)
-                .y_grid_spacer(classes)
-                .show_grid(false)
-                .data_aspect(1.)
-                .show(ui, |plot| {
-                    for predicted in 0..n {
-                        for target in 0..n {
-                            // confusion stores target rows and output columns; the plot
-                            // places output classes vertically, matching plotconfusion.
-                            let count = result.confusion[target + predicted * n];
-                            let (x, y) = ((target + 1) as f64, (predicted + 1) as f64);
-                            let corners = vec![
-                                [x - 0.5, y - 0.5],
-                                [x + 0.5, y - 0.5],
-                                [x + 0.5, y + 0.5],
-                                [x - 0.5, y + 0.5],
-                            ];
-                            let fill = palette
-                                .surface
-                                .lerp_to_gamma(palette.accent, (0.1 + 0.9 * count / max) as f32);
-                            let rgb = egui::Rgba::from(fill);
-                            let luminance = 0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b();
-                            // Choose the greater WCAG contrast ratio against the opaque cell.
-                            let ink = if (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) {
-                                egui::Color32::BLACK
-                            } else {
-                                egui::Color32::WHITE
-                            };
-                            plot.polygon(
-                                egui_plot::Polygon::new(
-                                    format!(
-                                        "Target {}, predicted {}: {count:.0}",
-                                        target + 1,
-                                        predicted + 1
-                                    ),
-                                    corners,
-                                )
-                                .fill_color(fill)
-                                .stroke(egui::Stroke::new(1., palette.accent)),
-                            );
-                            labels.push((egui_plot::PlotPoint::new(x, y), count, ink));
-                        }
-                    }
-                });
-            // The final transform includes this frame's axes, aspect ratio and zoom.
-            let transform = response.transform;
-            let painter = ui.painter().with_clip_rect(*transform.frame());
-            let width = transform.dpos_dvalue_x().abs() as f32 - crate::tokens::XS;
-            for (point, count, ink) in labels {
-                let galley = confusion_label(&painter, count, width, ink);
-                let center = transform.position_from_point(&point);
-                painter.galley(center - galley.size() * 0.5, galley, ink);
-            }
+            confusion_ui(ui, result);
             return;
         }
         let Some(charts) = result.charts.get(self.view) else {
             ui.label("This plot is unavailable for constant targets.");
             return;
         };
+        let (run, hidden) = (result.run, &mut result.hidden);
         egui::ScrollArea::vertical().show_themed(ui, |ui| {
-            for (i, chart) in charts.iter().enumerate() {
-                ui.label(&chart.title);
-                let accent = crate::tokens::palette(ui.ctx()).accent;
-                egui_plot::Plot::new(("neural_plot", self.view, i))
-                    .height((ui.available_height() / charts.len() as f32).max(160.))
-                    .x_axis_label(&chart.x)
-                    .y_axis_label(&chart.y)
-                    .legend(egui_plot::Legend::default())
-                    .show(ui, |plot| {
-                        for (series_index, c) in chart.curves.iter().enumerate() {
-                            if c.patch {
-                                for (k, face) in c.points.chunks_exact(c.corners).enumerate() {
-                                    plot.polygon(
-                                        egui_plot::Polygon::new(
-                                            if k == 0 { c.label.as_str() } else { "" },
-                                            face.to_vec(),
-                                        )
-                                        .fill_color(accent.gamma_multiply(c.intensity))
-                                        .stroke(egui::Stroke::new(1., accent)),
-                                    );
-                                }
-                            } else if c.bars {
-                                plot.bar_chart(
-                                    egui_plot::BarChart::new(
-                                        &c.label,
-                                        c.points
-                                            .iter()
-                                            .map(|p| egui_plot::Bar::new(p[0], p[1]))
-                                            .collect(),
-                                    )
-                                    .color(accent),
-                                );
-                            } else if c.scatter {
-                                plot.points(
-                                    egui_plot::Points::new(&c.label, c.points.clone())
-                                        .color(accent)
-                                        .radius(2.),
-                                );
-                            } else {
-                                plot.line(
-                                    egui_plot::Line::new(&c.label, c.points.clone())
-                                        .color(accent)
-                                        .style(if series_index % 2 == 0 {
-                                            egui_plot::LineStyle::Solid
-                                        } else {
-                                            egui_plot::LineStyle::dashed_dense()
-                                        }),
-                                );
-                            }
-                        }
-                    });
-            }
+            charts::show(ui, charts, self.view, run, hidden);
         });
     }
     fn results(&self) -> Vec<(&'static str, String)> {
-        let Some(r) = &self.current else {
-            return vec![];
-        };
+        // The same short rows before, during and after a training, so that
+        // nothing below them moves. An empty part of the split shows a dash.
+        let result = self.current.as_ref();
         if self.spec.mode == Mode::Clustering {
+            let hits = result.map_or(&[][..], |r| &r.confusion);
+            let known = |text: String| if hits.is_empty() { "—".into() } else { text };
+            let (neuron, most) =
+                hits.iter().enumerate().fold(
+                    (0, 0.),
+                    |best, (i, &n)| if n > best.1 { (i, n) } else { best },
+                );
             return vec![
-                ("Samples", short(r.confusion.iter().sum())),
+                ("Samples", known(short(hits.iter().sum()))),
                 (
                     "Occupied neurons",
-                    r.confusion.iter().filter(|v| **v > 0.).count().to_string(),
+                    known(format!(
+                        "{} of {}",
+                        hits.iter().filter(|n| **n > 0.).count(),
+                        hits.len()
+                    )),
                 ),
                 (
-                    "Hits by neuron",
-                    r.confusion
-                        .iter()
-                        .enumerate()
-                        .map(|(i, v)| format!("{}: {}", i + 1, short(*v)))
-                        .collect::<Vec<_>>()
-                        .join(", "),
+                    "Most hits",
+                    known(format!("{} (neuron {})", short(most), neuron + 1)),
                 ),
             ];
         }
-        let labels = if self.spec.mode != Mode::PatternRecognition {
-            ["Training MSE / R", "Validation MSE / R", "Test MSE / R"]
+        let labels = if self.spec.mode == Mode::PatternRecognition {
+            [
+                "Training CE",
+                "Training error %",
+                "Validation CE",
+                "Validation error %",
+                "Test CE",
+                "Test error %",
+            ]
         } else {
             [
-                "Training CE / % error",
-                "Validation CE / % error",
-                "Test CE / % error",
+                "Training MSE",
+                "Training R",
+                "Validation MSE",
+                "Validation R",
+                "Test MSE",
+                "Test R",
             ]
         };
         labels
             .into_iter()
             .enumerate()
-            .map(|(i, l)| {
-                (
-                    l,
-                    format!("{} / {}", short(r.metrics[i]), short(r.metrics[i + 3])),
-                )
+            .map(|(i, label)| {
+                // One column of errors, then one of R or error percentages.
+                let value = result.map_or(f64::NAN, |r| r.metrics[i / 2 + 3 * (i % 2)]);
+                (label, short(value))
             })
             .collect()
     }
@@ -1254,10 +1364,13 @@ impl App for NeuralNet {
     fn summary(&self) -> Option<String> {
         self.current.as_ref().map(|r| {
             format!(
-                "{}: {} ({} samples)",
+                "{}: {} ({})",
                 self.kind().label(),
                 r.stop,
-                r.outputs.get("app_nn_targets").map_or(0, Array::cols)
+                super::count(
+                    r.outputs.get("app_nn_targets").map_or(0, Array::cols),
+                    "sample"
+                )
             )
         })
     }
@@ -1281,6 +1394,8 @@ pub(crate) fn start_training(host: &mut Host<NeuralNet>, ctx: &egui::Context, ws
         Ok(()) => {
             host.run_error = None;
             host.delivered = None;
+            // An earlier Export did not write the network that comes now.
+            host.message.clear();
             host.refresh(ctx, ws);
         }
         Err(e) => host.run_error = Some(e),

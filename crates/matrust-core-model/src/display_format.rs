@@ -17,6 +17,12 @@ pub mod text_format;
 /// Console width in characters when the host does not report one: the reference's
 /// `CommandWindowSize` was 107 (P154; `1:20` splits after 17 six-wide columns).
 pub const DEFAULT_WIDTH: usize = 107;
+
+/// "1 iteration", "3 iterations": a whole number and its noun in a message.
+pub fn counted(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
 /// Longest text shown for one character row inside a cell or struct summary.
 pub(crate) const MAX_TEXT_CHARS: usize = 1024;
 
@@ -1609,13 +1615,13 @@ fn time_body(array: &Array, fmt: &DisplayFormat, header: bool) -> Result<String>
     let mut body = String::new();
     if header {
         if array.is_empty() {
-            body.push_str(&format!("  {rows}x{cols} empty {class} array\n"));
+            body.push_str(&format!("  {rows}\u{00d7}{cols} empty {class} array\n"));
             return Ok(body);
         }
         if rows * cols == 1 {
             body.push_str(&format!("  {class}\n"));
         } else {
-            body.push_str(&format!("  {rows}x{cols} {class} array\n"));
+            body.push_str(&format!("  {rows}\u{00d7}{cols} {class} array\n"));
         }
         if !fmt.compact {
             body.push('\n');
@@ -1789,7 +1795,7 @@ fn table_body(t: &crate::TableArray, fmt: &DisplayFormat) -> Result<String> {
     let (h, w) = (t.height(), t.width());
     if h == 0 || (w == 0 && !t.is_timetable()) {
         return Ok(format!(
-            "  {h}x{w} empty {}\n",
+            "  {h}\u{00d7}{w} empty {}\n",
             if t.is_timetable() {
                 "timetable"
             } else {
@@ -1828,7 +1834,7 @@ fn table_body(t: &crate::TableArray, fmt: &DisplayFormat) -> Result<String> {
         n.iter().map(|s| s.chars().count()).max().unwrap_or(0)
     });
     let mut body = format!(
-        "  {h}x{w} {}\n",
+        "  {h}\u{00d7}{w} {}\n",
         if t.is_timetable() {
             "timetable"
         } else {
@@ -1909,7 +1915,7 @@ fn categorical_body(
     if header {
         if c.is_empty() {
             return Ok(format!(
-                "  {}x{} empty categorical array\n",
+                "  {}\u{00d7}{} empty categorical array\n",
                 c.rows(),
                 c.cols()
             ));
@@ -1917,7 +1923,11 @@ fn categorical_body(
         if c.len() == 1 {
             body.push_str("  categorical\n");
         } else {
-            body.push_str(&format!("  {}x{} categorical array\n", c.rows(), c.cols()));
+            body.push_str(&format!(
+                "  {}\u{00d7}{} categorical array\n",
+                c.rows(),
+                c.cols()
+            ));
         }
         if !fmt.compact {
             body.push('\n');

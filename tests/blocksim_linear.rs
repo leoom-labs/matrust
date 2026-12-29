@@ -316,17 +316,17 @@ fn blocksim_linear_errors_name_the_block() {
     run(
         &mut e,
         "delete_block('m/B');
-         add_block('simulink/Continuous/PID Controller','m/B','LimitOutput','on');
+         add_block('simulink/Continuous/PID Controller','m/B','ExternalReset','rising');
          add_line('m','Step/1','B/1'); add_line('m','B/1','Out1/1');",
     );
     let err = error(&mut e, "sim('m');");
     assert!(
         err.contains("Error in 'm/B'")
-            && err.contains("saturation")
+            && err.contains("ExternalReset")
             && err.contains("not supported yet"),
         "{err}"
     );
-    run(&mut e, "set_param('m/B','LimitOutput','off');");
+    run(&mut e, "set_param('m/B','ExternalReset','none');");
     run(&mut e, "out = sim('m','StopTime','1');");
 }
 

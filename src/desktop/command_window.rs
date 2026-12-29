@@ -1,12 +1,20 @@
 use super::*;
 use crate::theme::ThemedScrollArea;
+use unicode_segmentation::UnicodeSegmentation;
 
-/// Dimensions and entry-to-row offsets for immutable console entries. Length changes
-/// invalidate naturally; replacement/retention also explicitly invalidates the cache.
+// epaint advances a tab by four spaces and U+2009/U+202F by half a
+// space. Use half cells so checkpoints retain the exact fractional origin.
+const HALF_CELLS_PER_BLOCK: usize = 2 * 512;
+
+/// Append-only index. Clearing, changing an existing string or discarding
+/// retained output must also invalidate the cache.
 #[derive(Default)]
 pub(super) struct ConsoleRows {
     key: Option<(usize, usize)>,
     first_rows: Vec<usize>,
+    // Sparse (absolute row, half cells, entry-local byte) checkpoints. Indexing
+    // every newline would cost 128 MiB for a 32 MiB entry of blank lines.
+    anchors: Vec<(usize, usize, usize)>,
     rows: usize,
     columns: usize,
     #[cfg(test)]
@@ -22,6 +30,15 @@ impl ConsoleRows {
         self.key = None;
     }
 
+    pub(super) fn retain_output(&mut self, console: &mut Vec<String>) {
+        let before = console.len();
+        worker::keep_newest_output(console);
+        // Inserting an omission notice can replace exactly one old entry.
+        if console.len() != before || console.first().is_some_and(|s| s.starts_with("... ")) {
+            self.invalidate();
+        }
+    }
+
     fn update(&mut self, console: &[String], skip: usize) {
         if self.key == Some((console.len(), skip)) {
             return;
@@ -30,17 +47,117 @@ impl ConsoleRows {
         {
             self.rebuilds += 1;
         }
-        self.first_rows.clear();
-        self.rows = 0;
-        self.columns = 0;
-        for entry in &console[skip..] {
+        let from = match self.key {
+            Some((len, old_skip)) if old_skip == skip && len <= console.len() => len,
+            _ => {
+                self.first_rows.clear();
+                self.anchors.clear();
+                self.rows = 0;
+                self.columns = 0;
+                skip
+            }
+        };
+        for entry in &console[from..] {
             self.first_rows.push(self.rows);
+            let mut byte = 0;
+            let mut next_anchor = 0;
             for line in entry.split('\n') {
+                let previous = self.anchors.len();
+                let columns = self.index_line(line, byte);
+                if self.anchors.len() != previous {
+                    next_anchor = byte + line.len() + 1;
+                } else if byte >= next_anchor || self.rows.is_multiple_of(64) {
+                    self.anchors.push((self.rows, 0, byte));
+                    next_anchor = byte + 4096;
+                }
                 self.rows += 1;
-                self.columns = self.columns.max(line.chars().count());
+                self.columns = self.columns.max(columns);
+                byte += line.len() + 1;
             }
         }
         self.key = Some((console.len(), skip));
+    }
+
+    /// Keep plain ASCII linear in bytes with no per-character layout work.
+    /// Other lines use the monospace advance of each grapheme, so a base and
+    /// its combining marks stay together even at a checkpoint boundary.
+    fn index_line(&mut self, line: &str, byte: usize) -> usize {
+        let ascii = line.is_ascii();
+        if ascii && !line.as_bytes().contains(&b'\t') {
+            if line.len() > HALF_CELLS_PER_BLOCK / 2 {
+                self.anchors.extend(
+                    (0..line.len())
+                        .step_by(HALF_CELLS_PER_BLOCK / 2)
+                        .map(|i| (self.rows, 2 * i, byte + i)),
+                );
+            }
+            return line.len();
+        }
+        let mut width = 0;
+        let mut checkpoint = 0;
+        let mut advance = |at, units| {
+            if width - checkpoint >= HALF_CELLS_PER_BLOCK {
+                if checkpoint == 0 {
+                    self.anchors.push((self.rows, 0, byte));
+                }
+                self.anchors.push((self.rows, width, byte + at));
+                checkpoint = width;
+            }
+            width += units;
+        };
+        if ascii {
+            for (at, ch) in line.bytes().enumerate() {
+                advance(at, if ch == b'\t' { 8 } else { 2 });
+            }
+        } else {
+            for (at, grapheme) in line.grapheme_indices(true) {
+                let units = match grapheme {
+                    "\t" => 8,
+                    "\u{2009}" | "\u{202f}" => 1,
+                    _ => 2,
+                };
+                advance(at, units);
+            }
+        }
+        // A very long combining sequence may occupy a single cell. Mark
+        // its row explicitly so it cannot bypass the per-label byte cap.
+        if checkpoint == 0 && line.len() > 4096 {
+            self.anchors.push((self.rows, 0, byte));
+        }
+        width.div_ceil(2)
+    }
+
+    /// Return a horizontal origin in half cells and the full blocks touching
+    /// the viewport. Never truncate by scalar count inside a grapheme block.
+    fn line<'a>(
+        &self,
+        entry: &'a str,
+        row: usize,
+        visible: std::ops::Range<usize>,
+    ) -> (usize, &'a str) {
+        let end = self
+            .anchors
+            .partition_point(|&(r, col, _)| (r, col) <= (row, 2 * visible.start));
+        let (start, origin, byte) = self.anchors[end - 1];
+        let text = &entry[byte..];
+        if start != row {
+            return (0, text.split('\n').nth(row - start).unwrap());
+        }
+        let mut limit = text.len();
+        for &(r, col, next) in &self.anchors[end..] {
+            if r != row {
+                break;
+            }
+            if col >= 2 * visible.end {
+                limit = next - byte;
+                break;
+            }
+        }
+        // Bound the pathological case of thousands of marks in a single
+        // grapheme, as well as the search for the newline on a final block.
+        let cap = visible.len().saturating_add(1024).saturating_mul(8);
+        let prefix = &text[..text.floor_char_boundary(limit.min(cap))];
+        (origin, prefix.split('\n').next().unwrap())
     }
 
     fn entry_at(&self, row: usize) -> usize {
@@ -48,6 +165,24 @@ impl ConsoleRows {
             .partition_point(|&first| first <= row)
             .saturating_sub(1)
     }
+}
+
+pub(super) fn set_cursor(ctx: &egui::Context, at: usize) {
+    let command_id = egui::Id::new("command_input");
+    let mut state = egui::text_edit::TextEditState::load(ctx, command_id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(at),
+        )));
+    state.store(ctx, command_id);
+}
+
+fn apply_completion(command: &mut String, range: std::ops::Range<usize>, item: &str) -> usize {
+    // completion_at returns byte offsets, but TextEdit counts characters.
+    let caret = command[..range.start].chars().count() + item.chars().count();
+    command.replace_range(range, item);
+    caret
 }
 
 impl Workspace {
@@ -60,9 +195,10 @@ impl Workspace {
                 // handle coincide, including when the output log is short.
                 ui.set_min_height(ui.available_height());
 
+                let mut focus_prompt = false;
                 if !collapsed && panels::header(ui, "Command Window", None, |ui| {
                     let clear = panels::tool_link(ui, "Clear").clicked();
-                    self.command_history_menu(ui);
+                    focus_prompt = self.command_history_menu(ui);
                     clear
                 }) {
                     self.console.clear();
@@ -97,7 +233,7 @@ impl Workspace {
                     egui::Color32::WHITE,
                 );
                 let row_height = ui.painter().layout_job(console_line(
-                    "0", 0, "0", &console_font, line_height, palette,
+                    "0", true, "0", &console_font, line_height, palette,
                 )).size().y;
                 // One line is the 34 px field; a multi-line block grows it
                 // upward by the rows the input painted last frame (up to 8),
@@ -163,15 +299,35 @@ impl Workspace {
                 };
                 self.console_rows.update(&self.console, skip);
                 let (rows, columns) = (self.console_rows.rows, self.console_rows.columns);
+                let command_id = egui::Id::new("command_input");
+                let reveal_id = command_id.with("reveal_output");
                 let _command_scroll = if collapsed { None } else { Some(ui.scope_builder(egui::UiBuilder::new().max_rect(history_rect), |ui| {
                     ui.spacing_mut().item_spacing.y = 0.;
                     egui::ScrollArea::both()
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
+                    .animated(false)
                     .max_height(history_rect.height())
                     .show_rows_themed(ui, row_height, rows, |ui, visible| {
+                        // The command echo is added after layout. Reveal it once, then let
+                        // stick_to_bottom follow output only while the user stays there.
+                        if ui.data_mut(|d| d.remove_temp::<bool>(reveal_id)) == Some(true) {
+                            ui.scroll_with_delta(egui::vec2(0., -(rows as f32) * row_height));
+                        } else if ui.memory(|m| m.has_focus(command_id))
+                            && !ui.input(|i| i.modifiers.any())
+                        {
+                            let pages = ui.input_mut(|i| {
+                                i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::PageUp) as f32
+                                    - i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::PageDown) as f32
+                            });
+                            if pages != 0. {
+                                let page = (ui.clip_rect().height() - row_height).max(row_height);
+                                ui.scroll_with_delta(egui::vec2(0., pages * page));
+                            }
+                        }
                         // Keep the horizontal extent stable when wide rows scroll out of view.
-                        ui.set_min_width(tokens::L + columns as f32 * glyph.size().x);
+                        let width = ui.fonts_mut(|f| f.glyph_width(&console_font, '0')).max(1.);
+                        ui.set_min_width(tokens::L + columns as f32 * width);
                         // Output is indented under the prompt.
                         egui::Frame::new()
                             .inner_margin(egui::Margin {
@@ -179,23 +335,31 @@ impl Workspace {
                                 ..Default::default()
                             })
                             .show(ui, |ui| {
-                                let first_entry = self.console_rows.entry_at(visible.start);
-                                let first_row = self.console_rows.first_rows.get(first_entry).copied().unwrap_or(0);
-                                for (entry, row, line) in self.console.iter().skip(skip + first_entry)
-                                    .flat_map(|entry| entry.split('\n').enumerate()
-                                        .map(move |(row, line)| (entry.as_str(), row, line)))
-                                    .skip(visible.start - first_row).take(visible.len()) {
-                                    ui.add(
-                                        egui::Label::new(console_line(
-                                            entry,
-                                            row,
-                                            line,
-                                            &console_font,
-                                            line_height,
-                                            palette,
-                                        ))
-                                        .extend(),
+                                let left = ui.max_rect().left();
+                                let start = ((ui.clip_rect().left() - left) / width) as usize;
+                                let end = ((ui.clip_rect().right() - left) / width) as usize + 32;
+                                for row in visible {
+                                    let index = self.console_rows.entry_at(row);
+                                    let entry = &self.console[skip + index];
+                                    let (half_cells, line) = self.console_rows.line(entry, row, start.saturating_sub(32)..end);
+                                    let job = console_line(
+                                        entry,
+                                        row == self.console_rows.first_rows[index] && half_cells == 0,
+                                        line,
+                                        &console_font,
+                                        line_height,
+                                        palette,
                                     );
+                                    let label = egui::Label::new(job).extend();
+                                    if half_cells == 0 {
+                                        ui.add(label);
+                                    } else {
+                                        // Keep glyph coordinates close to the viewport even at
+                                        // offsets beyond the single-precision integer range.
+                                        let mut rect = ui.available_rect_before_wrap();
+                                        rect.min.x = left + half_cells as f32 * (width * 0.5);
+                                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| ui.add(label));
+                                    }
                                 }
                             });
                     })}).inner) };
@@ -237,20 +401,23 @@ impl Workspace {
                                     );
                                 },
                             );
-                            let command_id = egui::Id::new("command_input");
+                            // Escape closes the names and keeps the prompt. egui takes the
+                            // focus away on Escape before this code runs; give it back.
+                            if !self.suggestions.is_empty()
+                                && ui.memory(|m| {
+                                    m.has_focus(command_id) || m.had_focus_last_frame(command_id)
+                                })
+                                && ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                                })
+                            {
+                                self.suggestions.clear();
+                                ui.memory_mut(|m| m.request_focus(command_id));
+                            }
                             let focused = ui.memory(|m| m.has_focus(command_id));
                             let mut moved = false;
                             let mut cursor_to = None;
                             let mut consumed_navigation = false;
-                            let set_cursor = |ctx: &egui::Context, at: usize| {
-                                let mut state =
-                                    egui::text_edit::TextEditState::load(ctx, command_id)
-                                        .unwrap_or_default();
-                                state.cursor.set_char_range(Some(
-                                    egui::text::CCursorRange::one(egui::text::CCursor::new(at)),
-                                ));
-                                state.store(ctx, command_id);
-                            };
                             // Keys typed after an Enter wait one pass, so they land after
                             // its newline; the TextEdit applies the keys before it first.
                             let deferred_id = command_id.with("after_enter");
@@ -335,6 +502,7 @@ impl Workspace {
                             let on_last_line = !self.command[cursor_byte..].contains('\n');
                             let mut run_now = false;
                             if focused
+                                && self.can_recall_history()
                                 && on_first_line
                                 && !ui.input(|i| i.modifiers.any())
                                 && ui.input_mut(|i| {
@@ -348,15 +516,15 @@ impl Workspace {
                                 }
                             }
                             if focused
+                                && self.can_recall_history()
                                 && on_last_line
                                 && !ui.input(|i| i.modifiers.any())
                                 && ui.input_mut(|i| {
                                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
                                 })
                             {
-                                // Only replace the text while browsing history.
-                                if self.history.browsing() {
-                                    self.command = self.history.next_entry();
+                                if let Some(command) = self.history.next_from(&self.command) {
+                                    self.command = command;
                                     moved = true;
                                 }
                                 consumed_navigation = true;
@@ -384,11 +552,7 @@ impl Workspace {
                                     self.completion_range = Some(range.clone());
                                     if self.suggestions.len() == 1 {
                                         let completion = self.suggestions.remove(0);
-                                        cursor_to = Some(
-                                            self.command[..range.start].chars().count()
-                                                + completion.chars().count(),
-                                        );
-                                        self.command.replace_range(range, &completion);
+                                        cursor_to = Some(apply_completion(&mut self.command, range, &completion));
                                         moved = true;
                                     }
                                 }
@@ -405,7 +569,17 @@ impl Workspace {
                                 );
                             }
                             let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+                            // Rounding to whole pixels can make one line a little higher than
+                            // the field; only a block that is too long shows a scroll bar.
+                            let height_id = command_id.with("height");
+                            let last_height = ui.data(|d| d.get_temp::<f32>(height_id));
+                            let bar = last_height.is_some_and(|h| h > ui.available_height() + 1.);
                             let input = egui::ScrollArea::vertical()
+                                .scroll_bar_visibility(if bar {
+                                    egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                                } else {
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+                                })
                                 .id_salt("command_input_scroll")
                                 .auto_shrink([false, true])
                                 .max_height(row_height * 8. + 4.)
@@ -435,7 +609,11 @@ impl Workspace {
                                                     .font(console_font.clone())
                                                     .color(palette.text_disabled)
                                             } else if self.history.entries.is_empty() {
-                                                RichText::new("A = [1 2; 3 4]; A * A")
+                                                RichText::new(if ui.available_width() >= 260. {
+                                                    "Type a command and press Enter"
+                                                } else {
+                                                    "Type a command"
+                                                })
                                                     .font(console_font.clone())
                                                     .color(palette.text_disabled)
                                             } else {
@@ -445,17 +623,24 @@ impl Workspace {
                                 })
                                 .inner;
                             #[cfg(test)]
+                            ui.data_mut(|d| d.insert_temp(command_id.with("scroll_bar"), bar));
+                            #[cfg(test)]
                             if trace_command_scroll {
                                 eprintln!("COMMAND_SCROLL input frame={} rect={:?} clip={:?} gained={} has_focus={} moved={} wanted={}",
                                     ui.ctx().cumulative_frame_nr(), input.rect, ui.clip_rect(), input.gained_focus(), input.has_focus(), moved,
                                     self.navigation.command_focus_requested(ui.ctx().cumulative_frame_nr()));
                             }
-                            let height_id = command_id.with("height");
-                            if ui.data(|d| d.get_temp::<f32>(height_id)) != Some(input.rect.height()) {
+                            if last_height != Some(input.rect.height()) {
                                 ui.data_mut(|d| d.insert_temp(height_id, input.rect.height()));
                                 ui.ctx().request_repaint();
                             }
                             focus_areas::register(ui, &input, focus_areas::Area::Command);
+                            // Request focus after TextEdit handles the menu click outside
+                            // the field, otherwise it immediately surrenders focus again.
+                            if focus_prompt && input.enabled() {
+                                input.request_focus();
+                                input.scroll_to_me(None);
+                            }
                             if !self.busy
                                 && ui.data_mut(|d| d.remove_temp::<bool>(command_id.with("refocus")))
                                     == Some(true)
@@ -516,6 +701,7 @@ impl Workspace {
                                     // The echo extends the last line in place.
                                     self.console_rows.invalidate();
                                     let _ = self.worker.answers.send(text);
+                                    ui.data_mut(|d| d.insert_temp(reveal_id, true));
                                 }
                                 self.suggestions.clear();
                                 input.scroll_to_me(None);
@@ -535,6 +721,7 @@ impl Workspace {
                                 self.recovery_dirty = true;
                                 self.suggestions.clear();
                                 self.run(command);
+                                ui.data_mut(|d| d.insert_temp(reveal_id, true));
                                 input.scroll_to_me(None);
                                 input.request_focus();
                                 // The field is disabled while the run is busy and
@@ -581,7 +768,8 @@ impl Workspace {
                                             if let Some(range) = self.completion_range.take()
                                                 && self.command.get(range.clone()).is_some()
                                             {
-                                                self.command.replace_range(range, &item);
+                                                let caret = apply_completion(&mut self.command, range, &item);
+                                                set_cursor(ui.ctx(), caret);
                                             }
                                             self.suggestions.clear();
                                             ui.memory_mut(|m| {
@@ -605,27 +793,67 @@ impl Workspace {
     }
 }
 
+fn history_preview(command: &str) -> String {
+    let mut chars = command.chars();
+    let mut preview: String = chars
+        .by_ref()
+        .take(96)
+        .map(|c| match c {
+            '\n' => '↵',
+            '\r' | '\t' => ' ',
+            c => c,
+        })
+        .collect();
+    if chars.next().is_some() {
+        preview.push('…');
+    }
+    preview
+}
+
 impl Workspace {
+    fn can_recall_history(&self) -> bool {
+        !self.main_busy() && !self.answer.waiting()
+    }
+
     /// "History" in the Command Window header: earlier commands in a menu;
     /// picking one fills the input.
-    fn command_history_menu(&mut self, ui: &mut egui::Ui) {
+    fn command_history_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut recalled = false;
         let link = panels::tool_link(ui, "History");
-        egui::Popup::menu(&link).show(|ui| {
-            ui.set_min_width(260.);
+        let menu = egui::Popup::menu(&link);
+        let restore_id = menu.get_id().with("restore_prompt");
+        if link.clicked() && !menu.is_open() {
+            let command_id = egui::Id::new("command_input");
+            let focused =
+                ui.memory(|m| m.had_focus_last_frame(command_id) || m.has_focus(command_id));
+            ui.data_mut(|d| d.insert_temp(restore_id, focused));
+        }
+        let escape = menu.is_open() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        menu.show(|ui| {
+            ui.set_width((ui.ctx().content_rect().width() - 48.).clamp(180., 360.));
             if self.history.entries.is_empty() {
                 ui.weak("No commands yet");
                 return;
             }
+            let can_recall = self.can_recall_history();
+            if !can_recall {
+                ui.weak("Recall is available when the prompt is ready.");
+            }
+            let row_height = ui.spacing().interact_size.y.max(tokens::ROW);
             egui::ScrollArea::vertical()
                 .id_salt("command_history")
-                .max_height(280.)
-                .show_themed(ui, |ui| {
-                    for item in self.history.entries.iter().rev() {
-                        if ui.selectable_label(false, item).clicked() {
+                .max_height((ui.ctx().content_rect().height() - 64.).clamp(0., 280.))
+                .show_rows_themed(ui, row_height, self.history.entries.len(), |ui, visible| {
+                    ui.spacing_mut().interact_size.y = row_height;
+                    for index in visible {
+                        let item = &self.history.entries[self.history.entries.len() - 1 - index];
+                        let button =
+                            egui::Button::selectable(false, history_preview(item)).truncate();
+                        if ui.add_enabled(can_recall, button).clicked() && can_recall {
                             self.command = item.clone();
                             self.suggestions.clear();
-                            ui.ctx()
-                                .memory_mut(|m| m.request_focus(egui::Id::new("command_input")));
+                            set_cursor(ui.ctx(), item.chars().count());
+                            recalled = true;
                             ui.close();
                         }
                     }
@@ -637,6 +865,7 @@ impl Workspace {
                 ui.close();
             }
         });
+        recalled || (escape && ui.data_mut(|d| d.remove_temp::<bool>(restore_id)) == Some(true))
     }
 }
 
@@ -644,7 +873,7 @@ impl Workspace {
 /// `name =` headers muted and values in text.
 fn console_line(
     entry: &str,
-    row: usize,
+    at_start: bool,
     line: &str,
     font: &egui::FontId,
     line_height: f32,
@@ -659,21 +888,17 @@ fn console_line(
         line_height: Some(line_height),
         ..Default::default()
     };
-    if row == 0
-        && let Some(command) = line.strip_prefix("K>>")
-    {
+    if at_start && let Some(command) = line.strip_prefix("K>>") {
         job.append("K>>", 0., format(palette.accent));
         job.append(command, 0., format(palette.text));
-    } else if row == 0
-        && let Some(command) = line.strip_prefix(">>")
-    {
+    } else if at_start && let Some(command) = line.strip_prefix(">>") {
         job.append(">>", 0., format(palette.accent));
         job.append(command, 0., format(palette.text));
     } else if entry.starts_with("K>>") || entry.starts_with(">>") {
         job.append(line, 0., format(palette.text));
-    } else if entry.starts_with("Error:") {
+    } else if entry.starts_with("Error:") || entry.starts_with("Error in ") {
         job.append(line, 0., format(palette.error));
-    } else if entry.trim_end().ends_with(" =") || entry.trim().is_empty() {
+    } else if line.trim_end().ends_with(" =") || line.trim().is_empty() {
         job.append(line, 0., format(palette.text_muted));
     } else {
         job.append(line, 0., format(palette.text));
@@ -785,6 +1010,302 @@ mod answer_tests {
 mod tests {
     use super::*;
 
+    fn prompt_frame(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        crate::headless::run(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 400.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.command_window(ui),
+        )
+    }
+
+    fn prompt_fixture() -> (Workspace, egui::Context) {
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.history.push("a=1".into());
+        app.console = (0..100).map(|n| format!("row {n}")).collect();
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("command_input")));
+        for _ in 0..3 {
+            prompt_frame(&mut app, &ctx, vec![]);
+        }
+        (app, ctx)
+    }
+
+    fn prompt_key(app: &mut Workspace, ctx: &egui::Context, key: egui::Key) -> egui::FullOutput {
+        for pressed in [true, false] {
+            prompt_frame(
+                app,
+                ctx,
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        prompt_frame(app, ctx, vec![])
+    }
+
+    fn label_pos(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+    }
+
+    fn click_prompt_label(app: &mut Workspace, ctx: &egui::Context, label: &str) {
+        let pos = label_pos(&prompt_frame(app, ctx, vec![]), label).unwrap();
+        for pressed in [true, false] {
+            prompt_frame(
+                app,
+                ctx,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn clicked_completion_places_caret_after_identifier_in_character_coordinates() {
+        let (mut app, ctx) = prompt_fixture();
+        app.command = "disp('λ'); linOld;".into();
+        set_cursor(&ctx, "disp('λ'); lin".chars().count());
+        prompt_key(&mut app, &ctx, egui::Key::Tab);
+        click_prompt_label(&mut app, &ctx, "linspace");
+        prompt_frame(&mut app, &ctx, vec![egui::Event::Text("(0,1)".into())]);
+        assert_eq!(app.command, "disp('λ'); linspace(0,1);");
+    }
+
+    #[test]
+    fn escape_closes_the_names_and_keeps_the_prompt() {
+        let (mut app, ctx) = prompt_fixture();
+        prompt_frame(&mut app, &ctx, vec![egui::Event::Text("interp".into())]);
+        prompt_key(&mut app, &ctx, egui::Key::Tab);
+        assert!(app.suggestions.len() > 1);
+        prompt_key(&mut app, &ctx, egui::Key::Escape);
+        assert!(app.suggestions.is_empty());
+        assert_eq!(app.command, "interp");
+        prompt_frame(&mut app, &ctx, vec![egui::Event::Text("1".into())]);
+        assert_eq!(app.command, "interp1");
+    }
+
+    #[test]
+    fn letters_typed_with_the_click_into_the_prompt_stay_in_order() {
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // On a busy computer the click and the first letters share frames.
+        for case in 0..8 {
+            let (mut app, ctx) = prompt_fixture();
+            if case < 4 {
+                ctx.memory_mut(|m| m.surrender_focus(egui::Id::new("command_input")));
+            }
+            prompt_frame(&mut app, &ctx, vec![]);
+            let field = ctx
+                .read_response(egui::Id::new("command_input"))
+                .unwrap()
+                .rect;
+            let pos = egui::pos2(field.left() + 60., field.center().y);
+            let letter = |text: &str| egui::Event::Text(text.into());
+            let moved = egui::Event::PointerMoved(pos);
+            let (down, up) = (click(pos, true), click(pos, false));
+            let frames = match case % 4 {
+                0 => vec![vec![moved, down, up, letter("r")]],
+                1 => vec![vec![moved, down], vec![up, letter("r")]],
+                2 => vec![vec![moved, down, letter("r")], vec![up]],
+                _ => vec![vec![moved], vec![down], vec![letter("r")], vec![up]],
+            };
+            for events in frames {
+                prompt_frame(&mut app, &ctx, events);
+            }
+            for text in ["o", "v", "e", "r"] {
+                prompt_frame(&mut app, &ctx, vec![letter(text)]);
+            }
+            assert_eq!(app.command, "rover", "case {case}");
+        }
+    }
+
+    #[test]
+    fn history_escape_restores_prompt_focus_and_down_keeps_an_edited_recall() {
+        let (mut app, ctx) = prompt_fixture();
+        click_prompt_label(&mut app, &ctx, "History");
+        assert!(egui::Popup::is_any_open(&ctx));
+        prompt_key(&mut app, &ctx, egui::Key::Escape);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("command_input"))));
+        prompt_key(&mut app, &ctx, egui::Key::ArrowUp);
+        prompt_frame(&mut app, &ctx, vec![egui::Event::Text("+2".into())]);
+        prompt_key(&mut app, &ctx, egui::Key::ArrowDown);
+        assert_eq!(app.command, "a=1+2");
+        assert_eq!(app.history.entries, ["a=1"]);
+    }
+
+    #[test]
+    fn prompt_pages_output_and_submit_reveals_the_bottom_once() {
+        let (mut app, ctx) = prompt_fixture();
+        prompt_frame(&mut app, &ctx, vec![egui::Event::Text("a=2".into())]);
+        let up = prompt_key(&mut app, &ctx, egui::Key::PageUp);
+        assert!(label_pos(&up, "row 99").is_none());
+        let down = prompt_key(&mut app, &ctx, egui::Key::PageDown);
+        assert!(label_pos(&down, "row 99").is_some());
+        prompt_key(&mut app, &ctx, egui::Key::PageUp);
+        assert_eq!(app.command, "a=2");
+        let submitted = prompt_key(&mut app, &ctx, egui::Key::Enter);
+        assert!(label_pos(&submitted, ">> a=2").is_some());
+        app.console.push("result".into());
+        prompt_frame(&mut app, &ctx, vec![]);
+        assert!(label_pos(&prompt_frame(&mut app, &ctx, vec![]), "result").is_some());
+        app.busy = false;
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("command_input")));
+        prompt_key(&mut app, &ctx, egui::Key::PageUp);
+        app.console.push("later output".into());
+        prompt_frame(&mut app, &ctx, vec![]);
+        assert!(label_pos(&prompt_frame(&mut app, &ctx, vec![]), "later output").is_none());
+    }
+
+    #[test]
+    fn command_output_seeks_inside_wide_unicode_and_multiline_entries() {
+        let mut cache = ConsoleRows::default();
+        let mut console = vec![
+            "banner".into(),
+            format!(
+                "{}{}end\nnext\n",
+                "x\n".repeat(200_000),
+                "α😀".repeat(100_000)
+            ),
+        ];
+        cache.update(&console, 1);
+        assert_eq!((cache.rows, cache.columns), (200_003, 200_003));
+        assert!(cache.anchors.len() < 4000);
+        assert_eq!(cache.line(&console[1], 199_999, 0..50), (0, "x"));
+        let (half_cells, text) = cache.line(&console[1], 200_000, 199_950..200_040);
+        assert!(half_cells > 2 * 199_000 && half_cells <= 2 * 199_950);
+        assert!(text.starts_with("α😀") && text.ends_with("end"));
+        assert_eq!(cache.line(&console[1], 200_001, 0..50), (0, "next"));
+        assert_eq!(cache.line(&console[1], 200_002, 0..50), (0, ""));
+        console.push(format!("{}tail", "z".repeat(1_000_000)));
+        cache.retain_output(&mut console);
+        assert!(cache.key.is_some());
+        cache.update(&console, 1);
+        let row = cache.rows - 1;
+        assert_eq!(cache.entry_at(row), 1);
+        let (half_cells, text) = cache.line(&console[2], row, 999_950..1_000_030);
+        assert_eq!(half_cells + 2 * text.len(), 2 * 1_000_004);
+        assert!(text.len() <= 600 && text.ends_with("tail"));
+        cache.update(&console, 0);
+        assert_eq!(cache.line(&console[0], 0, 0..50), (0, "banner"));
+    }
+
+    #[test]
+    fn horizontal_checkpoints_preserve_tabs_combining_marks_and_thin_spaces() {
+        let console = vec![
+            (1..=800).map(|i| format!("{i:03}\t")).collect::<String>(),
+            format!("{}END", "a\u{301}".repeat(4000)),
+            format!("{}END", "i\u{2009}".repeat(4000)),
+            format!("{}END", "\u{202f}".repeat(4000)),
+        ];
+        let mut rows = ConsoleRows::default();
+        rows.update(&console, 0);
+        assert_eq!(rows.columns, 6003);
+        for (row, expected) in [(0, 5600), (1, 4003), (2, 6003), (3, 2003)] {
+            let line = &console[row];
+            for start in (0..expected).step_by(43) {
+                let (origin, slice) = rows.line(line, row, start..start + 100);
+                let offset = slice.as_ptr() as usize - line.as_ptr() as usize;
+                let units = |s: &str| -> usize {
+                    s.chars()
+                        .map(|c| match c {
+                            '\t' => 8,
+                            '\u{301}' => 0,
+                            '\u{2009}' | '\u{202f}' => 1,
+                            _ => 2,
+                        })
+                        .sum()
+                };
+                assert_eq!(origin, units(&line[..offset]));
+                assert!(origin <= 2 * start);
+                assert!(origin + units(slice) >= 2 * expected.min(start + 100));
+                assert!(!slice.starts_with('\u{301}'));
+                assert!(!slice.ends_with('a'));
+            }
+        }
+    }
+
+    #[test]
+    fn very_long_combining_sequence_cannot_force_unbounded_layout() {
+        let console = vec![format!("first\nx{}\nlast", "\u{301}".repeat(100_000))];
+        let mut rows = ConsoleRows::default();
+        rows.update(&console, 0);
+        let (origin, text) = rows.line(&console[0], 1, 0..100);
+        assert_eq!(origin, 0);
+        assert!(text.starts_with('x') && text.len() < 10_000);
+        assert_eq!(rows.line(&console[0], 2, 0..100), (0, "last"));
+    }
+
+    #[test]
+    fn script_diagnostics_and_multiline_headers_have_distinct_colours() {
+        let palette = tokens::palette_for(false);
+        let color = |entry, line| {
+            console_line(
+                entry,
+                false,
+                line,
+                &egui::FontId::monospace(tokens::CONSOLE),
+                20.,
+                palette,
+            )
+            .sections[0]
+                .format
+                .color
+        };
+        assert_eq!(color("Error in script.m: bad", "bad"), palette.error);
+        let entry = "\nx =\n\n     1";
+        assert_eq!(color(entry, "x ="), palette.text_muted);
+        assert_eq!(color(entry, "     1"), palette.text);
+    }
+
+    #[test]
+    fn history_is_bounded_and_never_replaces_a_pending_answer() {
+        let mut app = Workspace::with_context(egui::Context::default(), true);
+        assert!(app.can_recall_history());
+        app.busy = true;
+        assert!(!app.can_recall_history());
+        app.busy = false;
+        app.answer.prompt = Some("n? ".into());
+        assert!(!app.can_recall_history());
+        let command = format!("a=1;\n{}", "😀".repeat(100_000));
+        let preview = history_preview(&command);
+        assert!(preview.starts_with("a=1;↵") && preview.ends_with('…'));
+        assert_eq!(preview.chars().count(), 97);
+    }
+
     #[test]
     fn command_window_cache_updates_after_push_and_twenty_thousand_entry_trim() {
         let mut console = vec!["one\ntwo".into()];
@@ -800,8 +1321,7 @@ mod tests {
         cache.update(&console, 0);
         // Retention can restore the previous length, so invalidate explicitly.
         console.extend(["new".into(), "newest".into()]);
-        worker::keep_newest_output(&mut console);
-        cache.invalidate();
+        cache.retain_output(&mut console);
         cache.update(&console, 0);
         assert_eq!(console.len(), 20_001);
         assert!(console[0].starts_with("... 3 earlier output lines"));

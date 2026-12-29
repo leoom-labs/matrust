@@ -249,6 +249,69 @@ fn large_size_chip_yields_before_name_or_value_falls_below_minimum() {
     assert!(texts.iter().any(|(t, _)| t.galley.text() == preview));
 }
 
+/// Fault 185: at the usual width of the panel the SIZE of a column of 10000
+/// values stayed empty.
+#[test]
+fn the_size_of_a_long_column_stands_in_the_usual_panel() {
+    let ctx = egui::Context::default();
+    let mut app = Workspace::with_context(ctx.clone(), true);
+    let mut engine = matrust::Engine::default();
+    engine
+        .execute("shake=zeros(10000,1);t=zeros(100000,1);tsg=zeros(1,7);")
+        .unwrap();
+    app.variables = engine.workspace();
+    let mut output = table_frame(&mut app, &ctx, tokens::RIGHT_COLUMN, vec![]);
+    for _ in 0..3 {
+        output = table_frame(&mut app, &ctx, tokens::RIGHT_COLUMN, vec![]);
+    }
+    let texts = all_text(&output);
+    let shown = |wanted: &str| {
+        texts
+            .iter()
+            .find(|(t, _)| t.galley.text() == wanted)
+            .unwrap_or_else(|| panic!("no {wanted}"))
+            .0
+            .visual_bounding_rect()
+    };
+    let right = shown("1x7").right();
+    for (name, size, value) in [
+        ("shake", "10000x1", "10000x1 double"),
+        ("t", "100000x1", "100000x1 doub"),
+    ] {
+        let size = shown(size);
+        assert!((size.right() - right).abs() < 1.5, "{name}: {size:?}");
+        let value = texts
+            .iter()
+            .find(|(t, _)| t.galley.text().starts_with(&value[..13]))
+            .unwrap_or_else(|| panic!("no value of {name}"));
+        assert!(value.1.right() < size.left(), "{name}: {value:?} {size:?}");
+        assert!(value.1.width() >= 95.5, "{name}: {:?}", value.1);
+    }
+}
+
+#[test]
+fn value_column_preserves_complex_single_and_surrogate_pairs() {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let z: matrust::Array =
+        matrust::ComplexMatrix::filled(1, 3, matrust::Complex64::new(1., 2.), &cancel)
+            .unwrap()
+            .with_single_class(true)
+            .into();
+    assert_eq!(
+        row::hover_text("z", &z),
+        "z\ncomplex single, 1 x 3\n1x3 single (complex)"
+    );
+    let prefix = "a".repeat(31);
+    for (suffix, ellipsis) in [("", ""), ("x", "...")] {
+        let units = format!("{prefix}😀{suffix}").encode_utf16().collect();
+        let text = matrust::CharacterRow::from_units(units, &cancel).unwrap();
+        assert_eq!(
+            row::value_preview(&text.into()),
+            format!("'{prefix}😀{ellipsis}'")
+        );
+    }
+}
+
 #[test]
 fn value_column_shows_scalars_short_vectors_and_sizes_like_matlab() {
     let mut engine = matrust::Engine::default();
@@ -271,12 +334,112 @@ fn value_column_shows_scalars_short_vectors_and_sizes_like_matlab() {
         ("z", "1x2 double (complex)"),
         ("zs", "1+2i"),
         ("c", "3x2 char"),
-        ("e", "[]"),
+        ("e", "0×3 empty double matrix"),
         ("ts", "0.8147 single"),
         ("ti", "5 int8"),
         ("tv", "[1 2 3] int8"),
         ("tm", "4x4 int16"),
     ] {
         assert_eq!(row::value_preview(&vars[name]), text, "{name}");
+    }
+}
+
+#[test]
+fn workspace_nd_size_matches_the_single_line_preview_in_both_layouts() {
+    let ctx = egui::Context::default();
+    let mut app = Workspace::with_context(ctx.clone(), true);
+    let mut engine = matrust::Engine::default();
+    engine.execute("cube=ones(2,3,4);").unwrap();
+    app.variables = engine.workspace();
+    let value = &app.variables["cube"];
+    assert_eq!(row::value_preview(value), "2x3x4 double");
+    assert!(row::hover_text("cube", value).contains("cube(:,:,1)"));
+    for width in [180., 480.] {
+        let output = table_frame(&mut app, &ctx, width, vec![]);
+        let labels = all_text(&output);
+        let has = |s: &str| labels.iter().any(|(t, _)| t.galley.text() == s);
+        assert!(has("2x3x4 double"));
+        assert_eq!(has("2x3x4"), width > 300.);
+        assert!(!has("2x12"));
+    }
+}
+
+#[test]
+fn workspace_filter_restarts_at_first_match_and_transfers_keyboard_focus() {
+    for enter in [egui::Key::ArrowDown, egui::Key::Enter] {
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        let shared = Array::from(matrust::Matrix::scalar(1.));
+        app.variables = (0..10000)
+            .map(|i| (format!("v{i:04}"), shared.clone()))
+            .collect();
+        let width = 180.;
+        let position = |app: &mut Workspace, label: &str| {
+            let output = table_frame(app, &ctx, width, vec![]);
+            all_text(&output)
+                .into_iter()
+                .find(|(t, _)| t.galley.text() == label)
+                .unwrap_or_else(|| panic!("Missing {label}"))
+                .0
+                .visual_bounding_rect()
+                .center()
+        };
+        table_frame(&mut app, &ctx, width, vec![]);
+        let first = position(&mut app, "v0000");
+        for down in [true, false] {
+            pointer(&mut app, &ctx, width, first, down);
+        }
+        key(&mut app, &ctx, width, egui::Key::End);
+        assert_eq!(app.selected.as_deref(), Some("v9999"));
+        assert!(app.workspace_tools.scroll_offset > 0.);
+        let field = position(&mut app, "Filter…");
+        for down in [true, false] {
+            pointer(&mut app, &ctx, width, field, down);
+        }
+        table_frame(&mut app, &ctx, width, vec![egui::Event::Text("V02".into())]);
+        assert_eq!(app.workspace_tools.filter, "V02");
+        assert_eq!(app.workspace_tools.scroll_offset, 0.);
+        assert_eq!(app.selected.as_deref(), Some("v9999"));
+        let index = app.workspace_tools.visible_names.clone().unwrap();
+        assert_eq!(index.len(), 100);
+        key(&mut app, &ctx, width, enter);
+        assert_eq!(app.selected.as_deref(), Some("v0200"));
+        assert!(app.editing_variable.is_none());
+        key(&mut app, &ctx, width, egui::Key::ArrowDown);
+        assert_eq!(app.selected.as_deref(), Some("v0201"));
+        assert!(Arc::ptr_eq(
+            &index,
+            app.workspace_tools.visible_names.as_ref().unwrap()
+        ));
+        let value = app.variables.remove("v0201").unwrap();
+        app.variables.insert("other".into(), value);
+        app.reconcile_workspace_change(Some(Change::Renamed("v0201".into(), "other".into())), None);
+        table_frame(&mut app, &ctx, width, vec![]);
+        let after = app.workspace_tools.visible_names.as_ref().unwrap();
+        assert_eq!(after.len(), 99);
+        assert_eq!(after[1], "v0202");
+        assert!(app.variables["other"].same_snapshot(&shared));
+    }
+}
+
+#[test]
+fn empty_values_show_the_same_shape_and_class_in_both_previews() {
+    let mut engine = matrust::Engine::default();
+    engine
+        .execute("d=[]; l=logical([]); c=cell(0,2); t=char([]);")
+        .unwrap();
+    let vars = engine.workspace();
+    for (name, expected) in [
+        ("d", "[]"),
+        ("l", "0×0 empty logical array"),
+        ("c", "0×2 empty cell array"),
+        ("t", "0×0 empty char array"),
+    ] {
+        let value = &vars[name];
+        assert_eq!(row::value_preview(value), expected);
+        assert_eq!(
+            workspace_dock::selected_value_display(value, &Default::default()),
+            expected
+        );
     }
 }

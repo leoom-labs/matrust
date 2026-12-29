@@ -405,8 +405,11 @@ fn rsetwrite_tiff_nitf_and_workspace_limit() {
     let dir = TempDir::new("formats");
     let mut e = Engine::default();
     e.set_file_directory(dir.path()).unwrap();
-    e.execute("I=uint16(reshape(1:48,6,8)); imwrite(I,'in.tif'); f=rsetwrite('in.tif'); L=h5read(f,'/L0');").unwrap();
-    assert_eq!(scalar(&mut e, "isequal(I,L)"), 1.0);
+    #[cfg(feature = "plot-export")]
+    {
+        e.execute("I=uint16(reshape(1:48,6,8)); imwrite(I,'in.tif'); f=rsetwrite('in.tif'); L=h5read(f,'/L0');").unwrap();
+        assert_eq!(scalar(&mut e, "isequal(I,L)"), 1.0);
+    }
     let ntf = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/image/nitf/B_INT8.ntf");
     e.execute(&format!(
         "N=nitfread('{}'); f=rsetwrite('{}','nitf.rset'); H=h5read(f,'/L0');",

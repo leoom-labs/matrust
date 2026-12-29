@@ -1,3 +1,5 @@
+#![cfg(feature = "plot-export")]
+
 //! Tests for the TIFF CCITT schemes: imwrite(BW, f, 'Compression', 'ccitt' | 'fax3' |
 //! 'fax4') and imread / imfinfo of such files (TIFF Compression 2, 3 and 4).
 //!

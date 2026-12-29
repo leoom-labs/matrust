@@ -3,8 +3,8 @@
 //! figure views, background meshing/solving with cancellation, time slider and
 //! eigenmode picker, DOF guard, workspace export, and `createpde` scripts.
 use super::{App, AppKind, Host, Outputs, Request, Runner, Snapshot};
+use crate::egui;
 use crate::{theme::ThemedScrollArea, tokens, toolkits::Action};
-use eframe::egui;
 use matrust::{
     Array, Matrix,
     engine::{
@@ -40,6 +40,19 @@ enum PendingAction {
     SampleHeat,
 }
 
+/// Calls of the generated script that change the model and return a value.
+const MODEL_CALLS: [&str; 5] = [
+    "applyBoundaryCondition(",
+    "generateMesh(",
+    "geometryFromEdges(",
+    "setInitialConditions(",
+    "specifyCoefficients(",
+];
+/// A replot shorter than this one passes without a note.
+const SLOW_PLOT: Duration = Duration::from_millis(500);
+/// Width of the name in front of a number field of a shape.
+const CARD_LABEL: f32 = 24.0;
+
 pub(crate) struct PdeModeler {
     pub model: PdeAppModel,
     pub canvas: canvas::CanvasState,
@@ -58,7 +71,11 @@ pub(crate) struct PdeModeler {
     plot_delivered: Option<u64>,
     plot_payload: Arc<Mutex<Option<PreparedFigure>>>,
     plot_seq: u64,
+    /// When the running replot was started.
+    plot_started: Option<Instant>,
     run_seq: u64,
+    /// The Solve that the shown solution comes from.
+    solved_run: u64,
     run_kind: Option<RunKind>,
     /// `run_guard(kind)` when the current Mesh/Solve was submitted. A result
     /// whose guard no longer matches belongs to an older model and is dropped.
@@ -145,7 +162,9 @@ impl Default for PdeModeler {
             plot_delivered: None,
             plot_payload: Arc::new(Mutex::new(None)),
             plot_seq: 0,
+            plot_started: None,
             run_seq: 0,
+            solved_run: 0,
             run_kind: None,
             run_guard: None,
             run_payload: Arc::new(Mutex::new(None)),
@@ -260,8 +279,18 @@ impl PdeModeler {
         self.export_notice_stale = true;
     }
 
+    /// Whether the user waits for a mesh, a solution or a decomposition. A
+    /// quick replot of the solution on screen does not count.
     pub(crate) fn is_busy(&self) -> bool {
-        self.run_kind.is_some() || self.decompose_runner.running() || self.plot_runner.running()
+        self.run_kind.is_some() || self.decompose_runner.running() || self.plot_is_slow()
+    }
+
+    /// Whether a replot runs so long that it needs a word and a Cancel button.
+    fn plot_is_slow(&self) -> bool {
+        self.plot_runner.running()
+            && self
+                .plot_started
+                .is_some_and(|start| start.elapsed() > SLOW_PLOT)
     }
 
     fn model_fingerprint(&self) -> u64 {
@@ -740,9 +769,12 @@ impl PdeModeler {
             "mrpde_u_col",
             self.solution_opts,
         );
-        if let Some([lo, hi]) = fixed_clim {
-            code.push_str(&format!("clim([{lo:?}, {hi:?}]);\n"));
+        if let Some(range) = fixed_clim {
+            code.push_str(&views::fixed_range(range, self.solution_opts));
         }
+        // The next picture takes the place of this one: same axes, same view.
+        let serial = views::solution_serial(self.solved_run, self.solution_opts);
+        let camera = self.camera_of(serial);
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         seq.hash(&mut hasher);
         col_idx.hash(&mut hasher);
@@ -759,22 +791,34 @@ impl PdeModeler {
             outputs: Vec::new(),
         };
         let payload = self.plot_payload.clone();
+        self.plot_started = Some(Instant::now());
         self.plot_runner.submit_task(
             ctx,
             key,
             Box::new(move |engine| {
                 let outputs = super::run(engine, request)?;
                 let cancel = engine.cancellation();
-                let fig = engine
+                let mut fig = engine
                     .figures()
                     .next()
                     .map(|(_, f)| f.clone())
                     .ok_or_else(|| "pdeplot produced no figure".to_owned())?;
-                let prepared = views::prepare_figure(fig, &cancel, seq)?;
+                if let Some(camera) = camera {
+                    fig.axes.view = camera;
+                }
+                let prepared = views::prepare_figure(fig, &cancel, serial)?;
                 *payload.lock().map_err(|_| "Plot delivery lock failed")? = Some(prepared);
                 Ok(outputs)
             }),
         );
+    }
+
+    /// The view angle of the shown solution when it is the picture `serial`.
+    fn camera_of(&self, serial: u64) -> Option<[f64; 2]> {
+        self.solution_view
+            .as_ref()
+            .filter(|view| view.serial == serial)
+            .map(|view| view.figure.axes.view)
     }
 
     fn poll_plot(&mut self, ctx: &egui::Context) {
@@ -790,7 +834,11 @@ impl PdeModeler {
                 .and_then(|mut slot| slot.take());
             match result {
                 Ok(_) => {
-                    if let Some(fig) = prepared {
+                    if let Some(mut fig) = prepared {
+                        // Turned by hand while the next picture was made.
+                        if let Some(camera) = self.camera_of(fig.serial) {
+                            fig.turn_to(camera);
+                        }
                         self.solution_view = Some(fig);
                     }
                 }
@@ -957,7 +1005,9 @@ impl PdeModeler {
                         .corner_radius(tokens::CONTROL_RADIUS)
                         .inner_margin(tokens::XS as i8);
 
-                    frame.show(ui, |ui| {
+                    let card = frame.show(ui, |ui| {
+                        let half = (ui.available_width() - 3.0 * tokens::XS) / 2.0;
+                        let field_width = (half - CARD_LABEL).max(48.0);
                         let kind_label = match &self.model.shapes[i] {
                             Shape::Rectangle { .. } => "Rect",
                             Shape::Circle { .. } => "Circle",
@@ -1044,12 +1094,14 @@ impl PdeModeler {
                                 let mut edited = false;
                                 egui::Grid::new(ui.id().with(("rect_fields", i)))
                                     .num_columns(4)
+                                    .min_col_width(0.0)
                                     .spacing(egui::vec2(tokens::XS, tokens::XS))
                                     .show(ui, |ui| {
                                         for k in 0..4 {
                                             let key = format!("Shape:{i}:{}", labels[k]);
                                             if self.num_field(
                                                 ui,
+                                                field_width,
                                                 labels[k],
                                                 &key,
                                                 &mut vals[k],
@@ -1085,12 +1137,14 @@ impl PdeModeler {
                                 let mut edited = false;
                                 egui::Grid::new(ui.id().with(("circle_fields", i)))
                                     .num_columns(4)
+                                    .min_col_width(0.0)
                                     .spacing(egui::vec2(tokens::XS, tokens::XS))
                                     .show(ui, |ui| {
                                         for k in 0..3 {
                                             let key = format!("Shape:{i}:{}", labels[k]);
                                             if self.num_field(
                                                 ui,
+                                                field_width,
                                                 labels[k],
                                                 &key,
                                                 &mut vals[k],
@@ -1131,12 +1185,14 @@ impl PdeModeler {
                                 let mut edited = false;
                                 egui::Grid::new(ui.id().with(("ellipse_fields", i)))
                                     .num_columns(4)
+                                    .min_col_width(0.0)
                                     .spacing(egui::vec2(tokens::XS, tokens::XS))
                                     .show(ui, |ui| {
                                         for k in 0..5 {
                                             let key = format!("Shape:{i}:{}", labels[k]);
                                             if self.num_field(
                                                 ui,
+                                                field_width,
                                                 labels[k],
                                                 &key,
                                                 &mut vals[k],
@@ -1177,6 +1233,7 @@ impl PdeModeler {
                                 );
                                 egui::Grid::new(ui.id().with(("poly_fields", i)))
                                     .num_columns(4)
+                                    .min_col_width(0.0)
                                     .spacing(egui::vec2(tokens::XS, tokens::XS))
                                     .show(ui, |ui| {
                                         for (v_idx, pt) in pts.iter_mut().enumerate() {
@@ -1184,6 +1241,7 @@ impl PdeModeler {
                                             let ky = format!("Shape:{i}:y{v_idx}");
                                             if self.num_field(
                                                 ui,
+                                                field_width,
                                                 &format!("x{}", v_idx + 1),
                                                 &kx,
                                                 &mut pt[0],
@@ -1193,6 +1251,7 @@ impl PdeModeler {
                                             }
                                             if self.num_field(
                                                 ui,
+                                                field_width,
                                                 &format!("y{}", v_idx + 1),
                                                 &ky,
                                                 &mut pt[1],
@@ -1214,6 +1273,7 @@ impl PdeModeler {
                             }
                         }
                     });
+                    self.note(&format!("Shape:{i}:card"), &card.response);
                     ui.add_space(tokens::XS);
                 }
             };
@@ -1323,24 +1383,32 @@ impl PdeModeler {
     fn num_field(
         &mut self,
         ui: &mut egui::Ui,
+        width: f32,
         label: &str,
         key: &str,
         value: &mut f64,
         positive_only: bool,
     ) -> bool {
         let p = tokens::palette(ui.ctx());
-        ui.label(egui::RichText::new(label).size(LABEL_SIZE).color(p.text));
+        ui.horizontal(|ui| {
+            ui.set_width(CARD_LABEL);
+            ui.label(egui::RichText::new(label).size(LABEL_SIZE).color(p.text));
+        });
         let full_value = fmt_field(*value);
         let (resp, parsed_val) = {
             let draft = self
                 .shape_num_drafts
                 .entry(key.to_owned())
                 .or_insert_with(|| full_value.clone());
+            // A cell of its own size: the grid offers a field no more room than
+            // the column had in the frame before.
             let resp = ui
-                .add(
-                    tokens::input(egui::TextEdit::singleline(draft).desired_width(72.0))
-                        .min_size(egui::vec2(72.0, tokens::CONTROL)),
-                )
+                .allocate_ui(egui::vec2(width, tokens::CONTROL), |ui| {
+                    ui.add(tokens::input(
+                        egui::TextEdit::singleline(draft).desired_width(f32::INFINITY),
+                    ))
+                })
+                .inner
                 .on_hover_text(full_value);
             let parsed = resp
                 .changed()
@@ -1419,6 +1487,7 @@ impl PdeModeler {
                 .inner_margin(tokens::XS as i8);
 
             let inner = frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 let current = self.model.boundary_conditions.get(&edge_id).cloned();
                 let is_dir = matches!(current, Some(BoundaryCondition::Dirichlet { .. }));
                 let is_neu = matches!(current, Some(BoundaryCondition::Neumann { .. }));
@@ -1473,12 +1542,9 @@ impl PdeModeler {
                         BoundaryCondition::Dirichlet { u } => {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new("u =").color(p.text));
-                                let r = ui.add(
-                                    tokens::input(
-                                        egui::TextEdit::singleline(u).desired_width(120.0),
-                                    )
-                                    .min_size(egui::vec2(80.0, tokens::CONTROL)),
-                                );
+                                let r = ui.add(tokens::input(
+                                    egui::TextEdit::singleline(u).desired_width(f32::INFINITY),
+                                ));
                                 if r.changed() {
                                     bc_changed = true;
                                 }
@@ -1488,19 +1554,18 @@ impl PdeModeler {
                         BoundaryCondition::Neumann { g, q } => {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new("g =").color(p.text));
-                                let rg = ui.add(
-                                    tokens::input(
-                                        egui::TextEdit::singleline(g).desired_width(64.0),
-                                    )
-                                    .min_size(egui::vec2(52.0, tokens::CONTROL)),
-                                );
+                                // Both fields share the row; "q =" needs as much
+                                // room as "g =" did.
+                                let label = ui.min_rect().width();
+                                let gap = ui.spacing().item_spacing.x;
+                                let field = (ui.available_width() - label - 2.0 * gap) / 2.0;
+                                let rg = ui.add(tokens::input(
+                                    egui::TextEdit::singleline(g).desired_width(field),
+                                ));
                                 ui.label(egui::RichText::new("q =").color(p.text));
-                                let rq = ui.add(
-                                    tokens::input(
-                                        egui::TextEdit::singleline(q).desired_width(64.0),
-                                    )
-                                    .min_size(egui::vec2(52.0, tokens::CONTROL)),
-                                );
+                                let rq = ui.add(tokens::input(
+                                    egui::TextEdit::singleline(q).desired_width(f32::INFINITY),
+                                ));
                                 if rg.changed() || rq.changed() {
                                     bc_changed = true;
                                 }
@@ -1528,6 +1593,7 @@ impl PdeModeler {
                     ui.label(egui::RichText::new(err).size(LABEL_SIZE).color(p.error));
                 }
             });
+            self.note(&format!("Edge:{edge_id}:card"), &inner.response);
             if self.scroll_to_edge == Some(edge_id) {
                 inner.response.scroll_to_me(Some(egui::Align::Center));
                 self.scroll_to_edge = None;
@@ -1584,7 +1650,7 @@ impl PdeModeler {
                     |ui: &mut egui::Ui, label: &str, key: &str, val: &mut String| {
                         ui.label(egui::RichText::new(label).color(p.text));
                         let r = ui.add(tokens::input(
-                            egui::TextEdit::singleline(val).desired_width(140.0),
+                            egui::TextEdit::singleline(val).desired_width(f32::INFINITY),
                         ));
                         #[cfg(test)]
                         self.controls.insert(key.to_owned(), r.rect);
@@ -1642,21 +1708,24 @@ impl PdeModeler {
                 .show(ui, |ui| {
                     ui.label(egui::RichText::new("t0").color(p.text));
                     let r0 = ui.add(tokens::input(
-                        egui::TextEdit::singleline(&mut self.time_t0_draft).desired_width(140.0),
+                        egui::TextEdit::singleline(&mut self.time_t0_draft)
+                            .desired_width(f32::INFINITY),
                     ));
                     self.note("PDE:t0", &r0);
                     ui.end_row();
 
                     ui.label(egui::RichText::new("t1").color(p.text));
                     let r1 = ui.add(tokens::input(
-                        egui::TextEdit::singleline(&mut self.time_t1_draft).desired_width(140.0),
+                        egui::TextEdit::singleline(&mut self.time_t1_draft)
+                            .desired_width(f32::INFINITY),
                     ));
                     self.note("PDE:t1", &r1);
                     ui.end_row();
 
                     ui.label(egui::RichText::new("Steps").color(p.text));
                     let rs = ui.add(tokens::input(
-                        egui::TextEdit::singleline(&mut self.time_steps_draft).desired_width(140.0),
+                        egui::TextEdit::singleline(&mut self.time_steps_draft)
+                            .desired_width(f32::INFINITY),
                     ));
                     self.note("PDE:steps", &rs);
                     ui.end_row();
@@ -1710,7 +1779,7 @@ impl PdeModeler {
             ui.label(egui::RichText::new("Hmax").color(p.text));
             let r = ui.add(tokens::input(
                 egui::TextEdit::singleline(&mut self.model.mesh.hmax)
-                    .desired_width(120.0)
+                    .desired_width(f32::INFINITY)
                     .hint_text("auto"),
             ));
             self.note("Mesh:Hmax", &r);
@@ -1749,7 +1818,7 @@ impl PdeModeler {
 
     fn show_main_area(&mut self, ui: &mut egui::Ui, runner_busy: bool) {
         let p = tokens::palette(ui.ctx());
-        let any_busy = runner_busy || self.decompose_runner.running() || self.plot_runner.running();
+        let any_busy = runner_busy || self.decompose_runner.running() || self.plot_is_slow();
 
         // Top row: view tabs + Mesh / Solve / Cancel actions.
         ui.horizontal_wrapped(|ui| {
@@ -1770,8 +1839,8 @@ impl PdeModeler {
             }
 
             ui.add_space(tokens::S);
-            let mesh_btn =
-                ui.add(egui::Button::new("Mesh").min_size(egui::vec2(0.0, tokens::CONTROL)));
+            let mesh_btn = ui
+                .add(egui::Button::new("Generate mesh").min_size(egui::vec2(0.0, tokens::CONTROL)));
             self.note("Mesh", &mesh_btn);
             if mesh_btn.clicked() {
                 self.pending_action = Some(PendingAction::Mesh);
@@ -1793,28 +1862,23 @@ impl PdeModeler {
                 if cancel_btn.clicked() {
                     self.pending_action = Some(PendingAction::Cancel);
                 }
-            }
-        });
-
-        // Loading indicator while a background task is active.
-        if any_busy {
-            ui.add_space(tokens::XS);
-            let label = if runner_busy {
-                match self.run_kind {
-                    Some(RunKind::Mesh) => "Meshing…",
-                    Some(RunKind::Solve) | None => "Solving…",
-                }
-            } else if self.decompose_runner.running() {
-                "Decomposing…"
-            } else {
-                "Updating plot…"
-            };
-            ui.horizontal(|ui| {
+                // In the row of the buttons, so the picture below stays put.
+                let label = if runner_busy {
+                    match self.run_kind {
+                        Some(RunKind::Mesh) => "Meshing…",
+                        Some(RunKind::Solve) | None => "Solving…",
+                    }
+                } else if self.decompose_runner.running() {
+                    "Decomposing…"
+                } else {
+                    "Updating plot…"
+                };
+                ui.add_space(tokens::XS);
                 ui.spinner();
                 let lbl = ui.label(egui::RichText::new(label).color(p.text_muted));
                 self.note("Loading", &lbl);
-            });
-        }
+            }
+        });
 
         ui.add_space(tokens::S);
 
@@ -1892,7 +1956,7 @@ impl PdeModeler {
                     } else if !self.decompose_runner.running() {
                         tokens::helper(
                             ui,
-                            "Draw shapes and click Decompose, Mesh, or Solve to view the geometry.",
+                            "Draw shapes and click Decompose, Generate mesh or Solve to view the geometry.",
                         );
                     }
                 });
@@ -1903,7 +1967,10 @@ impl PdeModeler {
                         let id = egui::Id::new(("pde_modeler_mesh", view.serial));
                         views::show_prepared_figure(ui, view, id);
                     } else if !runner_busy {
-                        tokens::helper(ui, "Click Mesh or Solve to generate the triangular mesh.");
+                        tokens::helper(
+                            ui,
+                            "Click Generate mesh or Solve to view the triangular mesh.",
+                        );
                     }
                 });
             }
@@ -2039,14 +2106,24 @@ impl App for PdeModeler {
     /// Export runs the script in the workspace: drop its `pdem_` helper
     /// variables afterwards so only the two named outputs change.
     fn export_code(&self, ws: &Snapshot) -> Result<String, String> {
-        let mut script = self.script(ws)?;
+        // A call without an output would leave its result in `ans`.
+        let mut script: String = self
+            .script(ws)?
+            .split_inclusive('\n')
+            .map(
+                |line| match MODEL_CALLS.iter().any(|call| line.starts_with(call)) {
+                    true => format!("pdem_out = {line}"),
+                    false => line.to_owned(),
+                },
+            )
+            .collect();
         let temps = if matches!(
             self.model.pde_type,
             PdeType::Parabolic | PdeType::Hyperbolic
         ) {
-            "pdem_gd pdem_sf pdem_ns pdem_tlist"
+            "pdem_gd pdem_sf pdem_ns pdem_out pdem_tlist"
         } else {
-            "pdem_gd pdem_sf pdem_ns"
+            "pdem_gd pdem_sf pdem_ns pdem_out"
         };
         script.push_str(&format!("clear {temps}\n"));
         Ok(script)
@@ -2204,6 +2281,12 @@ pub(crate) fn show(
     host.app.controls.clear();
 
     refresh(host, ui.ctx(), ws);
+    let said = host.message.clone();
+    host.publish(ui, ws, busy);
+    // The info line holds a copy of the notice of an Export.
+    if host.message != said && host.app.info_message.as_ref() == Some(&said) {
+        host.app.set_info(host.message.clone());
+    }
 
     let mut export_clicked = false;
     let mut generate_clicked = false;
@@ -2426,12 +2509,12 @@ pub(crate) fn refresh(host: &mut Host<PdeModeler>, ctx: &egui::Context, ws: &Sna
         };
 
         if stale {
-            let what = match kind {
-                Some(RunKind::Mesh) => "Mesh",
-                _ => "Solve",
+            let (what, button) = match kind {
+                Some(RunKind::Mesh) => ("Mesh", "Generate mesh"),
+                _ => ("Solve", "Solve"),
             };
             host.app.set_info(format!(
-                "{what} result discarded because the model changed; press {what} again."
+                "{what} result discarded because the model changed; press {button} again."
             ));
         } else {
             match result {
@@ -2521,6 +2604,7 @@ fn apply_run_payload(app: &mut PdeModeler, payload: RunPayload) {
             app.time_index = 0;
             app.playing = false;
             app.solution_view = payload.solution_view;
+            app.solved_run = app.run_seq;
             app.info_message = None;
             app.info_is_error = false;
             app.active_tab = MainTab::Solution;
@@ -2806,8 +2890,9 @@ pub(crate) fn start_solve(host: &mut Host<PdeModeler>, ctx: &egui::Context, ws: 
             } else {
                 None
             };
-            if let Some([lo, hi]) = fixed_clim {
-                engine.execute(&format!("figure(3); clim([{lo:?}, {hi:?}]);"))?;
+            if let Some(range) = fixed_clim {
+                let axes = views::fixed_range(range, opts);
+                engine.execute(&format!("figure(3); {axes}"))?;
             }
             let cancel = engine.cancellation();
             let mut figs: BTreeMap<u32, matrust::plot::Figure> =
@@ -2821,7 +2906,10 @@ pub(crate) fn start_solve(host: &mut Host<PdeModeler>, ctx: &egui::Context, ws: 
                 None => None,
             };
             let solution_view = match figs.remove(&3) {
-                Some(f) => Some(views::prepare_figure(f, &cancel, seq * 4 + 3)?),
+                Some(f) => {
+                    let serial = views::solution_serial(seq, opts);
+                    Some(views::prepare_figure(f, &cancel, serial)?)
+                }
                 None => None,
             };
             let dl = match outputs.get("mrpde_dl") {

@@ -42,6 +42,107 @@ fn audio_disabled_warns_and_returns() {
     );
     assert!(engine.array("p").unwrap().is_empty());
     assert!(engine.array("r").unwrap().is_empty());
+    let paused = engine.execute("pause(p);").unwrap();
+    assert!(
+        paused
+            .output
+            .join("\n")
+            .contains("Audio output is not available")
+    );
+}
+
+/// Builds with and without audio refuse the same calls with the same text.
+#[test]
+fn audio_argument_errors_do_not_depend_on_the_build() {
+    let mut engine = Engine::default();
+    engine
+        .execute("setenv('MATRUST_AUDIO_DEVICE','null'); p = audioplayer(zeros(64,1),8000); r = audiorecorder; m = containers.Map;")
+        .unwrap();
+    for (code, expected) in [
+        ("sound();", "Invalid number of inputs"),
+        ("sound(0,8000,16,1);", "Invalid number of inputs"),
+        ("sound('abc');", "must be real numeric arrays"),
+        ("sound(1i);", "must be real numeric arrays"),
+        (
+            "sound(zeros(4,3));",
+            "mono vector or an N-by-2 stereo matrix",
+        ),
+        ("sound(int32(1));", "must be double, single, int8, int16"),
+        ("sound(0,0.5);", "SampleRate must be an integer"),
+        ("sound(0,8000,12);", "BitsPerSample must be 8, 16, or 24."),
+        ("soundsc();", "Invalid number of inputs"),
+        ("soundsc([1 2],[2 1]);", "two increasing finite values"),
+        ("soundsc([1 2],[0 1 2]);", "two-element vector"),
+        ("audioplayer();", "audioplayer requires audio data"),
+        ("audioplayer(0);", "audioplayer requires audio data"),
+        ("audioplayer(zeros(8,3),8000);", "N-by-2 stereo matrix"),
+        ("audioplayer(0,8000,16,-2);", "DeviceID must be -1"),
+        ("audiorecorder(8000);", "audiorecorder takes no arguments"),
+        ("audiorecorder(8000,16,3);", "NumChannels must be 1 or 2."),
+        ("play(p,[20 10]);", "start sample must precede"),
+        ("play(p,0);", "sample indices must be integers"),
+        ("playblocking(p,[1 2 3]);", "two-element sample range"),
+        ("recordblocking(r);", "requires a duration in seconds"),
+        (
+            "getaudiodata(r,'uint16');",
+            "expected double, single, int16",
+        ),
+        ("getaudiodata(r,5);", "Expected character text"),
+    ] {
+        let err = engine.execute(code).unwrap_err();
+        assert!(err.contains(expected), "{code}: {err}");
+    }
+    // Neither numbers nor other objects are audio objects.
+    for name in [
+        "play",
+        "playblocking",
+        "resume",
+        "stop",
+        "isplaying",
+        "record",
+        "recordblocking",
+        "getaudiodata",
+        "getplayer",
+    ] {
+        for args in ["", "123", "m"] {
+            let code = format!("{name}({args});");
+            let err = engine.execute(&code).unwrap_err();
+            assert!(
+                !err.contains("not available in this build"),
+                "{code}: {err}"
+            );
+        }
+    }
+}
+
+#[cfg(not(all(feature = "audio", not(target_arch = "wasm32"))))]
+#[test]
+fn audio_disabled_methods_accept_valid_calls_only() {
+    let mut engine = Engine::default();
+    let output = engine
+        .execute("p = audioplayer(zeros(64,2),8000,16,-1); play(p); play(p,2); playblocking(p,[2 16]); resume(p); stop(p); tf = isplaying(p); r = audiorecorder(8000,16,1); record(r); record(r,0.1); recordblocking(r,0.1); y = getaudiodata(r); s = getaudiodata(r,'single'); q = getplayer(r);")
+        .unwrap();
+    assert_eq!(
+        output
+            .output
+            .join("\n")
+            .matches("Audio output is not available in this build.")
+            .count(),
+        14
+    );
+    engine
+        .execute("assert(islogical(tf) && isequal(size(tf),[1 1]) && ~tf); assert(isa(y,'double') && isempty(y)); assert(isa(s,'single') && isempty(s)); assert(isempty(q));")
+        .unwrap();
+    for code in [
+        "stop(p,1);",
+        "isplaying(p,1);",
+        "play(p,1,2);",
+        "getplayer(r,1);",
+        "recordblocking(r,-1);",
+        "record(r,Inf);",
+    ] {
+        assert!(engine.execute(code).is_err(), "{code}");
+    }
 }
 
 #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]

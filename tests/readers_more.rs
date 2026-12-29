@@ -139,8 +139,86 @@ fn jsondecode_scalars_and_special_arrays() {
     check(&mut e, "iscell(jsondecode('[{\"a\":1},{\"b\":1}]'))");
     check(&mut e, "isequal(size(jsondecode('[{},{}]')), [2 1])");
     check(&mut e, "isequal(jsondecode(\"[1e2, -0.5]\"), [100; -0.5])");
+    check(
+        &mut e,
+        "isequal(jsondecode('[-999999999999999,1000000000000000,3.25e2]'), [-999999999999999;1000000000000000;325])",
+    );
+    run(&mut e, "signed = jsondecode('[-0,0]');");
+    let Array::Numeric(signed) = e.array("signed").unwrap() else {
+        panic!("expected numbers")
+    };
+    assert_eq!(signed.data()[0].to_bits(), (-0.0f64).to_bits());
+    assert_eq!(signed.data()[1].to_bits(), 0);
     // Large integers keep the nearest double.
     check(&mut e, "jsondecode('9007199254740993') == 9007199254740992");
+}
+
+fn json_source(e: &mut Engine, source: &str) {
+    let row = matrust::CharacterRow::from_bounded_text(
+        source,
+        source.len(),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    e.insert_array("src", row.into()).unwrap();
+}
+
+#[test]
+fn jsondecode_large_grids_use_numeric_limits_and_column_major_order() {
+    let mut e = Engine::default();
+    // Use the same bounded text rows as webread, above the 65536-cell cap.
+    let mut decode = |source: String| {
+        json_source(&mut e, &source);
+        run(&mut e, "result = jsondecode(src);");
+        e.array("result").unwrap()
+    };
+    let Array::Numeric(numbers) = decode(format!("[{}2,null]", "1,".repeat(65_536))) else {
+        panic!("expected a numeric vector");
+    };
+    assert_eq!((numbers.rows(), numbers.cols()), (65_538, 1));
+    assert_eq!(numbers.data()[65_536], 2.);
+    assert!(numbers.data()[65_537].is_nan());
+
+    let Array::Numeric(matrix) = decode(format!("[{}[3,4]]", "[1,2],".repeat(65_536))) else {
+        panic!("expected a numeric matrix");
+    };
+    assert_eq!((matrix.rows(), matrix.cols()), (65_537, 2));
+    assert_eq!(&matrix.data()[65_535..65_539], &[1., 3., 2., 2.]);
+    assert_eq!(matrix.data().last(), Some(&4.));
+
+    let Array::Logical(flags) = decode(format!("[{}false]", "true,".repeat(65_536))) else {
+        panic!("expected a logical vector");
+    };
+    assert_eq!((flags.rows(), flags.cols()), (65_537, 1));
+    assert_eq!(&flags.data()[65_535..], &[1, 0]);
+    // All-null subarrays participate in a numeric grid if another row
+    // supplies a number. An all-null array by itself still becomes cells.
+    check(
+        &mut e,
+        "isequaln(jsondecode('[[null,null],[1,2]]'), [NaN NaN;1 2])",
+    );
+    check(&mut e, "iscell(jsondecode('[1,[2]]'))");
+    check(&mut e, "iscell(jsondecode('[[1],2]'))");
+}
+
+#[test]
+fn jsondecode_rejects_oversized_containers_before_expanding_them() {
+    let mut e = Engine::default();
+    for (source, limit) in [
+        (format!(r#"[{}"s"]"#, r#""s","#.repeat(65_536)), "65536"),
+        (format!(r#"[{}"s"]"#, "1,".repeat(65_536)), "65536"),
+        (format!("[{}null]", "null,".repeat(65_536)), "65536"),
+        (format!(r#"{{{}"x":0}}"#, r#""x":0,"#.repeat(1024)), "1024"),
+        (
+            format!(r#"[{}{{"a":1,"b":2}}]"#, r#"{"a":1,"b":2},"#.repeat(32_768)),
+            "65536",
+        ),
+    ] {
+        json_source(&mut e, &source);
+        let error = fails(&mut e, "result = jsondecode(src);");
+        assert!(error.contains(limit), "{error}");
+        assert!(e.array("result").is_none());
+    }
 }
 
 #[test]
@@ -173,6 +251,8 @@ fn jsondecode_rejects_malformed_text() {
         ("01", "after the JSON value"),
         ("1.", "decimal point"),
         ("1e", "exponent"),
+        ("[1,2e]", "exponent"),
+        ("[1,2.]", "decimal point"),
         ("[1,]", "expected a value"),
         ("tru", "expected a value"),
         ("\"open", "unterminated string"),
@@ -381,7 +461,7 @@ fn readcell_headers_delimiters_and_ranges() {
     fs::write(dir.path().join("empty.csv"), "").unwrap();
     check(&mut e, "isequal(size(readcell('empty.csv')), [0 0])");
     for (expr, part) in [
-        ("readcell('nope.csv')", "unable to open"),
+        ("readcell('nope.csv')", "Unable to find or open 'nope.csv'"),
         (
             "readcell('mixed.csv', 'NumHeaderLines', 1, 'Range', 'A1')",
             "not both",
@@ -537,6 +617,27 @@ fn spreadsheets_read_with_sheet_and_range() {
     );
     run(&mut e, "[n, t] = xlsread('book.xlsx', 'Empty');");
     check(&mut e, "isempty(n) && iscell(t) && isempty(t)");
+}
+
+#[test]
+fn sheetnames_lists_every_sheet_in_order() {
+    let (mut e, dir) = engine();
+    run(&mut e, "names = sheetnames('book.xlsx');");
+    check(&mut e, "isstring(names) && isequal(size(names), [3 1])");
+    check(&mut e, "names(2) == \"Offset\" && names(3) == \"Empty\"");
+    check(
+        &mut e,
+        "isequal(readcell('book.xlsx', 'Sheet', names(2)), readcell('book.xlsx', 'Sheet', 2))",
+    );
+    fs::write(dir.path().join("bad.xlsx"), b"not a zip archive").unwrap();
+    for (code, part) in [
+        ("sheetnames('bad.xlsx')", "Unable to read spreadsheet"),
+        ("sheetnames('missing.xlsx')", "Unable to open spreadsheet"),
+        ("sheetnames()", "sheetnames(filename)"),
+    ] {
+        let error = e.execute(code).unwrap_err();
+        assert!(error.contains(part), "{code}: {error}");
+    }
 }
 
 #[test]

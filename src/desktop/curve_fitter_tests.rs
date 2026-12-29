@@ -345,6 +345,28 @@ mod curve_fitter_tests {
         assert!(script.contains("opts.Upper = [Inf -0.7];\n"), "{script}");
         assert!(!script.contains("Lower"), "{script}");
         assert!((shown(&host).coefficients[1].value + 0.7).abs() < 1e-6);
+        // b stands at its limit: it is fixed, and a has the interval of a line
+        // through the origin on exp(-0.7*x), with 31 - 1 degrees of freedom.
+        let [a, b] = &shown(&host).coefficients[..] else {
+            panic!("two coefficients")
+        };
+        assert!(b.fixed && !a.fixed);
+        let mut engine = matrust::Engine::default();
+        engine.execute(DATA).unwrap();
+        let e: Vec<f64> = values(&engine, "x").iter().map(|x| (-0.7 * x).exp()).collect();
+        let y = values(&engine, "ye");
+        let ee: f64 = e.iter().map(|e| e * e).sum();
+        let best = e.iter().zip(&y).map(|(e, y)| e * y).sum::<f64>() / ee;
+        let rest: f64 = e.iter().zip(&y).map(|(e, y)| (y - best * e).powi(2)).sum();
+        // The 97.5 % point of Student's t with 30 degrees of freedom.
+        let half = 2.042_272_456_301_238 * (rest / 30. / ee).sqrt();
+        for (got, want) in [
+            (a.value, best),
+            (a.lower, best - half),
+            (a.upper, best + half),
+        ] {
+            assert!((got - want).abs() < 1e-5, "{got} {want}");
+        }
         // A start point needs every coefficient.
         host.app
             .fit_mut()
@@ -788,6 +810,106 @@ mod curve_fitter_tests {
         assert_eq!(app.toolkits.apps.curve.app.fits.len(), 2);
     }
 
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn curve_fitter_a_half_typed_equation_is_no_mistake_and_moves_nothing() {
+        let size = egui::vec2(1440., 1000.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        open_with_data(&mut app, &ctx, size);
+        let spec = &mut app.toolkits.apps.curve.app.fit_mut().spec;
+        spec.set_family(Family::Custom);
+        spec.equation = "a*x + b".into();
+        settle(&mut app, &ctx, size, |host| {
+            host.app
+                .fit()
+                .result
+                .as_ref()
+                .is_some_and(|r| r.coefficients.len() == 2)
+        });
+        app_framework_tests::click_left(&mut app, &ctx, size, "a*x + b");
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::End)]);
+        // The coefficient table under the equation, by its first heading.
+        let table = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| text_position(&s.shape, "Start"))
+                .expect("the coefficient table")
+                .y
+        };
+        let still = table(&frame_at(&mut app, &ctx, size, vec![]));
+        for text in [" ", "+", " ", "s", "i", "n", "("] {
+            frame_at(&mut app, &ctx, size, vec![egui::Event::Text(text.into())]);
+            // Long enough for the engine's answer to the half-typed text.
+            for _ in 0..10 {
+                let output = frame_at(&mut app, &ctx, size, vec![]);
+                let red = app_framework_tests::red_texts(&ctx, &output);
+                assert!(red.is_empty(), "after {text:?}: {red:?}");
+                assert_eq!(table(&output), still, "after {text:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert_eq!(
+            app.toolkits.apps.curve.app.fit().spec.equation,
+            "a*x + b + sin("
+        );
+        // Leaving the field with the mistake in it says so.
+        frame_at(&mut app, &ctx, size, vec![key(egui::Key::Enter)]);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let output = frame_at(&mut app, &ctx, size, vec![]);
+            if !app_framework_tests::red_texts(&ctx, &output).is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no message");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn curve_fitter_limits_and_intervals_are_shown_whole() {
+        let size = egui::vec2(1440., 1000.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run(DATA.into());
+        finish(&mut app);
+        app.toolkits.open_tool(Tool::App(AppKind::CurveFitter));
+        let spec = &mut app.toolkits.apps.curve.app.fit_mut().spec;
+        (spec.x, spec.y) = ("x".into(), "ye".into());
+        spec.set_family(Family::Exponential);
+        for (name, start) in [("a", "1.2345"), ("b", "-0.0588")] {
+            let limits = [start.into(), "-1234.5".into(), "9876.5".into()];
+            spec.bounds.insert(name.into(), limits);
+        }
+        let output = settle(&mut app, &ctx, size, |host| {
+            host.app.fit().result.is_some()
+        });
+        let texts = clear_panes_texts(&output);
+        for value in ["1.2345", "-0.0588", "-1234.5", "9876.5"] {
+            let field = texts.iter().find(|t| t.text == value).unwrap();
+            assert!(field.clip.contains_rect(field.glyphs), "{value} is cut off");
+        }
+        // Every interval ends inside the column, so nothing scrolls sideways.
+        let result = app.toolkits.apps.curve.app.fit().result.clone().unwrap();
+        for c in &result.coefficients {
+            let interval = format!("({}, {})", apps::short(c.lower), apps::short(c.upper));
+            let shown = apps::estimate(c.value, &interval);
+            let text = texts.iter().find(|t| t.text == shown).unwrap();
+            assert!(text.glyphs.right() <= size.x - tokens::L, "{shown}");
+            assert!(text.clip.contains_rect(text.glyphs), "{shown} is cut off");
+        }
+    }
+
     #[test]
     fn curve_fitter_export_creates_the_fit_without_clobbering() {
         let size = egui::vec2(1440., 900.);
@@ -811,6 +933,7 @@ mod curve_fitter_tests {
         assert!(app.variables.contains_key("fittedmodel1"), "{}", app.status);
         assert!(app.variables.contains_key("goodness"));
         assert!(app.toolkits.apps.curve.message.contains("fittedmodel1"));
+        assert!(app.figure.is_none(), "Export draws nothing");
         // The exported fit (a handle of the workspace's engine) has the
         // coefficients and goodness the app shows.
         app.run(

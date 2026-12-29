@@ -7,7 +7,7 @@ use crate::filter_spec::{
     Field, KAISER, MaskBand, Method, RESPONSES, Spec, Structure, Units, WINDOWS,
 };
 use crate::panels::PaneBorder;
-use crate::response_plot::Series;
+use crate::response_plot::{Chart, Series, YAxis};
 use crate::theme::ThemedScrollArea;
 
 const SPECS_WIDTH: f32 = 320.;
@@ -81,6 +81,7 @@ impl Toolkits {
                 .map(|(_, m)| m.as_str())
         };
         let designed_order = self.preview.preview().map(|p| p.order);
+        let before = self.spec.clone();
         let spec = &mut self.spec;
         row(ui, "Response", None, |ui| {
             let mut response = spec.response;
@@ -228,6 +229,9 @@ impl Toolkits {
                     spec.structure = Structure::Direct;
                 }
             });
+        }
+        if *spec != before {
+            spec.settle(&before);
         }
         ui.add_space(crate::tokens::S);
         mask_picture(ui, spec);
@@ -508,6 +512,133 @@ fn edges(
     });
 }
 
+/// The bands of the limits picture in screen points.
+pub(super) struct MaskShape {
+    rect: egui::Rect,
+    inner: egui::Rect,
+    top: f32,
+    bottom: f32,
+}
+impl MaskShape {
+    pub(super) fn new(rect: egui::Rect) -> Self {
+        let inner = rect.shrink2(egui::vec2(8., 12.));
+        Self {
+            rect,
+            inner,
+            top: inner.top() + 8.,
+            bottom: inner.bottom() - 12.,
+        }
+    }
+    fn x(&self, f: f64) -> f32 {
+        self.inner.left() + self.inner.width() * f as f32
+    }
+    /// The pass band hangs from its level, the stop band stands on the axis.
+    pub(super) fn band(&self, band: &MaskBand) -> egui::Rect {
+        let y = if band.pass {
+            self.top..=self.top + 12.
+        } else {
+            (self.bottom - 32.)..=self.bottom
+        };
+        egui::Rect::from_x_y_ranges(self.x(band.f0)..=self.x(band.f1), y)
+    }
+    /// Every name of the picture and its place.
+    pub(super) fn names(
+        &self,
+        spec: &Spec,
+        mask: &[MaskBand],
+        size: impl Fn(&str) -> egui::Vec2,
+    ) -> Vec<(&'static str, egui::Rect)> {
+        let fields = spec.fields();
+        let mut names = Vec::new();
+        for (field, name, pass) in [
+            (Field::Apass, "Apass", true),
+            (Field::Astop, "Astop", false),
+        ] {
+            let taken: Vec<egui::Rect> = names.iter().map(|(_, place)| *place).collect();
+            if fields.contains(&field)
+                && let Some(place) = self.level_name(mask, pass, size(name), &taken)
+            {
+                names.push((name, place));
+            }
+        }
+        names.extend(self.edge_names(mask, size));
+        names
+    }
+    /// The edge names under the axis, one per band: at its inner edge, or
+    /// centred when both of its edges are inside. Names that would leave the
+    /// picture or print on each other move apart in their order.
+    fn edge_names(
+        &self,
+        mask: &[MaskBand],
+        size: impl Fn(&str) -> egui::Vec2,
+    ) -> Vec<(&'static str, egui::Rect)> {
+        let mut names: Vec<(&'static str, egui::Rect)> = mask
+            .iter()
+            .filter_map(|band| {
+                let name = if band.pass { "Fpass" } else { "Fstop" };
+                let size = size(name);
+                let left = match (band.f0 > 0., band.f1 < 1.) {
+                    (true, true) => self.x((band.f0 + band.f1) / 2.) - size.x / 2.,
+                    (true, false) => self.x(band.f0),
+                    (false, true) => self.x(band.f1) - size.x,
+                    (false, false) => return None,
+                };
+                let corner = egui::pos2(left, self.bottom + 2.);
+                Some((name, egui::Rect::from_min_size(corner, size)))
+            })
+            .collect();
+        names.sort_by(|a, b| a.1.center().x.total_cmp(&b.1.center().x));
+        let mut least = self.rect.left() + 2.;
+        for (_, r) in &mut names {
+            *r = r.translate(egui::vec2((least - r.left()).max(0.), 0.));
+            least = r.right() + crate::tokens::XS;
+        }
+        let mut most = self.rect.right() - 2.;
+        for (_, r) in names.iter_mut().rev() {
+            *r = r.translate(egui::vec2((most - r.right()).min(0.), 0.));
+            most = r.left() - crate::tokens::XS;
+        }
+        names
+    }
+    /// The place of Apass (`pass`) or Astop: inside the first of its bands,
+    /// at its left end. Where a narrow band has no room for the name without
+    /// touching another band or `taken`, further along or beside the band.
+    fn level_name(
+        &self,
+        mask: &[MaskBand],
+        pass: bool,
+        size: egui::Vec2,
+        taken: &[egui::Rect],
+    ) -> Option<egui::Rect> {
+        let bands = || mask.iter().filter(move |b| b.pass == pass);
+        let inside = if pass {
+            self.top + 14.
+        } else {
+            self.bottom - 46.
+        };
+        let beside = if pass { self.top } else { self.bottom - 24. };
+        let within = bands().flat_map(|b| {
+            let (x0, x1) = (self.x(b.f0), self.x(b.f1));
+            let lefts = [x0 + 2., (x0 + x1 - size.x) / 2., x1 - 2. - size.x];
+            lefts.map(|x| egui::pos2(x, inside))
+        });
+        let next_to = bands().flat_map(|b| {
+            let (x0, x1) = (self.x(b.f0), self.x(b.f1));
+            [x1 + 4., x0 - 4. - size.x].map(|x| egui::pos2(x, beside))
+        });
+        let mut places = within
+            .chain(next_to)
+            .map(|corner| egui::Rect::from_min_size(corner, size));
+        places.find(|place| {
+            // Letters do not fill their box: a shared border is no contact.
+            let ink = place.shrink(1.);
+            self.rect.contains_rect(*place)
+                && !mask.iter().any(|b| ink.intersects(self.band(b)))
+                && !taken.iter().any(|t| ink.intersects(*t))
+        })
+    }
+}
+
 /// Small static picture of the spec: passbands as a band under 0 dB,
 /// stopbands as blocks below −Astop, with the edge names.
 fn mask_picture(ui: &mut egui::Ui, spec: &Spec) {
@@ -521,85 +652,33 @@ fn mask_picture(ui: &mut egui::Ui, spec: &Spec) {
         egui::Stroke::new(1., p.hairline),
         egui::StrokeKind::Inside,
     );
+    let font = egui::FontId::proportional(crate::tokens::CAPTION);
     if mask.is_empty() {
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
             "No spec mask for this response",
-            egui::FontId::proportional(crate::tokens::CAPTION),
+            font,
             p.text_muted,
         );
         return;
     }
-    let inner = rect.shrink2(egui::vec2(8., 12.));
-    let x = |f: f64| inner.left() + inner.width() * f as f32;
-    let top = inner.top() + 8.;
-    let bottom = inner.bottom() - 12.;
-    let font = egui::FontId::proportional(crate::tokens::CAPTION);
-    for MaskBand { f0, f1, pass, .. } in &mask {
-        let (x0, x1) = (x(*f0), x(*f1));
-        if *pass {
-            let band = egui::Rect::from_x_y_ranges(x0..=x1, top..=top + 12.);
-            painter.rect_filled(band, 0., p.accent_soft);
-            painter.line_segment(
-                [band.left_top(), band.right_top()],
-                egui::Stroke::new(1., p.text),
-            );
-        } else {
-            let block = egui::Rect::from_x_y_ranges(x0..=x1, (bottom - 32.)..=bottom);
-            painter.rect_filled(block, 0., p.accent_soft);
-            painter.line_segment(
-                [block.left_top(), block.right_top()],
-                egui::Stroke::new(1., p.text),
-            );
-        }
+    let shape = MaskShape::new(rect);
+    for band in &mask {
+        let r = shape.band(band);
+        painter.rect_filled(r, 0., p.accent_soft);
+        painter.line_segment([r.left_top(), r.right_top()], egui::Stroke::new(1., p.text));
     }
-    // Edge labels under the axis.
     painter.line_segment(
         [
-            egui::pos2(inner.left(), bottom),
-            egui::pos2(inner.right(), bottom),
+            egui::pos2(shape.inner.left(), shape.bottom),
+            egui::pos2(shape.inner.right(), shape.bottom),
         ],
         egui::Stroke::new(1., p.text_muted),
     );
-    // One edge name per band: at its inner edge, or centred when both of its
-    // edges are inside, so a close pair of edges never prints on top of itself.
-    let label = |pos: egui::Pos2, align: egui::Align2, text: &str| {
-        painter.text(pos, align, text, font.clone(), p.text_muted);
-    };
-    for band in &mask {
-        let name = if band.pass { "Fpass" } else { "Fstop" };
-        let y = bottom + 2.;
-        match (band.f0 > 0., band.f1 < 1.) {
-            (true, true) => label(
-                egui::pos2(x((band.f0 + band.f1) / 2.), y),
-                egui::Align2::CENTER_TOP,
-                name,
-            ),
-            (true, false) => label(egui::pos2(x(band.f0), y), egui::Align2::LEFT_TOP, name),
-            (false, true) => label(egui::pos2(x(band.f1), y), egui::Align2::RIGHT_TOP, name),
-            (false, false) => {}
-        }
-    }
-    let fields = spec.fields();
-    // Ripple and attenuation names sit inside their first band.
-    if fields.contains(&Field::Apass)
-        && let Some(band) = mask.iter().find(|b| b.pass)
-    {
-        label(
-            egui::pos2(x(band.f0) + 2., top + 14.),
-            egui::Align2::LEFT_TOP,
-            "Apass",
-        );
-    }
-    if fields.contains(&Field::Astop)
-        && let Some(band) = mask.iter().find(|b| !b.pass)
-    {
-        label(
-            egui::pos2(x(band.f0) + 2., bottom - 46.),
-            egui::Align2::LEFT_TOP,
-            "Astop",
-        );
+    let galley = |name: &str| painter.layout_no_wrap(name.to_owned(), font.clone(), p.text_muted);
+    for (name, place) in shape.names(spec, &mask, |name| galley(name).size()) {
+        painter.galley(place.min, galley(name), p.text_muted);
     }
 }
 
@@ -607,8 +686,11 @@ fn trace_color() -> egui::Color32 {
     crate::response_plot::series_color(0)
 }
 
-fn plot(id: &str, height: f32, x: &str, y: &str) -> egui_plot::Plot<'static> {
-    crate::response_plot::plot(("designer_plot", id.to_owned()), height, x, y)
+fn ends(x: &[f64]) -> [f64; 2] {
+    [
+        x.first().copied().unwrap_or(0.),
+        x.last().copied().unwrap_or(0.),
+    ]
 }
 
 fn curve(
@@ -620,17 +702,31 @@ fn curve(
     x: &[f64],
     y: &[f64],
 ) {
-    plot(id, height, x_label, y_label).show(ui, |plot_ui| {
-        crate::response_plot::curves(
-            plot_ui,
-            &[Series {
-                name: y_label,
-                color: trace_color(),
-                x,
-                y,
-            }],
-        );
-    });
+    let chart = Chart {
+        id,
+        view: "",
+        height,
+        x_label,
+        y_label,
+        x_range: ends(x),
+        y_axis: YAxis::curves(y_label, y.iter().copied()),
+    };
+    crate::response_plot::show(
+        ui,
+        &chart,
+        |plot| plot,
+        |plot_ui| {
+            crate::response_plot::curves(
+                plot_ui,
+                &[Series {
+                    name: y_label,
+                    color: trace_color(),
+                    x,
+                    y,
+                }],
+            );
+        },
+    );
 }
 
 fn magnitude(ui: &mut egui::Ui, preview: &Preview, height: f32) {
@@ -644,56 +740,95 @@ fn magnitude(ui: &mut egui::Ui, preview: &Preview, height: f32) {
     let y: Vec<f64> = preview.magnitude_db.iter().map(|v| v.max(floor)).collect();
     let scale = preview.freq_scale;
     let mask_color = p.warning;
-    plot("magnitude", height, preview.freq_label, "Magnitude (dB)").show(ui, |plot_ui| {
-        for band in &preview.mask {
-            let (x0, x1) = (band.f0 * scale, band.f1 * scale);
-            let lines: Vec<f64> = match (band.pass, band.db) {
-                (true, Some(apass)) => vec![0., -apass],
-                (true, None) => vec![0.],
-                (false, Some(astop)) => vec![-astop],
-                (false, None) => vec![],
-            };
-            for level in lines {
-                plot_ui.line(
-                    egui_plot::Line::new("Spec mask", vec![[x0, level], [x1, level]])
-                        .color(mask_color)
-                        .style(egui_plot::LineStyle::dashed_dense())
-                        .width(1.),
-                );
+    let chart = Chart {
+        id: "magnitude",
+        view: "",
+        height,
+        x_label: preview.freq_label,
+        y_label: "Magnitude (dB)",
+        x_range: ends(&preview.freq),
+        y_axis: YAxis::curves("Magnitude (dB)", y.iter().copied()),
+    };
+    crate::response_plot::show(
+        ui,
+        &chart,
+        |plot| plot,
+        |plot_ui| {
+            for band in &preview.mask {
+                let (x0, x1) = (band.f0 * scale, band.f1 * scale);
+                let lines: Vec<f64> = match (band.pass, band.db) {
+                    (true, Some(apass)) => vec![0., -apass],
+                    (true, None) => vec![0.],
+                    (false, Some(astop)) => vec![-astop],
+                    (false, None) => vec![],
+                };
+                for level in lines {
+                    plot_ui.line(
+                        egui_plot::Line::new("Spec mask", vec![[x0, level], [x1, level]])
+                            .color(mask_color)
+                            .style(egui_plot::LineStyle::dashed_dense())
+                            .width(1.),
+                    );
+                }
             }
-        }
-        crate::response_plot::curves(
-            plot_ui,
-            &[Series {
-                name: "Magnitude",
-                color: trace_color(),
-                x: &preview.freq,
-                y: &y,
-            }],
-        );
-    });
+            crate::response_plot::curves(
+                plot_ui,
+                &[Series {
+                    name: "Magnitude",
+                    color: trace_color(),
+                    x: &preview.freq,
+                    y: &y,
+                }],
+            );
+        },
+    );
 }
 
 fn stems(ui: &mut egui::Ui, id: &str, height: f32, values: &[f64]) {
     let samples: Vec<f64> = (0..values.len()).map(|n| n as f64).collect();
-    plot(id, height, "Samples", "Amplitude").show(ui, |plot_ui| {
-        crate::response_plot::stems(
-            plot_ui,
-            &[Series {
-                name: id,
-                color: trace_color(),
-                x: &samples,
-                y: values,
-            }],
-        );
-    });
+    let chart = Chart {
+        id,
+        view: "",
+        height,
+        x_label: "Samples",
+        y_label: "Amplitude",
+        x_range: ends(&samples),
+        y_axis: YAxis::Data,
+    };
+    crate::response_plot::show(
+        ui,
+        &chart,
+        |plot| plot,
+        |plot_ui| {
+            crate::response_plot::stems(
+                plot_ui,
+                &[Series {
+                    name: id,
+                    color: trace_color(),
+                    x: &samples,
+                    y: values,
+                }],
+            );
+        },
+    );
 }
 
 fn pole_zero(ui: &mut egui::Ui, preview: &Preview, height: f32) {
     let p = crate::tokens::palette(ui.ctx());
-    plot("pole_zero", height, "Real part", "Imaginary part")
-        .data_aspect(1.)
-        .show(ui, |plot_ui| {
+    let chart = Chart {
+        id: "pole_zero",
+        view: "",
+        height,
+        x_label: "Real part",
+        y_label: "Imaginary part",
+        x_range: [0.; 2],
+        y_axis: YAxis::Data,
+    };
+    crate::response_plot::show(
+        ui,
+        &chart,
+        |plot| plot.data_aspect(1.),
+        |plot_ui| {
             crate::response_plot::pole_zero(
                 plot_ui,
                 p.text_muted,
@@ -706,7 +841,8 @@ fn pole_zero(ui: &mut egui::Ui, preview: &Preview, height: f32) {
                     marks: &[],
                 }],
             );
-        });
+        },
+    );
 }
 
 pub(super) fn coefficient_text(preview: &Preview) -> String {

@@ -31,41 +31,10 @@ impl Engine {
             }
         };
         let text = if self.display.wrap_help {
-            wrap_prose(&text, self.display.width)
+            crate::help::wrap_prose(&text, self.display.width)
         } else {
             text
         };
         self.emit(out, text)
     }
-}
-
-/// Help pages are prose: lines wider than the console wrap at spaces (MATLAB
-/// prints help pre-wrapped), so they read without side-scrolling. Indented
-/// lines (code, tables) keep their layout.
-pub(crate) fn wrap_prose(text: &str, width: usize) -> String {
-    let width = width.max(40);
-    let mut result = String::with_capacity(text.len());
-    for (i, line) in text.split('\n').enumerate() {
-        if i > 0 {
-            result.push('\n');
-        }
-        if line.chars().count() <= width || line.starts_with(char::is_whitespace) {
-            result.push_str(line);
-            continue;
-        }
-        let mut column = 0;
-        for word in line.split(' ') {
-            let len = word.chars().count();
-            if column > 0 && column + 1 + len > width {
-                result.push_str("\n    ");
-                column = 4;
-            } else if column > 0 {
-                result.push(' ');
-                column += 1;
-            }
-            result.push_str(word);
-            column += len;
-        }
-    }
-    result
 }

@@ -502,6 +502,8 @@ pub(super) struct SignalPartition {
     pub(super) uo_idx: Vec<usize>,
     in_names: Vec<String>,
     out_names: Vec<String>,
+    in_units: Vec<String>,
+    out_units: Vec<String>,
 }
 
 pub(super) fn init_signals(
@@ -513,16 +515,14 @@ pub(super) fn init_signals(
     let Array::Struct(s) = plant_arr else {
         return Err("mpc: plant must be an LTI model".into());
     };
-    let in_names = s
-        .field_index("InputName")
-        .and_then(|i| s.get(i, 0).ok())
-        .map(|a| extract_signal_names(a.as_ref(), nu, &e.cancel))
-        .unwrap_or_else(|| vec![String::new(); nu]);
-    let out_names = s
-        .field_index("OutputName")
-        .and_then(|i| s.get(i, 0).ok())
-        .map(|a| extract_signal_names(a.as_ref(), ny, &e.cancel))
-        .unwrap_or_else(|| vec![String::new(); ny]);
+    let texts = |field, count| {
+        s.field_index(field)
+            .and_then(|i| s.get(i, 0).ok())
+            .map(|a| extract_signal_names(a.as_ref(), count, &e.cancel))
+            .unwrap_or_else(|| vec![String::new(); count])
+    };
+    let [in_names, in_units] = ["InputName", "InputUnit"].map(|field| texts(field, nu));
+    let [out_names, out_units] = ["OutputName", "OutputUnit"].map(|field| texts(field, ny));
 
     let in_cats = if let Some(ig_idx) = s.field_index("InputGroup") {
         let ig = s.get(ig_idx, 0)?;
@@ -597,10 +597,12 @@ pub(super) fn init_signals(
         uo_idx,
         in_names,
         out_names,
+        in_units,
+        out_units,
     })
 }
 
-fn default_mv(name: String) -> MvSpec {
+fn default_mv(name: String, units: String) -> MvSpec {
     MvSpec {
         min: Matrix::scalar(f64::NEG_INFINITY),
         max: Matrix::scalar(f64::INFINITY),
@@ -612,19 +614,19 @@ fn default_mv(name: String) -> MvSpec {
         rate_max_ecr: Matrix::scalar(0.),
         target: MvTarget::Nominal,
         name,
-        units: String::new(),
+        units,
         scale_factor: 1.,
     }
 }
 
-fn default_ov(name: String) -> OvSpec {
+fn default_ov(name: String, units: String) -> OvSpec {
     OvSpec {
         min: Matrix::scalar(f64::NEG_INFINITY),
         max: Matrix::scalar(f64::INFINITY),
         min_ecr: Matrix::scalar(1.),
         max_ecr: Matrix::scalar(1.),
         name,
-        units: String::new(),
+        units,
         scale_factor: 1.,
     }
 }
@@ -667,6 +669,8 @@ pub(super) fn construct(
         uo_idx,
         in_names,
         out_names,
+        in_units,
+        out_units,
     } = init_signals(e, &plant_arr, nu, ny)?;
     reject_mv_direct_feedthrough(&dd, &mv_idx)?;
 
@@ -695,16 +699,20 @@ pub(super) fn construct(
 
     let mv: Vec<MvSpec> = mv_idx
         .iter()
-        .map(|&i| default_mv(in_names[i].clone()))
+        .map(|&i| default_mv(in_names[i].clone(), in_units[i].clone()))
         .collect();
     // Public OV properties use physical plant output order.
-    let ov: Vec<OvSpec> = out_names.iter().cloned().map(default_ov).collect();
+    let ov: Vec<OvSpec> = out_names
+        .into_iter()
+        .zip(out_units)
+        .map(|(name, units)| default_ov(name, units))
+        .collect();
     let dv: Vec<DvSpec> = md_idx
         .iter()
         .chain(ud_idx.iter())
         .map(|&i| DvSpec {
             name: in_names[i].clone(),
-            units: String::new(),
+            units: in_units[i].clone(),
             scale_factor: 1.,
         })
         .collect();

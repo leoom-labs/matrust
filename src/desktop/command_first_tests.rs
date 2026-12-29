@@ -523,15 +523,71 @@ fn multiline_shift_arrows_on_edge_lines_do_not_recall_history() {
 fn command_input_gets_focus_back_after_a_run_that_kept_it_disabled() {
     let (ctx,mut app,size)=multiline_fixture();
     let input=egui::Id::new("command_input");
-    multiline_type(&mut app,&ctx,size,"pause(0.3)");
+    multiline_type(&mut app,&ctx,size,"disp(8)");
+    // Keep the real reply queued through the disabled frame, even on a layout retry.
+    let (_sender, empty) = std::sync::mpsc::channel();
+    let replies = std::mem::replace(&mut app.worker.receive, empty);
     command_first_key(&mut app,&ctx,size,egui::Key::Enter,egui::Modifiers::NONE);
     frame_at(&mut app,&ctx,size,vec![]);
     assert!(app.busy);
     assert!(!ctx.memory(|m|m.has_focus(input)),"a disabled field cannot keep focus");
+    app.worker.receive = replies;
     finish(&mut app);
+    assert!(app.console.iter().any(|line| line.trim() == "8"), "{:?}", app.console);
     frame_at(&mut app,&ctx,size,vec![]);
     frame_at(&mut app,&ctx,size,vec![]);
     assert!(ctx.memory(|m|m.has_focus(input)));
     multiline_type(&mut app,&ctx,size,"disp(9)");
     assert_eq!(app.command,"disp(9)");
+}
+#[test]
+fn command_input_with_focus_shows_no_scroll_bar_and_lets_the_program_rest() {
+    // The window of a 1920x984 screen at several scales.
+    for scale in [1., 1.25, 1.5, 1.875] {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(scale);
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        let size = egui::vec2(1920. / scale, 984. / scale);
+        let mut time = 0.;
+        let mut picture = |app: &mut Workspace| {
+            let output = crate::headless::run(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |root| app.ui(root),
+            );
+            // The window system draws again after the wait that the picture asks for.
+            let wait = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            time += wait.as_secs_f64().clamp(1. / 60., 1.);
+            (time, output)
+        };
+        for _ in 0..3 {
+            picture(&mut app);
+        }
+        focus_command(&app, &ctx);
+        while picture(&mut app).0 < 5. {}
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("command_input"))));
+        let mut pictures = 0;
+        loop {
+            let (time, output) = picture(&mut app);
+            pictures += 1;
+            assert!(
+                output.platform_output.ime.is_none_or(|ime| !ime.should_interrupt_composition),
+                "scale {scale}: the text entry starts again in every picture"
+            );
+            if time > 15. {
+                break;
+            }
+        }
+        // The cursor blinks once a second; egui takes a few pictures for each change.
+        assert!(pictures <= 70, "scale {scale}: {pictures} pictures in 10 s");
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<bool>(egui::Id::new("command_input").with("scroll_bar"))),
+            Some(false),
+            "scale {scale}: a scroll bar beside one line"
+        );
+    }
 }

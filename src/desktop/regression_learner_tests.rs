@@ -7,7 +7,7 @@ mod regression_learner_tests {
         script_text,
     };
     use apps::{App, AppKind, Host, Snapshot};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn data(nonlinear: bool) -> matrust::Engine {
         let mut state = 1121_u32;
@@ -126,11 +126,19 @@ mod regression_learner_tests {
         engine
             .execute(&script)
             .unwrap_or_else(|e| panic!("{e}\n{script}"));
-        engine
-            .execute("shown = [rl_result.rmse rl_result.rsquared rl_result.mse rl_result.mae];")
-            .unwrap();
+        // The preview runs the same functions and reads the validation results.
+        let preview = host.app.execution_script(ws).unwrap();
+        assert_eq!(
+            apps::split_local_functions(&script).1,
+            apps::split_local_functions(&preview).1
+        );
+        let mut shown = matrust::Engine::default();
+        for (name, array) in source.workspace() {
+            shown.insert_array(&name, array).unwrap();
+        }
+        shown.execute(&preview).unwrap();
         let result = host.app.models[host.app.selected].result.as_ref().unwrap();
-        for (a, b) in values(&engine, "shown").iter().zip(metrics(result)) {
+        for (a, b) in values(&shown, "rl_metrics").iter().zip(metrics(result)) {
             assert!(a == &b || (a.is_nan() && b.is_nan()), "{a} != {b}");
         }
         for (label, value) in [
@@ -158,6 +166,7 @@ mod regression_learner_tests {
                 Preset::Bagged,
             ] {
                 let mut host = Host::new(RegressionLearner::default());
+                host.app.export_predictions = true;
                 host.app.models = vec![ModelEntry::new(preset)];
                 host.app.models[0].model.gp_linear_basis = nonlinear;
                 host.app.train(&ws, false);
@@ -169,7 +178,7 @@ mod regression_learner_tests {
                     host.app.message
                 );
                 let engine = reproduce(&host, &source, &ws);
-                assert_eq!(values(&engine, "rl_predictions").len(), 200);
+                assert_eq!(values(&engine, "validationPredictions").len(), 200);
                 assert!(host.app.models[0].result.as_ref().unwrap().seconds >= 0.);
             }
         }
@@ -448,6 +457,13 @@ mod regression_learner_tests {
                 .unwrap()
                 .contains("'MinLeafSize', 36")
         );
+        // The limit is said in words, not with the 300 zeros of the smallest number.
+        let mut svm = ModelSpec::new(Preset::GaussianSvm);
+        svm.scale = "0".into();
+        assert_eq!(
+            svm.fit_call("X", "y").unwrap_err(),
+            "Regression Learner: Kernel scale must be above 0, at most 1000000000"
+        );
         let mut bad = Spec::default();
         for seed in ["NaN", "Inf", "-1", "1e20", "1.5"] {
             bad.seed = seed.into();
@@ -489,7 +505,7 @@ mod regression_learner_tests {
             "mrexp_had",
             "mrexp_complete",
             "matrust_export_error",
-            "rl_result",
+            "regressionLearnerPrepare",
             "regressionLearnerRun",
             "regressionLearnerRobust",
             "a); injected = 7; %",
@@ -550,6 +566,188 @@ mod regression_learner_tests {
         // Editing settings keeps the displayed fit and its saved configuration.
         host.app.spec.folds = "7".into();
         assert!(host.app.script(&ws).unwrap().contains("'KFold', 5"));
+    }
+
+    #[test]
+    fn regression_learner_export_leaves_only_the_chosen_names() {
+        let source = data(false);
+        let ws = workspace(&source);
+        for (preset, predictions) in [(Preset::Linear, false), (Preset::Robust, true)] {
+            let mut host = trained(Spec::default(), preset, &ws);
+            host.app.export_predictions = predictions;
+            let Some(toolkits::Action::ExportScript(export)) = host.export(&ws) else {
+                panic!("export action");
+            };
+            let Some(toolkits::Action::SaveAppScript(_, saved)) = host.generate(&ws, 0) else {
+                panic!("save action");
+            };
+            let mut names = BTreeSet::from(["X", "y", "trainedModel"]);
+            if predictions {
+                names.insert("validationPredictions");
+            }
+            for code in [export, saved] {
+                let mut engine = data(false);
+                engine.execute(&code).unwrap();
+                let workspace = engine.workspace();
+                let left: BTreeSet<_> = workspace.keys().map(String::as_str).collect();
+                assert_eq!(left, names);
+            }
+        }
+    }
+
+    fn frame(host: &mut Host<RegressionLearner>, ws: &Snapshot) -> egui::FullOutput {
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx);
+        crate::headless::run(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440., 1200.),
+                )),
+                ..Default::default()
+            },
+            |ui| apps::regression_learner::show(host, ui, ws, false, &mut None),
+        )
+    }
+    fn texts(output: &egui::FullOutput) -> Vec<(String, egui::Color32, Vec<String>)> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.galley.job.sections.first()?.format.color,
+                    t.galley.rows.iter().map(|r| r.text()).collect(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn regression_learner_says_what_is_missing_and_what_is_out_of_date() {
+        let mut source = data(false);
+        source
+            .execute("T = table(X(:,1), X(:,2), y, 'VariableNames', {'one','two','response'});")
+            .unwrap();
+        let ws = workspace(&source);
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx);
+        let p = crate::tokens::palette(&ctx);
+        let mut host = Host::new(RegressionLearner::default());
+        host.app.spec.use_table = true;
+        let seen = texts(&frame(&mut host, &ws));
+        let find = |seen: &[(String, egui::Color32, Vec<String>)], start: &str| {
+            seen.iter().find(|t| t.0.starts_with(start)).cloned()
+        };
+        assert_eq!(find(&seen, "Train the selected model").unwrap().1, p.text_muted);
+        // The only table is taken; the response is still to choose.
+        assert_eq!(host.app.spec.table, "T");
+        assert!(find(&seen, "Choose a variable").is_some());
+        host.app.spec.response = "response".into();
+        host.app.spec.predictors = vec!["one".into(), "two".into()];
+        host.app.train(&ws, false);
+        settle(&mut host.app);
+        host.app.view = View::PredictedActual;
+        let seen = texts(&frame(&mut host, &ws));
+        assert!(seen.iter().any(|t| t.0 == "Predicted"));
+        // The tab and the input field have this name, the axis no longer.
+        let count = |seen: &[(String, egui::Color32, Vec<String>)]| {
+            seen.iter().filter(|t| t.0 == "Response").count()
+        };
+        assert_eq!(count(&seen), 2);
+        host.app.view = View::Response;
+        assert_eq!(count(&texts(&frame(&mut host, &ws))), 3);
+        host.app.view = View::Models;
+        assert!(find(&texts(&frame(&mut host, &ws)), "Out of date").is_none());
+        host.app.spec.folds = "7".into();
+        assert!(find(&texts(&frame(&mut host, &ws)), "Out of date").is_some());
+        host.app.spec.folds = "5".into();
+        source.execute("T.response(1) = 0;").unwrap();
+        let later = workspace(&source);
+        let seen = texts(&frame(&mut host, &later));
+        assert!(find(&seen, "Out of date").is_some());
+        assert_eq!(find(&seen, "T changed.").unwrap().1, p.text_muted);
+        // A name that cannot be used is an error.
+        host.app.model_name = "T".into();
+        let seen = texts(&frame(&mut host, &ws));
+        assert_eq!(
+            find(&seen, "Regression Learner: output names").unwrap().1,
+            p.error
+        );
+        // Two tables: the user chooses.
+        source.execute("U = T;").unwrap();
+        let mut host = Host::new(RegressionLearner::default());
+        host.app.spec.use_table = true;
+        let seen = texts(&frame(&mut host, &workspace(&source)));
+        assert!(host.app.spec.table.is_empty());
+        assert!(find(&seen, "Choose a table").is_some());
+    }
+
+    /// Two groups beside a predictor near zero. At a size of 1e7 the margins have
+    /// no correct digits left, and the solver stops before its tolerance.
+    #[test]
+    fn regression_learner_shows_the_warning_of_a_fit() {
+        let mut source = matrust::Engine::default();
+        source
+            .execute(
+                "rng(1);g=[ones(60,1);2*ones(60,1)];X=[1e7*(g+0.4*randn(120,1)) 1e-3*randn(120,1)];y=g+0.1*randn(120,1);",
+            )
+            .unwrap();
+        let ws = workspace(&source);
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx);
+        let p = crate::tokens::palette(&ctx);
+        let warning = "Warning: fitrsvm: the solver stopped before it reached its tolerance";
+        let mut host = trained(Spec::default(), Preset::LinearSvm, &ws);
+        host.app.models.push(ModelEntry::new(Preset::Linear));
+        let find = |seen: &[(String, egui::Color32, Vec<String>)], start: &str| {
+            seen.iter().find(|t| t.0.starts_with(start)).cloned()
+        };
+        let seen = texts(&frame(&mut host, &ws));
+        assert_eq!(find(&seen, warning).unwrap().1, p.warning);
+        assert!(find(&seen, "Trained with a warning · 120 rows").is_some());
+        // The status line tells it, short and not in green.
+        let (message, status) = apps::regression_learner::status(&host);
+        assert!(message.starts_with("Trained with a warning · 120 rows"), "{message}");
+        assert!(!message.contains("solver"), "{message}");
+        assert_eq!(status, toolkits::AppStatus::Plain);
+        // It belongs to its model, not to the one beside it.
+        host.app.selected = 1;
+        host.app.train(&ws, false);
+        settle(&mut host.app);
+        let seen = texts(&frame(&mut host, &ws));
+        assert!(find(&seen, "Warning:").is_none());
+        assert!(find(&seen, "Trained with a warning").is_some());
+        assert!(find(&seen, "Trained · 120 rows").is_some());
+        assert_eq!(
+            apps::regression_learner::status(&host).1,
+            toolkits::AppStatus::Success
+        );
+        // What the warning advises helps.
+        host.app.selected = 0;
+        host.app.spec.standardize = true;
+        host.app.train(&ws, false);
+        settle(&mut host.app);
+        let seen = texts(&frame(&mut host, &ws));
+        assert!(find(&seen, "Warning:").is_none());
+        assert!(find(&seen, "Trained with a warning").is_none());
+    }
+
+    #[test]
+    fn regression_learner_call_breaks_between_words() {
+        let ws = workspace(&data(false));
+        let mut host = trained(Spec::default(), Preset::LinearSvm, &ws);
+        let seen = texts(&frame(&mut host, &ws));
+        let (_, _, lines) = seen
+            .into_iter()
+            .find(|t| t.0.starts_with("fitrsvm("))
+            .unwrap();
+        assert!(lines.len() > 1);
+        for line in &lines[..lines.len() - 1] {
+            assert!(line.trim_end().ends_with(','), "{lines:?}");
+        }
     }
 
     #[test]

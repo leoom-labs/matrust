@@ -111,7 +111,7 @@ fn script_op_and_cases_modes_run_tiny_cases() {
     assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
     let file = result(&dir.path().join("s.json"));
     let ids: Vec<&str> = file.cases.iter().map(|c| c.id.as_str()).collect();
-    assert_eq!(ids, ["script-1", "script-2"]);
+    assert_eq!(ids, ["tiny_one", "tiny_two"]);
     assert_eq!(file.cases[0].sha256, sha256_hex(b"y = 2 + 3;\n"));
     assert!(file.cases.iter().all(|c| c.error_kind == ErrorKind::None
         && c.checksum.is_none()

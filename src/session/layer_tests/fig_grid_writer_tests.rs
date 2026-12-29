@@ -280,7 +280,14 @@ fn unsupported_or_cancelled_grid_saves_preserve_existing_destination_and_source(
         let error =
             save_matlab_figure_with_theme(&path, &figure, BaseTheme::Light, &cancel).unwrap_err();
         assert!(
-            error.contains(["stairs/stem", "Automatic GridAlpha", "legends", "Cancelled"][case]),
+            error.contains(
+                [
+                    "stairs and stem",
+                    "Automatic GridAlpha",
+                    "legends",
+                    "Cancelled"
+                ][case]
+            ),
             "{error}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), old);

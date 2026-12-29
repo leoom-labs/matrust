@@ -289,17 +289,33 @@ pub fn patch_face_needs_triangulation(face: &[[f64; 2]]) -> bool {
 /// Output indices refer to the original outline; no internal diagonal is an edge.
 /// Degenerate/self-intersecting faces fall back to a vertex-1 fan.
 pub fn triangulate_patch_face(face: &[[f64; 2]]) -> Vec<[usize; 3]> {
+    triangulate_checked(face, || false).expect("uncancellable triangulation")
+}
+
+// One entry per rendering thread, at most 160 KiB on 64-bit hosts.
+type CachedFace = (Vec<[f64; 2]>, Vec<[usize; 3]>);
+thread_local! {
+    static LAST_FACE: std::cell::RefCell<Option<CachedFace>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn triangulate_checked(
+    face: &[[f64; 2]],
+    mut stopped: impl FnMut() -> bool,
+) -> Option<Vec<[usize; 3]>> {
+    if stopped() {
+        return None;
+    }
     let mut n = face.len();
     // Indexed padding and explicitly closed polygons repeat the final/first corner.
     while n > 3 && (face[n - 1] == face[n - 2] || face[n - 1] == face[0]) {
         n -= 1;
     }
     if n < 3 || face[..n].iter().flatten().any(|v| !v.is_finite()) {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let fan = || (1..n - 1).map(|i| [0, i, i + 1]).collect::<Vec<_>>();
     if n == 3 {
-        return fan();
+        return Some(fan());
     }
     // Normalize to keep orientation arithmetic finite for very large coordinates.
     let scale = face[..n]
@@ -317,15 +333,32 @@ pub fn triangulate_patch_face(face: &[[f64; 2]]) -> Vec<[usize; 3]> {
     };
     let area: f64 = (1..n - 1).map(|i| cross(0, i, i + 1)).sum();
     if area == 0. {
-        return fan();
+        return Some(fan());
     }
     let sign = area.signum();
     if (0..n).all(|i| cross(i, (i + 1) % n, (i + 2) % n) * sign >= 0.) {
-        return fan();
+        return Some(fan());
+    }
+    // Only cache costly concave outlines. Geometry is already transformed, so
+    // matching the whole outline also covers changed projections and axes.
+    let cacheable = (64..=4096).contains(&n);
+    if cacheable
+        && let Some(hit) = LAST_FACE.with_borrow(|cached| {
+            cached
+                .as_ref()
+                .filter(|(key, _)| key == &face[..n])
+                .map(|(_, triangles)| triangles.clone())
+        })
+    {
+        return Some(hit);
     }
     let mut remaining: Vec<_> = (0..n).collect();
     let mut triangles = Vec::with_capacity(n - 2);
+    let mut visits = 0usize;
     while remaining.len() > 3 {
+        if stopped() {
+            return None;
+        }
         let mut ear = None;
         for i in 0..remaining.len() {
             let a = remaining[(i + remaining.len() - 1) % remaining.len()];
@@ -336,6 +369,10 @@ pub fn triangulate_patch_face(face: &[[f64; 2]]) -> Vec<[usize; 3]> {
             }
             let mut occupied = false;
             for &p in &remaining {
+                visits += 1;
+                if visits.is_multiple_of(4096) && stopped() {
+                    return None;
+                }
                 if p != a
                     && p != b
                     && p != c
@@ -353,13 +390,16 @@ pub fn triangulate_patch_face(face: &[[f64; 2]]) -> Vec<[usize; 3]> {
             }
         }
         let Some((i, triangle)) = ear else {
-            return fan();
+            return Some(fan());
         };
         triangles.push(triangle);
         remaining.remove(i);
     }
     triangles.push([remaining[0], remaining[1], remaining[2]]);
-    triangles
+    if cacheable {
+        LAST_FACE.set(Some((face[..n].to_vec(), triangles.clone())));
+    }
+    Some(triangles)
 }
 
 impl Series {
@@ -1473,6 +1513,35 @@ mod polygon_tests {
             .abs()
             / 2.
     }
+    #[test]
+    fn concave_triangulation_checks_geometry_and_cancellation() {
+        let mut face: Vec<_> = (0..96)
+            .map(|i| {
+                let angle = std::f64::consts::TAU * i as f64 / 96.;
+                let radius = if i % 2 == 0 { 2. } else { 1. };
+                [radius * angle.cos(), radius * angle.sin()]
+            })
+            .collect();
+        let triangles = triangulate_patch_face(&face);
+        assert_eq!(triangles.len(), 94);
+        assert_eq!(triangulate_patch_face(&face), triangles);
+        assert!(triangulate_checked(&face, || true).is_none());
+        face[0][0] *= 0.25;
+        let mut polls = 0;
+        assert!(
+            triangulate_checked(&face, || {
+                polls += 1;
+                polls > 1
+            })
+            .is_none()
+        );
+        let sum: f64 = triangulate_patch_face(&face)
+            .iter()
+            .map(|t| area(&t.map(|i| face[i])))
+            .sum();
+        assert!((sum - area(&face)).abs() < 1e-12);
+    }
+
     #[test]
     fn patch_polygon_triangulation_matches_shoelace() {
         // Analytic shoelace areas: pentagon 5/2, concave L 3, rotated quad 2.

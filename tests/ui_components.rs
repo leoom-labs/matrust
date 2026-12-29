@@ -688,6 +688,62 @@ fn uiwait_dialog_figure_handle_falls_back_in_batch() {
 }
 
 #[test]
+fn uiwait_plain_classic_figure_returns_without_blocking() {
+    // Batch / headless: plain classic figure returns immediately without error.
+    let mut e = Engine::default();
+    e.execute("f = figure; uiwait(f); uiwait(f, 60); ok = isvalid(f);")
+        .unwrap();
+    assert!(scalar_bool(&e, "ok"));
+
+    let bad_timeout = e.execute("uiwait(f, -1);").unwrap_err();
+    assert!(
+        bad_timeout.contains("The timeout must be a nonnegative scalar."),
+        "{bad_timeout}"
+    );
+    let too_many = e.execute("uiwait(f, 1, 2);").unwrap_err();
+    assert!(too_many.contains("Too many input arguments."), "{too_many}");
+
+    // Deleted classic figure still fails.
+    e.execute("close(f);").unwrap();
+    let deleted = e.execute("uiwait(f);").unwrap_err();
+    assert!(
+        deleted.contains("uiwait needs a msgbox, errordlg, warndlg, helpdlg or waitbar handle."),
+        "{deleted}"
+    );
+
+    // Interactive host: plain classic figure (no uicontrols or open alert/confirm)
+    // does not block in uiwait.
+    struct InteractiveHost;
+    impl matrust::HostIo for InteractiveHost {
+        fn read_line(&mut self, _prompt: &str) -> Option<String> {
+            None
+        }
+        fn supports_ui_wait(&self) -> bool {
+            true
+        }
+        fn poll_ui_event(
+            &mut self,
+            timeout: std::time::Duration,
+        ) -> Option<matrust::engine::UiEvent> {
+            std::thread::sleep(timeout);
+            None
+        }
+    }
+    let mut interactive = Engine::default();
+    interactive.set_host_io(Some(Box::new(InteractiveHost)));
+    let start = std::time::Instant::now();
+    interactive
+        .execute("f = figure; uiwait(f, 2.0); ok = isvalid(f);")
+        .unwrap();
+    let elapsed = start.elapsed();
+    assert!(scalar_bool(&interactive, "ok"));
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "plain classic figure must not block in uiwait (elapsed={elapsed:?})"
+    );
+}
+
+#[test]
 fn uiresume_dialog_figure_handle_is_quiet_noop() {
     let mut engine = Engine::default();
     let exec = engine

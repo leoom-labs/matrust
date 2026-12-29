@@ -24,6 +24,7 @@ pub(super) mod ml_regression;
 pub(in crate::engine) mod partition;
 mod pca;
 pub(super) mod regression;
+mod svm_margin;
 
 pub const NAMES: &[&str] = &[
     "lassoPlot",
@@ -254,10 +255,14 @@ impl StatsModelsExt for Engine {
             "pdist" | "pdist2" | "squareform" | "knnsearch" => {
                 distance::call(self, name, &args, out)
             }
-            "fitcknn" | "fitctree" | "fitcsvm" | "fitcnb" => classifiers::fit(self, name, &args),
-            "fitcdiscr" | "fitclinear" | "fitcecoc" | "fitcensemble" => ml::fit(self, name, &args),
+            "fitcknn" | "fitctree" | "fitcsvm" | "fitcnb" => {
+                classifiers::fit(self, name, &args, out)
+            }
+            "fitcdiscr" | "fitclinear" | "fitcecoc" | "fitcensemble" => {
+                ml::fit(self, name, &args, out)
+            }
             "fitrtree" | "fitrsvm" | "fitrgp" | "fitrensemble" | "fitrlinear" => {
-                ml_regression::fit(self, name, &args)
+                ml_regression::fit(self, name, &args, out)
             }
             "templateSVM" | "templateTree" | "templateLinear" | "templateDiscriminant" => {
                 ml::template(self, name, &args).map(|v| vec![v])

@@ -198,6 +198,62 @@ fn system_returns_status_and_output() {
 }
 
 #[test]
+fn system_returns_output_longer_than_a_normal_text_row() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("long.txt"), "a".repeat(70_000)).unwrap();
+    std::fs::write(
+        root.path().join("huge.txt"),
+        "a".repeat(4 * 1024 * 1024 + 1),
+    )
+    .unwrap();
+    let show = if cfg!(windows) { "type" } else { "cat" };
+    let mut e = Engine::default();
+    e.set_current_folder(root.path()).unwrap();
+    for name in ["system", "dos", "unix"] {
+        output(
+            &mut e,
+            &format!("[status, out] = {name}('{show} long.txt'); n = numel(out); c = ischar(out);"),
+        );
+        assert_eq!(scalar(&e, "status"), 0.);
+        assert_eq!(scalar(&e, "n"), 70_000., "{name}");
+        assert_eq!(output(&mut e, "disp(c)").trim(), "1");
+        assert_eq!(output(&mut e, "disp(out(69999:end))").trim(), "aa");
+        let error = e
+            .execute(&format!("[status, out] = {name}('{show} huge.txt');"))
+            .unwrap_err();
+        assert!(error.contains("exceeds 4 MiB"), "{error}");
+    }
+    // A long response stays indexable. Match buffers and independent UTF-8
+    // projections of repeated aliases must fit the statement budget.
+    output(&mut e, "hits = strfind(out, 'a'); last = hits(end);");
+    assert_eq!(scalar(&e, "last"), 70_000.);
+    for expr in ["regexp(out, '.')", "regexpi({out}, 'a')"] {
+        let error = e.execute(expr).unwrap_err();
+        assert!(error.contains("65536 UTF-16 units"), "{error}");
+    }
+    let limits = e.limits_active();
+    let mut small = limits;
+    small.evaluation_units = Some(40_000);
+    e.limits_set(small);
+    for expr in ["x = strfind(out, 'a');", "x = strcmp(out, out);"] {
+        let error = e.execute(expr).unwrap_err();
+        assert!(error.contains("evaluation budget"), "{error}");
+    }
+    e.limits_set(limits);
+    // Text built by other operations keeps the normal row limit.
+    let error = e.execute("x = char(97 * ones(1, 65537));").unwrap_err();
+    assert!(error.contains("65536"), "{error}");
+    // load cannot read such text, so save must not write it.
+    for option in ["", ", '-v7.3'"] {
+        let error = e
+            .execute(&format!("save('long.mat', 'out'{option});"))
+            .unwrap_err();
+        assert!(error.contains("longer than 65536"), "{error}");
+        assert!(!root.path().join("long.mat").exists());
+    }
+}
+
+#[test]
 fn system_uses_the_engine_folder_and_environment() {
     let root = tempfile::tempdir().unwrap();
     let mut e = Engine::default();

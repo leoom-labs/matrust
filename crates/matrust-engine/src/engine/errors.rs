@@ -209,12 +209,62 @@ impl Spec {
     }
 }
 
+/// The documented identifier of an error the engine reports by its message
+/// alone; empty for the others. Text given to `error` never gets here: it is
+/// raised with its own identifier.
 fn default_identifier(message: &str) -> String {
-    if message == crate::matrix::INCOMPATIBLE_SIZES {
-        "MATLAB:sizeDimensionsMustMatch".into()
-    } else {
-        String::new()
-    }
+    const WHOLE: [(&str, &str); 6] = [
+        (
+            crate::matrix::INCOMPATIBLE_SIZES,
+            "MATLAB:sizeDimensionsMustMatch",
+        ),
+        ("Not enough input arguments.", "MATLAB:minrhs"),
+        ("Too many input arguments.", "MATLAB:TooManyInputs"),
+        (
+            "All table variables must have the same number of rows.",
+            "MATLAB:table:UnequalVarLengths",
+        ),
+        (
+            "Matrix rows must have matching widths",
+            "MATLAB:catenate:dimensionMismatch",
+        ),
+        (
+            "Horizontal concatenation requires matching row counts",
+            "MATLAB:catenate:dimensionMismatch",
+        ),
+    ];
+    const STARTS: [(&str, &str); 7] = [
+        (
+            "Unrecognized table variable name '",
+            "MATLAB:table:UnrecognizedVarName",
+        ),
+        (
+            "Unrecognized row name '",
+            "MATLAB:table:UnrecognizedRowName",
+        ),
+        ("String concatenation ", "MATLAB:catenate:dimensionMismatch"),
+        (
+            "Dimensions of matrices being concatenated are not consistent",
+            "MATLAB:catenate:dimensionMismatch",
+        ),
+        (
+            "Dimensions of arrays being concatenated are not consistent",
+            "MATLAB:catenate:dimensionMismatch",
+        ),
+        (
+            "Unable to find or open '",
+            "MATLAB:textio:textio:FileNotFound",
+        ),
+        (
+            super::file_commands::LOAD_MISSING,
+            "MATLAB:load:couldNotReadFile",
+        ),
+    ];
+    WHOLE
+        .iter()
+        .find(|(text, _)| message == *text)
+        .or_else(|| STARTS.iter().find(|(text, _)| message.starts_with(text)))
+        .map_or_else(String::new, |(_, identifier)| (*identifier).into())
 }
 
 impl Engine {

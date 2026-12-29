@@ -175,18 +175,23 @@ fn animatedline_keeps_the_newest_points() {
 
 #[test]
 fn print_writes_png_pdf_and_svg_files() {
-    let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().display().to_string();
-    let script = format!(
-        "plot(1:3); print('-dpng','{base}/a'); print(gcf,'{base}/b.pdf','-dpdf'); \
+    #[cfg(not(feature = "plot-export"))]
+    assert!(error_of("plot(1:3); print('out.png','-dpng')").contains("optional plot-export"));
+    #[cfg(feature = "plot-export")]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().display().to_string();
+        let script = format!(
+            "plot(1:3); print('-dpng','{base}/a'); print(gcf,'{base}/b.pdf','-dpdf'); \
          print('{base}/c.svg','-dsvg','-r300'); print('{base}/d.png'); print('{base}/e','-depsc');"
-    );
-    run(&script);
-    for name in ["a.png", "b.pdf", "c.svg", "d.png", "e.eps"] {
-        let len = std::fs::metadata(dir.path().join(name))
-            .map(|m| m.len())
-            .unwrap_or(0);
-        assert!(len > 100, "{name} is empty");
+        );
+        run(&script);
+        for name in ["a.png", "b.pdf", "c.svg", "d.png", "e.eps"] {
+            let len = std::fs::metadata(dir.path().join(name))
+                .map(|m| m.len())
+                .unwrap_or(0);
+            assert!(len > 100, "{name} is empty");
+        }
     }
     assert!(error_of("plot(1:3); print").contains("printer"));
     assert!(error_of("plot(1:3); print('-dbmp','x')").contains("not supported yet"));
@@ -228,12 +233,15 @@ fn review_fixes_rollback_lexing_defaults_and_markers() {
 
 #[test]
 fn print_keeps_an_explicit_filename_and_records_of_deleted_lines_are_pruned() {
-    let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().display().to_string();
-    run(&format!("plot(1:3); print('{base}/out.pdf','-dpng');"));
-    let bytes = std::fs::read(dir.path().join("out.pdf")).unwrap();
-    assert_eq!(&bytes[1..4], b"PNG");
-    assert!(!dir.path().join("out.pdf.png").exists());
+    #[cfg(feature = "plot-export")]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().display().to_string();
+        run(&format!("plot(1:3); print('{base}/out.pdf','-dpng');"));
+        let bytes = std::fs::read(dir.path().join("out.pdf")).unwrap();
+        assert_eq!(&bytes[1..4], b"PNG");
+        assert!(!dir.path().join("out.pdf.png").exists());
+    }
     let e = run(
         "a=animatedline(); for k=1:1030; figure(2); b=animatedline(); clf; end; figure(1); addpoints(a,1,1); [x,y]=getpoints(a);",
     );

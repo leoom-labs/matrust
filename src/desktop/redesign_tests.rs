@@ -26,12 +26,16 @@ fn redesign_painted(output: &egui::FullOutput, label: &str) -> bool {
         .any(|s| text_position(&s.shape, label).is_some())
 }
 
-/// Text shapes whose whole glyph box is inside their clip rectangle.
-fn redesign_visible_texts(output: &egui::FullOutput) -> Vec<String> {
-    fn walk(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<String>) {
+// (text, glyph box, clip) of every text shape, invisible test labels included.
+fn redesign_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect, egui::Rect)> {
+    fn walk(
+        shape: &egui::Shape,
+        clip: egui::Rect,
+        out: &mut Vec<(String, egui::Rect, egui::Rect)>,
+    ) {
         match shape {
-            egui::Shape::Text(t) if clip.contains_rect(t.visual_bounding_rect()) => {
-                out.push(t.galley.text().to_owned());
+            egui::Shape::Text(t) => {
+                out.push((t.galley.text().to_owned(), t.visual_bounding_rect(), clip))
             }
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
             _ => {}
@@ -42,6 +46,14 @@ fn redesign_visible_texts(output: &egui::FullOutput) -> Vec<String> {
         walk(&s.shape, s.clip_rect, &mut out);
     }
     out
+}
+
+/// Text shapes whose whole glyph box is inside their clip rectangle.
+fn redesign_visible_texts(output: &egui::FullOutput) -> Vec<String> {
+    redesign_texts(output)
+        .into_iter()
+        .filter_map(|(text, rect, clip)| clip.contains_rect(rect).then_some(text))
+        .collect()
 }
 
 fn redesign_rect_fills(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Color32)>) {
@@ -166,6 +178,75 @@ fn redesign_welcome_cards_only_while_history_is_empty() {
             for card in ["Open folder", "Try an example", "A = [1 2; 3 4]; A * A"] {
                 assert!(!redesign_painted(&output, card), "{card} after a run");
             }
+        }
+    }
+}
+
+#[test]
+fn redesign_welcome_inserts_editable_commands_without_running_or_overwriting() {
+    for theme in REDESIGN_THEMES {
+        // Logical size of the smallest native window at 150% scale.
+        let size = egui::vec2(640., 433.);
+        let (ctx, mut app) = redesign_app(theme);
+        let output = redesign_frames(&mut app, &ctx, size);
+        let texts = redesign_texts(&output);
+        let title_y = |label: &str| {
+            let (_, rect, clip) = texts.iter().rev().find(|(t, _, _)| t == label).unwrap();
+            assert!(clip.contains_rect(*rect), "{label}: {rect:?} in {clip:?}");
+            rect.center().y
+        };
+        let first = title_y("New script");
+        for label in ["Open folder", "Try an example"] {
+            assert!((title_y(label) - first).abs() < 3., "{theme:?}: {label}");
+        }
+        assert!(redesign_painted(&output, "Type a command and press Enter"));
+        let command = "A = [1 2; 3 4]; A * A";
+        click_label_at(&mut app, &ctx, size, command);
+        assert_eq!(app.command, command);
+        assert!(app.history.entries.is_empty() && app.variables.is_empty() && !app.busy);
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("command_input"))));
+        frame_at(&mut app, &ctx, size, vec![egui::Event::Text(";".into())]);
+        assert_eq!(app.command, format!("{command};"));
+        click_label_at(&mut app, &ctx, size, "help plot");
+        assert_eq!(app.command, format!("{command};"));
+        assert!(app.history.entries.is_empty());
+    }
+}
+
+#[test]
+fn redesign_long_status_and_folder_keep_counts_and_encoding_visible() {
+    for theme in REDESIGN_THEMES {
+        for size in [egui::vec2(640., 433.), egui::vec2(1440., 900.)] {
+            let (ctx, mut app) = redesign_app(theme);
+            finish_folder(&mut app);
+            app.folder = PathBuf::from(format!("/{}signals", "long-folder/".repeat(80)));
+            app.status = "Saving the current workspace ".repeat(80);
+            let output = redesign_frames(&mut app, &ctx, size);
+            let status = redesign_panel(&ctx, "status").unwrap();
+            let texts = redesign_texts(&output);
+            let mut right = status.left();
+            for label in [
+                "Ready",
+                &app.status,
+                &crate::path_label::display(&app.folder).to_string(),
+                "No variables",
+                "UTF-8",
+            ] {
+                if tokens::compact(&ctx) && label.starts_with('/') {
+                    continue;
+                }
+                let (_, rect, clip) = texts
+                    .iter()
+                    .find(|(text, rect, _)| text == label && status.contains(rect.center()))
+                    .unwrap_or_else(|| panic!("Missing {label} at {size:?}"));
+                assert!(clip.contains_rect(*rect) && status.contains_rect(*rect));
+                assert!(
+                    rect.left() >= right,
+                    "{label} overlaps the preceding status item at {size:?}"
+                );
+                right = rect.right();
+            }
+            assert!((status.height() - tokens::STATUS_BAR).abs() <= 1.);
         }
     }
 }
@@ -426,7 +507,7 @@ fn welcome_cards_stay_hidden_while_a_tool_tab_is_selected() {
             let detail = match card {
                 "New script" => "Ctrl N",
                 "Open folder" => "Your .m files and data",
-                _ => "plot(x, sin(2*pi*5*x))",
+                _ => "Plot a sine wave",
             };
             assert!(
                 !redesign_painted(&output, detail),
@@ -477,27 +558,6 @@ fn image_preview_without_a_figure_keeps_the_right_column_hidden() {
 
 #[test]
 fn redesign_files_header_holds_the_folder_navigation_tools() {
-    // (text, glyph box, clip) of every text shape, invisible test labels included.
-    fn all_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect, egui::Rect)> {
-        fn walk(
-            shape: &egui::Shape,
-            clip: egui::Rect,
-            out: &mut Vec<(String, egui::Rect, egui::Rect)>,
-        ) {
-            match shape {
-                egui::Shape::Text(t) => {
-                    out.push((t.galley.text().to_owned(), t.visual_bounding_rect(), clip))
-                }
-                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        for s in &output.shapes {
-            walk(&s.shape, s.clip_rect, &mut out);
-        }
-        out
-    }
     // Text buttons by accessible name: Back, Up, Browse, Filter (Filter
     // filenames) and More (Folder actions); Find, Forward and Refresh wait
     // in More. A compact column keeps Up, Browse and More.
@@ -513,7 +573,7 @@ fn redesign_files_header_holds_the_folder_navigation_tools() {
             assert!(app.change_folder(dir.path().to_path_buf()));
             finish_folder(&mut app);
             let output = redesign_frames(&mut app, &ctx, size);
-            let texts = all_texts(&output);
+            let texts = redesign_texts(&output);
             let left = redesign_panel(&ctx, "workspace").unwrap();
             let find = |label: &str| {
                 texts
@@ -568,7 +628,7 @@ fn redesign_files_header_holds_the_folder_navigation_tools() {
             let output = redesign_frames(&mut app, &ctx, size);
             let field = ctx.read_response(folder_navigation::address_id()).unwrap();
             assert!(ctx.memory(|m| m.has_focus(folder_navigation::address_id())));
-            let texts_open = all_texts(&output);
+            let texts_open = redesign_texts(&output);
             let title_open = texts_open
                 .iter()
                 .find(|(t, rect, _)| t == "FILES" && left.contains_rect(*rect))
@@ -587,7 +647,7 @@ fn redesign_files_header_holds_the_folder_navigation_tools() {
     app.layout.workspace_dock = None;
     app.layout.sidebar_width = Some(170.);
     let output = redesign_frames(&mut app, &ctx, egui::vec2(1366., 768.));
-    let texts = all_texts(&output);
+    let texts = redesign_texts(&output);
     let left = redesign_panel(&ctx, "workspace").unwrap();
     assert!(left.width() < 180., "{left:?}");
     let (_, title, clip) = texts
@@ -832,7 +892,7 @@ fn redesign_plot_inspection_hint_and_crosshair_leave_with_the_pointer() {
                 match shape {
                     // egui_plot's crosshair label from `label_formatter`.
                     egui::Shape::Text(t) => {
-                        t.galley.text().contains("\nx = ") && t.galley.text().contains("\ny = ")
+                        t.galley.text().contains("x = ") && t.galley.text().contains("\ny = ")
                     }
                     egui::Shape::Vec(v) => v.iter().any(walk),
                     _ => false,
@@ -928,7 +988,7 @@ fn redesign_plot_caption_avoids_coordinate_popup_and_moves_to_the_right() {
                     // coordinate popup. Check every pass where it paints.
                     if let Some((_, coordinates, _)) = texts
                         .iter()
-                        .find(|t| t.0.contains("\nx = ") && t.0.contains("\ny = "))
+                        .find(|t| t.0.contains("x = ") && t.0.contains("\ny = "))
                     {
                         coordinates_seen = true;
                         assert!(

@@ -783,6 +783,12 @@ impl Engine {
             return Ok(None);
         }
         let values = super::string_class::arguments(self, name, args, out)?;
+        if let Some(outputs) =
+            super::string_calls::outputs(self, name, &values, targets.len(), out)?
+        {
+            self.charge_function_outputs(&outputs)?;
+            return Ok(Some(outputs));
+        }
         let outputs = match name {
             "builtin" => self.lg3_builtin(&values, targets.len(), Some(targets), out)?,
             "dbstack" => self.lg3_dbstack(&values, targets.len())?,
@@ -1441,12 +1447,15 @@ impl Engine {
             .functions
             .active_path()
             .or(self.document_path.as_deref());
+        // As for `@name`: the handles keep the functions of this file, so
+        // they still call them after it returned. One scope for all.
+        let scope = self.ctx_handle_scope(true, None);
         let slots: Vec<_> = names
             .iter()
             .map(|n| {
                 let handle = match file {
-                    Some(path) => FunctionHandle::local(n, path),
-                    None => FunctionHandle::named(n),
+                    Some(path) => FunctionHandle::local_in(n, path, scope.clone()),
+                    None => FunctionHandle::source(n, None),
                 };
                 Arc::new(Array::from(handle))
             })

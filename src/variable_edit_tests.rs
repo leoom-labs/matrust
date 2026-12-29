@@ -1114,3 +1114,266 @@ fn single_column_text_copy_keeps_a_trailing_empty_row() {
     assert_eq!(s.data()[0].as_deref(), Some("a"));
     assert_eq!(s.data()[1].as_deref(), Some(""));
 }
+
+#[test]
+fn cell_paste_keeps_integers_a_double_would_round() {
+    use crate::{NumericClass, TypedArray};
+    let int = |class, n: i128| -> Array {
+        TypedArray::from_ints(class, 1, 1, std::iter::once(n))
+            .unwrap()
+            .into()
+    };
+    let first = |root: &Array| {
+        let Array::Cell(c) = root else { panic!() };
+        c.get_linear(0).unwrap().as_ref().clone()
+    };
+    for (class, text, n) in [
+        (NumericClass::Int64, "9007199254740993", 9007199254740993),
+        (NumericClass::Int64, "-9007199254740993", -9007199254740993),
+        (NumericClass::Int64, "9223372036854775807", i64::MAX as i128),
+        (
+            NumericClass::Uint64,
+            "18446744073709551615",
+            u64::MAX as i128,
+        ),
+    ] {
+        let mut e = Engine::default();
+        let t = put(&mut e, cells(1, 1, vec![int(class, 7)]));
+        let done = paste_tsv(&mut e, &t, Rect::new(0, 0, 1, 1).unwrap(), text).unwrap();
+        let value = first(&done.root);
+        assert_eq!(value.class(), class.name(), "{text}");
+        assert_eq!(value.scalar(0, 0).unwrap(), Scalar::Integer(n), "{text}");
+    }
+    // Literals a double holds, or the class cannot, still paste as doubles.
+    for (text, x) in [("5", 5.), ("1.5", 1.5), ("1e2", 100.), ("1e20", 1e20)] {
+        let mut e = Engine::default();
+        let t = put(&mut e, cells(1, 1, vec![int(NumericClass::Int64, 7)]));
+        let done = paste_tsv(&mut e, &t, Rect::new(0, 0, 1, 1).unwrap(), text).unwrap();
+        let value = first(&done.root);
+        assert_eq!(value.class(), "double", "{text}");
+        assert_eq!(value.scalar(0, 0).unwrap(), Scalar::Real(x), "{text}");
+    }
+}
+
+#[test]
+fn invalid_utf16_cell_copy_is_complete_and_self_paste_keeps_units() {
+    let row = |last: u16| -> Array {
+        let mut units = vec![u16::from(b'a'); 200];
+        units[0] = 0xD800;
+        units[1] = u16::from(b'"');
+        units[199] = last;
+        CharacterRow::from_column_major(1, 200, units, &AtomicBool::new(false))
+            .unwrap()
+            .into()
+    };
+    let units = |root: &Array, i: usize| {
+        let Array::Cell(c) = root else { panic!() };
+        let Array::Character(t) = c.get_linear(i).unwrap().as_ref() else {
+            panic!()
+        };
+        t.units().to_vec()
+    };
+    let mut e = Engine::default();
+    let original = cells(1, 2, vec![row(u16::from(b'x')), row(u16::from(b'y'))]);
+    let t = put(&mut e, original.clone());
+    let expected = format!("'\\uD800\"{}x'", "a".repeat(197));
+    assert_eq!(cell_literal(&original, 0, 0).unwrap(), expected);
+    let text = copy_tsv(&e, &t, Rect::new(0, 0, 1, 2).unwrap()).unwrap();
+    let done = paste_tsv(&mut e, &t, Rect::new(0, 0, 1, 1).unwrap(), &text).unwrap();
+    for i in 0..2 {
+        assert_eq!(units(&done.root, i), units(&original, i), "element {i}");
+    }
+    // Elements that differ only after unit 128 are not the same text.
+    let t = retarget(&done);
+    let text = copy_tsv(&e, &t, Rect::new(0, 0, 1, 1).unwrap()).unwrap();
+    let done = paste_tsv(&mut e, &t, Rect::new(0, 1, 1, 1).unwrap(), &text).unwrap();
+    assert_ne!(units(&done.root, 1), units(&original, 1));
+}
+
+#[test]
+fn desktop_copy_and_paste_preserve_exact_large_cell_integers_across_classes_and_growth() {
+    use crate::{NumericClass, TypedArray};
+    let original = cells(
+        1,
+        3,
+        vec![
+            TypedArray::from_ints(NumericClass::Int64, 1, 1, std::iter::once(9007199254740993))
+                .unwrap()
+                .into(),
+            real(1, 1, &[0.]),
+            real(0, 0, &[]),
+        ],
+    );
+    let mut e = Engine::default();
+    let mut t = put(&mut e, original.clone());
+    let first = Rect::new(0, 0, 1, 1).unwrap();
+    let text = copy_for_clipboard(&e, &t, first).unwrap();
+    assert_eq!(text, "9007199254740993");
+    for (col, digits, expected_class, n) in [
+        (1, text.as_str(), "int64", 9007199254740993_i128),
+        (2, "-9007199254740993", "int64", -9007199254740993),
+        (3, "18446744073709551615", "uint64", u64::MAX as i128),
+    ] {
+        let at = Rect::new(0, col, 1, 1).unwrap();
+        let updated = paste_tsv(&mut e, &t, at, digits).unwrap();
+        let Array::Cell(c) = &updated.root else {
+            panic!()
+        };
+        let item = c.get_linear(col).unwrap();
+        assert_eq!(item.class(), expected_class);
+        assert_eq!(item.scalar(0, 0).unwrap(), Scalar::Integer(n));
+        t = retarget(&updated);
+        assert_eq!(copy_for_clipboard(&e, &t, at).unwrap(), digits);
+    }
+    let before = e.array("X").unwrap();
+    for invalid in [
+        "18446744073709551617",
+        "-9223372036854775809",
+        "170141183460469231731687303715884105727",
+        &"9".repeat(100),
+    ] {
+        let err = paste_tsv(&mut e, &t, first, &format!("42\t{invalid}")).unwrap_err();
+        assert!(err.contains("exact cell range"), "{err}");
+        assert!(e.array("X").unwrap().same_snapshot(&before));
+    }
+    let undone = restore(&mut e, &t, &original).unwrap();
+    assert!(undone.root.same_snapshot(&original));
+}
+
+#[test]
+fn desktop_clipboard_disambiguates_text_missing_and_complex_cell_literals() {
+    let mut e = Engine::default();
+    let complex = ComplexMatrix::from_column_vec(
+        1,
+        1,
+        vec![Complex64::new(3., -4.)],
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let original = cells(
+        1,
+        9,
+        vec![
+            char_row("001"),
+            char_row("'literal'"),
+            char_row("1×2 double"),
+            char_row(" 12 "),
+            strings(1, 1, &[None]),
+            strings(1, 1, &[Some("<missing>")]),
+            char_row("3-4i"),
+            complex.into(),
+            char_row("9007199254740993"),
+        ],
+    );
+    let t = put(&mut e, original);
+    let text = copy_for_clipboard(&e, &t, Rect::new(0, 0, 1, 9).unwrap()).unwrap();
+    assert_eq!(
+        text,
+        "\"001\"\t\"'literal'\"\t\"1×2 double\"\t\" 12 \"\t<missing>\t\"<missing>\"\t\"3-4i\"\t3-4i\t\"9007199254740993\""
+    );
+    let dest = cells(1, 9, vec![real(1, 1, &[0.]); 9]);
+    let t = put(&mut e, dest);
+    let updated = paste_tsv(&mut e, &t, Rect::new(0, 0, 1, 1).unwrap(), &text).unwrap();
+    let Array::Cell(c) = &updated.root else {
+        panic!()
+    };
+    for (i, value) in [
+        (0, "001"),
+        (1, "'literal'"),
+        (2, "1×2 double"),
+        (3, " 12 "),
+        (5, "<missing>"),
+        (6, "3-4i"),
+        (8, "9007199254740993"),
+    ] {
+        assert_eq!(c.get_linear(i).unwrap().class(), "char");
+        assert_eq!(cell_literal(&updated.root, 0, i).unwrap(), value);
+    }
+    let Array::Str(s) = c.get_linear(4).unwrap().as_ref() else {
+        panic!()
+    };
+    assert!(s.data()[0].is_none());
+    assert_eq!(
+        c.get_linear(7).unwrap().scalar(0, 0).unwrap(),
+        Scalar::Complex(Complex64::new(3., -4.))
+    );
+    let t = retarget(&updated);
+    let edited = apply_literal(&mut e, &t, 0, 7, "2+3i").unwrap();
+    assert_eq!(cell_literal(&edited.root, 0, 7).unwrap(), "2+3i");
+}
+
+#[test]
+fn clipboard_refuses_non_values_and_unrepresentable_text_without_altering_the_source() {
+    let bad: Array =
+        CharacterRow::from_column_major(1, 2, vec![65, 0xD800], &AtomicBool::new(false))
+            .unwrap()
+            .into();
+    for (item, kind) in [
+        (bad, "surrogate"),
+        (char_row("a\0b"), "NUL"),
+        (real(1, 2, &[1., 2.]), "summary"),
+    ] {
+        let mut e = Engine::default();
+        let original = cells(1, 2, vec![char_row("normal"), item]);
+        let t = put(&mut e, original.clone());
+        let reason = copy_for_clipboard(&e, &t, Rect::new(0, 0, 1, 2).unwrap()).unwrap_err();
+        assert!(reason.contains(kind), "{reason}");
+        if kind == "surrogate" {
+            assert!(apply_literal(&mut e, &t, 0, 1, "'B\\uD800'").is_err());
+        }
+        assert!(e.array("X").unwrap().same_snapshot(&original));
+    }
+}
+
+#[test]
+fn clipboard_preserves_matching_single_and_logical_without_rounding_other_values() {
+    let single = |x| crate::TypedArray::scalar_real(crate::NumericClass::Single, x).into();
+    let logical = |x| Array::Logical(LogicalMatrix::scalar(x));
+    let mut e = Engine::default();
+    let t = put(
+        &mut e,
+        cells(
+            1,
+            6,
+            vec![
+                single(1. / 3.),
+                logical(true),
+                single(0.),
+                logical(false),
+                single(0.),
+                logical(true),
+            ],
+        ),
+    );
+    let field = copy_for_clipboard(&e, &t, Rect::new(0, 0, 1, 2).unwrap()).unwrap();
+    let paste = format!("{field}\t0.1\t-0");
+    let result = paste_tsv(&mut e, &t, Rect::new(0, 2, 1, 1).unwrap(), &paste).unwrap();
+    let Array::Cell(c) = result.root else {
+        panic!()
+    };
+    for (i, class) in [(2, "single"), (3, "logical"), (4, "double"), (5, "double")] {
+        assert_eq!(c.get_linear(i).unwrap().class(), class);
+    }
+    assert_eq!(
+        c.get_linear(2).unwrap().scalar(0, 0).unwrap(),
+        Scalar::Real(f64::from(1.0f32 / 3.))
+    );
+    assert_eq!(
+        c.get_linear(3).unwrap().scalar(0, 0).unwrap(),
+        Scalar::Logical(true)
+    );
+    assert_eq!(
+        c.get_linear(4).unwrap().scalar(0, 0).unwrap(),
+        Scalar::Real(0.1)
+    );
+    assert_eq!(
+        c.get_linear(5)
+            .unwrap()
+            .scalar(0, 0)
+            .unwrap()
+            .into_real()
+            .unwrap()
+            .to_bits(),
+        (-0.0f64).to_bits()
+    );
+}

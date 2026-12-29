@@ -315,6 +315,9 @@ impl Engine {
         out: &mut Execution,
     ) -> Result<Vec<Value>> {
         self.check_cancel()?;
+        if let Some(values) = super::string_calls::outputs(self, name, args, count, out)? {
+            return Ok(values);
+        }
         match name {
             "deal" => Self::langx_deal(args, count),
             "structfun" => self.langx_structfun(args, count, out),
@@ -507,7 +510,7 @@ impl Engine {
                 Err(message) if handler.is_some() && self.is_catchable(&message) => {
                     self.functions.failure = failure;
                     self.file_diagnostic = file_diagnostic;
-                    let error = self.langx_error_info(&message, index)?;
+                    let error = self.error_handler_info("structfun", &message, index)?;
                     let handler = handler.as_ref().expect("checked above");
                     self.call_handle(handler, vec![error, field], requested, None, out)?
                 }
@@ -564,10 +567,15 @@ impl Engine {
         }
     }
     /// The struct an ErrorHandler receives: message, identifier, index.
-    fn langx_error_info(&mut self, message: &str, index: usize) -> Result<Value> {
+    pub(super) fn error_handler_info(
+        &mut self,
+        name: &str,
+        message: &str,
+        index: usize,
+    ) -> Result<Value> {
         let caught = self.error_value(message)?;
         let Array::Struct(caught) = caught else {
-            return Err("structfun: the caught error is not a struct".into());
+            return Err(format!("{name}: the caught error is not a struct"));
         };
         let field = |name: &str| -> Result<Arc<Array>> {
             let index = caught

@@ -508,7 +508,7 @@ mod system_identification_tests {
         let code = export_code(&mut host, &ws);
         assert_eq!(
             host.message,
-            "Exported data1, ze, zv, keep, fit_percent to the workspace"
+            "Writing data1, ze, zv, keep, fit_percent to the workspace…"
         );
         let mut engine = desktop_engine(&ws);
         engine.execute(&code).unwrap();
@@ -966,7 +966,7 @@ mod system_identification_tests {
             }
             assert!(app.toolkits.apps.sysid.app.data.is_none());
             let status = app.toolkits.apps.sysid.status();
-            assert_eq!(status.1, toolkits::AppStatus::Error);
+            assert_eq!(status.1, toolkits::AppStatus::Plain);
             assert!(status.0.contains("choose the output y"), "{}", status.0);
             let host = &mut app.toolkits.apps.sysid;
             host.app.output = "y".into();
@@ -1141,5 +1141,157 @@ mod system_identification_tests {
         host.app.run();
         wait(&mut host, &ctx, &ws);
         assert_eq!(host.status().1, toolkits::AppStatus::Success);
+    }
+
+    /// What is still to be chosen is a step to come, not a mistake.
+    #[test]
+    fn system_identification_asks_for_the_next_input_in_plain_text() {
+        let ws = workspace("u = sin((1:300)'/3); y = filter([0 1], [1 -0.5], u);");
+        let ctx = egui::Context::default();
+        let mut host = Host::new(SystemIdentification::default());
+        for (output, input, text) in [("", "", "the output y"), ("y", "", "the input u")] {
+            host.app.output = output.into();
+            host.app.input = input.into();
+            host.refresh(&ctx, &ws);
+            let (message, status) = host.status();
+            assert!(message.contains(&format!("choose {text}")), "{message}");
+            assert_eq!(status, toolkits::AppStatus::Plain);
+        }
+        host.app.source = Source::Object;
+        host.refresh(&ctx, &ws);
+        assert_eq!(host.status().1, toolkits::AppStatus::Plain);
+        // A name that does not exist is one.
+        host.app.source = Source::Vectors;
+        host.app.input = "nothere".into();
+        host.refresh(&ctx, &ws);
+        assert_eq!(host.status().1, toolkits::AppStatus::Error);
+    }
+
+    /// The app with two models at a usual window size.
+    fn two_models(ctx: &egui::Context, size: egui::Vec2) -> Workspace {
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run("u = sin((1:300)'/3) + sin((1:300)'/7); y = filter([0 1 0.5], [1 -1.5 0.7], u);".into());
+        finish(&mut app);
+        app.toolkits.open_tool(Tool::App(AppKind::SystemIdentification));
+        let host = &mut app.toolkits.apps.sysid;
+        host.app.output = "y".into();
+        host.app.input = "u".into();
+        host.app.models.clear();
+        for kind in [Kind::Arx, Kind::Process] {
+            host.app.add(kind, &Snapshot::default()).unwrap();
+        }
+        settle(&mut app, ctx, size);
+        app
+    }
+
+    /// Frames until every model is estimated and nothing runs.
+    fn settle(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        for quiet in 0.. {
+            frame_at(app, ctx, size, vec![]);
+            let host = &app.toolkits.apps.sysid;
+            if quiet > 2 && host.app.models.iter().all(|m| m.result.is_some()) && !host.running() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{:?}", host.status());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// "Exported ze, zv, arx1" is true only until the models change.
+    #[test]
+    fn system_identification_export_message_goes_when_the_models_change() {
+        // High enough for the whole OUTPUT column with its buttons.
+        let size = egui::vec2(1536., 2000.);
+        let ctx = egui::Context::default();
+        let mut app = two_models(&ctx, size);
+        click_label_at(&mut app, &ctx, size, "Export to workspace");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while app.busy {
+            assert!(Instant::now() < deadline, "{}", app.status);
+            app.receive();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        settle(&mut app, &ctx, size);
+        let message = &app.toolkits.apps.sysid.message;
+        assert!(message.starts_with("Exported"), "{message:?}");
+        app.toolkits.apps.sysid.app.models[0].shown ^= true;
+        settle(&mut app, &ctx, size);
+        let message = &app.toolkits.apps.sysid.message;
+        assert!(message.starts_with("Exported"), "hiding a curve: {message:?}");
+        let host = &mut app.toolkits.apps.sysid;
+        host.app.add(Kind::Oe, &Snapshot::default()).unwrap();
+        settle(&mut app, &ctx, size);
+        assert_eq!(app.toolkits.apps.sysid.message, "");
+    }
+
+    /// As in fault 277: a line under the name of one model took the
+    /// keys from the name of the next one.
+    #[test]
+    fn system_identification_names_are_typed_whatever_stands_above() {
+        let size = egui::vec2(1536., 2000.);
+        let ctx = egui::Context::default();
+        let mut app = two_models(&ctx, size);
+        for (model, name) in app.toolkits.apps.sysid.app.models.iter_mut().zip(["one", "zwei"]) {
+            (model.export, model.name) = (true, name.into());
+        }
+        settle(&mut app, &ctx, size);
+        click_label_at(&mut app, &ctx, size, "zwei");
+        for name in ["1st", "one", "y"] {
+            // Not valid, valid, and the name of a workspace variable.
+            app.toolkits.apps.sysid.app.models[0].name = name.into();
+            frame_at(&mut app, &ctx, size, vec![]);
+            frame_at(&mut app, &ctx, size, vec![egui::Event::Text("x".into())]);
+        }
+        let typed = &app.toolkits.apps.sysid.app.models[1].name;
+        assert_eq!(typed.len(), "zwei".len() + 3, "{typed}");
+    }
+
+    #[test]
+    fn system_identification_views_name_ranges_once_and_draw_residuals_as_stems() {
+        let size = egui::vec2(1536., 787.);
+        let ctx = egui::Context::default();
+        let mut app = two_models(&ctx, size);
+        let mut view = |view: View| {
+            app.toolkits.apps.sysid.app.view = view;
+            for _ in 0..2 {
+                frame_at(&mut app, &ctx, size, vec![]);
+            }
+            frame_at(&mut app, &ctx, size, vec![])
+        };
+        // The two ranges stand in one legend, not in the charts as well.
+        let text = painted(&view(View::Time));
+        for range in ["Estimation 1:150", "Validation 151:300"] {
+            assert_eq!(text.iter().filter(|t| *t == range).count(), 1, "{range}: {text:?}");
+        }
+        // Lags 0..25 and -25..25 of two models: an upright line for each.
+        fn uprights(shape: &egui::epaint::Shape, found: &mut Vec<f32>) {
+            let mut upright = |a: egui::Pos2, b: egui::Pos2| {
+                if (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() > 1. {
+                    found.push(a.x);
+                }
+            };
+            match shape {
+                egui::epaint::Shape::LineSegment { points, stroke } if stroke.width == 1.5 => {
+                    upright(points[0], points[1]);
+                }
+                egui::epaint::Shape::Path(p) if p.stroke.width == 1.5 && p.points.len() == 2 => {
+                    upright(p.points[0], p.points[1]);
+                }
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| uprights(s, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for s in &view(View::Residuals).shapes {
+            uprights(&s.shape, &mut found);
+        }
+        assert!(found.len() > 100, "{} stems", found.len());
+        // The table begins with what a comparison needs.
+        let text = painted(&view(View::Output));
+        // Below the numbers of the chosen model, which have the same names.
+        let at = |title: &str| text.iter().rposition(|t| t == title).expect(title);
+        let order = ["Show", "Model", "Fit %", "Orders", "Type"].map(at);
+        assert!(order.is_sorted(), "{order:?}");
     }
 }

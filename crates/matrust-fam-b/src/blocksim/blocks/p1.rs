@@ -11,7 +11,9 @@
 //! subsystem is enabled / at a trigger edge; the subsystem's Outports become
 //! [`CondOut`] blocks that hold or reset their value while disabled.
 use super::super::block::{Ctx, Ports, R, RunInfo, SampleTime, SimBlock, SinkLog, ZcControl};
-use super::super::diagram::{BlockRec, Diagram, Handles, Line, PortKind, PortRef, Result};
+use super::super::diagram::{
+    BlockRec, BorderSignal, Diagram, Handles, Line, PortKind, PortRef, Result,
+};
 use super::super::library;
 use super::super::signal::Dims;
 use super::{Eval, Params, ScopedEval};
@@ -30,18 +32,37 @@ pub fn populate(d: &mut Diagram, s: usize, row: &str, h: &mut Handles) -> Result
         return Ok(());
     }
     let scope = d.inner_path(s);
-    let mut add = |d: &mut Diagram, path: &str, name: &str| -> Result<usize> {
+    // Every block has a place of its own: blocks that share one are shown
+    // elsewhere, and all of them would move as soon as one is moved. The
+    // choices of a variant stand between its ports, so the layout places them.
+    // They have the size of a block from the library: with another height the
+    // middles could never be level, and every line to them would keep a bend.
+    let placed = !row.contains("Variant");
+    let mut add = |d: &mut Diagram, path: &str, name: &str, at: [f64; 2]| -> Result<usize> {
         let mut rec = BlockRec::from_library(library::lookup(path)?, name);
         rec.parent = scope.clone();
+        if placed {
+            rec.position = [at[0], at[1], at[0] + 64., at[1] + 40.];
+        }
         d.insert_block(rec, h)
     };
-    let i = add(d, "simulink/Sources/In1", "In1")?;
-    let o = add(d, "simulink/Sinks/Out1", "Out1")?;
+    let i = add(d, "simulink/Sources/In1", "In1", [104., 104.])?;
+    let o = add(d, "simulink/Sinks/Out1", "Out1", [360., 104.])?;
     if row.contains("Enabled") {
-        add(d, "simulink/Ports & Subsystems/Enable", "Enable")?;
+        add(
+            d,
+            "simulink/Ports & Subsystems/Enable",
+            "Enable",
+            [184., 32.],
+        )?;
     }
     if row.contains("Triggered") {
-        add(d, "simulink/Ports & Subsystems/Trigger", "Trigger")?;
+        add(
+            d,
+            "simulink/Ports & Subsystems/Trigger",
+            "Trigger",
+            [264., 32.],
+        )?;
     }
     let src = PortRef {
         block: i,
@@ -111,7 +132,11 @@ fn merge_controls(out: &mut Diagram) {
             };
             list.push(format!("{k}={spec}"));
             for j in 2..=cb.ports.inport.len() {
-                srcs.push(out.line_into(ins(co, j)).map(|l| out.lines[l].src));
+                srcs.push(
+                    out.line_into(ins(co, j))
+                        .map(|l| out.lines[l].src)
+                        .ok_or_else(|| out.borders.open.get(&(co, j)).cloned()),
+                );
             }
         }
         if list.is_empty() {
@@ -126,12 +151,16 @@ fn merge_controls(out: &mut Diagram) {
             .attrs
             .push((MERGE_GATE_ATTR.into(), list.join(";")));
         for (j, src) in srcs.into_iter().enumerate() {
-            if let Some(src) = src {
-                out.lines.push(Line {
+            match src {
+                Ok(src) => out.lines.push(Line {
                     src,
                     dsts: vec![ins(m, base + j + 1)],
                     handle: f64::NAN,
-                });
+                }),
+                Err(Some(open)) => {
+                    out.borders.open.insert((m, base + j + 1), open);
+                }
+                Err(None) => {}
             }
         }
     }
@@ -971,39 +1000,50 @@ pub fn flatten_scoped<'d>(d: &'d Diagram, eval: &mut ScopedEval) -> R<Cow<'d, Di
             .param("Port")
             .and_then(|p| p.trim().parse::<usize>().ok())
     };
-    // The kept source port behind `src`, through subsystem boundaries.
-    let resolve = |mut src: PortRef| -> Option<PortRef> {
+    // The kept source port behind `src`, through subsystem boundaries;
+    // otherwise the open input (block, port) at which the way ends.
+    type Way = std::result::Result<PortRef, Option<(usize, usize)>>;
+    let resolve = |mut src: PortRef| -> Way {
         for _ in 0..=d.blocks.len() {
             let b = &d.blocks[src.block];
             if new_index[src.block] != usize::MAX {
-                return Some(PortRef {
+                return Ok(PortRef {
                     block: new_index[src.block],
                     ..src
                 });
             }
             if is_subsystem(b) {
                 let scope = d.inner_path(src.block);
-                let o = children(d, &scope, "Outport").find(|&o| port_no(o) == Some(src.port))?;
+                let o = children(d, &scope, "Outport")
+                    .find(|&o| port_no(o) == Some(src.port))
+                    .ok_or(None)?;
                 if new_index[o] != usize::MAX {
-                    return Some(PortRef {
+                    return Ok(PortRef {
                         block: new_index[o],
                         port: 1,
                         kind: PortKind::Outport,
                     });
                 }
-                src = *feeds.get(&(o, 1))?;
+                src = *feeds.get(&(o, 1)).ok_or(Some((o, 1)))?;
             } else if b.block_type == "Inport" && !b.parent.is_empty() {
-                let s = info.get(&b.parent)?.index;
-                src = *feeds.get(&(s, port_no(src.block)?))?;
+                let s = info.get(&b.parent).ok_or(None)?.index;
+                let own = (s, port_no(src.block).ok_or(None)?);
+                src = *feeds.get(&own).ok_or(Some(own))?;
             } else {
-                return None;
+                return Err(None);
             }
         }
-        None
+        Err(None)
     };
-    let add_line = |out: &mut Diagram, src: Option<PortRef>, block: usize, port: usize| {
-        if let Some(src) = src {
-            out.lines.push(Line {
+    // Feeds input `port` of the kept block `block` as input `own` of the
+    // diagram is fed; an open way is remembered with the place it ends at.
+    let add_line = |out: &mut Diagram, own: (usize, usize), block: usize, port: usize| {
+        let way = feeds
+            .get(&own)
+            .ok_or(Some(own))
+            .and_then(|src| resolve(*src));
+        match way {
+            Ok(src) => out.lines.push(Line {
                 src,
                 dsts: vec![PortRef {
                     block,
@@ -1011,7 +1051,11 @@ pub fn flatten_scoped<'d>(d: &'d Diagram, eval: &mut ScopedEval) -> R<Cow<'d, Di
                     kind: PortKind::Inport,
                 }],
                 handle: f64::NAN,
-            });
+            }),
+            Err(Some((b, p))) => {
+                out.borders.open.insert((block, port), (d.block_path(b), p));
+            }
+            Err(None) => {}
         }
     };
     for (i, b) in d.blocks.iter().enumerate() {
@@ -1020,7 +1064,7 @@ pub fn flatten_scoped<'d>(d: &'d Diagram, eval: &mut ScopedEval) -> R<Cow<'d, Di
             continue;
         }
         for k in 1..=b.ports.inport.len() {
-            add_line(&mut out, feeds.get(&(i, k)).and_then(|s| resolve(*s)), n, k);
+            add_line(&mut out, (i, k), n, k);
         }
     }
     for (n, s) in controls {
@@ -1030,12 +1074,31 @@ pub fn flatten_scoped<'d>(d: &'d Diagram, eval: &mut ScopedEval) -> R<Cow<'d, Di
             children(d, &scope, "EnablePort").count() + children(d, &scope, "TriggerPort").count();
         let base = out.blocks[n].ports.inport.len() - ctl;
         for j in 0..ctl {
-            add_line(
-                &mut out,
-                feeds.get(&(s, data + 1 + j)).and_then(|x| resolve(*x)),
-                n,
-                base + j + 1,
-            );
+            add_line(&mut out, (s, data + 1 + j), n, base + j + 1);
+        }
+    }
+    // The logged signals of the blocks that are gone.
+    for (i, b) in d.blocks.iter().enumerate() {
+        if new_index[i] != usize::MAX || b.ports.signals.is_empty() {
+            continue;
+        }
+        for port in 1..=b.ports.outport.len() {
+            let at = PortRef {
+                block: i,
+                port,
+                kind: PortKind::Outport,
+            };
+            let props = d.signal(at);
+            if props.logged
+                && let Ok(src) = resolve(at)
+            {
+                out.borders.logged.push(BorderSignal {
+                    block_path: d.block_path(i),
+                    port,
+                    name: props.name,
+                    src,
+                });
+            }
         }
     }
     merge_controls(&mut out);

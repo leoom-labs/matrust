@@ -19,6 +19,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Weak},
 };
+#[path = "slot_fields.rs"]
+mod slot_fields;
 #[path = "slot_inline.rs"]
 mod slot_inline;
 
@@ -40,7 +42,15 @@ enum E {
     Randn(Vec<E>),
     /// `size(v, d)` of a slot, d = 1 or 2.
     Size(usize, u8),
+    /// Length of a scalar num2str or int2str row. Only the length escapes.
+    FormattedLength {
+        round: bool,
+        args: Vec<E>,
+    },
 }
+// Reserve the maximum temporary text charge for inline peak checks. The
+// scalar formatter uses at most 64 significant digits plus sign and exponent.
+const MAX_FORMAT_UNITS: usize = 10;
 /// Binary operators of the scalar subset.
 fn binary_supported(op: &Token) -> bool {
     matches!(
@@ -151,6 +161,7 @@ enum GuardReason {
     StepBudget,
     Randn,
     Size,
+    FormattedLength,
     /// A small-vector statement's matrix no longer has its compiled shape.
     VectorShape,
 }
@@ -176,9 +187,21 @@ impl GuardReason {
             Self::StepBudget => "step-budget".into(),
             Self::Randn => "randn".into(),
             Self::Size => "size".into(),
+            Self::FormattedLength => "formatted-length".into(),
             Self::VectorShape => "vector-shape".into(),
         }
     }
+}
+/// `x % y` of nonzero integers below 2^52 in magnitude, without the `fmod`
+/// call; the sign of a zero result is the caller's. There the rounded quotient
+/// never reaches the next integer (a non-integer quotient is at least 1/|y|
+/// away from it), so its truncation is exact, and so are the product (at most
+/// |x|) and the difference.
+#[inline(always)]
+fn integer_remainder(x: f64, y: f64) -> Option<f64> {
+    const LIMIT: f64 = (1_u64 << 52) as f64;
+    let integer = |v: f64| v != 0. && v.abs() < LIMIT && (v as i64) as f64 == v;
+    (integer(x) && integer(y)).then(|| x - ((x / y) as i64) as f64 * y)
 }
 /// A whitelisted builtin of real double scalars through the kernel the general
 /// path applies to a 1x1 double (bit-identical). None where that path gives a
@@ -201,8 +224,17 @@ fn builtin(f: Builtin, x: f64, y: f64) -> Option<f64> {
         Builtin::Round => kernel::round(x),
         Builtin::Fix => f64::trunc(x),
         Builtin::Sign => super::elementary::sign_value(x),
-        Builtin::Mod => super::elementary::mod_value(x, y),
-        Builtin::Rem => super::elementary::rem_value(x, y),
+        Builtin::Mod => match integer_remainder(x, y) {
+            Some(0.) => 0_f64.copysign(y),
+            Some(r) if (r < 0.) != (y < 0.) => r + y,
+            Some(r) => r,
+            None => super::elementary::mod_value(x, y),
+        },
+        Builtin::Rem => match integer_remainder(x, y) {
+            Some(0.) => 0_f64.copysign(x),
+            Some(r) => r,
+            None => super::elementary::rem_value(x, y),
+        },
         Builtin::Min => super::reductions::pair_min(x, y),
         Builtin::Max => super::reductions::pair_max(x, y),
     })
@@ -394,15 +426,32 @@ fn subscript(x: f64, bound: f64) -> Option<usize> {
 fn flag(b: bool) -> f64 {
     f64::from(u8::from(b))
 }
+#[cfg(test)]
+thread_local! {
+    /// Iterations completed by `run_body` (test hook).
+    pub(super) static BODY_ITERATIONS: Cell<usize> = const { Cell::new(0) };
+}
 /// Debug builds check every flat result against the tree evaluator.
 const CROSS_CHECK: bool = cfg!(debug_assertions);
 /// Runs a flat program. Some((nodes skipped by short circuits, dynamic steps, store offset)),
 /// or None when a guard fires (only temporaries were written).
 #[inline(never)]
 fn run_flat(ops: &[X], regs: &mut [f64], views: &[View<'_>]) -> Option<(usize, usize, usize)> {
+    run_ops(ops, regs, views, &mut 0)
+}
+/// The interpreter of `run_flat` and `run_body`. When a guard fires, `next`
+/// is one past the op that failed; that op wrote nothing.
+#[inline(always)]
+fn run_ops(
+    ops: &[X],
+    regs: &mut [f64],
+    views: &[View<'_>],
+    next: &mut usize,
+) -> Option<(usize, usize, usize)> {
     let (mut pc, mut skipped, mut steps, mut offset) = (0, 0, 0, 0);
     while let Some(&op) = ops.get(pc) {
         pc += 1;
+        *next = pc;
         match op {
             X::Add(d, a, b) => regs[d as usize] = regs[a as usize] + regs[b as usize],
             X::Sub(d, a, b) => regs[d as usize] = regs[a as usize] - regs[b as usize],
@@ -538,6 +587,244 @@ fn run_flat(ops: &[X], regs: &mut [f64], views: &[View<'_>]) -> Option<(usize, u
     }
     Some((skipped, steps, offset))
 }
+/// One assignment of a `Body`.
+struct Part {
+    /// End of its ops in `Body::ops`.
+    end: usize,
+    /// Its instruction, source byte, slot, nodes and steps (its own included).
+    pc: usize,
+    at: usize,
+    slot: usize,
+    nodes: usize,
+    steps: usize,
+}
+/// A `for` body of double assignments only, as one program: what the
+/// statements need of the slots is tested once, before the first iteration,
+/// because the body itself never changes it. The results go straight to the
+/// slot registers. A guard still stops at its own statement: the ops of a
+/// statement write temporaries only, up to the last one.
+struct Body {
+    ops: Box<[X]>,
+    parts: Box<[Part]>,
+    /// As in `Prog`, for the slots read before the body writes them.
+    need: Box<[(u32, u8)]>,
+    views: Box<[u32]>,
+    /// Steps of one iteration, the loop's own included.
+    steps: usize,
+    /// Largest node count of a statement.
+    nodes: usize,
+    /// Deepest block of the body.
+    depth: usize,
+}
+/// Matrices one `Body` can read.
+const BODY_VIEWS: usize = 8;
+impl Body {
+    /// The body of the `Code::Next` at `head`, when it has this form.
+    fn of(code: &[Instruction], head: usize) -> Option<Self> {
+        let Code::Next { slot: var, .. } = code.get(head)?.code else {
+            return None;
+        };
+        let mut written = vec![var];
+        let (mut ops, mut parts) = (Vec::new(), Vec::new());
+        let (mut need, mut views): (Vec<(u32, u8)>, Vec<u32>) = (Vec::new(), Vec::new());
+        let mut depth = 0;
+        for (pc, instruction) in code.iter().enumerate().skip(head + 1) {
+            let (at, k, p) = match &instruction.code {
+                Code::Enter => {
+                    depth = depth.max(instruction.depth);
+                    continue;
+                }
+                Code::Jump(to) if *to == head => break,
+                Code::Evaluate(at, _, Fast::Assign(k, (_, Some(p)))) => (*at, *k, p),
+                _ => return None,
+            };
+            let copied = match p.class {
+                Class::Double => None,
+                Class::Slot(k) => Some((u32::try_from(k).ok()?, DOUBLE)),
+                Class::Logical => return None,
+            };
+            for &(k, bit) in p.need.iter().chain(copied.iter()) {
+                if written.contains(&(k as usize)) {
+                    continue;
+                }
+                match need.iter_mut().find(|(slot, _)| *slot == k) {
+                    Some((_, have)) => *have = if bit == DOUBLE { DOUBLE } else { *have },
+                    None => need.push((k, bit)),
+                }
+            }
+            let mut view = [0_u8; BODY_VIEWS];
+            for (to, k) in view.iter_mut().zip(p.views.iter()) {
+                let n = views.iter().position(|slot| slot == k).unwrap_or_else(|| {
+                    views.push(*k);
+                    views.len() - 1
+                });
+                *to = u8::try_from(n).ok()?;
+            }
+            if p.views.len() > BODY_VIEWS || views.len() > BODY_VIEWS {
+                return None;
+            }
+            Self::append(&mut ops, p, Flat::slot(k)?, &view)?;
+            written.push(k);
+            parts.push(Part {
+                end: ops.len(),
+                pc,
+                at,
+                slot: k,
+                nodes: p.nodes,
+                steps: p.steps + 1,
+            });
+        }
+        if parts.is_empty() || views.iter().any(|k| written.contains(&(*k as usize))) {
+            return None;
+        }
+        Some(Body {
+            steps: parts.iter().map(|p| p.steps).sum::<usize>() + 1,
+            nodes: parts.iter().map(|p| p.nodes).max()?,
+            ops: ops.into(),
+            parts: parts.into(),
+            need: need.into(),
+            views: views.into(),
+            depth,
+        })
+    }
+    /// The ops of `p` with the result in register `to`. Every temporary gets
+    /// one writer, so a move is only another name of its source.
+    fn append(ops: &mut Vec<X>, p: &Prog, to: R, view: &[u8; BODY_VIEWS]) -> Option<()> {
+        let first = ops.len();
+        let mut names: [R; TEMPS] = std::array::from_fn(|k| k as R);
+        let mut fresh = 0;
+        let name = |names: &[R; TEMPS], r: R| names.get(r as usize).copied().unwrap_or(r);
+        for &op in p.ops.iter() {
+            if let X::Mov(d, a) = op {
+                names[d as usize] = name(&names, a);
+                continue;
+            }
+            let read = op.renamed(|r| name(&names, r), view)?;
+            let d = Flat::temp(fresh)?;
+            fresh += 1;
+            let mut op = read;
+            let target = op.target()?;
+            names[*target as usize] = d;
+            *target = d;
+            ops.push(op);
+        }
+        let out = name(&names, p.out);
+        match ops[first..].last_mut().and_then(X::target) {
+            Some(last) if *last == out => *last = to,
+            _ => ops.push(X::Mov(to, out)),
+        }
+        Some(())
+    }
+}
+impl X {
+    /// The result register of a straight-line op.
+    fn target(&mut self) -> Option<&mut R> {
+        Some(match self {
+            X::Add(d, ..)
+            | X::Sub(d, ..)
+            | X::Mul(d, ..)
+            | X::Div(d, ..)
+            | X::Pow(d, ..)
+            | X::Neg(d, _)
+            | X::Eq(d, ..)
+            | X::Ne(d, ..)
+            | X::Lt(d, ..)
+            | X::Le(d, ..)
+            | X::Gt(d, ..)
+            | X::Ge(d, ..)
+            | X::And(d, ..)
+            | X::Or(d, ..)
+            | X::Not(d, _)
+            | X::Truth(d, _)
+            | X::Abs(d, _)
+            | X::Sqrt(d, _)
+            | X::Min(d, ..)
+            | X::Max(d, ..)
+            | X::Call1(_, d, _)
+            | X::Call2(_, d, ..)
+            | X::Mov(d, _) => d,
+            X::Load1 { dst, .. }
+            | X::Load2 { dst, .. }
+            | X::Load1At { dst, .. }
+            | X::Load2At { dst, .. } => dst,
+            X::AndSkip { .. }
+            | X::OrSkip { .. }
+            | X::Offset1 { .. }
+            | X::Offset2 { .. }
+            | X::Branch { .. }
+            | X::Jump(_)
+            | X::Step(_) => return None,
+        })
+    }
+    /// The op with its operands and view renamed; None for jumps, steps and
+    /// store offsets.
+    fn renamed(mut self, name: impl Fn(R) -> R, views: &[u8; BODY_VIEWS]) -> Option<Self> {
+        match &mut self {
+            X::Add(_, a, b)
+            | X::Sub(_, a, b)
+            | X::Mul(_, a, b)
+            | X::Div(_, a, b)
+            | X::Pow(_, a, b)
+            | X::Eq(_, a, b)
+            | X::Ne(_, a, b)
+            | X::Lt(_, a, b)
+            | X::Le(_, a, b)
+            | X::Gt(_, a, b)
+            | X::Ge(_, a, b)
+            | X::And(_, a, b)
+            | X::Or(_, a, b)
+            | X::Min(_, a, b)
+            | X::Max(_, a, b)
+            | X::Call2(_, _, a, b) => (*a, *b) = (name(*a), name(*b)),
+            X::Neg(_, a)
+            | X::Not(_, a)
+            | X::Truth(_, a)
+            | X::Abs(_, a)
+            | X::Sqrt(_, a)
+            | X::Call1(_, _, a)
+            | X::Mov(_, a) => *a = name(*a),
+            X::Load1 { i, view, .. } | X::Load1At { i, view, .. } => {
+                (*i, *view) = (name(*i), *views.get(*view as usize)?);
+            }
+            X::Load2 { i, j, view, .. } | X::Load2At { i, j, view, .. } => {
+                (*i, *j, *view) = (name(*i), name(*j), *views.get(*view as usize)?);
+            }
+            X::AndSkip { .. }
+            | X::OrSkip { .. }
+            | X::Offset1 { .. }
+            | X::Offset2 { .. }
+            | X::Branch { .. }
+            | X::Jump(_)
+            | X::Step(_) => return None,
+        }
+        Some(self)
+    }
+}
+/// Runs up to `count` iterations of a body from iteration `first` of the range
+/// `start + step * i`: the complete ones, and the op a guard stopped in the
+/// next. Stops between iterations when a flag is set.
+#[inline(never)]
+fn run_body(
+    ops: &[X],
+    regs: &mut [f64],
+    views: &[View<'_>],
+    (var, start, step): (usize, f64, f64),
+    (first, count): (usize, usize),
+    stop: [&std::sync::atomic::AtomicBool; 2],
+) -> (usize, Option<usize>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    for n in 0..count {
+        if stop[0].load(Relaxed) || stop[1].load(Relaxed) {
+            return (n, None);
+        }
+        regs[var] = start + step * (first + n) as f64;
+        let mut next = 0;
+        if run_ops(ops, regs, views, &mut next).is_none() {
+            return (n, Some(next - 1));
+        }
+    }
+    (count, None)
+}
 /// The constants of a plan, shared by its programs (one register per bit
 /// pattern).
 struct Pool {
@@ -589,7 +876,8 @@ impl<'a> Flat<'a> {
         for k in 0..f.count {
             self.locals.insert(f.base + k, Self::temp(base + k)?);
         }
-        let mut nodes = 1;
+        // A handle call charges its scalar output as well as the call node.
+        let mut nodes = 1 + usize::from(f.via_handle);
         for (i, a) in f.args.iter().enumerate() {
             let (r, class, count) = self.expr(a, base + i)?;
             self.double(class)?;
@@ -870,7 +1158,8 @@ impl<'a> Flat<'a> {
             }
             E::Local(k) => (*self.locals.get(k)?, Class::Double, 1),
             E::Inline(f) => self.inline(f, base)?,
-            E::Randn(_) | E::Size(..) => return None,
+            // Formatted text has a value-dependent charge, unlike flat ops.
+            E::Randn(_) | E::Size(..) | E::FormattedLength { .. } => return None,
         })
     }
     fn finish(self, out: R, class: Class, nodes: usize) -> Prog {
@@ -952,7 +1241,7 @@ fn repeatable(e: &E) -> bool {
         E::Load(_, a) | E::Builtin(_, a) => a.iter().all(repeatable),
         E::Unary(_, x) | E::Not(x) => repeatable(x),
         E::Binary(_, a, b) => repeatable(a) && repeatable(b),
-        E::Local(_) | E::Inline(_) | E::Randn(_) => false,
+        E::Local(_) | E::Inline(_) | E::Randn(_) | E::FormattedLength { .. } => false,
     }
 }
 /// Upper bound on the tree nodes of one lowered small-vector expression.
@@ -960,8 +1249,12 @@ const MAX_SHAPE_NODES: usize = 4096;
 /// Node count of a scalar tree (saturating).
 fn tree_nodes(e: &E) -> usize {
     match e {
-        E::Literal(_) | E::Slot(_) | E::Size(..) | E::Local(_) | E::Inline(_) | E::Randn(_) => 1,
+        E::Literal(_) | E::Slot(_) | E::Local(_) | E::Inline(_) | E::Randn(_) => 1,
+        E::Size(..) => 3,
         E::Load(_, a) | E::Builtin(_, a) => a.iter().map(tree_nodes).fold(1, usize::saturating_add),
+        E::FormattedLength { args, .. } => {
+            args.iter().map(tree_nodes).fold(2, usize::saturating_add)
+        }
         E::Unary(_, x) | E::Not(x) => tree_nodes(x).saturating_add(1),
         E::Binary(_, a, b) => tree_nodes(a)
             .saturating_add(tree_nodes(b))
@@ -1170,7 +1463,7 @@ fn evaluation_observer(
                 .and_then(|l| l.iter().flatten().find_map(|x| observer(x, var)))
         })
 }
-fn written(body: &[Statement], names: &mut BTreeSet<String>) {
+pub(super) fn written(body: &[Statement], names: &mut BTreeSet<String>) {
     for s in body {
         match &s.kind {
             StatementKind::Evaluate(e) => {
@@ -1393,6 +1686,32 @@ impl Compiler<'_> {
                 } else {
                     if n == "randn" && args.len() <= 2 {
                         return self.randn(n, args, depth);
+                    }
+                    if matches!(n.as_str(), "length" | "numel")
+                        && let [Expr::Call(format, values)] = args.as_slice()
+                        && matches!(
+                            (format.as_str(), values.len()),
+                            ("num2str", 1 | 2) | ("int2str", 1)
+                        )
+                    {
+                        // The inner name is also a dependency of cached plans
+                        // and must be checked again after general statements.
+                        self.calls.insert(format.clone());
+                        if self.variable(format) || !self.unshadowed(n) || !self.unshadowed(format)
+                        {
+                            self.set_dynamic_reject(|| "shadowed-format".into());
+                            return None;
+                        }
+                        if !self.depth_admits(depth + 2) {
+                            return None;
+                        }
+                        return Some(E::FormattedLength {
+                            round: format == "int2str",
+                            args: values
+                                .iter()
+                                .map(|v| self.expr(v, depth + 2))
+                                .collect::<Option<_>>()?,
+                        });
                     }
                     if n == "size"
                         && let [Expr::Name(v), Expr::Number(d)] = args.as_slice()
@@ -2089,6 +2408,30 @@ impl State {
                 }
                 Scalar::Double(builtin(*f, values[0], values[1]).ok_or(GuardReason::Builtin(*f))?)
             }
+            E::FormattedLength { round, args } => {
+                let value = self.eval(&args[0], nodes, steps)?.number();
+                let precision = if let Some(p) = args.get(1) {
+                    let Scalar::Double(p) = self.eval(p, nodes, steps)? else {
+                        return Err(GuardReason::FormattedLength);
+                    };
+                    if !(0. ..=64.).contains(&p) || p.fract() != 0. {
+                        return Err(GuardReason::FormattedLength);
+                    }
+                    Some(p as usize)
+                } else {
+                    None
+                };
+                let value = if *round { value.round() } else { value };
+                let text = super::text_format::num2str_scalar(value, precision);
+                // Engine::eval charges the inner Value::Text in 8-byte units.
+                // The outer scalar is charged once at the end of this match.
+                let units = text.len().div_ceil(8);
+                if units > MAX_FORMAT_UNITS || !text.is_ascii() {
+                    return Err(GuardReason::FormattedLength);
+                }
+                *nodes += units;
+                Scalar::Double(text.len() as f64)
+            }
             E::Local(k) => self.locals[*k].get(),
             E::Randn(args) => {
                 for e in args {
@@ -2102,18 +2445,27 @@ impl State {
                 }
                 Scalar::Double(self.rng.borrow_mut().next_normal())
             }
-            E::Size(k, d) => Scalar::Double(match (self.tags[*k], &self.mats[*k]) {
-                (0, _) => return Err(GuardReason::MissingVar),
-                (t, Some(m)) if t & MAT != 0 => {
-                    if *d == 1 {
-                        m.rows() as f64
-                    } else {
-                        m.cols() as f64
+            E::Size(k, d) => {
+                let len = match (self.tags[*k], &self.mats[*k]) {
+                    (0, _) => return Err(GuardReason::MissingVar),
+                    (t, Some(m)) if t & MAT != 0 => {
+                        // A shared matrix read only charges for a scalar.
+                        *nodes += usize::from(m.len() == 1);
+                        if *d == 1 {
+                            m.rows() as f64
+                        } else {
+                            m.cols() as f64
+                        }
                     }
-                }
-                (t, _) if t & MAT == 0 => 1.,
-                _ => return Err(GuardReason::Size),
-            }),
+                    (t, _) if t & MAT == 0 => {
+                        *nodes += 1;
+                        1.
+                    }
+                    _ => return Err(GuardReason::Size),
+                };
+                *nodes += 1; // dimension literal
+                Scalar::Double(len)
+            }
             E::Inline(f) => {
                 // Arguments once, in order; then only the taken branches.
                 for (i, a) in f.args.iter().enumerate() {
@@ -2131,6 +2483,7 @@ impl State {
                     None => true,
                 };
                 self.inlined(&f.body, &mut inner, steps, charge_stmts)?;
+                *nodes += usize::from(f.via_handle);
                 self.locals[f.out].get()
             }
         };
@@ -2435,6 +2788,10 @@ enum Fast {
 struct Instruction {
     depth: usize,
     code: Code,
+    /// `State::quick` has a form of this instruction.
+    quick: bool,
+    /// The whole body of this `Code::Next` in one program.
+    body: Option<Box<Body>>,
 }
 pub(super) struct Plan {
     names: BTreeMap<String, usize>,
@@ -2575,7 +2932,20 @@ impl Builder {
     }
     fn push(&mut self, depth: usize, code: Code) -> usize {
         let pc = self.code.len();
-        self.code.push(Instruction { depth, code });
+        let quick = match &code {
+            Code::Enter | Code::Next { .. } | Code::Jump(_) => true,
+            Code::Evaluate(_, _, Fast::Assign(_, (_, p))) => p.is_some(),
+            Code::Condition {
+                specialized, fast, ..
+            } => !specialized && fast.1.is_some(),
+            _ => false,
+        };
+        self.code.push(Instruction {
+            depth,
+            code,
+            quick,
+            body: None,
+        });
         pc
     }
     fn patch(&mut self, at: usize, target: usize) {
@@ -3103,6 +3473,280 @@ impl State {
         }
         engine.assign_workspace_array(&self.names[k], value.array(&engine.cancel)?, true, out)
     }
+    /// Runs up to `count` iterations of the loop at `head` as one program:
+    /// the complete ones, and the statement a guard stopped in the next (the
+    /// loop variable and the statements before it are done). (0, None) when
+    /// the slots do not hold what the body needs.
+    fn body(
+        &mut self,
+        engine: &Engine,
+        code: &[Instruction],
+        body: &Body,
+        (var, start, step): (usize, f64, f64),
+        (first, count): (usize, usize),
+    ) -> (usize, Option<usize>) {
+        // A matrix in a slot is replaced by the statement form first, and a
+        // gpuArray mark is kept by the general form.
+        let gpu = |k: u32| self.mats[k as usize].as_ref().is_some_and(Matrix::is_gpu);
+        if self.tags[var] & MAT != 0
+            || body.parts.iter().any(|p| self.tags[p.slot] & MAT != 0)
+            || body
+                .need
+                .iter()
+                .any(|&(k, bit)| self.tags[k as usize] & bit == 0 || gpu(k))
+            || body.views.iter().any(|&k| gpu(k))
+        {
+            return (0, None);
+        }
+        let mut views = [View::NONE; BODY_VIEWS];
+        for (view, k) in views.iter_mut().zip(body.views.iter()) {
+            let Some(m) = self.mats[*k as usize].as_ref() else {
+                return (0, None);
+            };
+            *view = View::of(m);
+        }
+        let before = CROSS_CHECK.then(|| self.regs.clone());
+        let (done, failed) = run_body(
+            &body.ops,
+            &mut self.regs,
+            &views[..body.views.len()],
+            (TEMPS + var, start, step),
+            (first, count),
+            [&engine.cancel, &engine.debug.bp_ops_pending],
+        );
+        #[cfg(test)]
+        BODY_ITERATIONS.set(BODY_ITERATIONS.get() + done);
+        let failed = failed.map(|op| body.parts.partition_point(|p| p.end <= op));
+        let complete = if done > 0 {
+            body.parts.len()
+        } else {
+            failed.unwrap_or(0)
+        };
+        if done > 0 || failed.is_some() {
+            self.tags[var] = NUM | DOUBLE;
+        }
+        for part in &body.parts[..complete] {
+            self.tags[part.slot] = NUM | DOUBLE;
+        }
+        if let Some(before) = before {
+            self.check_body(
+                code,
+                body,
+                (var, start, step),
+                (first, done, failed),
+                before,
+            );
+        }
+        (done, failed)
+    }
+    /// Debug builds repeat the iterations of `body` one statement at a time.
+    fn check_body(
+        &mut self,
+        code: &[Instruction],
+        body: &Body,
+        (var, start, step): (usize, f64, f64),
+        (first, done, failed): (usize, usize, Option<usize>),
+        before: Vec<f64>,
+    ) {
+        let after = std::mem::replace(&mut self.regs, before);
+        for n in 0..done + usize::from(failed.is_some()) {
+            self.regs[TEMPS + var] = start + step * (first + n) as f64;
+            for (at, part) in body.parts.iter().enumerate() {
+                let Code::Evaluate(_, _, Fast::Assign(k, (e, Some(p)))) = &code[part.pc].code
+                else {
+                    unreachable!()
+                };
+                let result = self.flat(p);
+                if n == done && failed == Some(at) {
+                    assert!(result.is_none(), "slot loop: body stopped without a guard");
+                    break;
+                }
+                let (nodes, steps, _) = result.expect("slot loop: body missed a guard");
+                let v = self.flat_scalar(p);
+                self.cross_check(e, v, nodes, steps);
+                self.regs[TEMPS + k] = v.number();
+            }
+        }
+        let slots = TEMPS..TEMPS + self.tags.len();
+        assert!(
+            self.regs[slots.clone()]
+                .iter()
+                .zip(&after[slots])
+                .all(|(a, b)| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan()),
+            "slot loop: body and statement evaluation differ"
+        );
+        self.regs = after;
+    }
+    /// Runs consecutive scalar instructions from `pc` in the slot form and
+    /// returns where `execute` continues. Each instruction either completes
+    /// here with the same steps, charges and values as in `execute`, or is
+    /// left untouched for it: every error, guard, cancellation, debugger stop
+    /// and limit is decided there.
+    ///
+    /// Only the cancel and breakpoint flags can change while this runs (no
+    /// user code, no callbacks), so the other engine state is read once and
+    /// the counters are written back on return.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn quick(
+        &mut self,
+        engine: &mut Engine,
+        code: &[Instruction],
+        mut pc: usize,
+        (root, root_i): (Option<&IterationValues>, &mut usize),
+        frames: &mut [Frame],
+        original_depth: usize,
+        byte: &mut usize,
+    ) -> usize {
+        use std::sync::atomic::Ordering::Relaxed;
+        if engine.debug.armed {
+            return pc;
+        }
+        let max_steps = engine.limits.steps.unwrap_or(usize::MAX);
+        let max_units = engine.limits.evaluation_units.unwrap_or(usize::MAX);
+        let mut count = engine.control_steps;
+        // Byte and charged nodes of the last completed step.
+        let mut last = None;
+        let mut evaluated = false;
+        while let Some(instruction) = code.get(pc) {
+            if !instruction.quick {
+                break;
+            }
+            // What `control_step` tests; `steps` are those of inlined calls.
+            let admits = move |engine: &Engine, steps: usize, nodes: usize| {
+                !engine.cancel.load(Relaxed)
+                    && !engine.debug.bp_ops_pending.load(Relaxed)
+                    && steps < max_steps.saturating_sub(count)
+                    && nodes <= max_units
+            };
+            match &instruction.code {
+                Code::Enter if original_depth + instruction.depth <= 128 => pc += 1,
+                Code::Jump(to) => pc = *to,
+                Code::Next { at, slot, end } => {
+                    let (values, i) = if pc == 0 {
+                        (root.expect("root for"), &mut *root_i)
+                    } else {
+                        let frame = frames.last_mut().expect("for frame");
+                        (&frame.values, &mut frame.i)
+                    };
+                    let IterationValues::Range {
+                        start,
+                        step,
+                        count: columns,
+                        character: false,
+                    } = values
+                    else {
+                        break;
+                    };
+                    if *i == *columns {
+                        pc = *end;
+                        continue;
+                    }
+                    if let Some(body) = &instruction.body
+                        && body.nodes <= max_units
+                        && original_depth + body.depth <= 128
+                    {
+                        // Whole iterations the step limit admits.
+                        let admitted = max_steps.saturating_sub(count) / body.steps;
+                        let (done, failed) = self.body(
+                            engine,
+                            code,
+                            body,
+                            (*slot, *start, *step),
+                            (*i, admitted.min(*columns - *i)),
+                        );
+                        if done > 0 || failed.is_some() {
+                            *i += done;
+                            count += done * body.steps;
+                            if done > 0 {
+                                last = body.parts.last().map(|p| (p.at, p.nodes));
+                                evaluated = true;
+                            }
+                            if let Some(failed) = failed {
+                                // `failed` is still to run, on the statement form.
+                                *i += 1;
+                                count += 1;
+                                last = Some((*at, 0));
+                                for part in &body.parts[..failed] {
+                                    count += part.steps;
+                                    last = Some((part.at, part.nodes));
+                                    evaluated = true;
+                                }
+                                pc = body.parts[failed].pc;
+                            }
+                            continue;
+                        }
+                    }
+                    if !admits(engine, 0, 0) {
+                        break;
+                    }
+                    self.set_double(*slot, start + step * *i as f64);
+                    *i += 1;
+                    count += 1;
+                    last = Some((*at, 0));
+                    pc += 1;
+                }
+                Code::Evaluate(at, _, Fast::Assign(k, (e, Some(p)))) => {
+                    // The general form keeps the gpuArray mark of a copy.
+                    if let E::Load(source, _) | E::Slot(source) = e
+                        && self.mats[*source].as_ref().is_some_and(Matrix::is_gpu)
+                    {
+                        break;
+                    }
+                    let Some((nodes, steps, _)) = self.flat(p) else {
+                        break;
+                    };
+                    if !admits(engine, steps, nodes) {
+                        break;
+                    }
+                    let v = self.flat_scalar(p);
+                    if CROSS_CHECK {
+                        self.cross_check(e, v, nodes, steps);
+                    }
+                    self.set_scalar(*k, v);
+                    count += 1 + steps;
+                    last = Some((*at, nodes));
+                    evaluated = true;
+                    pc += 1;
+                }
+                Code::Condition {
+                    at,
+                    fast: (e, Some(p)),
+                    specialized: false,
+                    no,
+                    ..
+                } => {
+                    let Some((nodes, steps, _)) = self.flat(p) else {
+                        break;
+                    };
+                    if !admits(engine, steps, nodes) {
+                        break;
+                    }
+                    if CROSS_CHECK {
+                        self.cross_check(e, self.flat_scalar(p), nodes, steps);
+                    }
+                    count += 1 + steps;
+                    last = Some((*at, nodes));
+                    pc = if self.regs[p.out as usize] != 0. {
+                        pc + 1
+                    } else {
+                        *no
+                    };
+                }
+                _ => break,
+            }
+        }
+        engine.control_steps = count;
+        if let Some((at, nodes)) = last {
+            *byte = at;
+            engine.lg3_step(at);
+            engine.evaluated_elements = nodes;
+        }
+        if evaluated {
+            engine.lng_statement_start();
+        }
+        pc
+    }
     fn execute(
         &mut self,
         engine: &mut Engine,
@@ -3133,6 +3777,20 @@ impl State {
                         .map(|frame| column_bytes(Some(&frame.values)))
                         .fold(column_bytes(root), usize::max);
                     self.resume(engine, plan, column);
+                }
+                if self.fast && plan.code[pc].quick {
+                    pc = self.quick(
+                        engine,
+                        &plan.code,
+                        pc,
+                        (root, &mut root_i),
+                        &mut frames,
+                        original_depth,
+                        byte,
+                    );
+                    if pc == plan.code.len() {
+                        break;
+                    }
                 }
                 let instruction = &plan.code[pc];
                 engine.statement_depth = original_depth + instruction.depth;
@@ -3379,6 +4037,11 @@ fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("MATRUST_SLOT_LOOPS").is_none_or(|v| v != "0"))
 }
 fn eligible_check(engine: &Engine) -> std::result::Result<(), &'static str> {
+    // A temporary onCleanup in a range bound can change the workspace
+    // immediately after the first statement. Leave that sweep in place.
+    if engine.functions.lng.cleanup_pending() {
+        return Err("eligible:cleanup");
+    }
     if engine.debug.frame_echoing {
         return Err("eligible:echo");
     }
@@ -3646,6 +4309,9 @@ fn compile(
     for jump in breaks {
         builder.patch(jump, end);
     }
+    for head in 0..end {
+        builder.code[head].body = Body::of(&builder.code, head).map(Box::new);
+    }
     let identifiers = identifiers(&builder.code);
     let bindings = identifiers
         .iter()
@@ -3711,7 +4377,8 @@ fn compile(
                 slot_inline::exprs_inline_eval_units(elems.iter().map(|(e, _)| e))
             }
             Code::Evaluate(_, _, Fast::Store(_, args, (e, _))) => {
-                slot_inline::exprs_inline_eval_units(args.iter().chain(std::iter::once(e)))
+                // Indexed assignment evaluates the RHS before its subscripts.
+                slot_inline::exprs_inline_eval_units(std::iter::once(e).chain(args))
             }
             Code::Condition { fast: (e, _), .. } => slot_inline::expr_inline_eval_units(e),
             Code::Init { fast, .. } => match fast {
@@ -3945,6 +4612,12 @@ fn run(
     }
     result.map(|()| true)
 }
+/// A stop between completed iterations must resume at the original range
+/// offset, including for floating-point or decreasing ranges.
+pub(super) enum ForRun {
+    Done,
+    Resume(usize),
+}
 pub(super) fn run_for(
     engine: &mut Engine,
     name: &str,
@@ -3953,20 +4626,20 @@ pub(super) fn run_for(
     at: usize,
     byte: &mut usize,
     out: &mut Execution,
-) -> Result<bool> {
+) -> Result<ForRun> {
     if let Err(reason) = eligible_check(engine) {
         engine.slot_loop_last_reject = Some(reason);
         if trace_enabled() {
             record_trace(engine, TraceKind::Reject, at, reason.into());
         }
-        return Ok(false);
+        return Ok(ForRun::Resume(0));
     }
     if Engine::validate_workspace_name(name).is_err() {
         engine.slot_loop_last_reject = Some("bad-var-name");
         if trace_enabled() {
             record_trace(engine, TraceKind::Reject, at, "bad-var-name".into());
         }
-        return Ok(false);
+        return Ok(ForRun::Resume(0));
     }
     let header_reject = match values {
         IterationValues::Range {
@@ -3989,12 +4662,22 @@ pub(super) fn run_for(
         if trace_enabled() {
             record_trace(engine, TraceKind::Reject, at, reason.into());
         }
-        return Ok(false);
+        return Ok(ForRun::Resume(0));
+    }
+    if !engine.container_variables.is_empty()
+        && let Some(done) = slot_fields::run(engine, name, values, body, byte)
+    {
+        return Ok(if done == values.count() {
+            ForRun::Done
+        } else {
+            ForRun::Resume(done)
+        });
     }
     let Some(plan) = compile(engine, Some(name), None, body, at) else {
-        return Ok(false);
+        return Ok(ForRun::Resume(0));
     };
     run(engine, plan, Some(values), at, byte, out)
+        .map(|ran| if ran { ForRun::Done } else { ForRun::Resume(0) })
 }
 pub(super) fn run_while(
     engine: &mut Engine,

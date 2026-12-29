@@ -26,7 +26,7 @@ pub(super) fn display_points_indexed(figure: &Figure) -> IndexedDisplayFrame {
     let projected = matrust::plot::view3d::display_figure(f);
     let f = projected.as_ref();
     let axes = f.axis_transforms();
-    let budget = 8192 / f.series.len().max(1);
+    let budget = super::figure_zoom::series_budget(f.series.len());
     let never = std::sync::atomic::AtomicBool::new(false);
     let mut points = Vec::with_capacity(f.series.len());
     let mut indices = Vec::with_capacity(f.series.len());
@@ -312,6 +312,36 @@ mod tests {
         assert!(!app.busy, "{}", app.status);
     }
 
+    #[test]
+    fn late_figure_view_keeps_the_selected_tool_but_a_new_plot_reveals_the_figure() {
+        use super::super::{Workspace, apps::AppKind, toolkits::Tool};
+        let mut app = Workspace::with_context(egui::Context::default(), true);
+        app.run("subplot(2,1,1); plot(1:3);".into());
+        finish(&mut app);
+        let original = app.figure.clone().unwrap();
+        let mut updated = original.clone();
+        updated.xlim = Some([1., 2.]);
+        app.submit(worker::Job::ViewFigure(Box::new(worker::FigureEdit {
+            id: app.current_figure,
+            original,
+            updated,
+            view_before: None,
+        })));
+        // No frame consumes the reply until after the tab switch.
+        assert!(app.busy);
+        let tool = Tool::App(AppKind::SignalAnalyzer);
+        app.toolkits.open_tool(tool);
+        finish(&mut app);
+        assert_eq!(app.figure.as_ref().unwrap().xlim, Some([1., 2.]));
+        assert_eq!(app.toolkits.selected_tool(), Some(tool));
+
+        app.run("figure(2); plot(3:-1:1);".into());
+        finish(&mut app);
+        assert_eq!(app.current_figure, 2);
+        assert_eq!(app.toolkits.selected_tool(), None);
+        assert_eq!(app.layout.mode, matrust::session::PaneMode::Figure);
+    }
+
     /// A script that ends in drawnow reveals the figure pane like a plain
     /// plot. The frame used to replace the shown figure, so the final reply
     /// saw the same snapshot and revealed nothing: with a tool tab selected in
@@ -354,6 +384,80 @@ mod tests {
         assert_eq!(app.toolkits.selected_tool(), None);
     }
 
+    /// The window shows the limits that `xlim` and `ylim` report and an export
+    /// draws; a zoom stays, and a reset returns to the limits.
+    #[test]
+    fn the_window_shows_the_limits_of_the_figure() {
+        for code in [
+            "plot([0 9.7],[2 48])",
+            "plot([0 9.7],[2 48]);axis tight",
+            "plot([0 9.7],[2 48]);xlim([0 9])",
+            "plot([0 9.7],[2 48]);axis ij",
+            "bar([3 8 5])",
+            "stem([3 8 5]);yline(9.3)",
+            "histogram([1 2 2 3 3 3 4])",
+            "loglog([3 700],[0.02 40])",
+            "plot(datetime(2026,3,1)+days(0:40),1:41)",
+            "contour(peaks(30))",
+            "yyaxis left;plot([0 9.7],[2 48]);yyaxis right;plot([0 9.7],[0.2 0.77])",
+        ] {
+            let mut engine = matrust::Engine::default();
+            engine.execute(code).unwrap();
+            let figure = engine.figure.clone().unwrap();
+            let (axes, points) = super::display_points(&figure);
+            let ctx = egui::Context::default();
+            let frame = |events: Vec<egui::Event>, reset: bool| {
+                crate::headless::run(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900., 600.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |root| {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            figure_view::show_interactive(ui, &figure, &points, axes, reset, None);
+                        });
+                    },
+                );
+                *egui_plot::PlotMemory::load(&ctx, egui::Id::new("workspace_figure"))
+                    .unwrap()
+                    .transform()
+                    .bounds()
+            };
+            let (x, y) = figure.bounds();
+            let want = [x.map(|v| axes[0].forward(v)), y.map(|v| axes[1].forward(v))];
+            let same = |got: egui_plot::PlotBounds, when: &str| {
+                for axis in 0..2 {
+                    let size = want[axis][1] - want[axis][0];
+                    for (g, w) in [got.min()[axis], got.max()[axis]].iter().zip(want[axis]) {
+                        assert!(
+                            (g - w).abs() <= 1e-9 * size,
+                            "{code}, {when}: {got:?}, not {want:?}"
+                        );
+                    }
+                }
+            };
+            frame(Vec::new(), true);
+            for _ in 0..3 {
+                same(frame(Vec::new(), false), "at the start");
+            }
+            let pointer = egui::pos2(450., 300.);
+            frame(vec![egui::Event::PointerMoved(pointer)], false);
+            frame(
+                vec![egui::Event::PointerMoved(pointer), egui::Event::Zoom(2.)],
+                false,
+            );
+            let zoomed = frame(Vec::new(), false);
+            assert!(zoomed.width() < 0.7 * (want[0][1] - want[0][0]), "{code}");
+            frame(Vec::new(), true);
+            same(frame(Vec::new(), false), "after a reset");
+        }
+    }
+
     /// Hovering a yyaxis right series shows that series' own value in the
     /// crosshair label, not the left-axis number it is drawn at.
     #[test]
@@ -393,10 +497,12 @@ mod tests {
             frame(Vec::new(), pass == 0);
         }
         let plot = egui_plot::PlotMemory::load(&ctx, egui::Id::new("workspace_figure")).unwrap();
-        // The right series' first point (1, 1020) is drawn at left-axis y 10.
+        // The right series' first point (1, 1020) is drawn at left-axis y 10,
+        // on the left edge of the plot: the pointer is just inside.
         let at = plot
             .transform()
-            .position_from_point(&egui_plot::PlotPoint::new(1., 10.));
+            .position_from_point(&egui_plot::PlotPoint::new(1., 10.))
+            + egui::vec2(2., 0.);
         let mut events = vec![egui::Event::PointerMoved(at)];
         let label = (0..30)
             .find_map(|_| {

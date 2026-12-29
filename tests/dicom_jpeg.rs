@@ -17,6 +17,7 @@ fn call(engine: &mut Engine, function: &str, name: &str, output: &str) -> Result
         .execute(&format!("{output}={function}('{path}');"))
         .map(|_| ())
 }
+#[cfg(feature = "plot-export")]
 fn case(name: &str) -> serde_json::Value {
     manifest()["valid"]
         .as_array()
@@ -27,6 +28,7 @@ fn case(name: &str) -> serde_json::Value {
         .clone()
 }
 /// Differences of X(:) against Pillow's decode after exact class/shape checks.
+#[cfg(feature = "plot-export")]
 struct Diff {
     /// Max |diff| outside the MCU-padding edge (all samples for most fixtures).
     max: i64,
@@ -36,6 +38,7 @@ struct Diff {
     /// padding (chroma-subsampled colour only); 0 when there is no such edge.
     edge: i64,
 }
+#[cfg(feature = "plot-export")]
 fn compare(engine: &mut Engine, case: &serde_json::Value) -> Diff {
     let name = case["name"].as_str().unwrap();
     let x = engine.array("X").unwrap();
@@ -76,6 +79,7 @@ fn compare(engine: &mut Engine, case: &serde_json::Value) -> Diff {
     }
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn jpeg_public_baseline() {
     // Asymmetric 8x16 MONOCHROME2 uint8, one fragment, empty Basic Offset Table.
@@ -93,6 +97,7 @@ fn text(engine: &Engine, name: &str) -> String {
         other => panic!("expected text, got {}", other.class()),
     }
 }
+#[cfg(feature = "plot-export")]
 fn number(engine: &Engine, name: &str) -> f64 {
     engine
         .array(name)
@@ -121,8 +126,10 @@ fn fixtures_match_generated_hashes() {
 /// not widened into it: in the last column/row of chroma-subsampled colour frames whose
 /// size is even but not a multiple of the 16-sample MCU, this decoder interpolates with
 /// MCU-padding chroma where libjpeg replicates the true edge (see the task notes).
+#[cfg(feature = "plot-export")]
 const EDGE_MAX: i64 = 8;
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn pillow_reference_pixels_metadata_and_info_reread() {
     let cases = manifest()["valid"].as_array().unwrap().clone();
@@ -207,6 +214,7 @@ fn pillow_reference_pixels_metadata_and_info_reread() {
     );
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn monochrome1_is_raw_and_colour_is_rgb_with_original_photometric() {
     // MONOCHROME1 samples are returned as decoded (no inversion), like native reads.
@@ -236,6 +244,7 @@ fn monochrome1_is_raw_and_colour_is_rgb_with_original_photometric() {
     assert!(number(&engine, "d") <= 8.0, "{}", number(&engine, "d"));
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn malformed_streams_and_grouping_reject_without_partial_output() {
     let m = manifest();
@@ -310,6 +319,16 @@ fn legacy_unsupported_baseline_fixtures_are_metadata_or_malformed() {
     engine.execute("u=i.TransferSyntaxUID;").unwrap();
     assert_eq!(text(&engine, "u"), "1.2.840.10008.1.2.4.50");
     let error = call(&mut engine, "dicomread", "bad_uid.dcm", "X").unwrap_err();
+    // Without the decoder, metadata still works but compressed pixels
+    // cannot be decoded or partially assigned.
+    if !cfg!(feature = "plot-export") {
+        assert!(error.contains("needs the JPEG decoder"), "{error}");
+        call(&mut engine, "dicominfo", "jpeg_baseline.dcm", "i").unwrap();
+        let error = call(&mut engine, "dicomread", "jpeg_baseline.dcm", "X").unwrap_err();
+        assert!(error.contains("needs the JPEG decoder"), "{error}");
+        assert!(engine.array("X").is_none());
+        return;
+    }
     assert!(error.contains("missing required Rows"), "{error}");
     // Formerly the unsupported-.50 dicomread case: 16-bit samples are not Process 1.
     let error = call(&mut engine, "dicomread", "pixels_bad_compressed.dcm", "X").unwrap_err();
@@ -320,6 +339,7 @@ fn legacy_unsupported_baseline_fixtures_are_metadata_or_malformed() {
     assert!(engine.array("X").is_none());
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn memory_and_work_admission() {
     const MIB: usize = 1024 * 1024;
@@ -366,6 +386,7 @@ fn memory_and_work_admission() {
     assert!(limited.array("X").is_none());
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 #[ignore = "manual optimized JPEG timing with 1 and N caller workers"]
 fn jpeg_release_timing() {

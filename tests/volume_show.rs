@@ -469,6 +469,7 @@ fn volume_show_accepts_typed_and_logical_and_rejects_non_3d() {
     assert!(e.execute("volshow(ones(2, 2, 2, 2));").is_err());
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn volume_show_exportgraphics_writes_png_with_non_background_center() {
     let dir = std::env::temp_dir().join("matrust_volume_show_export_test");
@@ -714,7 +715,7 @@ fn volume_show_subplot_roundtrip_and_matlab_fig_rejection() {
     );
     let err = e.execute("savefig('sub.fig');").unwrap_err();
     assert!(
-        err.contains("volshow objects are saved only in .mrfig"),
+        err.contains(".fig files cannot hold volshow objects; save as .mrfig"),
         "{err}"
     );
     let _ = std::fs::remove_dir_all(dir);

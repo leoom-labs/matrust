@@ -181,9 +181,7 @@ pub(crate) fn show(
             };
             if let Some(visibility) = shown.visibility {
                 let mut updated = frame.figure.clone();
-                for (series, visible) in updated.series.iter_mut().zip(visibility) {
-                    series.visible = visible;
-                }
+                updated.set_legend_visibility(&visibility);
                 let mut edit = worker::FigureEdit {
                     id: frame.key.number,
                     original: frame.figure.clone(),

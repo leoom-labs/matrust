@@ -54,6 +54,21 @@ mod global_action_search_cases {
     }
 
     #[test]
+    fn arrows_keep_visible_rows_in_place_and_typing_refines_the_query() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(960., 650.);
+        let mut app = setup(&ctx, size);
+        open(&mut app, &ctx, size);
+        command_first_key(&mut app, &ctx, size, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        assert_ink(&output, ctx.content_rect(), "New script");
+        frame_at(&mut app, &ctx, size, vec![egui::Event::Text("Appearance: Dark".into())]);
+        assert!(ctx.memory(|m| m.has_focus(global_search::query_id())));
+        command_first_key(&mut app, &ctx, size, egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(app.layout.theme, Some(session::DesktopTheme::Dark));
+    }
+
+    #[test]
     fn global_search_finite_real_query_settings_and_close_in_both_sizes_themes_and_scales() {
         for theme in [session::DesktopTheme::Light, session::DesktopTheme::Dark] {
             for size in [egui::vec2(960., 650.), egui::vec2(1440., 900.)] {
@@ -110,11 +125,40 @@ mod global_action_search_cases {
         command_first_key(&mut app, &ctx, size, egui::Key::Home, egui::Modifiers::NONE);
         let output = frame_at(&mut app, &ctx, size, vec![]); assert_ink(&output, ctx.content_rect(), "New script");
         command_first_key(&mut app, &ctx, size, egui::Key::End, egui::Modifiers::NONE);
-        command_first_key(&mut app, &ctx, size, egui::Key::Enter, egui::Modifiers::NONE);
-        assert!(!app.global_search.is_open()); assert!(app.console.iter().any(|line| line == matrust::engine::HELP));
-        assert!(app.central_command()); assert!(app.documents.iter().find(|d| d.id == document.id).unwrap().same_snapshot(&document));
-        open(&mut app, &ctx, size); query(&mut app, &ctx, size, &"💠".repeat(300));
-        let output = frame_at(&mut app, &ctx, size, vec![]); assert_ink(&output, ctx.content_rect(), &format!("No matches for '{}…'", "💠".repeat(24)));
+        command_first_key(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::Enter,
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.global_search.is_open());
+        let words = |text: &str| {
+            text.split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            app.console
+                .iter()
+                .any(|line| words(line) == words(matrust::engine::HELP))
+        );
+        assert!(app.central_command());
+        assert!(
+            app.documents
+                .iter()
+                .find(|d| d.id == document.id)
+                .unwrap()
+                .same_snapshot(&document)
+        );
+        open(&mut app, &ctx, size);
+        query(&mut app, &ctx, size, &"💠".repeat(300));
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        assert_ink(
+            &output,
+            ctx.content_rect(),
+            &format!("No matches for '{}…'", "💠".repeat(24)),
+        );
         let state = egui::text_edit::TextEditState::load(&ctx, global_search::query_id()).unwrap();
         assert!(state.cursor.char_range().unwrap().primary.index.0 <= 128);
         command_first_key(&mut app, &ctx, size, egui::Key::Enter, egui::Modifiers::NONE);
@@ -300,7 +344,7 @@ mod global_action_search_cases {
         let closed = tab_alpha(&before).expect("Plots tab");
         open(&mut app, &ctx, size);
         let output = frame_at(&mut app, &ctx, size, vec![]);
-        assert_ink(&output, ctx.content_rect(), "Search actions and settings");
+        assert_ink(&output, ctx.content_rect(), "Search functions, actions and settings");
         assert_ink(&output, ctx.content_rect(), "Up/Down to select, Enter to run, Esc to close");
         assert_ink(&output, ctx.content_rect(), "Ctrl+N");
         for gone in ["Close search", "Arrow keys select; Enter opens. Escape closes."] {
@@ -330,6 +374,65 @@ mod global_action_search_cases {
         for _ in 0..2 { frame_at(&mut app, &ctx, size, vec![]); }
         assert!(!app.global_search.is_open());
         assert_eq!(app.layout.toolstrip, session::ToolstripTab::Plots);
+    }
+
+    #[test]
+    fn global_search_finds_functions_and_shows_their_help() {
+        // The exact name comes first, then names that start with the query.
+        assert_eq!(global_search::matching_labels("interp1")[0], "interp1");
+        let labels = global_search::matching_labels("interp");
+        assert!(
+            labels[0].starts_with("interp") && labels.contains(&"interp1"),
+            "{labels:?}"
+        );
+        assert!(global_search::matching_labels("polyfit").contains(&"polyfit"));
+        assert!(global_search::matching_labels("sin").contains(&"sin"));
+        // One letter lists no functions; actions named by the query stay in front.
+        assert!(!global_search::matching_labels("s").contains(&"sin"));
+        assert_eq!(
+            global_search::matching_labels("dark")[0],
+            "Appearance: Dark"
+        );
+        // An app is named by its first word: Enter opens it, and does not
+        // change the layout with "Command Window only".
+        assert_eq!(
+            global_search::matching_labels("window")[0],
+            "Window Designer"
+        );
+        for (typed, app) in [
+            ("signal an", "Signal Analyzer"),
+            ("curve", "Curve Fitter"),
+            ("filter vis", "Filter Visualization"),
+        ] {
+            assert_eq!(global_search::matching_labels(typed)[0], app);
+        }
+        let ctx = egui::Context::default();
+        let size = egui::vec2(960., 650.);
+        let mut app = setup(&ctx, size);
+        open(&mut app, &ctx, size);
+        query(&mut app, &ctx, size, "interp1");
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        assert_ink(&output, ctx.content_rect(), "interp1");
+        assert_ink(
+            &output,
+            ctx.content_rect(),
+            matrust::help::summary("interp1").unwrap(),
+        );
+        command_first_key(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::Enter,
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.global_search.is_open());
+        assert!(app.central_command());
+        assert!(app.console.iter().any(|line| line == ">> help interp1"));
+        assert!(
+            app.console
+                .iter()
+                .any(|line| line.starts_with(matrust::help::summary("interp1").unwrap()))
+        );
     }
 
     #[test]

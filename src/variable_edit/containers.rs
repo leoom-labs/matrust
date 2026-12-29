@@ -7,7 +7,7 @@ pub(super) fn inline(value: &Array) -> bool {
     !value.is_nd()
         && (matches!(
             value,
-            Array::Numeric(_) | Array::Logical(_) | Array::Typed(_)
+            Array::Numeric(_) | Array::Logical(_) | Array::Typed(_) | Array::Complex(_)
         ) && value.len() == 1
             || matches!(value, Array::Character(t) if t.is_text_row())
             || matches!(value, Array::Str(s) if s.len() == 1))
@@ -36,12 +36,35 @@ fn is_summary(text: &str) -> bool {
         && dims.clone().count() >= 2
         && dims.all(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
+/// `CharacterRow::preview` spelling of a text row, but never truncated: copied
+/// text must describe every unit, and self-paste compares the whole of it.
+fn escaped_units(text: &CharacterRow) -> Result<String> {
+    use std::fmt::Write;
+    let mut out = String::new();
+    text.len()
+        .checked_mul(6)
+        .and_then(|n| n.checked_add(2))
+        .and_then(|n| out.try_reserve_exact(n).ok())
+        .ok_or("Cannot allocate escaped text")?;
+    out.push('\'');
+    for &unit in text.units() {
+        match unit {
+            39 => out.push_str("''"),
+            32..=126 => out.push(char::from(unit as u8)),
+            _ => {
+                let _ = write!(out, "\\u{unit:04X}");
+            }
+        }
+    }
+    out.push('\'');
+    Ok(out)
+}
 fn content_text(value: &Array) -> Result<String> {
     match value {
         Array::Character(t) if t.is_text_row() => {
             // Invalid UTF-16 stays inspectable through the existing unit editor.
-            Ok(t.to_utf8(&AtomicBool::new(false))
-                .unwrap_or_else(|_| t.preview(128)))
+            t.to_utf8(&AtomicBool::new(false))
+                .or_else(|_| escaped_units(t))
         }
         Array::Str(s) if s.len() == 1 => Ok(s.data()[0].as_deref().unwrap_or("<missing>").into()),
         _ if inline(value) => cell_literal(value, 0, 0),
@@ -134,6 +157,68 @@ pub(super) fn missing_at(value: &Array, row: usize, col: usize) -> bool {
         Array::Table(t) if t.column(col).cols() == 1 => missing_at(t.column(col), row, 0),
         _ => false,
     }
+}
+/// Desktop clipboard text needs to be safe to paste into another cell.
+/// Never publish a shape summary or escaped preview as if it were the data.
+pub(super) fn clipboard_field(
+    value: &Array,
+    row: usize,
+    col: usize,
+    cancel: &AtomicBool,
+) -> Result<String> {
+    let (value, col) = match value {
+        Array::Table(t) => {
+            let column = t.column(col);
+            if column.cols() != 1 {
+                return Err("Open the table variable to copy a multi-column value".into());
+            }
+            (column, 0)
+        }
+        _ => (value, col),
+    };
+    let text = match value {
+        Array::Cell(c) => {
+            let element = c.get_linear(col * c.rows() + row)?.as_ref();
+            match element {
+                Array::Character(t) if t.is_text_row() => t.to_utf8(cancel)?,
+                Array::Str(s) if s.len() == 1 => return clipboard_field(element, 0, 0, cancel),
+                _ if inline(element) => return cell_literal(element, 0, 0),
+                _ => return Err(
+                    "Open the cell to copy its contents. Its size and class are only a summary."
+                        .into(),
+                ),
+            }
+        }
+        Array::Str(s) => match &s.data()[col * s.rows() + row] {
+            Some(text) => text.to_string(),
+            None => return Ok("<missing>".into()),
+        },
+        Array::Numeric(_)
+        | Array::Typed(_)
+        | Array::Logical(_)
+        | Array::Complex(_)
+        | Array::Character(_) => return cell_literal(value, row, col),
+        _ => {
+            return Err(
+                "This column has no clipboard literal. Open the variable to inspect its contents."
+                    .into(),
+            );
+        }
+    };
+    if text.contains('\0') {
+        return Err(
+            "Clipboard text cannot contain NUL. Open the contents to inspect the original value."
+                .into(),
+        );
+    }
+    let trimmed = text.trim();
+    let quote = text.is_empty()
+        || text == "<missing>"
+        || is_summary(&text)
+        || quoted_body(&text, false).is_some()
+        || Kind::Real.parse(trimmed).is_ok()
+        || (trimmed.ends_with(['i', 'j']) && Kind::Complex.parse(trimmed).is_ok());
+    Ok(tsv_field(&text, quote))
 }
 pub(super) fn tsv_field(text: &str, quote: bool) -> String {
     if quote || text.contains(['\t', '\n', '\r', '"']) {
@@ -278,10 +363,44 @@ fn as_text(dest: Option<&Array>, text: &str, cancel: &AtomicBool) -> Result<Arra
         text_array(text, cancel)
     }
 }
-/// Paste into one cell. A numeric element takes every real literal (`1.0`,
-/// `+1`, `1e2`, `Inf`). A char or string element, and any quoted field, stays
-/// text. Spaces inside quotes are kept. Inline editing still uses
-/// [`double_or_text`].
+/// A plain decimal integer in a heterogeneous cell can carry more precision
+/// than a double. Retain the destination class if possible, otherwise choose
+/// signed 64-bit storage, or unsigned storage above the signed range.
+fn exact_integer(dest: Option<&Array>, text: &str) -> Result<Option<Array>> {
+    use crate::NumericClass::{Int64, Uint64};
+    if text.len() < 16 {
+        return Ok(None);
+    }
+    let too_large = "Integer outside the exact cell range. Quote it to paste as text or use scientific notation for a double.";
+    let Ok(n) = text.parse::<i128>() else {
+        if text
+            .strip_prefix(['+', '-'])
+            .unwrap_or(text)
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+        {
+            return Err(too_large.into());
+        }
+        return Ok(None);
+    };
+    // The cast back to i128 saturates at MAX, so test that endpoint separately.
+    if n != i128::MAX && (n as f64) as i128 == n {
+        return Ok(None);
+    }
+    let class = match dest {
+        Some(Array::Typed(old)) if old.class().is_integer() && old.class().saturate(n) == n => {
+            old.class()
+        }
+        _ if i64::try_from(n).is_ok() => Int64,
+        _ if u64::try_from(n).is_ok() => Uint64,
+        _ => return Err(too_large.into()),
+    };
+    Ok(Some(
+        crate::TypedArray::from_ints(class, 1, 1, std::iter::once(n))?.into(),
+    ))
+}
+/// Quoted fields are always text. Real numbers normally paste as doubles.
+/// Keep exact single and logical values in matching scalar destinations.
 fn pasted_cell(
     dest: Option<&Array>,
     text: &str,
@@ -291,12 +410,35 @@ fn pasted_cell(
     if let Some(body) = quoted_body(text, quoted) {
         return as_text(dest, body, cancel);
     }
+    if text == "<missing>" && !matches!(dest, Some(Array::Character(_))) {
+        return Ok(Array::Str(StringArray::new(1, 1, vec![None])?));
+    }
     if dest.is_some_and(is_text_element) {
         return as_text(dest, text, cancel);
     }
     let trimmed = text.trim();
+    if let Some(value) = exact_integer(dest, trimmed)? {
+        return Ok(value);
+    }
     if let Ok(Scalar::Real(x)) = Kind::Real.parse(trimmed) {
-        return Ok(Matrix::from_column_vec(1, 1, vec![x])?.into());
+        match dest {
+            Some(Array::Typed(old))
+                if old.len() == 1
+                    && old.class() == crate::NumericClass::Single
+                    && (f64::from(x as f32) == x || x.is_nan()) =>
+            {
+                return Ok(crate::TypedArray::scalar_real(old.class(), x).into());
+            }
+            Some(Array::Logical(old)) if old.len() == 1 && (x.to_bits() == 0 || x == 1.) => {
+                return Ok(Array::Logical(LogicalMatrix::scalar(x == 1.)));
+            }
+            _ => return Ok(Matrix::from_column_vec(1, 1, vec![x])?.into()),
+        }
+    }
+    if trimmed.ends_with(['i', 'j'])
+        && let Ok(Scalar::Complex(z)) = Kind::Complex.parse(trimmed)
+    {
+        return Ok(ComplexMatrix::from_column_vec(1, 1, vec![z], cancel)?.into());
     }
     as_text(dest, text, cancel)
 }
@@ -306,7 +448,11 @@ fn inline_value(old: &Array, text: &str, cancel: &AtomicBool) -> Result<Array> {
     }
     match old {
         Array::Str(_) => Ok(Array::Str(StringArray::scalar(text)?)),
-        Array::Character(_) => double_or_text(text, cancel),
+        Array::Character(row) => {
+            // A displayed escape is not an editable Unicode scalar.
+            row.to_utf8(cancel)?;
+            double_or_text(text, cancel)
+        }
         _ => {
             let patch = Patch {
                 rows: 1,
@@ -492,9 +638,13 @@ fn write_text(
                         crate::dsp::check_cancel(cancel)?;
                     }
                     let kept = match (field(r, c), source(r, c)) {
-                        (Some((t, quoted)), Some(i)) if !cellstr && !inline && !quoted => {
+                        (Some((t, quoted)), Some(i)) if !inline => {
                             let element = old.get_linear(i)?;
-                            (content_text(element)? == *t).then(|| element.clone())
+                            // A quoted field or a text column always holds
+                            // text, so only a char row can be the same.
+                            let comparable = matches!(element.as_ref(), Array::Character(t) if t.is_text_row())
+                                || !cellstr && !quoted;
+                            (comparable && content_text(element)? == *t).then(|| element.clone())
                         }
                         _ => None,
                     };
@@ -504,7 +654,7 @@ fn write_text(
                         continue;
                     }
                     data.push(match field(r, c) {
-                        Some((t, _)) if !cellstr && !inline && is_summary(t) => {
+                        Some((t, false)) if !cellstr && !inline && is_summary(t) => {
                             return Err(format!(
                                 "'{t}' only describes a cell's contents; open the cell to copy its values"
                             ));

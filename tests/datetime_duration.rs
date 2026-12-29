@@ -156,20 +156,20 @@ fn display_of_scalar_row_column_empty_and_nat() {
     );
     assert_eq!(
         run(&mut e, "t = datetime(2024, 1, 30) + (0:2)"),
-        "\nt =\n\n  1x3 datetime array\n\n   30-Jan-2024   31-Jan-2024   01-Feb-2024\n\n"
+        "\nt =\n\n  1×3 datetime array\n\n   30-Jan-2024   31-Jan-2024   01-Feb-2024\n\n"
     );
     assert_eq!(
         run(&mut e, "t = [datetime(2024, 1, 1); NaT]"),
-        "\nt =\n\n  2x1 datetime array\n\n   01-Jan-2024\n           NaT\n\n"
+        "\nt =\n\n  2×1 datetime array\n\n   01-Jan-2024\n           NaT\n\n"
     );
     assert_eq!(
         run(&mut e, "t = datetime(2024, 1, 5):datetime(2024, 1, 4)"),
-        "\nt =\n\n  1x0 empty datetime array\n\n"
+        "\nt =\n\n  1×0 empty datetime array\n\n"
     );
     assert_eq!(run(&mut e, "n = NaT"), "\nn =\n\n  datetime\n\n   NaT\n\n");
     assert_eq!(
         run(&mut e, "d = [duration(1, 30, 0); -duration(100, 0, 0)]"),
-        "\nd =\n\n  2x1 duration array\n\n     01:30:00\n   -100:00:00\n\n"
+        "\nd =\n\n  2×1 duration array\n\n     01:30:00\n   -100:00:00\n\n"
     );
     assert_eq!(
         run(&mut e, "h = hours(1.5)"),
@@ -849,7 +849,7 @@ fn saving_is_refused_before_writing() {
         );
         let message = error(&mut e, &code);
         assert!(
-            message.contains("datetime/duration variables cannot be saved yet"),
+            message.contains("which MAT files cannot hold yet; save "),
             "{code}: {message}"
         );
         assert!(!path.exists(), "{code} wrote a file");

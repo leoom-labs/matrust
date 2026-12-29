@@ -525,18 +525,20 @@ pub(super) fn refresh_indexed_colors(
     Ok(())
 }
 
-fn textbox_properties(target: &mut TextBox, args: &[Value], _constructor: bool) -> Result<()> {
+fn textbox_properties(
+    target: &mut TextBox,
+    args: &[Value],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
     for pair in pairs(args)? {
         match text(&pair[0])?.to_ascii_lowercase().as_str() {
             "string" => {
-                let value = match &pair[1] {
-                    Value::QuotedString(s) => s.as_str(),
-                    other => text(other)?,
-                };
+                // A list of texts has one line per element.
+                let (value, _) = super::super::graphics_text_lines(&pair[1], cancel)?;
                 if value.len() > 4096 {
                     return Err("Textbox text exceeds 4096 bytes".into());
                 }
-                target.text = value.into();
+                target.text = value;
             }
             "position" => target.position = vector(&pair[1], 4)?.try_into().unwrap(),
             "units" => literal_only(&pair[1], "normalized")?,
@@ -591,7 +593,11 @@ fn head_style(value: &Value) -> Result<AnnotationHeadStyle> {
     }
 }
 
-fn annotation_properties(target: &mut Annotation, args: &[Value]) -> Result<()> {
+fn annotation_properties(
+    target: &mut Annotation,
+    args: &[Value],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
     for pair in pairs(args)? {
         match text(&pair[0])?.to_ascii_lowercase().as_str() {
             "x" => {
@@ -620,14 +626,12 @@ fn annotation_properties(target: &mut Annotation, args: &[Value]) -> Result<()> 
             "headlength" => target.head_length = vector(&pair[1], 1)?[0],
             "headwidth" => target.head_width = vector(&pair[1], 1)?[0],
             "string" => {
-                let value = match &pair[1] {
-                    Value::QuotedString(s) => s.as_str(),
-                    other => text(other)?,
-                };
+                // A list of texts has one line per element.
+                let (value, _) = super::super::graphics_text_lines(&pair[1], cancel)?;
                 if value.len() > 4096 {
                     return Err("Annotation text exceeds 4096 bytes".into());
                 }
-                target.text = value.into();
+                target.text = value;
             }
             "fontsize" => target.font_size = vector(&pair[1], 1)?[0],
             "facecolor" => target.face_color = face_color(&pair[1])?,
@@ -1101,7 +1105,7 @@ impl Engine {
             return Err("Use annotation([figure,] 'textbox', position, properties)".into());
         }
         let mut textbox = TextBox::new(vector(&args[1], 4)?.try_into().unwrap(), String::new())?;
-        textbox_properties(&mut textbox, &args[2..], true)?;
+        textbox_properties(&mut textbox, &args[2..], &self.cancel)?;
         let mut figure = self
             .figures()
             .find(|(n, _)| *n == id)
@@ -1186,7 +1190,7 @@ impl Engine {
                 .get_mut(index)
                 .ok_or("Textbox no longer exists")?,
             args,
-            false,
+            &self.cancel,
         )?;
         figure.validate()?;
         #[cfg(test)]
@@ -1243,7 +1247,7 @@ impl Engine {
             let y: [f64; 2] = vector(&rest[2], 2)?.try_into().unwrap();
             (Annotation::new_line(kind, x, y)?, &rest[3..])
         };
-        annotation_properties(&mut ann, prop_args)?;
+        annotation_properties(&mut ann, prop_args, &self.cancel)?;
         let mut figure = self
             .figures()
             .find(|(n, _)| *n == id)
@@ -1356,6 +1360,7 @@ impl Engine {
                 .get_mut(index)
                 .ok_or("Annotation no longer exists")?,
             args,
+            &self.cancel,
         )?;
         figure.validate()?;
         #[cfg(test)]

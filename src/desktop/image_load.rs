@@ -101,6 +101,21 @@ pub fn read_file(path: &Path, limit: usize, cancel: &AtomicBool) -> Result<Vec<u
     }
     Ok(bytes)
 }
+pub(super) fn filename(path: &Path) -> String {
+    let name = path.file_name().map(Path::new).unwrap_or(path);
+    crate::path_label::display(name)
+        .to_string()
+        .escape_debug()
+        .to_string()
+}
+
+pub(super) fn open_error(path: &Path, error: String) -> String {
+    if error == "Cancelled" {
+        return error;
+    }
+    format!("Could not preview {}: {error}", filename(path))
+}
+
 pub fn load(path: &Path, texture_side: usize, cancel: &AtomicBool) -> Result<Preview> {
     let bytes = read_file(path, MAX_FILE_BYTES, cancel)?;
     let file_bytes = bytes.len();
@@ -112,7 +127,7 @@ pub fn load(path: &Path, texture_side: usize, cancel: &AtomicBool) -> Result<Pre
         Some(ImageFormat::Jpeg) => "JPEG",
         Some(ImageFormat::Bmp) => "BMP",
         Some(ImageFormat::Tiff) => "TIFF (first page)",
-        _ => return Err("Preview supports PNG, JPEG, BMP and TIFF images".into()),
+        _ => return Err("Unrecognized image data. Expected PNG, JPEG, BMP or TIFF.".into()),
     };
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);

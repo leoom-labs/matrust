@@ -20,7 +20,6 @@
     "@axe-core/playwright": "4.14.0",
     "@types/node": "22.20.5",
     "astro": "7.4.2",
-    "marked": "18.1.2",
     "playwright": "1.63.0",
     "typescript": "~6.0.0"
   },

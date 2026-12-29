@@ -27,7 +27,7 @@ pub use near_zero::{expm1, log1p};
 mod polyval;
 pub use polyval::evaluate_polynomial;
 mod interp1;
-pub use interp1::{InterpolationMethod, interpolate_vectors};
+pub use interp1::{InterpolationMethod, interpolate_extrapolating_vectors, interpolate_vectors};
 mod ismember;
 mod set_operations;
 pub use set_operations::{SetOperation, SetResult};

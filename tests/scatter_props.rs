@@ -468,7 +468,7 @@ fn round1_delete_recomputes_scatter_clim() {
         .split("</g>")
         .next()
         .unwrap();
-    assert!(bar.contains(">1.0</text>") && bar.contains(">3.0</text>"));
+    assert!(bar.contains(">1</text>") && bar.contains(">3</text>"));
     assert!(!bar.contains(">30</text>"));
     e.execute("a.CData = [4; 8]; updated = get(gca, 'CLim');")
         .unwrap();

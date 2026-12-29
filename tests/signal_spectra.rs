@@ -209,17 +209,161 @@ fn output_arity_plotting_registration_and_help_examples() {
     e.execute("z=pwelch(1:32);").unwrap();
     assert!(e.figure.is_none());
     for name in ["spectrogram", "stft"] {
-        let error = e.execute(&format!("{name}(1:32)")).unwrap_err();
-        assert!(
-            error.contains("plots need image plots") && error.contains("request outputs"),
-            "{error}"
-        );
+        let mut e = Engine::default();
+        e.execute(&format!("{name}(1:32)")).unwrap();
+        assert_eq!(e.figure.unwrap().axes.extras.images.len(), 1, "{name}");
+        assert!(!e.variables.contains_key("ans"));
     }
     assert!(
         e.execute("[a,b,c]=pwelch(1:32);")
             .unwrap_err()
             .contains("at most 2")
     );
+}
+/// The one picture of the current figure: rows x columns and its values.
+fn picture(e: &Engine) -> (&matrust::plot::Axes, &matrust::plot::ImageObject) {
+    let axes = &e.figure.as_ref().unwrap().axes;
+    assert_eq!(axes.extras.images.len(), 1);
+    (axes, &axes.extras.images[0])
+}
+fn near(actual: [f64; 2], expected: [f64; 2]) {
+    for (a, b) in actual.into_iter().zip(expected) {
+        assert!((a - b).abs() <= 1e-12 * b.abs().max(1.), "{a} != {b}");
+    }
+}
+// Fault 198: spectrogram and stft without outputs draw their picture.
+// Expected values: tool/refs/signal/short_time_pictures.py (SciPy).
+#[test]
+fn short_time_pictures_show_decibels_over_time_and_frequency() {
+    let expected: Value =
+        serde_json::from_str(include_str!("fixtures/signal/short_time_pictures.json")).unwrap();
+    let x = "n=0:511;x=sin(2*pi*(0.02*n+0.0003*n.^2))+0.25*cos(2*pi*0.3*n);";
+    let ends = |v: &Value, unit: f64| {
+        let v = numbers(v);
+        [v[0] / unit, v[1] / unit]
+    };
+    for (call, case, unit, frequency, time, bar) in [
+        (
+            "spectrogram(x,64,48,64,2000,'yaxis')",
+            "density",
+            [1e3, 1e-3],
+            "Frequency (kHz)",
+            "Time (ms)",
+            "Power/frequency (dB/Hz)",
+        ),
+        (
+            "spectrogram(x,64,48,64,2000,'power','yaxis')",
+            "power",
+            [1e3, 1e-3],
+            "Frequency (kHz)",
+            "Time (ms)",
+            "Power (dB)",
+        ),
+        (
+            "stft(x,2000,'Window',hann(64),'OverlapLength',48)",
+            "stft",
+            [1e3, 1e-3],
+            "Frequency (kHz)",
+            "Time (ms)",
+            "Magnitude (dB)",
+        ),
+        (
+            "spectrogram(x,64,48,64,'yaxis')",
+            "radians",
+            // rad/sample in steps of pi; the reference counts time in 1/(2 pi) samples
+            [std::f64::consts::PI, 1. / std::f64::consts::TAU],
+            "Normalized frequency (×π rad/sample)",
+            "Time (samples)",
+            "Power/frequency (dB/(rad/sample))",
+        ),
+    ] {
+        let mut e = Engine::default();
+        e.execute(&format!("title('old'); axis ij; {x} {call}"))
+            .unwrap();
+        let want = &expected[case];
+        let (axes, image) = picture(&e);
+        let size = [&want["rows"], &want["columns"]].map(|v| v.as_u64().unwrap() as usize);
+        assert_eq!([image.rows, image.cols], size, "{call}");
+        near(image.y, ends(&want["f"], unit[0]));
+        near(image.x, ends(&want["t"], unit[1]));
+        for (i, (a, b)) in image.data.iter().zip(numbers(&want["db"])).enumerate() {
+            assert!((a - b).abs() < 1e-6, "{call}: element {i} is {a}, not {b}");
+        }
+        assert_eq!(axes.ylabel, frequency);
+        assert_eq!(axes.xlabel, time);
+        assert_eq!(axes.title, "");
+        assert_eq!(axes.extras.colorbar.as_ref().unwrap().label, bar);
+        assert!(
+            !axes.extras.y_reversed,
+            "low frequencies belong at the bottom"
+        );
+    }
+    // Without 'yaxis' frequency runs along the horizontal axis.
+    let mut e = Engine::default();
+    e.execute(&format!("{x} spectrogram(x,64,48,64,2000)"))
+        .unwrap();
+    let want = &expected["density"];
+    let (axes, image) = picture(&e);
+    near(image.x, ends(&want["f"], 1e3));
+    near(image.y, ends(&want["t"], 1e-3));
+    assert_eq!(
+        [&*axes.xlabel, &*axes.ylabel],
+        ["Frequency (kHz)", "Time (ms)"]
+    );
+    let db = numbers(&want["db"]);
+    let (bins, frames) = (33, 29);
+    assert_eq!([image.rows, image.cols], [frames, bins]);
+    for (bin, frame) in [(0, 0), (5, 0), (0, 5), (32, 28), (17, 11)] {
+        let (a, b) = (image.data[frame + bin * frames], db[bin + frame * bins]);
+        assert!(
+            (a - b).abs() < 1e-6,
+            "bin {bin}, frame {frame}: {a}, not {b}"
+        );
+    }
+    // The word for the axis says nothing about the numbers.
+    e.execute(
+        "a=spectrogram(x,64,48,64,2000,'yaxis');b=spectrogram(x,64,48,64,2000);same=double(isequal(a,b));",
+    )
+    .unwrap();
+    assert_eq!(e.variables["same"].data(), [1.]);
+    assert!(
+        e.execute("spectrogram(x,64,48,64,2000,'yaxis','xaxis')")
+            .unwrap_err()
+            .contains("once")
+    );
+    // Segment arguments left out take the values of [].
+    e.execute("a=spectrogram(x);b=spectrogram(x,[],[],[]);same=double(isequal(a,b));")
+        .unwrap();
+    assert_eq!(e.variables["same"].data(), [1.]);
+    // One frame, silence, seconds: nothing of that may fail.
+    e.execute("spectrogram(zeros(1,64),64,0,64,8,'yaxis')")
+        .unwrap();
+    let (axes, image) = picture(&e);
+    assert_eq!(
+        [&*axes.xlabel, &*axes.ylabel],
+        ["Time (s)", "Frequency (Hz)"]
+    );
+    let silence = 10. * f64::EPSILON.log10();
+    assert!(image.data.iter().all(|v| (v - silence).abs() < 1e-9));
+}
+// The picture goes where any other plot would go.
+#[test]
+fn short_time_pictures_respect_tiles() {
+    let mut e = Engine::default();
+    e.execute("x=sin((0:511)/7);subplot(2,1,1);plot(x);subplot(2,1,2);spectrogram(x,64,48,64,100,'yaxis')")
+        .unwrap();
+    assert_eq!(
+        e.figure
+            .as_ref()
+            .unwrap()
+            .layout
+            .as_ref()
+            .unwrap()
+            .others
+            .len(),
+        1
+    );
+    assert_eq!(picture(&e).1.rows, 33);
 }
 #[test]
 fn invalid_parameters_empty_inputs_complex_ranges_and_nola_fail_cleanly() {

@@ -2,44 +2,85 @@
 use super::*;
 use matrust::plot::{ResolvedAxesColors, TickDir};
 
-pub(super) fn marks(axis: AxisTransform, input: egui_plot::GridInput) -> Vec<egui_plot::GridMark> {
+/// egui_plot's smallest grid spacing in points; `GridInput::base_step_size`
+/// is this distance in axis units.
+const BASE_SPACING: f64 = 8.;
+
+/// The numbers of one axis (0 = x, 1 = y) and the grid lines through them.
+/// Every number is shown at full strength and has room for its text; both ends
+/// of the axis count. `font` is the size of the numbers in points.
+pub(super) fn marks(
+    axis: AxisTransform,
+    direction: usize,
+    font: f32,
+    input: egui_plot::GridInput,
+) -> Vec<egui_plot::GridMark> {
+    let range = [input.bounds.0, input.bounds.1];
+    let points = |step: f64| step / input.base_step_size * BASE_SPACING;
     if axis.scale == AxisScale::Log {
-        axis.ticks([input.bounds.0, input.bounds.1])
+        let values = axis.ticks(range);
+        let gap = real_tick_gap(&values);
+        let need = f64::from(font) * [4.2, 1.6][direction];
+        let every = (1..=values.len().max(1))
+            .find(|n| points(gap * *n as f64) >= need)
+            .unwrap_or(1);
+        return values
             .into_iter()
+            .step_by(every)
             .map(|value| egui_plot::GridMark {
                 value,
-                step_size: ((input.bounds.1 - input.bounds.0) / 5.).max(input.base_step_size),
+                step_size: gap * every as f64,
             })
-            .collect()
-    } else {
-        // One 1/2/5 spacer for both axes (MATLAB-like 5-11 labels); shared by
-        // ticks and decoration. egui's default y spacer labelled every 0.1.
-        egui_plot::uniform_grid_spacer(|input| {
-            let Some(step) = linear_step(input.base_step_size) else {
-                return [f64::INFINITY; 3];
-            };
-            let smallest = f64::from_bits(1);
-            [(step / 10.).max(smallest), (step / 2.).max(smallest), step]
-        })(input)
+            .collect();
     }
+    let Some(step) = linear_step(direction, font, range, points) else {
+        return Vec::new();
+    };
+    matrust::plot::axis_numbers(range, step)
+        .into_iter()
+        .map(|value| egui_plot::GridMark {
+            value,
+            step_size: step,
+        })
+        .collect()
 }
 
-/// The 1/2/5 major step of a linear axis for egui's base step size.
-fn linear_step(base_step_size: f64) -> Option<f64> {
-    let target = base_step_size * 10.;
-    if !target.is_finite() || target <= 0. {
-        return None;
-    }
-    let power = 10_f64.powf(target.log10().floor());
-    Some(if power == 0. {
-        target
-    } else if target <= 2. * power {
-        2. * power
-    } else if target <= 5. * power {
-        5. * power
+/// Step between the numbers of a linear axis, see [`marks`].
+fn linear_step(
+    direction: usize,
+    font: f32,
+    range: [f64; 2],
+    points: impl Fn(f64) -> f64,
+) -> Option<f64> {
+    let font = f64::from(font);
+    let step = |lines: f64| {
+        matrust::plot::number_step(range[1] - range[0], |step| {
+            let need = if direction == 1 {
+                lines * font
+            } else {
+                let longest = matrust::plot::axis_numbers(range, step)
+                    .iter()
+                    .map(|&value| {
+                        linear_tick(egui_plot::GridMark {
+                            value,
+                            step_size: step,
+                        })
+                        .len()
+                    })
+                    .max()
+                    .unwrap_or(0);
+                (longest as f64 * 0.62 + lines / 2.) * font
+            };
+            points(step) >= need
+        })
+    };
+    let wide = step(2.);
+    // One number alone does not tell the scale: accept a tighter fit.
+    if wide.is_none_or(|step| matrust::plot::axis_numbers(range, step).len() < 2) {
+        step(1.3).or(wide)
     } else {
-        10. * power
-    })
+        wide
+    }
 }
 
 pub(super) fn custom_marks(
@@ -191,6 +232,7 @@ impl PlotItem for Decoration {
     fn shapes(&self, ui: &egui::Ui, transform: &PlotTransform, shapes: &mut Vec<egui::Shape>) {
         let frame = *transform.frame();
         let bounds = transform.bounds();
+        let font = egui::TextStyle::Body.resolve(ui.style()).size;
         for (direction, visible) in self.minor.into_iter().enumerate() {
             if !visible {
                 continue;
@@ -200,8 +242,8 @@ impl PlotItem for Decoration {
             let values = if axis.scale == AxisScale::Log {
                 matrust::plot::minor_ticks(axis, range, 0.)
             } else {
-                let base = transform.dvalue_dpos()[direction].abs() * 8.;
-                let Some(step) = linear_step(base) else {
+                let scale = transform.dpos_dvalue()[direction].abs();
+                let Some(step) = linear_step(direction, font, range, |step| step * scale) else {
                     continue;
                 };
                 matrust::plot::minor_ticks(axis, range, step)
@@ -245,7 +287,7 @@ impl PlotItem for Decoration {
             }
             let input = egui_plot::GridInput {
                 bounds: (bounds.min()[direction], bounds.max()[direction]),
-                base_step_size: transform.dvalue_dpos()[direction].abs() * 8.,
+                base_step_size: transform.dvalue_dpos()[direction].abs() * BASE_SPACING,
             };
             // The spacer step is label precision. It must fade only the legacy
             // replacement of egui's own grid. An explicit grid is the ruler's
@@ -260,7 +302,7 @@ impl PlotItem for Decoration {
                 };
                 custom_marks(values, step, input)
             } else {
-                marks(self.axes[direction], input)
+                marks(self.axes[direction], direction, font, input)
             };
             for mark in grid_marks {
                 let spacing = (transform.dpos_dvalue()[direction] * mark.step_size).abs() as f32;
@@ -378,6 +420,8 @@ pub(super) struct TickMarks {
     strokes: [Option<egui::Stroke>; 2],
     /// Custom tick values (transformed), else the shared grid marks.
     values: [Option<Vec<f64>>; 2],
+    /// Size of the axis numbers, which decides how many of them fit.
+    number_font: f32,
 }
 impl TickMarks {
     pub(super) fn new(
@@ -386,6 +430,7 @@ impl TickMarks {
         colors: ResolvedAxesColors,
         default_edge: egui::Stroke,
         painted_ticks: &[Option<Vec<(f64, String)>>; 2],
+        number_font: f32,
     ) -> Option<Self> {
         let dir = figure.extras.tick_dir.unwrap_or_default();
         if figure.frame_hidden
@@ -430,6 +475,7 @@ impl TickMarks {
                     .as_ref()
                     .map(|ticks| ticks.iter().map(|(v, _)| *v).collect())
             }),
+            number_font,
         })
     }
 
@@ -469,9 +515,9 @@ impl TickMarks {
             } else {
                 let input = egui_plot::GridInput {
                     bounds: (min[axis], max[axis]),
-                    base_step_size: transform.dvalue_dpos()[axis].abs() * 8.,
+                    base_step_size: transform.dvalue_dpos()[axis].abs() * BASE_SPACING,
                 };
-                let marks = marks(self.axes[axis], input);
+                let marks = marks(self.axes[axis], axis, self.number_font, input);
                 let max_step = marks.iter().map(|m| m.step_size).fold(0.0_f64, f64::max);
                 marks
                     .into_iter()

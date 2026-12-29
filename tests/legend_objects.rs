@@ -49,7 +49,7 @@ fn explicit_subset_cell_labels_aliases_and_queries_retain_order_and_shared_sampl
     let f = e.figures().find(|(id, _)| *id == 1).unwrap().1;
     assert_eq!(
         f.legend_entries()
-            .map(|(_, s)| s.label.as_str())
+            .map(|(_, s)| s.label.to_string())
             .collect::<Vec<_>>(),
         ["THIRD", "FIRST"]
     );
@@ -314,6 +314,40 @@ fn legend_color_names_none_and_findall_handle_arrays() {
     // Error cases stay errors.
     assert!(e.execute("set(l1, 'Color', 'notacolor');").is_err());
     assert!(e.execute("set(l1, 'TextColor', 'none');").is_err());
+}
+
+/// Axes property Legend and findobj: a legend is a child of its figure.
+#[test]
+fn legend_is_found_through_its_axes_and_findobj() {
+    let mut e = Engine::default();
+    e.execute(
+        "f = figure; a = subplot(2,1,1); plot(1:3); b = subplot(2,1,2); plot(3:-1:1); \
+         none = double(isempty(b.Legend) && isempty(get(b,'Legend')) && isempty(findobj(f,'Type','legend'))); \
+         m = legend(b, 'second'); l = legend(a, 'first'); \
+         assert(isequal(a.Legend, l)); assert(isequal(get(b,'Legend'), m)); \
+         a.Legend.Location = 'northwest'; place = l.Location; \
+         both = numel(findobj(f, 'Type', 'legend')); all = numel(findobj('Type', 'legend')); \
+         one = findobj(f, 'Type', 'legend', 'Location', 'northwest'); assert(isequal(one, l)); \
+         flat = numel(findobj(f, '-depth', 0, 'Type', 'legend')); \
+         near = numel(findobj(f, '-depth', 1, 'Type', 'legend')); \
+         below = numel(findobj(a, 'Type', 'legend')); lines = numel(findobj(f, 'Type', 'line')); \
+         legend(a, 'off'); gone = double(isempty(a.Legend)); left = numel(findobj(f, 'Type', 'legend'));",
+    )
+    .unwrap();
+    assert_eq!(text(&e, "place"), "northwest");
+    for (name, expected) in [
+        ("none", 1.),
+        ("both", 2.),
+        ("all", 2.),
+        ("flat", 0.),
+        ("near", 2.),
+        ("below", 0.),
+        ("lines", 2.),
+        ("gone", 1.),
+        ("left", 1.),
+    ] {
+        assert_eq!(e.variables[name].data(), &[expected], "{name}");
+    }
 }
 
 #[test]

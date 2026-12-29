@@ -69,13 +69,23 @@ fn tetramesh_accepts_tetrahedron_colors() {
 }
 
 #[test]
-fn spy_and_getframe_capture_plot() {
+fn spy_draws_nonzeros_and_getframe_rejects_bad_handles() {
     let mut e = Engine::default();
-    e.execute("f=figure('Position',[10 10 200 160]); h=spy(sparse([1 3],[2 1],[1 2],3,2)); assert(isequal(get(h,'XData'),[1 2])); assert(isequal(get(h,'YData'),[3 1])); assert(strcmp(get(get(gca,'XLabel'),'String'),'nz = 2')); F(1)=getframe(f); F(2)=getframe(f); assert(isa(F(2).cdata,'uint8')); assert(isequal(size(F(2).cdata),[160 200 3])); assert(isempty(F(1).colormap));").unwrap();
-    e.execute("a=getframe(gca); b=getframe; assert(isequal(size(a.cdata),size(b.cdata))); assert(size(a.cdata,1)<160 && size(a.cdata,2)<200); h=spy([0 1;2 0],8); assert(get(h,'MarkerSize')==8); spy([0 1;2 0],'rx');").unwrap();
+    e.execute("f=figure('Position',[10 10 200 160]); h=spy(sparse([1 3],[2 1],[1 2],3,2)); assert(isequal(get(h,'XData'),[1 2])); assert(isequal(get(h,'YData'),[3 1])); assert(strcmp(get(get(gca,'XLabel'),'String'),'nz = 2'));").unwrap();
+    e.execute("h=spy([0 1;2 0],8); assert(get(h,'MarkerSize')==8); spy([0 1;2 0],'rx');")
+        .unwrap();
     e.execute("h=spy(eye(2),'r'); assert(strcmp(get(h,'Marker'),'.')); assert(strcmp(get(h,'LineStyle'),'none'));").unwrap();
     assert!(e.execute("spy(ones(2),-1);").is_err());
-    assert!(e.execute("getframe(123);").is_err());
+    let err = e.execute("getframe(123);").unwrap_err();
+    assert!(err.contains("expected a figure or axes handle"), "{err}");
+}
+
+#[cfg(feature = "plot-export")]
+#[test]
+fn spy_and_getframe_capture_plot() {
+    let mut e = Engine::default();
+    e.execute("f=figure('Position',[10 10 200 160]); spy(sparse([1 3],[2 1],[1 2],3,2)); F(1)=getframe(f); F(2)=getframe(f); assert(isa(F(2).cdata,'uint8')); assert(isequal(size(F(2).cdata),[160 200 3])); assert(isempty(F(1).colormap));").unwrap();
+    e.execute("a=getframe(gca); b=getframe; assert(isequal(size(a.cdata),size(b.cdata))); assert(size(a.cdata,1)<160 && size(a.cdata,2)<200);").unwrap();
 }
 
 #[test]

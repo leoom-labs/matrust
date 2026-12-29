@@ -476,6 +476,55 @@ fn shape_operations_preserve_class_and_shared_identity() {
 }
 
 #[test]
+fn inpolygon_rectangle_agrees_with_general_winding() {
+    let mut e = Engine::default();
+    e.execute("qx=[-Inf -1 0 1 2 3 4 Inf NaN 0 1 3 2]; qy=[0 1 2 3 4 5 6 Inf 1 4 0 1 NaN];")
+        .unwrap();
+    for (x, y) in [("qx", "qy"), ("qx", "1"), ("1", "qy")] {
+        // A repeated interior vertex forces the general edge walk.
+        let reference = numeric(
+            &mut e,
+            &format!("[a,b]=inpolygon({x},{y},[0 3 3 3 0],[0 0 0 4 4]); x=[a;b];"),
+        );
+        for (vx, vy) in [("[0 3 3 0]", "[0 0 4 4]"), ("[3 3 0 0 3]", "[4 0 0 4 4]")] {
+            let actual = numeric(
+                &mut e,
+                &format!("[a,b]=inpolygon({x},{y},{vx},{vy}); x=[a;b];"),
+            );
+            assert_eq!(actual, reference);
+        }
+    }
+}
+
+#[test]
+fn inpolygon_slabs_match_direct_winding_boundaries_and_holes() {
+    let mut e = Engine::default();
+    // A subdivided square and a clockwise hole. Repeat the same points to
+    // exercise the slab index against the small direct query.
+    e.execute(
+        "vx=[0:16 16*ones(1,16) 15:-1:0 zeros(1,15) NaN 4 4 12 12]; \
+         vy=[zeros(1,17) 1:16 16*ones(1,16) 15:-1:1 NaN 4 12 12 4]; \
+         px=[-1 0 1 2 4 5 8 12 13 16 16 16 17 NaN Inf]; \
+         py=[-1 0 1 16 4 4 8 10 13 1 16 17 17 3 5];",
+    )
+    .unwrap();
+    for (x, y, mx, my) in [
+        ("px", "py", "mx", "my"),
+        ("8", "py", "8", "my"),
+        ("px", "12", "mx", "12"),
+    ] {
+        let direct = numeric(&mut e, &format!("[a,b]=inpolygon({x},{y},vx,vy); x=[a;b];"));
+        let many = numeric(
+            &mut e,
+            &format!(
+                "mx=repmat(px,1,16); my=repmat(py,1,16); [a,b]=inpolygon({mx},{my},vx,vy); x=[a;b];"
+            ),
+        );
+        assert_eq!(many, direct.repeat(16));
+    }
+}
+
+#[test]
 fn geometric_boundaries_holes_and_color_roundtrip() {
     let mut e = Engine::default();
     assert_eq!(

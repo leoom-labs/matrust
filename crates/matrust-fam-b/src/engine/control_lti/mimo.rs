@@ -301,6 +301,11 @@ pub fn index(
     };
     s.input = names(e, &s.input, &cols)?;
     s.output = names(e, &s.output, &rows)?;
+    for (units, ports) in s.props.units.iter_mut().zip([&cols, &rows]) {
+        if let Some(units) = units {
+            *units = names(e, units, ports)?;
+        }
+    }
     if shape.0 == 0 || shape.1 == 0 {
         s.props.delay = [0.; 3];
         s.props.paths.clear();

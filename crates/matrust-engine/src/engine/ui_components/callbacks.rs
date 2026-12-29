@@ -3,7 +3,8 @@ use super::props::{
     parse_cellstr, validate_dropdown_value, validate_listbox_value, validate_numeric_limits,
     values_equal,
 };
-use super::{UiCallback, UiKind, UiSpecific, as_text, close_figure, make_struct};
+use super::snapshot::UiLiveValue;
+use super::{UiCallback, UiKind, UiNode, UiSpecific, as_text, close_figure, make_struct};
 use crate::engine::{Engine, Execution, Value};
 use crate::table_array::TableArray;
 use crate::{
@@ -174,9 +175,9 @@ pub(super) fn mr_ui_fire(e: &mut Engine, args: &[Value], out: &mut Execution) ->
 
     match action.as_str() {
         "press" => fire_press(e, key, &h, kind, rest, out),
-        "type" => fire_type(e, key, &h, kind, rest, out),
+        "type" => fire_type(e, key, &h, kind, rest, false, out),
         "choose" => fire_choose(e, key, &h, kind, rest, out),
-        "slide" => fire_slide(e, key, &h, kind, rest, out),
+        "slide" => fire_slide(e, key, &h, kind, rest, false, out),
         "toggle" => fire_toggle(e, key, &h, kind, rest, out),
         "edit" => fire_edit(e, key, &h, kind, rest, out),
         "select" => fire_select(e, key, &h, kind, rest, out),
@@ -241,12 +242,74 @@ pub(super) fn fire_press(
     Ok(())
 }
 
+/// Value of a component while the user is still changing it: run its `ValueChangingFcn`.
+/// The `Value` property keeps its old value until the change ends.
+pub(super) fn fire_changing(
+    e: &mut Engine,
+    key: usize,
+    live: &UiLiveValue,
+    out: &mut Execution,
+) -> Result<()> {
+    let Some(node) = e.ui.get_key(key) else {
+        return Ok(());
+    };
+    let Some(cb) = value_changing_callback(node).cloned() else {
+        return Ok(());
+    };
+    let value = match live {
+        UiLiveValue::Number(v) => Value::Matrix(Matrix::scalar(*v)),
+        UiLiveValue::Text(s) => Value::Text(s.clone()),
+        UiLiveValue::Lines(lines) => text_lines_value(e, lines)?,
+    };
+    let src = handle_val(e, node.handle())?;
+    let ev = make_event(e, src.clone(), "ValueChanging", &[("Value", value)])?;
+    invoke_callback(e, "ValueChangingFcn", &cb, src, ev, out)
+}
+
+/// The `ValueChangingFcn` of a component that has one (classic controls never do).
+pub(super) fn value_changing_callback(node: &UiNode) -> Option<&UiCallback> {
+    if node.classic.is_some() {
+        return None;
+    }
+    match &node.specific {
+        UiSpecific::EditField {
+            value_changing_fcn, ..
+        }
+        | UiSpecific::NumericEditField {
+            value_changing_fcn, ..
+        }
+        | UiSpecific::TextArea {
+            value_changing_fcn, ..
+        }
+        | UiSpecific::Slider {
+            value_changing_fcn, ..
+        }
+        | UiSpecific::Spinner {
+            value_changing_fcn, ..
+        } => value_changing_fcn.as_ref(),
+        _ => None,
+    }
+}
+
+fn text_lines_value(e: &Engine, lines: &[String]) -> Result<Value> {
+    let mut cells = Vec::with_capacity(lines.len());
+    for s in lines {
+        cells.push(Arc::new(CharacterRow::from_text(s, &e.cancel)?.into()));
+    }
+    Ok(Value::Container(
+        crate::CellArray::from_shared(cells.len(), 1, cells, &e.cancel)?.into(),
+    ))
+}
+
+/// Set a typed value and run the callbacks. `announced` is true when the desktop already ran
+/// `ValueChangingFcn` for it key by key.
 pub(super) fn fire_type(
     e: &mut Engine,
     key: usize,
     h: &GraphicsHandle,
     kind: UiKind,
     rest: &[Value],
+    announced: bool,
     out: &mut Execution,
 ) -> Result<()> {
     let [new_val] = rest else {
@@ -282,7 +345,7 @@ pub(super) fn fire_type(
                 _ => unreachable!(),
             };
             let new_v = Value::Text(new_s.clone());
-            if let Some(cb) = changing_cb {
+            if let Some(cb) = changing_cb.filter(|_| !announced) {
                 let ev = make_event(e, src.clone(), "ValueChanging", &[("Value", new_v.clone())])?;
                 invoke_callback(e, "ValueChangingFcn", &cb, src.clone(), ev, out)?;
             }
@@ -333,7 +396,7 @@ pub(super) fn fire_type(
             let v = if round { v.round() } else { v };
             validate_numeric_limits(v, limits, low_inc, high_inc)?;
             let new_v = Value::Matrix(Matrix::scalar(v));
-            if let Some(cb) = changing_cb {
+            if let Some(cb) = changing_cb.filter(|_| !announced) {
                 let ev = make_event(e, src.clone(), "ValueChanging", &[("Value", new_v.clone())])?;
                 invoke_callback(e, "ValueChangingFcn", &cb, src.clone(), ev, out)?;
             }
@@ -379,7 +442,7 @@ pub(super) fn fire_type(
             };
             validate_numeric_limits(v, limits, true, true)?;
             let new_v = Value::Matrix(Matrix::scalar(v));
-            if let Some(cb) = changing_cb {
+            if let Some(cb) = changing_cb.filter(|_| !announced) {
                 let ev = make_event(e, src.clone(), "ValueChanging", &[("Value", new_v.clone())])?;
                 invoke_callback(e, "ValueChangingFcn", &cb, src.clone(), ev, out)?;
             }
@@ -417,18 +480,9 @@ pub(super) fn fire_type(
                 ),
                 _ => unreachable!(),
             };
-            let to_cell = |lines: &[String]| -> Result<Value> {
-                let mut cells = Vec::with_capacity(lines.len());
-                for s in lines {
-                    cells.push(Arc::new(CharacterRow::from_text(s, &e.cancel)?.into()));
-                }
-                Ok(Value::Container(
-                    crate::CellArray::from_shared(cells.len(), 1, cells, &e.cancel)?.into(),
-                ))
-            };
-            let new_v = to_cell(&new_lines)?;
-            let prev_v = to_cell(&prev_lines)?;
-            if let Some(cb) = changing_cb {
+            let new_v = text_lines_value(e, &new_lines)?;
+            let prev_v = text_lines_value(e, &prev_lines)?;
+            if let Some(cb) = changing_cb.filter(|_| !announced) {
                 let ev = make_event(e, src.clone(), "ValueChanging", &[("Value", new_v.clone())])?;
                 invoke_callback(e, "ValueChangingFcn", &cb, src.clone(), ev, out)?;
             }
@@ -794,12 +848,15 @@ fn fire_classic_choose(
     fire_classic_action(e, key, h, out)
 }
 
+/// Move a slider and run the callbacks. `announced` is true when the desktop already ran
+/// `ValueChangingFcn` while the handle moved.
 pub(super) fn fire_slide(
     e: &mut Engine,
     key: usize,
     h: &GraphicsHandle,
     kind: UiKind,
     rest: &[Value],
+    announced: bool,
     out: &mut Execution,
 ) -> Result<()> {
     if kind != UiKind::Slider {
@@ -846,7 +903,7 @@ pub(super) fn fire_slide(
     validate_numeric_limits(v, limits, true, true)?;
     let src = handle_val(e, h.clone())?;
     let new_v = Value::Matrix(Matrix::scalar(v));
-    if let Some(cb) = changing_cb {
+    if let Some(cb) = changing_cb.filter(|_| !announced) {
         let ev = make_event(e, src.clone(), "ValueChanging", &[("Value", new_v.clone())])?;
         invoke_callback(e, "ValueChangingFcn", &cb, src.clone(), ev, out)?;
     }

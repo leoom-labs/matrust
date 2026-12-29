@@ -6,7 +6,7 @@ use crate::{
         self,
         spectral::{self, Estimate, Options, Range},
     },
-    plot::Figure,
+    plot::{Colorbar, ColorbarLocation, Figure},
 };
 
 pub fn handles(name: &str) -> bool {
@@ -107,14 +107,13 @@ fn positional(
 ) -> Result<Options> {
     let start = if y.is_some() { 2 } else { 1 };
     let period = name == "periodogram";
-    let spectrogram = name == "spectrogram";
     let rows = if x.rows() == 1 { x.cols() } else { x.rows() };
     let numeric = args[start..]
         .iter()
         .position(|v| matches!(v, Value::Text(_) | Value::QuotedString(_)))
         .map_or(args.len(), |j| j + start);
     let max = start + if period { 3 } else { 4 };
-    if numeric > max || (spectrogram && numeric < start + 3) {
+    if numeric > max {
         return Err(format!(
             "{name}: expected window, {}nfft, optional fs, then range/scaling",
             if period { "" } else { "noverlap, " }
@@ -268,6 +267,109 @@ fn named(
     ))
 }
 
+/// Takes the trailing 'xaxis' (default) or 'yaxis' out of spectrogram's
+/// arguments: does the picture show frequency on the vertical axis? It says
+/// nothing about the numbers, so calls with outputs accept and ignore it.
+fn frequency_axis(args: &mut Vec<Value>) -> Result<bool> {
+    let mut on_y = None;
+    let mut kept = Vec::with_capacity(args.len());
+    for v in args.drain(..) {
+        let axis = text(&v).ok().and_then(|s| match s {
+            s if s.eq_ignore_ascii_case("yaxis") => Some(true),
+            s if s.eq_ignore_ascii_case("xaxis") => Some(false),
+            _ => None,
+        });
+        match axis {
+            None => kept.push(v),
+            Some(y) if on_y.is_none() => on_y = Some(y),
+            Some(_) => return Err("spectrogram: 'xaxis' or 'yaxis' may be given once".into()),
+        }
+    }
+    *args = kept;
+    Ok(on_y.unwrap_or(false))
+}
+
+/// Steps of 1000 for an axis whose largest value is `top`: the factor and the
+/// prefix that make the largest number read 1 to 999.
+fn prefix(top: f64) -> (f64, &'static str) {
+    const PREFIXES: [(f64, &str); 7] = [
+        (1e9, "G"),
+        (1e6, "M"),
+        (1e3, "k"),
+        (1., ""),
+        (1e-3, "m"),
+        (1e-6, "µ"),
+        (1e-9, "n"),
+    ];
+    if top <= 0. {
+        return (1., "");
+    }
+    PREFIXES
+        .into_iter()
+        .find(|(unit, _)| top >= *unit)
+        .unwrap_or((1e-9, "n"))
+}
+
+/// The picture of a short-time transform: `db(i)` is the value of element `i`
+/// in column order (frequency down, time across).
+fn draw_short_time(
+    engine: &mut Engine,
+    s: &spectral::ShortTime,
+    db: impl Fn(usize) -> f64,
+    hz: bool,
+    frequency_on_y: bool,
+    bar: &str,
+) -> Result<()> {
+    let (bins, frames) = (s.spectrum.rows(), s.spectrum.cols());
+    let top = |m: &Matrix| m.data().iter().fold(0_f64, |a, v| a.max(v.abs()));
+    let ((f_unit, f_label), (t_unit, t_label)) = if hz {
+        let (f_unit, f) = prefix(top(&s.frequencies));
+        // A long recording stays in seconds.
+        let (t_unit, t) = prefix(top(&s.times).min(1.));
+        (
+            (f_unit, format!("Frequency ({f}Hz)")),
+            (t_unit, format!("Time ({t}s)")),
+        )
+    } else {
+        (
+            (
+                std::f64::consts::PI,
+                "Normalized frequency (×π rad/sample)".to_owned(),
+            ),
+            (1., "Time (samples)".to_owned()),
+        )
+    };
+    let scaled = |m: &Matrix, unit: f64| {
+        let data = m.data().iter().map(|v| v / unit).collect();
+        Matrix::from_column_vec(1, m.len(), data).map(Value::Matrix)
+    };
+    let f = scaled(&s.frequencies, f_unit)?;
+    let t = scaled(&s.times, t_unit)?;
+    let picture = if frequency_on_y {
+        Matrix::from_column_vec(bins, frames, (0..bins * frames).map(db).collect())?
+    } else {
+        let turned = (0..bins * frames).map(|i| db(i / frames + i % frames * bins));
+        Matrix::from_column_vec(frames, bins, turned.collect())?
+    };
+    let (x, y, xlabel, ylabel) = if frequency_on_y {
+        (t, f, t_label, f_label)
+    } else {
+        (f, t, f_label, t_label)
+    };
+    let mut out = super::Execution::default();
+    engine.image_draw("imagesc", &[x, y, Value::Matrix(picture)], &mut out)?;
+    let figure = engine.figure.as_mut().ok_or("The picture has no figure")?;
+    figure.title = String::new();
+    figure.xlabel = xlabel;
+    figure.ylabel = ylabel;
+    // Rows of a picture count downwards, frequency and time do not.
+    figure.axes.extras.y_reversed = false;
+    let mut colorbar = Colorbar::new(ColorbarLocation::EastOutside);
+    colorbar.label = bar.into();
+    figure.axes.extras.colorbar = Some(colorbar);
+    figure.validate()
+}
+
 pub(super) fn call(
     engine: &mut Engine,
     name: &str,
@@ -282,15 +384,14 @@ pub(super) fn call(
     if count > max {
         return Err(format!("{name} supports at most {max} outputs"));
     }
-    if count == 0 && matches!(name, "spectrogram" | "stft") {
-        return Err(format!(
-            "{name} plots need image plots, which are not available yet; request outputs, e.g. [s,f,t] = {name}(...)"
-        ));
-    }
     if args.is_empty() {
         return Err(format!("{name} requires input samples"));
     }
-    let args = engine.text_arguments(args.to_vec())?;
+    let mut args = engine.text_arguments(args.to_vec())?;
+    let frequency_on_y = match name {
+        "spectrogram" => frequency_axis(&mut args)?,
+        _ => true,
+    };
     let x = input(&args[0])?;
     if x.is_empty() {
         return Err("Spectral input must be nonempty".into());
@@ -318,6 +419,12 @@ pub(super) fn call(
             vec![x.into(), Value::Matrix(t)]
         } else {
             let s = spectral::short_time(&x, &o, true, count == 4, available, &engine.cancel)?;
+            if count == 0 {
+                let db = |i: usize| 20. * (s.spectrum.data()[i].norm() + f64::EPSILON).log10();
+                let bar = "Magnitude (dB)";
+                draw_short_time(engine, &s, db, o.fs.is_some(), true, bar)?;
+                return Ok(Vec::new());
+            }
             let mut v = vec![
                 Value::Complex(s.spectrum),
                 Value::Matrix(s.frequencies),
@@ -331,7 +438,19 @@ pub(super) fn call(
     } else {
         let o = positional(engine, name, &args, &x, y.as_ref())?;
         if name == "spectrogram" {
-            let s = spectral::short_time(&x, &o, false, count == 4, available, &engine.cancel)?;
+            let power = matches!(count, 0 | 4);
+            let s = spectral::short_time(&x, &o, false, power, available, &engine.cancel)?;
+            if count == 0 {
+                let p = s.power.as_ref().ok_or("spectrogram power is missing")?;
+                let db = |i: usize| 10. * (p.data()[i] + f64::EPSILON).log10();
+                let bar = match (o.power, o.fs) {
+                    (true, _) => "Power (dB)",
+                    (false, Some(_)) => "Power/frequency (dB/Hz)",
+                    (false, None) => "Power/frequency (dB/(rad/sample))",
+                };
+                draw_short_time(engine, &s, db, o.fs.is_some(), frequency_on_y, bar)?;
+                return Ok(Vec::new());
+            }
             let mut v = vec![
                 Value::Complex(s.spectrum),
                 Value::Matrix(s.frequencies),

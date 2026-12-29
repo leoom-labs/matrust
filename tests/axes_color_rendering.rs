@@ -231,7 +231,7 @@ fn axes_color_rendering_layer_orders_grid_and_ticks_in_svg_pixels() {
             // Near-edge crossing: the x = 4 tick over the same grid line.
             sample(px(4.), top + height - tick / 2.),
             // Off-grid data.
-            sample(px(5.), py(5.)),
+            sample(px(4.5), py(4.5)),
         ]
     };
     let blue = [0, 0, 255];
@@ -288,7 +288,7 @@ fn axes_color_rendering_layer_top_draws_grid_and_ticks_over_rectangle() {
         [
             sample(px(4.), py(5.)),
             sample(px(4.), top + height - tick / 2.),
-            sample(px(5.), py(5.)),
+            sample(px(4.5), py(4.5)),
         ]
     };
     let blue = [0, 0, 255];

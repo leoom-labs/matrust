@@ -200,9 +200,12 @@ fn generic_struct_functions_respect_lti_properties() {
             .collect();
         let expected: Vec<_> = [
             "Ts",
+            "TimeUnit",
             "Variable",
             "InputName",
+            "InputUnit",
             "OutputName",
+            "OutputUnit",
             "InputDelay",
             "OutputDelay",
             "IODelay",
@@ -295,7 +298,7 @@ fn state_matrices_share_storage_on_assignment_and_metadata_writes() {
     assert!(
         output
             .lines()
-            .any(|line| line.starts_with('S') && line.ends_with("ss")),
+            .any(|line| line.starts_with("  S ") && line.ends_with("ss")),
         "{output}"
     );
 }

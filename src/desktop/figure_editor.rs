@@ -1,10 +1,13 @@
 use super::{tokens, worker::FigureEdit};
+use crate::egui;
 use crate::theme::ThemedScrollArea;
-use eframe::egui;
 use matrust::{
     Result,
     plot::{AxisScale, Figure, LinePattern, PlotKind, Position},
 };
+
+/// Room for a limit with all its digits, such as 119.8333333333333.
+const LIMIT_WIDTH: f32 = 150.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
@@ -580,13 +583,13 @@ impl Editor {
                         ui.label("Minimum");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.limits[i][0])
-                                .desired_width(130.)
+                                .desired_width(LIMIT_WIDTH)
                                 .char_limit(64),
                         );
                         ui.label("Maximum");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.limits[i][1])
-                                .desired_width(130.)
+                                .desired_width(LIMIT_WIDTH)
                                 .char_limit(64),
                         );
                     });
@@ -656,10 +659,10 @@ impl Editor {
                         &mut self.selected,
                         i,
                         format!(
-                            "{}. {} ({} points)",
+                            "{}. {} ({})",
                             i + 1,
                             s.label.chars().take(48).collect::<String>(),
-                            s.points.len()
+                            crate::apps::count(s.points.len(), "point")
                         ),
                     );
                 }

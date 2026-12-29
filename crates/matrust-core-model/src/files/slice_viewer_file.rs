@@ -186,6 +186,18 @@ pub(super) fn capture(figure: &Figure, axes: &[&Axes]) -> Result<Vec<ViewerMetad
     Ok(metadata)
 }
 
+/// The image that a slice viewer draws; it is rebuilt from the volume.
+pub(super) fn owns_image(figure: &Figure, id: &ObjectIdentity) -> bool {
+    figure
+        .slice_viewers
+        .iter()
+        .any(|viewer| viewer.image_id().same_object(id))
+        || figure
+            .orthoslice_viewers
+            .iter()
+            .any(|viewer| (0..3).any(|pane| viewer.pane_graphics(pane).0.same_object(id)))
+}
+
 pub(super) fn shares_colormap(metadata: &[ViewerMetadata], index: usize) -> bool {
     metadata
         .iter()

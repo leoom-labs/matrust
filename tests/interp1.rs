@@ -155,7 +155,7 @@ fn public_options_aliases_fill_and_invalid_forms_preserve_destinations() {
     e.execute("out=29;").unwrap();
     let before = e.workspace();
     for call in [
-        "interp1(x,v,q,\"linear\")",
+        "interp1(x,v,q,\"linea\")",
         "interp1(x,v,q,'linear',[1 2])",
         "interp1(x,v,q,'linear',true)",
         "interp1(logical(x),v,q)",
@@ -306,4 +306,182 @@ fn interp1_nd_query_shape_values_nan_extrap_and_logical_mask() {
             .unwrap_err()
             .contains("N-D")
     );
+}
+
+#[test]
+fn extreme_linear_segments_match_high_precision_binary_inputs() {
+    // tool/refs/interp/linear_extremes.py evaluates the affine formula with mpmath.
+    let cases = include_str!("fixtures/interp/linear_extremes.csv");
+    for line in cases.lines().skip(1) {
+        let [lo, hi, a, b, q, expected, nearest]: [f64; 7] = line
+            .split(',')
+            .map(|s| s.parse().unwrap())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        let x = row(&[hi, lo]);
+        let v = row(&[b, a]);
+        let query = row(&[q]);
+        for (method, want) in [
+            (InterpolationMethod::Linear, expected),
+            (InterpolationMethod::Nearest, nearest),
+        ] {
+            let out = matrust::array::interpolate_extrapolating_vectors(
+                &x,
+                &v,
+                &query,
+                method,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            let actual = out.data()[0];
+            let tolerance = if method == InterpolationMethod::Nearest {
+                0.
+            } else {
+                4. * f64::EPSILON * want.abs()
+            };
+            assert!(
+                (actual - want).abs() <= tolerance,
+                "{method:?} for {line}: {actual}"
+            );
+        }
+    }
+}
+
+#[test]
+fn interp1_method_spelling_extrapolation_and_columns_agree_at_extremes() {
+    let mut e = Engine::default();
+    for method in ["linear", "*linear", "LINEAR", "*Linear"] {
+        e.execute(&format!(
+            "x=[-1 0]; y=[1e18 0]; q=[-1e-16 -1e-17 -1e-18];
+             a=interp1(x,y,q,'{method}');
+             b=interp1(x,y,q,'{method}','extrap');
+             c=interp1(x,[y' y'],q,'{method}');
+             d=interp1([1 2],[1e308 -1e308],1.5,'{method}');"
+        ))
+        .unwrap();
+        for key in ["a", "b", "c"] {
+            for (&got, want) in e.variables[key]
+                .data()
+                .iter()
+                .zip([100., 10., 1.].into_iter().cycle())
+            {
+                assert!(
+                    (got - want).abs() <= 4. * f64::EPSILON * want,
+                    "{method}: {got}"
+                );
+            }
+        }
+        assert_eq!(e.variables["d"].data(), &[0.]);
+    }
+    e.execute(
+        "a=interp1([-1 1],[10 20],[-1e-20 0 1e-20],'*nearest','extrap');
+               b=interp1([-1 1],[10 20;20 30],[-1e-20 0 1e-20],'NEAREST');",
+    )
+    .unwrap();
+    assert_eq!(e.variables["a"].data(), &[10., 20., 20.]);
+    assert_eq!(e.variables["b"].data(), &[10., 20., 20., 20., 30., 30.]);
+}
+
+#[test]
+fn exact_cubic_knots_retain_stored_values_and_v5_fill_policy() {
+    let mut e = Engine::default();
+    for method in ["pchip", "spline", "makima", "v5cubic"] {
+        e.execute(&format!("v=interp1([0 1],[1e20 1],1,'{method}');"))
+            .unwrap();
+        assert_eq!(e.variables["v"].data(), &[1.], "{method}");
+    }
+    e.execute(
+        "x=[1e16 1e16+2 1e16+8]; v=interp1(x,[0 1 2],x,'v5cubic');
+        a=interp1([0 1 3],[0 1 9],[-1 4],'v5cubic','extrap');
+        b=interp1([0 1 3],[0 1 9],[-1 4],'v5cubic',-9);
+        c=interp1([0 1 2],[0 1e200 2e200],0.5,'makima');",
+    )
+    .unwrap();
+    assert_eq!(e.variables["v"].data(), &[0., 1., 2.]);
+    assert!(e.variables["a"].data().iter().all(|x| x.is_nan()));
+    assert_eq!(e.variables["b"].data(), &[-9., -9.]);
+    assert!((e.variables["c"].data()[0] / 5e199 - 1.).abs() < 1e-14);
+}
+
+#[test]
+fn dense_blocks_match_individual_queries_even_at_boundaries() {
+    let x = row(&[1e200, 1., 0., -1.]);
+    let y = row(&[1e200, 0., 1., -2.]);
+    let mut queries = (0..2081)
+        .map(|i| (i * 17 % 127 + 1) as f64 / 128.)
+        .collect::<Vec<_>>();
+    for (i, q) in [
+        (32, 0.),
+        (95, -0.25),
+        (104, f64::NAN),
+        (191, 1.),
+        (225, -2.),
+        (240, 1e200),
+        (1023, f64::INFINITY),
+        (1024, -1.),
+    ] {
+        queries[i] = q;
+    }
+    queries[256..800].fill(1e199);
+    queries[777] = 1.0000000000000002;
+    let output = run(&x, &y, &row(&queries), InterpolationMethod::Linear, -0.);
+    for (&q, &got) in queries.iter().zip(output.data()) {
+        let single = run(&x, &y, &row(&[q]), InterpolationMethod::Linear, -0.);
+        assert_eq!(got.to_bits(), single.data()[0].to_bits(), "{q}");
+    }
+    let x = row(&[0., 1e200]);
+    let mut tiny = vec![1e150; 128];
+    tiny[51] = 1e-150;
+    let result = run(&x, &x, &row(&tiny), InterpolationMethod::Linear, 0.);
+    assert!((result.data()[51] / 1e-150 - 1.).abs() < 1e-14);
+}
+
+#[test]
+fn clustered_spline_and_large_offset_cubic_use_real_knot_spacing() {
+    // Independent high-precision solve in tool/refs/interp/clustered_spline.py.
+    let mut e = Engine::default();
+    for grid in ["[0 1 1+1e-9 2]", "[0 .3 .1+.2 1]", "[1 .1+.2 .3 0]"] {
+        e.execute(&format!("x={grid}; q=[.15 .5]; a=spline(x,x,q); b=interp1(x,x,q,'spline'); c=interpn(sort(x),sort(x),q,'spline');")).unwrap();
+        for key in ["a", "b", "c"] {
+            assert_eq!(e.variables[key].data(), &[0.15, 0.5], "{key} {grid}");
+        }
+    }
+    e.execute(
+        "x=[-2 0 2^-30 2]; v=x.^3-2*x+3; q=[-1.5 -.25 1.5];
+               a=spline(x,v,q); b=interpn(x,v,q,'spline');
+               t=[0 1 2 4 5]; x=1e9+t/32; q=1e9+1.5/32;
+               c=interpn(x,t,q,'cubic');
+               d=interp3(x,1:3,1:3,repmat(t,[3 1 3]),q,2,2,'cubic');
+               k=interpn([0 1 2],[0 1 NaN],1,'linear');",
+    )
+    .unwrap();
+    for key in ["a", "b"] {
+        for (&got, want) in e.variables[key].data().iter().zip([2.625, 3.484375, 3.375]) {
+            assert!((got - want).abs() < 1e-13, "{key}: {got}");
+        }
+    }
+    for key in ["c", "d"] {
+        assert!((e.variables[key].data()[0] - 1.5).abs() < 1e-13, "{key}");
+    }
+    assert_eq!(e.variables["k"].data(), &[1.]);
+}
+
+#[test]
+fn cubic_and_step_queries_can_reverse_jump_and_revisit_knots() {
+    let mut e = Engine::default();
+    e.execute(
+        "x=[0 1 3 6 8]; q=reshape([0 1.5 7 8 3 1 0.5 6],2,2,2);
+               a=interp1(x,x,q,'spline'); b=interp1(x,x,q,'pchip');
+               c=interp1(x,x,q,'next'); d=interp1(x,x,q,'previous');",
+    )
+    .unwrap();
+    for key in ["a", "b", "c", "d"] {
+        assert_eq!(e.variables[key].dims().as_ref(), &[2, 2, 2]);
+    }
+    for key in ["a", "b"] {
+        assert_eq!(e.variables[key].data(), e.variables["q"].data());
+    }
+    assert_eq!(e.variables["c"].data(), &[0., 3., 8., 8., 3., 1., 1., 6.]);
+    assert_eq!(e.variables["d"].data(), &[0., 1., 6., 8., 3., 1., 0., 6.]);
 }

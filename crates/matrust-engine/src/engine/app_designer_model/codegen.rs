@@ -178,7 +178,8 @@ fn emit_component_props(
                 format_span(col)
             );
         }
-    } else {
+    } else if comp.kind != AppComponentKind::Tab {
+        // A tab has the size of its group; its Position cannot be set.
         let _ = writeln!(
             out,
             "            app.{name}.Position = {};",

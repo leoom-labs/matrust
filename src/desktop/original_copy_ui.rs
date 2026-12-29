@@ -154,6 +154,7 @@ impl Workspace {
                 self.original_copy.active = None;
                 let text = format!("Saved original copy {}", path_label::display(&path));
                 self.status = text.clone();
+                self.refresh_folder();
                 if let Some(viewer) = &mut self.image_view {
                     viewer.notice = Some(text);
                 }
@@ -239,7 +240,7 @@ fn pick_original_copy(source: &std::path::Path) -> Option<PathBuf> {
     }
     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
     let extension = source.extension().unwrap_or_default().to_string_lossy();
-    rfd::FileDialog::new()
+    crate::file_dialogs::FileDialog::new()
         .set_directory(source.parent().unwrap_or(std::path::Path::new(".")))
         .add_filter("Original document", &[extension.as_ref()])
         .set_file_name(format!("{stem}_copy.{extension}"))

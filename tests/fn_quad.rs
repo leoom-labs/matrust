@@ -233,6 +233,79 @@ fn function_limits_and_names() {
     assert!((v - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "{v}");
 }
 
+/// An arithmetic integrand gets several inner integrals in one call; behind
+/// another handle it gets one call for each. Both are the same to the last bit,
+/// and agree with the exact integral.
+#[test]
+fn batched_inner_integrals_match_single_calls() {
+    for (parameters, body, limits, expected) in [
+        ("x, y, z", "x + y + z", "0, 1, 0, 1, 0, 1", 1.5),
+        ("x, y, z", "x .* y .* z", "1, 0, 0, 1, 2, 0", 0.5),
+        ("x, y, z", "k * x.^2 - z / k", "0, 1, 0, 2, 0, 3", 3.),
+        (
+            "x, y, z",
+            "x .* 0 + 1",
+            "0, 1, 0, @(x) 1 - x, 0, @(x, y) 1 - x - y",
+            1. / 6.,
+        ),
+        ("x, y", "x.^2 + y.^2", "0, 1, 0, @(x) x", 1. / 3.),
+        ("x, y", "1 ./ (1 + x + y).^2", "0, Inf, 0, 1", 2_f64.ln()),
+        // The first pass does not converge near the pole.
+        (
+            "x, y",
+            "1 ./ (1e-4 + (x - y).^2)",
+            "0, 1, 0, 1",
+            200. * 100_f64.atan() - 1e4_f64.ln_1p(),
+        ),
+    ] {
+        let name = if parameters.contains('z') {
+            "integral3"
+        } else {
+            "integral2"
+        };
+        let mut e = Engine::default();
+        console(&mut e, "k = 3;").unwrap();
+        console(&mut e, &format!("f = @({parameters}) {body};")).unwrap();
+        let warned = console(&mut e, &format!("a = {name}(f, {limits});")).unwrap();
+        let single = console(
+            &mut e,
+            &format!("b = {name}(@({parameters}) f({parameters}), {limits});"),
+        )
+        .unwrap();
+        assert_eq!(warned, single, "{body}");
+        let v = numbers(&console(&mut e, "fprintf('%.17g %.17g', [a b])").unwrap());
+        assert_eq!(v[0].to_bits(), v[1].to_bits(), "{body}: {v:?}");
+        assert!(
+            (v[0] - expected).abs() <= 1e-6 * expected.abs().max(1e-3),
+            "{body}: {v:?}, expected {expected}"
+        );
+    }
+}
+
+/// A function that is not plain arithmetic still gets one row of 150 points for
+/// each inner integral, and limits with side effects keep their order.
+#[test]
+fn other_integrands_keep_their_calls() {
+    let mut e = Engine::default();
+    let sizes = console(
+        &mut e,
+        "q = integral2(@(x, y) x + y + 0 * fprintf('%d ', numel(x)), 0, 1, 0, 1);",
+    )
+    .unwrap();
+    assert_eq!(numbers(&sizes), vec![150.; 150]);
+    let error = e
+        .execute("integral3(@(x, y, z) 1, 0, 1, 0, 1, 0, 1)")
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "Line 1, column 1: Integrand output size does not match the input size."
+    );
+    let error = e
+        .execute("integral2(@(x, y) x * y, 0, 1, 0, 1)")
+        .unwrap_err();
+    assert!(error.contains("multiply"), "{error}");
+}
+
 /// Not reference-checked: an integrand that never converges gives quadgk's warning.
 #[test]
 fn quadgk_warns_at_the_interval_limit() {

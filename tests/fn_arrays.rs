@@ -793,3 +793,244 @@ fn non_numeric_option_values_get_a_clear_error() {
     let err = e.execute("x=repelem([1 2],'a');").unwrap_err();
     assert!(!err.contains("array option"), "{err}");
 }
+
+#[test]
+fn repelem_sparse_dense_and_all_supported_types() {
+    let mut e = Engine::default();
+    // Exact performance-review mask and dense shapes match repmat(repelem(x, r), ...).
+    e.execute(
+        "x=(1:16384)'; r=zeros(16384,1); r(137)=1; \
+         y1=repelem(x,r,8192); y2=repmat(repelem(x,r),1,8192); \
+         ok_mask=isequal(y1,y2) && isequal(size(y1),[1 8192]);",
+    )
+    .unwrap();
+    assert_eq!(numeric(&e, "ok_mask"), vec![1.]);
+
+    e.execute(
+        "x=(1:256)'; r=ones(256,1); \
+         y1=repelem(x,r,256); y2=repmat(repelem(x,r),1,256); \
+         ok_dense=isequal(y1,y2) && isequal(size(y1),[256 256]);",
+    )
+    .unwrap();
+    assert_eq!(numeric(&e, "ok_dense"), vec![1.]);
+
+    // Zero outputs, empties, leading-ones backfill, and non-power-of-two column copies.
+    e.execute(
+        "z1=repelem((1:100)',zeros(100,1),5); \
+         z2=repelem((1:100)',ones(100,1),0); \
+         z3=repelem(zeros(0,3),2); \
+         z4=repelem(zeros(1,0),2); \
+         m=repelem([1 2 3; 4 5 6; 7 8 9; 10 11 12],[1 1 0 2],[3 0 5]);",
+    )
+    .unwrap();
+    assert_eq!(e.array("z1").unwrap().rows(), 0);
+    assert_eq!(e.array("z1").unwrap().cols(), 5);
+    assert_eq!(e.array("z2").unwrap().rows(), 100);
+    assert_eq!(e.array("z2").unwrap().cols(), 0);
+    assert_eq!(e.array("z3").unwrap().rows(), 0);
+    assert_eq!(e.array("z3").unwrap().cols(), 3);
+    assert_eq!(e.array("z4").unwrap().rows(), 1);
+    assert_eq!(e.array("z4").unwrap().cols(), 0);
+    assert_eq!(e.array("m").unwrap().rows(), 4);
+    assert_eq!(e.array("m").unwrap().cols(), 8);
+    assert_eq!(
+        numeric(&e, "m"),
+        vec![
+            1., 4., 10., 10., 1., 4., 10., 10., 1., 4., 10., 10., 3., 6., 12., 12., 3., 6., 12.,
+            12., 3., 6., 12., 12., 3., 6., 12., 12., 3., 6., 12., 12.,
+        ]
+    );
+
+    // Non-double counts (logical / integer / single) and all supported value classes.
+    e.execute(
+        "ok_counts=isequal(repelem([10;20;30],logical([0;1;0]),uint8(3)),[20 20 20]); \
+         l=repelem(logical([1 0; 0 1]),[1 2],[2 1]); \
+         ok_log=strcmp(class(l),'logical') && isequal(l,logical([1 1 0; 0 0 1; 0 0 1])); \
+         c=repelem([1+2i; 3-4i],[1 2],3); \
+         ok_cplx=isequal(c,repmat([1+2i; 3-4i; 3-4i],1,3)); \
+         cs=repelem(single([1+2i; 3-4i]),[1 2],2); \
+         ok_cs=strcmp(class(cs),'single') && isequal(cs,single([1+2i 1+2i; 3-4i 3-4i; 3-4i 3-4i])); \
+         ch=repelem(['ab';'cd'],[1 2],[2 1]); \
+         ok_ch=strcmp(class(ch),'char') && isequal(ch,['aab';'ccd';'ccd']); \
+         ce=repelem({1,'a';2,'b'},[1 2],[2 1]); \
+         ok_ce=iscell(ce) && isequal(size(ce),[3 3]) && isequal(ce{3,3},'b') && isequal(ce{1,2},1); \
+         st=repelem(struct('a',{1,2;3,4}),[1 0],[3 1]); \
+         ok_st=isstruct(st) && isequal(size(st),[1 4]) && isequal([st.a],[1 1 1 2]); \
+         ok_nan=isequaln(repelem([NaN;Inf;-Inf],[1 0 2],2),[NaN NaN;-Inf -Inf;-Inf -Inf]);",
+    )
+    .unwrap();
+    for flag in [
+        "ok_counts",
+        "ok_log",
+        "ok_cplx",
+        "ok_cs",
+        "ok_ch",
+        "ok_ce",
+        "ok_st",
+        "ok_nan",
+    ] {
+        assert_eq!(numeric(&e, flag), vec![1.], "{flag}");
+    }
+
+    // Typed integer classes preserve exact values (including uint64 above 2^53).
+    e.execute(
+        "a=uint64(9007199254740993); b=a+uint64(2); \
+         z=repelem([a;b],[1 2],3);",
+    )
+    .unwrap();
+    let matrust::Array::Typed(t) = e.array("z").unwrap() else {
+        panic!("expected typed uint64 output");
+    };
+    assert_eq!(t.rows(), 3);
+    assert_eq!(t.cols(), 3);
+    assert_eq!(
+        (0..t.len()).map(|i| t.int(i)).collect::<Vec<_>>(),
+        vec![
+            9007199254740993,
+            9007199254740995,
+            9007199254740995,
+            9007199254740993,
+            9007199254740995,
+            9007199254740995,
+            9007199254740993,
+            9007199254740995,
+            9007199254740995,
+        ]
+    );
+
+    // Unsupported handles and invalid counts still reject cleanly.
+    for bad in [
+        "repelem(@sin, 2);",
+        "repelem([1;2], [1 -1], 2);",
+        "repelem([1;2], [1 NaN], 2);",
+        "repelem([1;2], [1 1.5], 2);",
+        "repelem([1;2], [1 2; 3 4], 2);",
+    ] {
+        assert!(e.execute(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn uniquetol_output_all_indices_edge_cases_and_exact_equivalence() {
+    let mut e = Engine::default();
+    // Exact performance-review separated workload matches num2cell(ia).
+    e.execute(
+        "x=mod((1:4096)'*7919,10007); \
+         [c1,y1]=uniquetol(x,1e-12,'OutputAllIndices',true); \
+         [c2,i2]=uniquetol(x,1e-12); y2=num2cell(i2); \
+         ok_sep=isequal(c1,c2) && isequal(y1,y2);",
+    )
+    .unwrap();
+    assert_eq!(numeric(&e, "ok_sep"), vec![1.]);
+
+    // Overlapping groups in unsorted input preserve original index order and membership.
+    e.execute(
+        "[c,ia,ic]=uniquetol([1.16 1.0 1.08 1.04 1.12],0.1,'DataScale',1,'OutputAllIndices',true); \
+         ok_ov=isequal(c,[1.0 1.12]) && isequal(ia{1},[2;3;4]) && isequal(ia{2},[1;3;4;5]) && isequal(ic,[2;1;1;1;2]);",
+    )
+    .unwrap();
+    assert_eq!(numeric(&e, "ok_ov"), vec![1.]);
+
+    // Exact tolerance boundary, DataScale=0 (-0 and +0), Inf with default vs finite DataScale, NaN singletons.
+    e.execute(
+        "[c,ia]=uniquetol([1.0 1.25 1.25+1e-12],0.25,'DataScale',1,'OutputAllIndices',true); \
+         ok_bnd=isequal(ia{1},[1;2]) && isequal(ia{2},[2;3]); \
+         [c,ia]=uniquetol([0.0 -0.0 1.0 1.0],1e-12,'DataScale',0,'OutputAllIndices',true); \
+         ok_ds0=isequal(ia{1},[1;2]) && isequal(ia{2},[3;4]); \
+         [c,ia]=uniquetol([NaN -Inf 1.0 Inf NaN],1e-12,'OutputAllIndices',true); \
+         ok_inf_def=isequaln(c,[-Inf NaN NaN]) && isequal(ia{1},[2;3;4]) && isequal(ia{2},1) && isequal(ia{3},5); \
+         [c,ia]=uniquetol([NaN Inf 1.005 -Inf 1.0 Inf NaN],0.01,'DataScale',1,'OutputAllIndices',true); \
+         ok_inf_fin=isequaln(c,[-Inf 1.0 Inf NaN NaN]) && isequal(ia{1},4) && isequal(ia{2},[3;5]) && isequal(ia{3},[2;6]) && isequal(ia{4},1) && isequal(ia{5},7); \
+         [c,ia]=uniquetol(single([1.0000001 1.0 2.0 NaN]),'OutputAllIndices',true); \
+         ok_sng=strcmp(class(c),'single') && isequal(ia{1},[1;2]) && isequal(ia{2},3) && isequal(ia{3},4);",
+    )
+    .unwrap();
+    for flag in ["ok_bnd", "ok_ds0", "ok_inf_def", "ok_inf_fin", "ok_sng"] {
+        assert_eq!(numeric(&e, flag), vec![1.], "{flag}");
+    }
+
+    // ByRows: overlapping groups, NaNs in any column, vector DataScale (0 and Inf), 0-column fallback, empty.
+    e.execute(
+        "A=[1.0 NaN; 1.08 2.0; 1.0 2.0; NaN 2.0; 1.16 2.0; 1.0 NaN]; \
+         [c,ia]=uniquetol(A,0.1,'ByRows',true,'DataScale',1,'OutputAllIndices',true); \
+         ok_br=isequal(ia{1},[2;3]) && isequal(ia{2},1) && isequal(ia{3},6) && isequal(ia{4},[2;5]) && isequal(ia{5},4); \
+         B=[1.0 10.0; 1.0 20.0; 5.0 10.05]; \
+         [c,ia]=uniquetol(B,0.1,'ByRows',true,'DataScale',[Inf 1],'OutputAllIndices',true); \
+         ok_br_inf=isequal(ia{1},[1;3]) && isequal(ia{2},2); \
+         [c,ia]=uniquetol(zeros(4,0),0.1,'ByRows',true,'OutputAllIndices',true); \
+         ok_br_0c=isequal(size(c),[1 0]) && isequal(size(ia),[1 1]) && isequal(ia{1},[1;2;3;4]); \
+         [c,ia]=uniquetol(zeros(0,3),0.1,'ByRows',true,'OutputAllIndices',true); \
+         ok_br_emp=isequal(size(c),[0 3]) && isequal(size(ia),[0 1]);",
+    )
+    .unwrap();
+    for flag in ["ok_br", "ok_br_inf", "ok_br_0c", "ok_br_emp"] {
+        assert_eq!(numeric(&e, flag), vec![1.], "{flag}");
+    }
+
+    // Direct O(N^2) definition cross-check across mixed finite/NaN/Inf/-0 inputs.
+    let vals = vec![
+        f64::NAN,
+        1.16,
+        -0.0,
+        f64::INFINITY,
+        1.0,
+        0.0,
+        1.08,
+        f64::NEG_INFINITY,
+        1.04,
+        1.12,
+        f64::NAN,
+        1.0,
+        f64::INFINITY,
+        -1e308,
+        1e308,
+    ];
+    e.variables.insert(
+        "v".into(),
+        matrust::Matrix::from_column_vec(vals.len(), 1, vals.clone()).unwrap(),
+    );
+    for (opts, tol, scale) in [
+        ("0.1,'DataScale',1", 0.1f64, 1.0f64),
+        ("0.1,'DataScale',0", 0.1f64, 0.0f64),
+        ("0.1,'DataScale',Inf", 0.1f64, f64::INFINITY),
+        ("1e-12", 1e-12f64, f64::INFINITY),
+    ] {
+        e.execute(&format!(
+            "[c,ia]=uniquetol(v,{opts},'OutputAllIndices',true);"
+        ))
+        .unwrap();
+        let matrust::Array::Numeric(c) = e.array("c").unwrap() else {
+            panic!("expected numeric c");
+        };
+        let matrust::Array::Cell(ia) = e.array("ia").unwrap() else {
+            panic!("expected cell ia");
+        };
+        assert_eq!(ia.rows(), c.len());
+        assert_eq!(ia.cols(), 1);
+        for g in 0..c.len() {
+            let matrust::Array::Numeric(slot) = ia.get_linear(g).unwrap().as_ref() else {
+                panic!("expected numeric slot");
+            };
+            let got = slot.data();
+            let rep_idx = got
+                .iter()
+                .map(|&idx| (idx as usize) - 1)
+                .find(|&idx| {
+                    let x = vals[idx];
+                    let r = c.data()[g];
+                    (x.is_nan() && r.is_nan()) || x == r
+                })
+                .expect("representative present in its own group");
+            let x = vals[rep_idx];
+            let expected: Vec<f64> = (0..vals.len())
+                .filter(|&j| {
+                    let y = vals[j];
+                    rep_idx == j
+                        || (!x.is_nan() && !y.is_nan() && (x == y || (x - y).abs() <= tol * scale))
+                })
+                .map(|j| (j + 1) as f64)
+                .collect();
+            assert_eq!(got, expected.as_slice(), "opts={opts} group={g}");
+        }
+    }
+}

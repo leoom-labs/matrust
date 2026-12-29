@@ -104,6 +104,35 @@ fn wide_plot_recovers_series_handles_past_column_64() {
 }
 
 #[test]
+fn handles_of_objects_inside_axes_are_live_after_recovery() {
+    let mut engine = Engine::default();
+    engine
+        .execute(
+            "tiledlayout(1,2); all=sgtitle('Both');\n\
+             nexttile; plot(1:3); hold on; y1=yline(1); y2=yline(2); x1=xline(2);\n\
+             t=title('Speed'); xl=xlabel('Time'); w=text(1,2,'here'); r=rectangle('Position',[1 1 1 1]);\n\
+             nexttile; im=imagesc(magic(4)); cb=colorbar; roi=drawrectangle('Position',[1 1 2 2]);",
+        )
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    SessionStore::new(&path).save(snapshot(&engine)).unwrap();
+    let (mut recovered, warnings) = recover(&path);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    for name in ["y1", "y2", "x1", "t", "xl", "w", "r", "im", "cb", "roi"] {
+        recovered
+            .execute(&format!("live=isgraphics({name});"))
+            .unwrap();
+        assert_eq!(recovered.logical_variables["live"].data(), &[1], "{name}");
+    }
+    recovered
+        .execute("v=[y1.Value y2.Value x1.Value]; n=strcmp(t.String,'Speed') && strcmp(w.String,'here');")
+        .unwrap();
+    assert_eq!(recovered.variables["v"].data(), &[1., 2., 2.]);
+    assert_eq!(recovered.logical_variables["n"].data(), &[1]);
+}
+
+#[test]
 fn all_live_kinds_rebind_fresh_identities_and_aliases_including_nested_cells() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.json");

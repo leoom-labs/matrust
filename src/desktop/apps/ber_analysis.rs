@@ -2,8 +2,9 @@
 use super::{
     App, AppKind, Host, Outputs, Request, Runner, Snapshot, field, name_field, number, short,
 };
+use crate::egui;
+use crate::response_plot::BoxZoom;
 use crate::{theme::ThemedScrollArea, toolkits::Action};
-use eframe::egui;
 use matrust::{Array, Engine};
 use std::sync::{
     Arc, Mutex,
@@ -393,6 +394,8 @@ pub struct Dataset {
     pub bits: Vec<f64>,
     pub partial: bool,
     pub fit: Vec<[f64; 2]>,
+    /// Series colour of its curve, kept while the dataset exists.
+    pub color: usize,
 }
 #[derive(Default)]
 struct Progress {
@@ -416,6 +419,47 @@ pub struct BerAnalysis {
     launch_pending: AtomicBool,
     pub fit_requested: bool,
 }
+/// Marks of a logarithmic axis over exponents: a numbered line at every power
+/// of ten, thin lines in between and a number at 2 and 5 where there is room.
+/// On a very wide axis only every second, fifth, tenth ... power has a line.
+fn decades(input: egui_plot::GridInput) -> Vec<egui_plot::GridMark> {
+    let (low, high) = input.bounds;
+    // `base_step_size` is the height of 8 points; a number needs 20.
+    let Some(unit) = [1_i64, 2, 5, 10, 20, 50, 100, 200, 500]
+        .into_iter()
+        .find(|unit| *unit as f64 > 2.5 * input.base_step_size)
+    else {
+        return Vec::new();
+    };
+    let mut marks = Vec::new();
+    for k in (low / unit as f64).floor() as i64..=(high / unit as f64).ceil() as i64 {
+        let power = (k * unit) as f64;
+        marks.push(egui_plot::GridMark {
+            value: power,
+            step_size: unit as f64,
+        });
+        if unit == 1 {
+            marks.extend((2..10).map(|digit| egui_plot::GridMark {
+                value: power + f64::from(digit).log10(),
+                // The room to the nearest number.
+                step_size: if matches!(digit, 2 | 5) { 0.3 } else { 0.04 },
+            }));
+        }
+    }
+    marks.retain(|m| (low..=high).contains(&m.value));
+    marks
+}
+
+/// A number of bits or errors with all its digits; a curve from theory
+/// counted none.
+fn counted(d: &Dataset, n: f64) -> String {
+    if d.spec.simulation {
+        format!("{n:.0}")
+    } else {
+        "—".into()
+    }
+}
+
 impl Default for BerAnalysis {
     fn default() -> Self {
         Self {
@@ -448,6 +492,12 @@ impl BerAnalysis {
         if let Some(cancel) = self.cancellation.lock().unwrap().as_ref() {
             cancel.store(true, Ordering::Relaxed);
         }
+    }
+    /// The first series colour no kept dataset uses.
+    fn free_color(&self) -> usize {
+        (0..=self.datasets.len())
+            .find(|c| self.datasets.iter().all(|d| d.color != *c))
+            .unwrap_or_default()
     }
     pub fn start(&mut self) -> Result<(), String> {
         self.spec.fit = self.fit_requested && self.spec.simulation;
@@ -518,6 +568,7 @@ impl App for BerAnalysis {
         let stop = self.stop.clone();
         let repaint = ctx.clone();
         let fit = self.fit_requested;
+        let color = self.free_color();
         runner.submit_task(
             ctx,
             self.serial,
@@ -547,6 +598,7 @@ impl App for BerAnalysis {
                     bits: vec![],
                     partial: false,
                     fit: vec![],
+                    color,
                 };
                 for (i, &x) in grid.iter().enumerate() {
                     if stop.load(Ordering::Relaxed) {
@@ -711,8 +763,8 @@ impl App for BerAnalysis {
         }
         if self.running {
             ui.label(format!(
-                "{} points completed",
-                self.progress.lock().unwrap().points
+                "{} completed",
+                super::count(self.progress.lock().unwrap().points, "point")
             ));
         }
         super::expression_message(ui, self.error.clone().map_or(Ok(()), Err));
@@ -749,54 +801,80 @@ impl App for BerAnalysis {
     }
     fn main_ui(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.ser_view, "Symbol error rate");
-        let accent = crate::tokens::palette(ui.ctx()).accent;
-        egui_plot::Plot::new("ber_plot")
+        let running = self
+            .running
+            .then(|| self.progress.lock().unwrap().latest.clone())
+            .flatten();
+        let shown: Vec<&Dataset> = self
+            .datasets
+            .iter()
+            .chain(&running)
+            .filter(|d| d.visible)
+            .collect();
+        // Rates of zero have no place on a logarithmic axis.
+        let points = |d: &Dataset| -> Vec<[f64; 2]> {
+            let rates = if self.ser_view { &d.ser } else { &d.ber };
+            d.x.iter()
+                .zip(rates)
+                .filter(|(_, y)| **y > 0.)
+                .map(|(&x, &y)| [x, y.log10()])
+                .collect()
+        };
+        let empty = shown.iter().all(|d| points(d).is_empty());
+        let legend = super::ChartLegend::new(ui, "ber");
+        let mut plot = crate::response_plot::new_plot("ber_plot")
+            // The wheel moves the page, as in the other apps.
+            .allow_scroll(false)
             .x_axis_label("Eb/N0 (dB)")
             .y_axis_label(if self.ser_view { "SER" } else { "BER" })
+            .y_grid_spacer(decades)
             .y_axis_formatter(|mark, _| format!("{:.0e}", 10_f64.powf(mark.value)))
-            .legend(egui_plot::Legend::default())
-            .height(240.)
-            .show(ui, |p| {
-                let mut draw = |d: &Dataset| {
-                    if !d.visible {
-                        return;
-                    }
-                    let y = if self.ser_view { &d.ser } else { &d.ber };
-                    let pts =
-                        d.x.iter()
-                            .zip(y)
-                            .filter(|(_, y)| **y > 0.)
-                            .map(|(&x, &y)| [x, y.log10()])
-                            .collect::<Vec<_>>();
-                    if d.spec.simulation {
-                        p.points(egui_plot::Points::new(&d.label, pts).color(accent));
-                    } else {
-                        p.line(egui_plot::Line::new(&d.label, pts).color(accent));
-                    }
-                    if !self.ser_view && !d.fit.is_empty() {
-                        p.line(
-                            egui_plot::Line::new(
-                                format!("{} fit", d.label),
-                                d.fit
-                                    .iter()
-                                    .filter(|v| v[1] > 0.)
-                                    .map(|v| [v[0], v[1].log10()])
-                                    .collect::<Vec<_>>(),
-                            )
-                            .color(accent)
+            // Two datasets may have the same name.
+            .legend(legend.place().grouping(egui_plot::LegendGrouping::ById))
+            .height(ui.available_height().max(240.));
+        if empty {
+            plot = plot
+                .include_x(0.)
+                .include_x(10.)
+                .include_y(-6.)
+                .include_y(0.);
+        }
+        let chart_shown = plot.show_box_zoom(ui, |p| {
+            let color = |d: &Dataset| crate::response_plot::series_color(d.color);
+            let id = |d: &Dataset, part: &str| egui::Id::new(("ber_curve", d.color, part));
+            for d in shown.iter().filter(|d| !d.spec.simulation) {
+                p.line(
+                    egui_plot::Line::new(&d.label, points(d))
+                        .id(id(d, "theory"))
+                        .color(color(d))
+                        .width(1.5),
+                );
+            }
+            // Over the lines, so that a line cannot hide a simulated point.
+            for d in shown.iter().filter(|d| d.spec.simulation) {
+                p.points(
+                    egui_plot::Points::new(&d.label, points(d))
+                        .id(id(d, "simulation"))
+                        .color(color(d))
+                        .radius(4.),
+                );
+                let fit: Vec<[f64; 2]> = d
+                    .fit
+                    .iter()
+                    .filter(|v| v[1] > 0.)
+                    .map(|v| [v[0], v[1].log10()])
+                    .collect();
+                if !self.ser_view && !fit.is_empty() {
+                    p.line(
+                        egui_plot::Line::new(format!("{} fit", d.label), fit)
+                            .id(id(d, "fit"))
+                            .color(color(d))
                             .style(egui_plot::LineStyle::dashed_dense()),
-                        );
-                    }
-                };
-                for d in &self.datasets {
-                    draw(d);
+                    );
                 }
-                if self.running
-                    && let Some(d) = &self.progress.lock().unwrap().latest
-                {
-                    draw(d);
-                }
-            });
+            }
+        });
+        legend.settle(ui, &chart_shown.transform);
     }
     fn results(&self) -> Vec<(&'static str, String)> {
         vec![
@@ -809,22 +887,35 @@ impl App for BerAnalysis {
     }
     fn names_ui(&mut self, ui: &mut egui::Ui, ws: &Snapshot) {
         if let Some(d) = self.datasets.get(self.selected) {
+            // Whole rows only: a row cut in half reads like a fault.
+            const ROWS: usize = 12;
+            let row = crate::tokens::ROW;
+            let height = row * (1 + d.x.len().min(ROWS)) as f32;
             egui::ScrollArea::vertical()
-                .max_height(240.)
+                .max_height(height)
+                // Also where the whole column scrolls, in a narrow window.
+                .min_scrolled_height(height)
                 .show_themed(ui, |ui| {
-                    egui::Grid::new("ber_table").striped(true).show(ui, |ui| {
-                        for h in ["Eb/N0", "BER", "Errors", "Bits"] {
-                            ui.label(h);
-                        }
-                        ui.end_row();
-                        for i in 0..d.x.len() {
-                            for v in [d.x[i], d.ber[i], d.errors[i], d.bits[i]] {
-                                ui.label(short(v));
+                    egui::Grid::new("ber_table")
+                        .striped(true)
+                        .min_row_height(row)
+                        // Two counts of seven digits have to fit beside the rate.
+                        .spacing(egui::vec2(crate::tokens::S, 0.))
+                        .show(ui, |ui| {
+                            for h in ["Eb/N0", "BER", "Errors", "Bits"] {
+                                ui.label(h);
                             }
                             ui.end_row();
-                        }
-                    });
+                            for i in 0..d.x.len() {
+                                ui.label(short(d.x[i]));
+                                ui.label(short(d.ber[i]));
+                                ui.label(counted(d, d.errors[i]));
+                                ui.label(counted(d, d.bits[i]));
+                                ui.end_row();
+                            }
+                        });
                 });
+            ui.add_space(crate::tokens::S);
         }
         name_field(ui, "Results struct", &mut self.name, ws);
         super::expression_message(ui, checked_name(&self.name));
@@ -835,9 +926,9 @@ impl App for BerAnalysis {
     fn summary(&self) -> Option<String> {
         self.datasets.get(self.selected).map(|d| {
             format!(
-                "{} · {} points{}",
+                "{} · {}{}",
                 d.label,
-                d.x.len(),
+                super::count(d.x.len(), "point"),
                 if d.partial { " · partial" } else { "" }
             )
         })

@@ -2,8 +2,8 @@
 //! series of an axes. Colour data stays raw so later `colormap`/`clim` calls
 //! recolour it at draw time, as MATLAB does.
 //!
-//! Like the other axes extras, images are process-local: native `.fig` and
-//! session files do not store them yet.
+//! Native `.mrfig` and session files store them (`files/axes_look.rs`); MATLAB
+//! `.fig` files do not hold them yet.
 use super::colormap;
 use crate::{NumericClass, ObjectIdentity, Result};
 use std::sync::Arc;

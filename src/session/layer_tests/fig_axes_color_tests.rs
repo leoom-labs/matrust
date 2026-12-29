@@ -121,7 +121,7 @@ fn modern_ruler_without_grid_rejects_public_script_atomically_but_legacy_replays
     let directory = tempfile::tempdir().unwrap();
     let destination = directory.path().join("existing_plot.m");
     let cancel = AtomicBool::new(false);
-    let reason = "Axes ruler RGB on a modern figure needs explicit grid state for script reconstruction; use MFIG";
+    let reason = "Axes ruler RGB on a modern figure needs explicit grid state for script reconstruction; use .mrfig";
     let mut engine = crate::Engine::default();
     engine
         .execute("plot([-0 1],[2 3]);xlabel('Time');ylabel('Value');")

@@ -1070,4 +1070,107 @@ type ElementCase = (Element, Vec<[f64; 2]>, Vec<[f64; 2]>);
             assert!(axis.top() >= bode.top() && axis.bottom() <= bode.bottom());
         }
     }
+
+    #[test]
+    fn control_system_designer_hint_is_whole_and_gone_models_are_replaced() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1536., 787.);
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run("motor = tf(1, [1 6 5 0]);".into());
+        finish(&mut app);
+        let g = &mut app.toolkits.apps.control.app.g;
+        g.use_variable = true;
+        g.variable = "delayed".into();
+        let output = open_designer(&mut app, &ctx, size);
+        assert_eq!(app.toolkits.apps.control.app.g.variable, "motor");
+        // Not cut: the last words of the hint stand in the window.
+        fn hint(shape: &egui::epaint::Shape) -> bool {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    t.galley.text().contains("Drag a square")
+                        && t.galley.rows.iter().any(|r| r.text().ends_with("to add one."))
+                        && !t.galley.elided
+                }
+                egui::epaint::Shape::Vec(v) => v.iter().any(hint),
+                _ => false,
+            }
+        }
+        assert!(output.shapes.iter().any(|s| hint(&s.shape)));
+    }
+
+    #[test]
+    fn control_system_designer_quick_pull_takes_what_lay_under_the_button() {
+        let ws = Snapshot::default();
+        let mut host = lead_design();
+        host.app.views.nichols = true;
+        design(&mut host, &ws).unwrap();
+        let d = shown(&host).clone();
+        let ctx = egui::Context::default();
+        let frame = |host: &mut Host<ControlSystemDesigner>, events| {
+            crate::headless::run(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1500., 900.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| host.app.main_ui(ui));
+                },
+            );
+        };
+        for _ in 0..4 {
+            frame(&mut host, vec![]);
+        }
+        // Pulls from a point of a plot by `by` points and gives C back.
+        let mut pull = |plot: &str, from: [f64; 2], by: egui::Vec2| {
+            let plot = egui_plot::PlotMemory::load(&ctx, egui::Id::new(plot)).expect("a plot");
+            let transform = plot.transform();
+            let from = transform.position_from_point(&from.into());
+            assert!(transform.frame().contains(from) && transform.frame().contains(from + by));
+            let before = host.app.compensator.clone();
+            for events in crate::headless::quick_pull(from, from + by) {
+                frame(&mut host, events);
+            }
+            let after = std::mem::replace(&mut host.app.compensator, before.clone());
+            frame(&mut host, vec![]);
+            let at = |pos| transform.value_from_position(pos);
+            (before, after, at(from), at(from + by))
+        };
+        // The closed-loop pole with the largest imaginary part.
+        let pole = *d.closed.iter().max_by(|a, b| a[1].total_cmp(&b[1])).unwrap();
+        assert!(pole[1] > 0.5);
+        let (before, after, ..) = pull(
+            "control_system_designer_locus",
+            pole,
+            egui::vec2(0., -40.),
+        );
+        assert_eq!(before.elements, after.elements);
+        assert!(after.gain > 1.05 * before.gain, "{}", after.gain);
+        // The zero of C, between two open-loop poles.
+        let (before, after, _, to) = pull(
+            "control_system_designer_locus",
+            [-1.5, 0.],
+            egui::vec2(-30., 0.),
+        );
+        assert_eq!(before.gain, after.gain);
+        let Element::Lead { zero, pole } = after.elements[0] else {
+            panic!("{:?}", after.elements);
+        };
+        assert!(close(zero, to.x, 1e-3) && pole == -15., "{zero} {pole}");
+        // The magnitude goes up by as much as the pointer went.
+        let point = d.magnitude[d.magnitude.len() / 2];
+        for (plot, point) in [
+            ("control_system_designer_bode_magnitude", point),
+            ("control_system_designer_nichols", [-180., 0.]),
+        ] {
+            let (before, after, from, to) = pull(plot, point, egui::vec2(0., -30.));
+            let factor = 10_f64.powf((to.y - from.y) / 20.);
+            assert!(factor > 1.1);
+            assert!(close(after.gain, before.gain * factor, 1e-6), "{plot}");
+        }
+    }
 }

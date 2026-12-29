@@ -28,6 +28,33 @@ impl Selection {
         (series.visible && self.points.matches(&series.points)).then_some(series)
     }
 }
+/// Tab-separated lines as columns for a monospace font; tabs only line up when
+/// every value is shorter than a tab stop.
+pub(super) fn columns(table: &str) -> String {
+    let rows: Vec<Vec<&str>> = table.lines().map(|l| l.split('\t').collect()).collect();
+    let mut widths = Vec::new();
+    for row in &rows {
+        for (i, cell) in row.iter().enumerate() {
+            let length = cell.chars().count();
+            match widths.get_mut(i) {
+                Some(width) => *width = length.max(*width),
+                None => widths.push(length),
+            }
+        }
+    }
+    let lines: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let cells: Vec<_> = row
+                .iter()
+                .zip(&widths)
+                .map(|(cell, &width)| format!("{cell:<width$}"))
+                .collect();
+            cells.join("  ").trim_end().to_owned()
+        })
+        .collect();
+    lines.join("\n")
+}
 impl Inspector {
     pub fn clear(&mut self, id: u32) {
         self.selected.remove(&id);

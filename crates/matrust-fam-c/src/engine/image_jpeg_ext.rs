@@ -712,6 +712,39 @@ fn segment_body<'a>(bytes: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
     Some(body)
 }
 
+/// Whether the file ends before its end-of-image marker. A decoder makes up
+/// the rest of such a picture. Bytes that are no JPEG are not judged.
+pub fn cut_off(bytes: &[u8]) -> bool {
+    if bytes.get(..2) != Some(&[0xFF, 0xD8]) {
+        return false;
+    }
+    let mut pos = 2;
+    loop {
+        let Some(marker) = next_marker(bytes, &mut pos) else {
+            return pos + 1 >= bytes.len();
+        };
+        match marker {
+            0xD9 => return false,
+            0x01 | 0xD0..=0xD8 => continue,
+            _ => {}
+        }
+        if segment_body(bytes, &mut pos).is_none() {
+            return true;
+        }
+        if marker == 0xDA {
+            // Entropy-coded data: a stuffed zero byte, a restart marker or a
+            // fill byte after 0xFF does not end it.
+            let end = bytes[pos..]
+                .windows(2)
+                .position(|pair| pair[0] == 0xFF && !matches!(pair[1], 0x00 | 0xFF | 0xD0..=0xD7));
+            match end {
+                Some(n) => pos += n,
+                None => return true,
+            }
+        }
+    }
+}
+
 /// Frame marker and sample precision of the first frame header; `None` when
 /// the file is not a JPEG that gets as far as one.
 fn first_frame(bytes: &[u8]) -> Option<(u8, u8)> {

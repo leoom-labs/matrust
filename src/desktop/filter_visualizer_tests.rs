@@ -374,19 +374,20 @@ mod filter_visualizer_tests {
         }
         compute(&mut host, &ws).unwrap();
         let fir = &curves(&host)[1];
-        assert_eq!(fir.y.len(), 31);
+        assert!(fir.y.len() > 31, "it goes on to the end of the others");
         all_close(
-            &fir.y,
+            &fir.y[..31],
             &numbers(&reference["fir"]["impulse"])[..31],
             1e-12,
             "fir taps",
         );
         all_close(
-            &fir.y,
+            &fir.y[..31],
             &numbers(&reference["fir"]["b"]),
             1e-15,
             "fir taps are b",
         );
+        assert!(fir.y[31..].iter().all(|v| *v == 0.));
         close(fir.x[30], 0.03, 1e-15, "seconds");
         for f in &mut host.app.filters {
             f.fs.clear();
@@ -1244,6 +1245,262 @@ mod filter_visualizer_tests {
                 desktop.close_tool_tab(Tool::App(kind));
             }
         }
+    }
+
+    #[test]
+    fn filter_visualizer_responses_of_automatic_length_end_together() {
+        // The names the script would use itself are taken in this workspace.
+        let ws = workspace(
+            "b = [0.2 0.2]; a = [1 -0.6]; fir = [0.25 0.5 0.25]; t_end = 7; grow = [1 -1.5]; \
+             one = 1; ring = [1 0 1];",
+        );
+        let mut host = one(&ws, "b", "a");
+        let alone = {
+            host.app.view = View::Step;
+            compute(&mut host, &ws).unwrap();
+            assert!(!host.app.script(&ws).unwrap().contains("max("));
+            curves(&host)[0].x.len()
+        };
+        assert!(alone > 3);
+        let f = host.app.add(Form::Fir, &ws).unwrap();
+        (f.name, f.b) = ("short".into(), "fir".into());
+        for (view, last) in [(View::Step, 1.), (View::Impulse, 0.)] {
+            host.app.view = view;
+            compute(&mut host, &ws).unwrap();
+            let shown = curves(&host);
+            assert_eq!(shown[0].x.len(), alone, "the longest one is unchanged");
+            assert_eq!(shown[1].x, shown[0].x);
+            // The FIR filter keeps its end value: the sum of its taps, or 0.
+            assert!(shown[1].y[3..].iter().all(|v| (*v - last).abs() < 1e-15));
+        }
+        // The user's t_end survives and no helper is left.
+        let script = host.app.script(&ws).unwrap();
+        let mut engine = matrust::Engine::default();
+        engine
+            .execute("b = [0.2 0.2]; a = [1 -0.6]; fir = [0.25 0.5 0.25]; t_end = 7;")
+            .unwrap();
+        engine.execute(&script).unwrap();
+        assert_eq!(parts(&engine, "t_end"), [[7., 0.]]);
+        assert!(!engine.contains_array("t_end1"), "{script}");
+
+        // Seconds, with a rate of its own for each filter.
+        host.app.filters[0].fs = "1000".into();
+        host.app.filters[1].fs = "4000".into();
+        compute(&mut host, &ws).unwrap();
+        let shown = curves(&host);
+        let end = |c: &Curve| *c.x.last().unwrap();
+        close(end(&shown[1]), end(&shown[0]), 1e-12, "seconds");
+        assert_eq!(shown[1].x.len(), 4 * (alone - 1) + 1);
+        for f in &mut host.app.filters {
+            f.fs.clear();
+        }
+
+        // Growing and ringing filters keep the length they have alone: the
+        // first would leave the range of numbers, the other never settles.
+        for a in ["grow", "ring"] {
+            let mut single = one(&ws, "one", a);
+            single.app.view = View::Impulse;
+            compute(&mut single, &ws).unwrap();
+            let own = curves(&single)[0].x.len();
+            let mut host = one(&ws, "one", a);
+            host.app.view = View::Impulse;
+            let f = host.app.add(Form::Tf, &ws).unwrap();
+            (f.b, f.a) = ("b".into(), "a".into());
+            compute(&mut host, &ws).unwrap();
+            assert_eq!(curves(&host)[0].x.len(), own, "{a}");
+            assert_eq!(curves(&host)[1].x.len(), own.max(alone), "{a}");
+        }
+        // A length the user typed holds for every filter.
+        host.app.length = "9".into();
+        compute(&mut host, &ws).unwrap();
+        assert!(curves(&host).iter().all(|c| c.x.len() == 9));
+    }
+
+    #[test]
+    fn filter_visualizer_rounding_noise_sets_no_axis() {
+        // SciPy: butter(13, 90/500) from its sections, at grid points
+        // k * 500/1024 Hz (tool/refs/filter_designer/limits_and_delays.py).
+        let expected = [
+            (128, -346.9164, 18.324406),
+            (256, -813.1918, 10.311244),
+            (512, -1030.5368, 2.483326),
+        ];
+        let ws = workspace("[b, a] = butter(13, 0.18); fir = ones(1, 8) / 8; two = [1 0 1];");
+        let mut host = one(&ws, "b", "a");
+        host.app.points = "1024".into();
+        for view in [
+            View::Phase,
+            View::MagnitudePhase,
+            View::GroupDelay,
+            View::PhaseDelay,
+        ] {
+            host.app.view = view;
+            compute(&mut host, &ws).unwrap();
+            let c = &curves(&host)[0];
+            let y = if view == View::MagnitudePhase {
+                assert!(c.y.iter().all(|v| v.is_finite()), "magnitude is complete");
+                &c.y2
+            } else {
+                &c.y
+            };
+            for (at, phase, delay) in expected {
+                let w = at as f64 / 1024. * std::f64::consts::PI;
+                let (wanted, tolerance) = match view {
+                    View::GroupDelay => (delay, 0.05),
+                    View::PhaseDelay => (-f64::to_radians(phase) / w, 0.05),
+                    _ => (phase, 1.),
+                };
+                assert!((y[at] - wanted).abs() < tolerance, "{view:?} {at}: {}", y[at]);
+            }
+            // What is lost to rounding is a gap; the rest is a response of
+            // order 13: at most 13 quarter turns of phase, no delay jumps.
+            assert!(y.iter().any(|v| v.is_nan()), "{view:?}");
+            let known = || y.iter().copied().filter(|v| v.is_finite());
+            let (low, high) = (known().fold(0., f64::min), known().fold(0., f64::max));
+            match view {
+                View::GroupDelay | View::PhaseDelay => {
+                    assert!(low > -1. && high < 31.7, "{view:?}: {low} to {high}");
+                }
+                _ => assert!(low > -13. * 90. - 5. && high < 1., "{view:?}: {low} to {high}"),
+            }
+        }
+        // The readout says so instead of inventing a number.
+        let shown = host.app.current.as_ref().unwrap();
+        let gap = shown.curves[0].y.iter().rposition(|v| v.is_nan()).unwrap();
+        let text = shown.readout(shown.curves[0].x[gap]).unwrap();
+        assert!(text.ends_with("lp: n/a"), "{text}");
+
+        // An FIR filter: 3.5 samples everywhere except at its zeros.
+        let mut host = one(&ws, "fir", "a");
+        host.app.filters[0].form = Form::Fir;
+        host.app.points = "1000".into();
+        host.app.view = View::GroupDelay;
+        compute(&mut host, &ws).unwrap();
+        let y = &curves(&host)[0].y;
+        let gaps = y.iter().filter(|v| v.is_nan()).count();
+        assert!(gaps <= 3, "{gaps} of the three zeros below fs/2");
+        assert!(y.iter().all(|v| v.is_nan() || (v - 3.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn filter_visualizer_waits_quietly_for_a_choice() {
+        let ws = workspace("b = [1 2 1]/4; a = [1 -0.5]; fs = 1000;");
+        let ctx = egui::Context::default();
+        let mut host = Host::new(FilterVisualizer::default());
+        let status = |host: &mut Host<FilterVisualizer>| {
+            host.refresh(&ctx, &ws);
+            host.status()
+        };
+        let plain = |text: &str| (text.to_owned(), toolkits::AppStatus::Plain);
+        assert_eq!(status(&mut host), plain("Filter Visualization: add a filter"));
+        let waiting = plain("Filter Visualization: choose the filter's variables");
+        host.app.add(Form::Tf, &ws).unwrap();
+        assert_eq!(status(&mut host), waiting);
+        host.app.filters[0].b = "b".into();
+        assert_eq!(status(&mut host), waiting);
+        host.app.filters[0].shown = false;
+        let tick = plain("Filter Visualization: tick a filter to show it");
+        assert_eq!(status(&mut host), tick);
+        host.app.filters[0].shown = true;
+        host.app.filters[0].a = "a".into();
+        host.app.filters[0].fs = "1000".into();
+        compute(&mut host, &ws).unwrap();
+        assert!(host.app.idle_hint().is_none());
+
+        // A second filter without variables does not hold up the first, and
+        // its missing sample rate does not take the Hz off the axis.
+        for form in [Form::Tf, Form::Fir, Form::Sos, Form::Object] {
+            host.app.add(form, &ws).unwrap();
+        }
+        compute(&mut host, &ws).unwrap();
+        let shown = host.app.current.as_ref().unwrap();
+        assert_eq!((shown.curves.len(), shown.hz), (1, true));
+        assert_eq!(host.app.inputs(), ["a", "b"]);
+        assert_eq!(host.app.exported(&ws), ["h_filter1", "w_filter1"]);
+        assert_eq!(host.app.results()[1].1, "choose its coefficients first");
+
+        // A wrong choice is still an error.
+        host.app.filters[1].b = "gone".into();
+        host.app.filters[1].a = "a".into();
+        let (text, kind) = status(&mut host);
+        assert_eq!(kind, toolkits::AppStatus::Error);
+        assert!(text.contains("gone is not a workspace variable"), "{text}");
+
+        // Nothing left to draw: the old plot goes, too.
+        host.app.filters.clear();
+        host.app.prepare(&ws);
+        assert!(host.app.current.is_none());
+    }
+
+    #[test]
+    fn filter_visualizer_default_names_are_never_used_twice() {
+        let ws = workspace("filter5 = 1;");
+        let mut app = FilterVisualizer::default();
+        app.add(Form::Tf, &ws).unwrap().name = "lowpass".into();
+        assert_eq!(app.add(Form::Tf, &ws).unwrap().name, "filter2");
+        app.remove();
+        assert_eq!(app.add(Form::Tf, &ws).unwrap().name, "filter3");
+        app.add(Form::Tf, &ws).unwrap();
+        let names: Vec<String> = (0..2)
+            .map(|_| app.add(Form::Tf, &ws).unwrap().name.clone())
+            .collect();
+        assert_ne!(names[0], "filter5", "a workspace variable");
+        assert_eq!(names[1], "filter6");
+        use apps::filter_visualizer::count_values;
+        assert_eq!((count_values(1), count_values(41)), ("1 value".into(), "41 values".into()));
+    }
+
+    #[test]
+    fn filter_visualizer_readout_stays_inside_the_plot() {
+        let reference = reference();
+        let source = engine(&reference);
+        let ws = snapshot(&source);
+        let ctx = egui::Context::default();
+        let mut desktop = Workspace::with_context(ctx.clone(), true);
+        desktop.variables = source.workspace();
+        let kind = AppKind::FilterVisualizer;
+        desktop.toolkits.open_tool(Tool::App(kind));
+        let app = &mut desktop.toolkits.apps.filter;
+        let f = app.app.add(Form::Tf, &ws).unwrap();
+        (f.b, f.a, f.fs) = ("b".into(), "a".into(), "1000".into());
+        app.app.points = "64".into();
+        compute(app, &ws).unwrap();
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let mut readout = |at: egui::Pos2| {
+            let mut found = Vec::new();
+            for _ in 0..2 {
+                let events = vec![egui::Event::PointerMoved(at)];
+                let output = frame_at(&mut desktop, &ctx, egui::vec2(1600., 950.), events);
+                found.clear();
+                output.shapes.iter().for_each(|s| texts(&s.shape, &mut found));
+            }
+            let starts = ["f = ", "Point at the plot"];
+            let mut lines = found
+                .into_iter()
+                .filter(|t| starts.iter().any(|s| t.starts_with(s)));
+            lines.next().expect("the line under the plot")
+        };
+        // From left to right through the inputs, the plot and the output.
+        let mut inside = Vec::new();
+        for x in (5..1600).step_by(15) {
+            let text = readout(egui::pos2(x as f32, 500.));
+            match text.strip_prefix("f = ").and_then(|t| t.split_once(" Hz")) {
+                Some((f, _)) => inside.push((x, f.parse::<f64>().unwrap())),
+                None => assert!(text.starts_with("Point at the plot"), "{x}: {text}"),
+            }
+        }
+        assert!(inside.len() > 20, "{inside:?}");
+        assert!(inside.first().unwrap().0 > 200 && inside.last().unwrap().0 < 1400);
+        // 64 points from 0 end at 492.1875 Hz; nothing beyond them.
+        assert!(inside.iter().all(|(_, f)| (0. ..492.2).contains(f)), "{inside:?}");
+        assert!(inside.windows(2).all(|w| w[0].1 <= w[1].1));
+        assert_eq!(inside[0].1, 0.);
     }
 
     #[test]

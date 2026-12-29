@@ -32,7 +32,7 @@ fn format_size(dims: &[usize]) -> String {
     dims.iter()
         .map(usize::to_string)
         .collect::<Vec<_>>()
-        .join("x")
+        .join("\u{00d7}")
 }
 
 fn class_name(a: &Array) -> &'static str {

@@ -144,25 +144,150 @@ fn nearest_upper(lo: f64, hi: f64, query: f64) -> bool {
     left_tail >= right_tail
 }
 
-fn fraction(lo: f64, hi: f64, query: f64) -> f64 {
-    let span = hi - lo;
-    if span.is_finite() {
-        (query - lo) / span
+// Keep products and distances scaled until the final quotient. Around the
+// origin, combining the two intercept products first preserves q even when
+// adding it to either coordinate would completely absorb it. Near a knot,
+// subtract coordinates first instead, to preserve the shorter distance.
+#[cold]
+fn scaled_linear(lo: f64, hi: f64, a: f64, b: f64, q: f64) -> f64 {
+    use crate::compensated::Compensated as C;
+    let (x, y, left, right, query) = (C::new(lo), C::new(hi), C::new(a), C::new(b), C::new(q));
+    let numerator = if q.abs() < lo.abs().min(hi.abs()) * 0.5 {
+        left.mul(y)
+            .add(right.mul(x).neg())
+            .add(query.mul(right.add(left.neg())))
     } else {
-        (query * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5)
+        left.mul(y.add(query.neg()))
+            .add(right.mul(query.add(x.neg())))
+    };
+    numerator.div(y.add(x.neg())).value()
+}
+
+#[inline]
+fn linear(lo: f64, hi: f64, a: f64, b: f64, q: f64) -> f64 {
+    let span = hi - lo;
+    let left = q - lo;
+    let right = hi - q;
+    // Compute the shorter weight directly. For example 1 - (1 - 1e-18)
+    // would become zero before it could be multiplied by a large sample.
+    let (near, far, distance) = if left <= right {
+        (a, b, left)
+    } else {
+        (b, a, right)
+    };
+    let t = distance / span;
+    if !t.is_normal() {
+        return scaled_linear(lo, hi, a, b, q);
+    }
+    if a.is_sign_negative() != b.is_sign_negative() {
+        // The difference may overflow. Form weighted terms instead and
+        // recompute with residuals when they almost cancel.
+        let first = (1. - t) * near;
+        let result = first + t * far;
+        if result.abs() <= first.abs() * 1e-6 {
+            return scaled_linear(lo, hi, a, b, q);
+        }
+        result
+    } else {
+        near + t * (far - near)
     }
 }
 
-fn blend(a: f64, b: f64, t: f64) -> f64 {
-    if a.is_sign_negative() != b.is_sign_negative() {
-        // Opposite-sign difference can overflow; weighted terms cannot.
-        (1. - t) * a + t * b
-    } else if t <= 0.5 {
-        // Same-sign difference is finite. Use the nearer endpoint to avoid
-        // rounding a large sum beyond the finite segment's upper magnitude.
-        a + t * (b - a)
-    } else {
-        b - (1. - t) * (b - a)
+// Only try full blocks on dense query grids. A block may still be
+// unordered, straddle knots, or contain NaN. Validate every lane first.
+const LINEAR_BLOCK: usize = 32;
+
+fn linear_block(lo: f64, hi: f64, a: f64, b: f64, queries: &[f64], out: &mut [f64]) -> bool {
+    if queries.len() != LINEAR_BLOCK || a.is_sign_negative() != b.is_sign_negative() {
+        return false;
+    }
+    let span = hi - lo;
+    // Strict bounds exclude exact knots, overflowing spans and distances
+    // whose quotient might underflow. Keep those on the scalar path.
+    let margin = span * f64::MIN_POSITIVE;
+    let inside = queries
+        .iter()
+        .fold(true, |ok, &q| ok & (q - lo > margin) & (hi - q > margin));
+    if !inside {
+        return false;
+    }
+    // Same operation order as linear(), with no per-lane fallback branches.
+    for (dest, &q) in out[..LINEAR_BLOCK].iter_mut().zip(queries) {
+        let (left, right) = (q - lo, hi - q);
+        let (near, far, distance) = if left <= right {
+            (a, b, left)
+        } else {
+            (b, a, right)
+        };
+        *dest = near + (distance / span) * (far - near);
+    }
+    true
+}
+
+impl InterpolationMethod {
+    /// Evaluate one ordered segment. Exact knots preserve the stored bits.
+    /// Outside the interval use the end slope or the nearest endpoint.
+    pub fn sample(self, lo: f64, hi: f64, a: f64, b: f64, q: f64) -> f64 {
+        if q.is_nan() {
+            return f64::NAN;
+        }
+        if q == lo {
+            return a;
+        }
+        if q == hi {
+            return b;
+        }
+        match self {
+            Self::Nearest if q <= lo => a,
+            Self::Nearest if q >= hi || nearest_upper(lo, hi, q) => b,
+            Self::Nearest => a,
+            Self::Linear if !a.is_finite() || !b.is_finite() || !q.is_finite() => {
+                a + (q - lo) * (b - a) / (hi - lo)
+            }
+            Self::Linear if q < lo || q > hi => {
+                if a == b {
+                    return a;
+                }
+                let (near, far, distance) = if q < lo {
+                    (a, b, q - lo)
+                } else {
+                    (b, a, hi - q)
+                };
+                let t = distance / (hi - lo);
+                let result = near + t * (far - near);
+                if t.is_normal() && result.is_normal() && result.abs() > near.abs() * 1e-6 {
+                    result
+                } else {
+                    scaled_linear(lo, hi, a, b, q)
+                }
+            }
+            Self::Linear => linear(lo, hi, a, b, q),
+        }
+    }
+}
+
+impl Order {
+    // A guessed rank is only a hint. Verify the actual bracket before
+    // accepting it, even on regularly spaced grids and at exact knots.
+    #[inline]
+    fn lower_bound(&self, x: &[f64], q: f64, min: f64, scale: f64) -> usize {
+        if scale > 0. {
+            let rank = ((q - min) * scale) as usize;
+            if rank < self.len {
+                let at = x[self.at(rank)];
+                if at == q {
+                    return rank;
+                }
+                if at < q && rank + 1 < self.len && q <= x[self.at(rank + 1)] {
+                    return rank + 1;
+                }
+            }
+        }
+        match &self.indices {
+            Some(indices) => indices.partition_point(|&i| x[i as usize] < q),
+            None if self.reverse => x.len() - x.partition_point(|&knot| knot >= q),
+            None => x.partition_point(|&knot| knot < q),
+        }
     }
 }
 
@@ -177,7 +302,18 @@ pub fn interpolate_vectors(
     fill: f64,
     cancel: &AtomicBool,
 ) -> Result<Matrix> {
-    interpolate_impl(x, v, xq, method, fill, cancel, false)
+    interpolate_impl(x, v, xq, method, Some(fill), cancel, false)
+}
+
+/// As interpolate_vectors, extending the endpoint segments beyond the domain.
+pub fn interpolate_extrapolating_vectors(
+    x: &Matrix,
+    v: &Matrix,
+    xq: &Matrix,
+    method: InterpolationMethod,
+    cancel: &AtomicBool,
+) -> Result<Matrix> {
+    interpolate_impl(x, v, xq, method, None, cancel, false)
 }
 
 fn interpolate_impl(
@@ -185,7 +321,7 @@ fn interpolate_impl(
     v: &Matrix,
     xq: &Matrix,
     method: InterpolationMethod,
-    fill: f64,
+    fill: Option<f64>,
     cancel: &AtomicBool,
     _parallel: bool,
 ) -> Result<Matrix> {
@@ -207,6 +343,18 @@ fn interpolate_impl(
     let (x, v) = (x.data(), v.data());
     let order = coordinate_order(x, v, m, cancel)?;
     let (minimum, maximum) = (x[order.at(0)], x[order.at(x.len() - 1)]);
+    let scale = (x.len() - 1) as f64 / (maximum - minimum);
+    // Avoid an unrelated read for very small or strongly nonuniform grids.
+    let mid = x.len() / 2;
+    let scale = if x.len() >= 16
+        && m >= 16
+        && scale.is_finite()
+        && ((x[order.at(mid)] - minimum) * scale - mid as f64).abs() <= 1.
+    {
+        scale
+    } else {
+        0.
+    };
     let mut output = allocate::<f64>(m, cancel)?;
     checkpoint(cancel, Phase::Query)?;
     #[cfg(test)]
@@ -215,45 +363,52 @@ fn interpolate_impl(
         #[cfg(test)]
         tests::query_probe(cancel, &query_counter);
         checkpoint(cancel, Phase::Query)?;
-        for (offset, value) in values.iter_mut().enumerate() {
-            let q = xq.data()[chunk * CHECK_CHUNK + offset];
-            if q.is_nan() {
-                *value = f64::NAN;
+        let start = chunk * CHECK_CHUNK;
+        let queries = &xq.data()[start..start + values.len()];
+        // Keep the last open interval in registers. Nearby queries often
+        // reuse it even for irregularly spaced or unsorted source samples.
+        // Both endpoints are excluded so knots always copy exact sample bits.
+        let (mut lo, mut hi, mut a, mut b) = (minimum, minimum, 0f64, 0f64);
+        let dense = method == InterpolationMethod::Linear && m / x.len() >= LINEAR_BLOCK;
+        let step = if dense { LINEAR_BLOCK } else { CHECK_CHUNK };
+        for (queries, values) in queries.chunks(step).zip(values.chunks_mut(step)) {
+            if dense && linear_block(lo, hi, a, b, queries, values) {
                 continue;
             }
-            if q < minimum || q > maximum {
-                *value = fill;
-                continue;
-            }
-            // Lower_bound over ordered coordinates; each search is <=25 steps
-            // under MAX_ELEMENTS. No sorted sample or query payload copy.
-            let (mut low, mut high) = (0, x.len());
-            while low < high {
-                let middle = low + (high - low) / 2;
-                if x[order.at(middle)] < q {
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
-            }
-            let right = order.at(low);
-            if x[right] == q {
-                *value = v[right];
-                continue;
-            }
-            let left = order.at(low - 1);
-            *value = match method {
-                InterpolationMethod::Nearest => {
-                    if nearest_upper(x[left], x[right], q) {
-                        v[right]
-                    } else {
-                        v[left]
+            for (&q, value) in queries.iter().zip(values) {
+                if !(lo < q && q < hi) {
+                    if q.is_nan() {
+                        *value = f64::NAN;
+                        continue;
                     }
+                    if q < minimum || q > maximum {
+                        *value = fill.unwrap_or_else(|| {
+                            let index = if q < minimum { 0 } else { x.len() - 2 };
+                            let (l, r) = (order.at(index), order.at(index + 1));
+                            method.sample(x[l], x[r], v[l], v[r], q)
+                        });
+                        continue;
+                    }
+                    let low = order.lower_bound(x, q, minimum, scale);
+                    let right = order.at(low);
+                    if x[right] == q {
+                        *value = v[right];
+                        continue;
+                    }
+                    let left = order.at(low - 1);
+                    (lo, hi, a, b) = (x[left], x[right], v[left], v[right]);
                 }
-                InterpolationMethod::Linear => {
-                    blend(v[left], v[right], fraction(x[left], x[right], q))
-                }
-            };
+                *value = match method {
+                    InterpolationMethod::Nearest => {
+                        if nearest_upper(lo, hi, q) {
+                            b
+                        } else {
+                            a
+                        }
+                    }
+                    InterpolationMethod::Linear => linear(lo, hi, a, b, q),
+                };
+            }
         }
         Ok(())
     };
@@ -386,6 +541,60 @@ mod tests {
     }
 
     #[test]
+    fn repeated_interval_queries_match_individual_searches_bitwise() {
+        let cancel = AtomicBool::new(false);
+        let fill = f64::from_bits(0x7ff8_0000_0000_0042);
+        let x = Matrix::from_column_slice(1, 4, &[1., -8., 5., -2.]).unwrap();
+        let v = Matrix::from_column_slice(1, 4, &[-0., -1., 2., 3.]).unwrap();
+        let samples = [
+            -1.,
+            0.5,
+            0.,
+            -0.5,
+            1.,
+            -2.,
+            f64::NAN,
+            f64::INFINITY,
+            0.25,
+            4.,
+            2.,
+            3.,
+            5.,
+            -8.,
+            -7.,
+            -5.,
+            -3.,
+            f64::NEG_INFINITY,
+        ];
+        let queries = Matrix::from_column_vec(1, samples.len() * 80, samples.repeat(80)).unwrap();
+        for method in [InterpolationMethod::Linear, InterpolationMethod::Nearest] {
+            let expected: Vec<_> = samples
+                .iter()
+                .map(|&q| {
+                    let one = Matrix::from_column_slice(1, 1, &[q]).unwrap();
+                    interpolate_vectors(&x, &v, &one, method, fill, &cancel)
+                        .unwrap()
+                        .data()[0]
+                        .to_bits()
+                })
+                .collect();
+            for (xs, vs) in [
+                ([1., -8., 5., -2.], [-0., -1., 2., 3.]),
+                ([-8., -2., 1., 5.], [-1., 3., -0., 2.]),
+                ([5., 1., -2., -8.], [2., -0., 3., -1.]),
+            ] {
+                let knots = Matrix::from_column_slice(1, 4, &xs).unwrap();
+                let values = Matrix::from_column_slice(1, 4, &vs).unwrap();
+                let actual =
+                    interpolate_vectors(&knots, &values, &queries, method, fill, &cancel).unwrap();
+                for (i, value) in actual.data().iter().enumerate() {
+                    assert_eq!(value.to_bits(), expected[i % samples.len()]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn test_parallel_query_strategy_matches_bits_and_cancels_inside_chunks() {
         for workers in [1, 8] {
             rayon::ThreadPoolBuilder::new()
@@ -422,9 +631,10 @@ mod tests {
                     let cancel = AtomicBool::new(false);
                     for method in [InterpolationMethod::Linear, InterpolationMethod::Nearest] {
                         let serial =
-                            interpolate_impl(&x, &v, &q, method, -0., &cancel, false).unwrap();
+                            interpolate_impl(&x, &v, &q, method, Some(-0.), &cancel, false)
+                                .unwrap();
                         let parallel =
-                            interpolate_impl(&x, &v, &q, method, -0., &cancel, true).unwrap();
+                            interpolate_impl(&x, &v, &q, method, Some(-0.), &cancel, true).unwrap();
                         for (serial, parallel) in serial.data().iter().zip(parallel.data()) {
                             assert_eq!(serial.to_bits(), parallel.to_bits());
                         }
@@ -432,7 +642,7 @@ mod tests {
                             let count = Arc::new(AtomicUsize::new(0));
                             QUERY_COUNTER.with(|slot| *slot.borrow_mut() = Some(count.clone()));
                             assert!(
-                                interpolate_impl(&x, &v, &q, method, -0., &cancel, strategy)
+                                interpolate_impl(&x, &v, &q, method, Some(-0.), &cancel, strategy)
                                     .unwrap_err()
                                     .contains("cancelled")
                             );
@@ -445,7 +655,7 @@ mod tests {
                                     &v,
                                     &row_query(),
                                     method,
-                                    -7.,
+                                    Some(-7.),
                                     &cancel,
                                     strategy
                                 )
@@ -540,7 +750,7 @@ mod tests {
                                                 &v,
                                                 &q,
                                                 method,
-                                                -7.,
+                                                Some(-7.),
                                                 &cancel,
                                                 parallel,
                                             )

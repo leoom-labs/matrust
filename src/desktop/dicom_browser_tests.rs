@@ -572,19 +572,11 @@ mod dicom_browser_tests {
         assert!(!idle(&mut host, &ctx).shapes.is_empty());
         scan(&mut host, &ctx);
         select(&mut host, &ctx, 0);
-        let id = egui::Id::new("dicom_preview").with(("matrust_image", 0usize));
+        let id = egui::Id::new("dicom_preview");
         idle(&mut host, &ctx);
-        let texture = ctx
-            .data(|d| d.get_temp::<(u64, egui::TextureHandle)>(id))
-            .unwrap();
+        let texture = crate::figure_images::texture(&ctx, id, 0).unwrap();
         idle(&mut host, &ctx);
-        assert_eq!(
-            texture.1.id(),
-            ctx.data(|d| d.get_temp::<(u64, egui::TextureHandle)>(id))
-                .unwrap()
-                .1
-                .id()
-        );
+        assert_eq!(crate::figure_images::texture(&ctx, id, 0), Some(texture));
         host.app.filter = "TransferSyntaxUID".into();
         let output = idle(&mut host, &ctx);
         text_rect(&output, "TransferSyntaxUID");
@@ -918,6 +910,41 @@ mod dicom_browser_tests {
         assert_not_elided(&wide, "2024-01-15 09:30:00");
     }
 
+    /// In a usual window, 1920x984 pixels at 125 %, the picture has
+    /// the height that is left beside the metadata, and no cross lies over it.
+    #[test]
+    fn dicom_browser_picture_takes_the_free_height() {
+        const SIZE: [f32; 2] = [1536., 787.];
+        let ctx = egui::Context::default();
+        let mut host = host();
+        scan(&mut host, &ctx);
+        select(&mut host, &ctx, 0);
+        let picture = |host: &mut Host<DicomBrowser>, size| {
+            for _ in 0..3 {
+                frame(host, &ctx, size, vec![]);
+            }
+            let (output, _) = frame(host, &ctx, size, vec![]);
+            let id = egui::Id::new("dicom_preview");
+            let texture = crate::figure_images::texture(&ctx, id, 0).unwrap();
+            let rects = crate::headless::picture_rects(&output, texture);
+            assert_eq!(rects.len(), 1);
+            (rects[0], text_rect(&output, "Metadata filter"))
+        };
+        let (rect, filter) = picture(&mut host, SIZE);
+        // It was 192 points high and wide before, in 787 points of window.
+        assert!(rect.height() >= 340. && rect.width() >= 340., "{rect:?}");
+        assert!(rect.bottom() <= SIZE[1], "{rect:?}");
+        assert!(filter.left() > rect.right() && filter.top() < rect.top() + 24.);
+        for _ in 0..2 {
+            let hover = vec![egui::Event::PointerMoved(rect.center())];
+            let (output, _) = frame(&mut host, &ctx, SIZE, hover);
+            assert_eq!(crate::headless::lines_through(&output, rect.center()), 0);
+        }
+        // Too narrow for both: the metadata below the picture, as before.
+        let (rect, filter) = picture(&mut host, [800., 787.]);
+        assert!(filter.top() > rect.bottom(), "{rect:?} {filter:?}");
+    }
+
     #[test]
     fn dicom_browser_gradient_preview_has_more_than_one_grey() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/apps/dicom");
@@ -944,10 +971,8 @@ mod dicom_browser_tests {
                 host.app.level + host.app.window / 2.
             ]
         );
-        let id = egui::Id::new("dicom_preview").with(("matrust_image", 0usize));
-        ctx.data_mut(|data| {
-            data.remove::<(u64, egui::TextureHandle)>(id);
-        });
+        let id = egui::Id::new("dicom_preview");
+        crate::figure_images::forget(&ctx, id);
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -959,13 +984,11 @@ mod dicom_browser_tests {
         let output = ctx.run_ui(input, |ui| {
             dicom_browser::show(&mut host, ui, &Snapshot::default(), false, &mut None);
         });
-        let texture = ctx
-            .data(|data| data.get_temp::<(u64, egui::TextureHandle)>(id))
-            .unwrap();
+        let texture = crate::figure_images::texture(&ctx, id, 0).unwrap();
         let deltas = output
             .textures_delta
             .set
-            .get(&texture.1.id())
+            .get(&texture)
             .expect("preview texture uploaded");
         let image = &deltas[0].image;
         assert_eq!(image.size(), [4, 4]);
@@ -1073,7 +1096,7 @@ mod dicom_browser_tests {
         assert_eq!(host.app.collection.as_ref().unwrap().skipped, Ok(3));
         text_rect(
             &idle(&mut host, &ctx),
-            "3 file(s) in this folder could not be read as DICOM and were skipped",
+            "3 files in this folder could not be read as DICOM and were skipped",
         );
     }
 
@@ -1212,7 +1235,7 @@ mod dicom_browser_tests {
         let output = idle(&mut host, &ctx);
         text_rect(
             &output,
-            "1 file(s) in this folder could not be read as DICOM and were skipped",
+            "1 file in this folder could not be read as DICOM and was skipped",
         );
         select(&mut host, &ctx, 0);
         let (first, last, span, intercept) = {

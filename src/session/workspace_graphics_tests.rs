@@ -40,6 +40,7 @@ fn fixture() -> (crate::Engine, FigureSession, FigureManifest) {
             source_version: None,
             dirty: true,
             view: None,
+            note: None,
         }],
     };
     (e, figures, manifest)
@@ -325,6 +326,15 @@ fn identity_index_rejects_ambiguous_addresses_and_cancels_without_sample_work() 
             Location::NumericRuler { position, axis: 2 },
         ),
     ];
+    let labels = figure.extras.parts().map(|(part, index, identity)| {
+        let location = Location::AxesPart {
+            position,
+            part,
+            index,
+        };
+        (identity, location)
+    });
+    let expected: Vec<_> = expected.into_iter().chain(labels).collect();
     assert_eq!(got.len(), expected.len());
     for (identity, location) in expected {
         let (address, stored) = &got[&identity.recovery_key()];

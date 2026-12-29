@@ -7,6 +7,16 @@ use crate::{
 impl Engine {
     pub(super) fn median_call(&self, args: &[Value]) -> Result<Value> {
         self.check_cancel()?;
+        let mut weights = None;
+        let mut kept = Vec::new();
+        let args = match super::nd_reduce::weights_at(args) {
+            Some(at) if at + 1 < args.len() => {
+                weights = Some(self.real_arg("median", &args[at + 1])?);
+                kept.extend(args[..at].iter().chain(&args[at + 2..]).cloned());
+                kept.as_slice()
+            }
+            _ => args,
+        };
         let mut count = args.len();
         let mut omit_nan = false;
         if let Some(Value::Text(flag)) = args.last() {
@@ -22,7 +32,9 @@ impl Engine {
             }
         }
         if !(1..=2).contains(&count) {
-            return Err("Use median(A[, dim|'all'][, 'omitnan'|'includenan']); weights and multiple outputs are not implemented".into());
+            return Err(
+                "Use median(A[, dim|'all'][, 'omitnan'|'includenan'][, 'Weights', W])".into(),
+            );
         }
         let input = match &args[0] {
             Value::Matrix(matrix) => matrix,
@@ -51,6 +63,18 @@ impl Engine {
             }
         };
         self.preflight_elements(input.median_output_len(axis)?)?;
+        if let Some(weights) = weights {
+            let dim = match axis {
+                MedianAxis::Default => None,
+                MedianAxis::Dimension(dim) => Some(dim),
+                MedianAxis::All => {
+                    return Err("median: 'Weights' needs a dimension, not 'all'".into());
+                }
+            };
+            return self
+                .weighted_median(input, &weights, dim, omit_nan)
+                .map(Value::Matrix);
+        }
         Ok(Value::Matrix(input.median(axis, omit_nan, &self.cancel)?))
     }
 }

@@ -85,6 +85,9 @@ fn complex_workspace_v73_menu_saves_and_imports_in_wide_and_compact_views() {
             let choice = toolstrip::workspace_save_choice_for_test(Some("menu.mat".into()));
             click_label_at(&mut app, &ctx, size, "Save workspace");
             click_label_at(&mut app, &ctx, size, "MATLAB v7.3 (HDF5)");
+            for _ in 0..toolstrip::MENU_CLOSE_FRAMES {
+                frame_at(&mut app, &ctx, size, vec![]);
+            }
             assert_eq!(choice.calls(), 1, "One gesture must invoke one picker");
         }
         finish(&mut app);
@@ -154,6 +157,9 @@ fn complex_workspace_v73_stop_before_worker_io_preserves_destination_and_retry()
         let choice = toolstrip::workspace_save_choice_for_test(Some("existing.mat".into()));
         click_label(&mut app, &ctx, "Save workspace");
         click_label(&mut app, &ctx, "MATLAB v7.3 (HDF5)");
+        for _ in 0..toolstrip::MENU_CLOSE_FRAMES {
+            frame_at(&mut app, &ctx, egui::vec2(1440., 900.), vec![]);
+        }
         assert_eq!(choice.calls(), 1);
     }
     assert!(app.busy);

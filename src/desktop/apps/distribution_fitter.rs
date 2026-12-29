@@ -8,8 +8,8 @@
 //! `histcounts`, `ecdf`, `probplot`); confidence bounds of a fitted cdf are
 //! the delta method on the logit scale with the fit's ParameterCovariance.
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, short, unused_name};
+use crate::egui;
 use crate::theme::ThemedScrollArea;
-use eframe::egui;
 use matrust::Array;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1060,10 +1060,10 @@ struct Plan {
     objects: BTreeMap<u32, String>,
     /// Logical indexes by (data set id, rule id).
     keeps: BTreeMap<(u32, u32), String>,
-    /// Helper variables of the plot block.
-    helpers: Vec<String>,
     /// Probability display: each data set's probplot handle.
     handles: BTreeMap<u32, String>,
+    /// Where the fits end in `script` and its plot starts.
+    fits_end: usize,
     script: String,
 }
 
@@ -1489,28 +1489,26 @@ impl DistributionFitter {
                 fit.options()?
             ));
         }
-        let (plot, helpers, handles) =
-            self.plot_block(&objects, &mut |base| claim(base, &mut taken))?;
+        let fits_end = script.len();
+        let (plot, handles) = self.plot_block(&objects, &mut |base| claim(base, &mut taken))?;
         script.push_str(&plot);
         Ok(Plan {
             objects,
+            fits_end,
             keeps,
-            helpers,
             handles,
             script,
         })
     }
 
     /// The chosen display drawn from the data sets and exported fits, with
-    /// its helper names and (probability plot) data handles.
-    #[allow(clippy::type_complexity)]
+    /// the data handles of a probability plot.
     fn plot_block(
         &self,
         objects: &BTreeMap<u32, String>,
         claim: &mut dyn FnMut(&str) -> String,
-    ) -> Result<(String, Vec<String>, BTreeMap<u32, String>), String> {
+    ) -> Result<(String, BTreeMap<u32, String>), String> {
         let display = self.display;
-        let mut helpers = Vec::new();
         let mut handles = BTreeMap::new();
         let mut out = format!("% {} display\nfigure\n", display.label());
         // Confidence bounds, drawn after the curves the legend names.
@@ -1558,7 +1556,6 @@ impl DistributionFitter {
                             "stairs({x}, {lo}, 'k:')\nstairs({x}, {up}, 'k:')\n"
                         ));
                         curve_handles.push(h.clone());
-                        helpers.extend([f, x, lo, up, h]);
                     } else {
                         out.push_str(&format!(
                             "ecdf({}{}{function})\n",
@@ -1575,7 +1572,6 @@ impl DistributionFitter {
                         columns.data,
                         columns.options()
                     ));
-                    helpers.extend([f, x]);
                 }
                 Display::Probability => {
                     let h = claim("hp");
@@ -1586,7 +1582,6 @@ impl DistributionFitter {
                         columns.positional()
                     ));
                     handles.insert(ds.id, h.clone());
-                    helpers.push(h);
                 }
             }
             labels.push(ds.title());
@@ -1619,7 +1614,6 @@ impl DistributionFitter {
             } else {
                 let name = claim(base);
                 out.push_str(&format!("{name} = {expr};\n"));
-                helpers.push(name.clone());
                 grids.insert(base, name.clone());
                 name
             };
@@ -1629,7 +1623,6 @@ impl DistributionFitter {
                     let h = claim("hf");
                     out.push_str(&format!("{h} = probplot(gca, {pd});\n"));
                     fit_handles.push(h.clone());
-                    helpers.push(h);
                 }
                 Display::Density => {
                     let style = if discrete { ", '.-'" } else { "" };
@@ -1646,7 +1639,6 @@ impl DistributionFitter {
                         let h = claim("hc");
                         out.push_str(&format!("{h} = {call};\n"));
                         curve_handles.push(h.clone());
-                        helpers.push(h);
                     } else {
                         out.push_str(&format!("{call}\n"));
                     }
@@ -1663,7 +1655,6 @@ impl DistributionFitter {
                 bound_lines.push_str(&format!(
                     "{line}({x}, {lo}, 'k:')\n{line}({x}, {up}, 'k:')\n"
                 ));
-                helpers.extend([lo, up]);
                 fit_bounds = true;
             }
             labels.push(fit.title());
@@ -1706,7 +1697,7 @@ impl DistributionFitter {
             }
             out.push_str(&format!("xlabel('{x}')\nylabel('{y}')\n"));
         }
-        Ok((out, helpers, handles))
+        Ok((out, handles))
     }
 
     /// Lines computing what the view draws for one data set.
@@ -2142,13 +2133,21 @@ impl App for DistributionFitter {
         ui.add_space(crate::tokens::M);
         self.export_ui(ui, ws);
     }
+    /// The fits without the plot, which belongs to the saved script.
+    fn export_code(&self, ws: &Snapshot) -> Result<String, String> {
+        let mut plan = self.plan(ws)?;
+        if plan.objects.is_empty() {
+            return Err("Distribution Fitter: tick a fit to export".into());
+        }
+        plan.script.truncate(plan.fits_end);
+        Ok(plan.script)
+    }
     fn exported(&self, ws: &Snapshot) -> Vec<String> {
         match self.plan(ws) {
             Ok(plan) => plan
                 .objects
                 .into_values()
                 .chain(plan.keeps.into_values())
-                .chain(plan.helpers)
                 .collect(),
             Err(_) => Vec::new(),
         }
@@ -2158,9 +2157,8 @@ impl App for DistributionFitter {
         let fitted: Vec<&Fit> = self.fits.iter().filter(|f| f.result.is_some()).collect();
         let Some(fit) = self.fit().filter(|f| f.result.is_some()) else {
             return Some(format!(
-                "{} data set{} · no fits",
-                self.data_sets.len(),
-                if self.data_sets.len() == 1 { "" } else { "s" }
+                "{} · no fits",
+                super::count(self.data_sets.len(), "data set")
             ));
         };
         let r = fit.result.as_ref()?;
@@ -2311,7 +2309,7 @@ impl DistributionFitter {
             .data_sets
             .iter()
             .map(|d| match ws.get(&d.data) {
-                Some(a) => format!("{} ({} values)", d.title(), a.len()),
+                Some(a) => format!("{} ({})", d.title(), super::count(a.len(), "value")),
                 None => d.title(),
             })
             .collect();
@@ -2643,7 +2641,8 @@ fn draw(ui: &mut egui::Ui, height: f32, shown: &Shown, data_sets: &[DataSet], fi
             .filter(|p| p[0].is_finite() && p[1].is_finite())
             .collect()
     };
-    let mut chart = egui_plot::Plot::new("distribution_fitter_plot")
+    let legend = super::ChartLegend::new(ui, "distribution_fitter");
+    let mut chart = crate::response_plot::new_plot("distribution_fitter_plot")
         .height(height)
         .allow_scroll(false)
         .allow_drag(false)
@@ -2654,10 +2653,10 @@ fn draw(ui: &mut egui::Ui, height: f32, shown: &Shown, data_sets: &[DataSet], fi
         .auto_bounds(egui::Vec2b::TRUE)
         .x_axis_label(x_label.to_owned())
         .y_axis_label(y_label.to_owned())
-        .legend(egui_plot::Legend::default().follow_insertion_order(true))
+        .legend(legend.place())
         .show_background(false);
     if log_x {
-        chart = chart.x_axis_formatter(|mark, _| short(10_f64.powf(mark.value)));
+        chart = crate::response_plot::log_x(chart);
     }
     if !shown.ticks.is_empty() {
         let marks = shown.ticks.clone();
@@ -2680,7 +2679,7 @@ fn draw(ui: &mut egui::Ui, height: f32, shown: &Shown, data_sets: &[DataSet], fi
                     .unwrap_or_default()
             });
     }
-    chart.show(ui, |plot_ui| {
+    let chart_shown = chart.show(ui, |plot_ui| {
         let mut k = 0;
         for curve in &shown.data {
             let Some(ds) = data_sets.iter().find(|d| d.id == curve.id) else {
@@ -2762,6 +2761,7 @@ fn draw(ui: &mut egui::Ui, height: f32, shown: &Shown, data_sets: &[DataSet], fi
             }
         }
     });
+    legend.settle(ui, &chart_shown.transform);
 }
 
 // ---------------------------------------------------------------------------
@@ -2775,8 +2775,8 @@ fn muted(ui: &mut egui::Ui, text: impl Into<String>) {
 impl DistributionFitter {
     /// The fits compared: sortable by NLogL, AIC or BIC.
     fn table_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            muted(ui, "Sort by");
+        muted(ui, "Sort by");
+        ui.horizontal(|ui| {
             for sort in Sort::ALL {
                 if crate::tokens::toggle(ui, self.sort == sort, sort.label()).clicked() {
                     self.sort = sort;
@@ -2795,16 +2795,18 @@ impl DistributionFitter {
             .show_themed(ui, |ui| {
                 egui::Grid::new("dfit_fits_table")
                     .num_columns(8)
-                    .spacing(egui::vec2(crate::tokens::M, crate::tokens::XS))
+                    .spacing(egui::vec2(crate::tokens::S, crate::tokens::XS))
                     .show(ui, |ui| {
+                        // The figures the fits are compared by come first:
+                        // they are in view without scrolling.
                         for heading in [
                             "Fit",
-                            "Distribution",
-                            "Data set",
                             "NLogL",
-                            "Params",
                             "AIC",
                             "BIC",
+                            "Distribution",
+                            "Data set",
+                            "Params",
                             "Parameters",
                         ] {
                             muted(ui, heading);
@@ -2818,26 +2820,19 @@ impl DistributionFitter {
                             {
                                 chosen = Some(i);
                             }
+                            let result = fit.result.as_ref();
+                            let cell = |text: Option<String>| text.unwrap_or_else(|| "—".into());
+                            ui.label(cell(result.map(|r| short(r.nlogl))));
+                            ui.label(cell(result.map(|r| short(r.aic))));
+                            ui.label(cell(result.map(|r| short(r.bic))));
                             ui.label(fit.family.label());
                             ui.label(
                                 self.data_set(fit.data_set)
                                     .map(DataSet::title)
                                     .unwrap_or_default(),
                             );
-                            match &fit.result {
-                                Some(r) => {
-                                    ui.label(short(r.nlogl));
-                                    ui.label(short(r.parameters));
-                                    ui.label(short(r.aic));
-                                    ui.label(short(r.bic));
-                                    ui.label(r.parameter_text());
-                                }
-                                None => {
-                                    for _ in 0..5 {
-                                        ui.label("—");
-                                    }
-                                }
-                            }
+                            ui.label(cell(result.map(|r| short(r.parameters))));
+                            ui.label(cell(result.map(|r| r.parameter_text())));
                             ui.end_row();
                         }
                     });
@@ -2872,14 +2867,14 @@ impl DistributionFitter {
                 }
                 for (k, name) in r.names.iter().enumerate() {
                     muted(ui, name);
-                    let value = short(r.values[k]);
                     let interval = if r.fixed.get(k).copied().unwrap_or(false) {
                         "fixed".to_owned()
                     } else {
                         let [lo, hi] = r.intervals[k];
                         format!("[{}, {}]", short(lo), short(hi))
                     };
-                    ui.label(egui::RichText::new(format!("{value}  {interval}")).color(p.text));
+                    let text = super::estimate(r.values[k], &interval);
+                    ui.add(egui::Label::new(egui::RichText::new(text).color(p.text)).wrap());
                     ui.end_row();
                 }
                 muted(ui, "Mean");
@@ -2899,22 +2894,27 @@ impl DistributionFitter {
         if k > 0 && r.covariance.len() == k * k {
             ui.add_space(crate::tokens::S);
             muted(ui, "Parameter covariance");
-            egui::Grid::new("dfit_covariance")
-                .num_columns(k + 1)
-                .spacing(egui::vec2(crate::tokens::S, crate::tokens::XS))
-                .show(ui, |ui| {
-                    ui.label("");
-                    for name in &r.names {
-                        muted(ui, name);
-                    }
-                    ui.end_row();
-                    for (i, name) in r.names.iter().enumerate() {
-                        muted(ui, name);
-                        for j in 0..k {
-                            ui.label(short(r.covariance[i + j * k]));
-                        }
-                        ui.end_row();
-                    }
+            egui::ScrollArea::horizontal()
+                .id_salt("dfit_covariance_scroll")
+                .auto_shrink([false, true])
+                .show_themed(ui, |ui| {
+                    egui::Grid::new("dfit_covariance")
+                        .num_columns(k + 1)
+                        .spacing(egui::vec2(crate::tokens::S, crate::tokens::XS))
+                        .show(ui, |ui| {
+                            ui.label("");
+                            for name in &r.names {
+                                muted(ui, name);
+                            }
+                            ui.end_row();
+                            for (i, name) in r.names.iter().enumerate() {
+                                muted(ui, name);
+                                for j in 0..k {
+                                    ui.label(short(r.covariance[i + j * k]));
+                                }
+                                ui.end_row();
+                            }
+                        });
                 });
         }
     }

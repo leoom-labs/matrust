@@ -531,7 +531,17 @@ fn round_3_colormaps_match_octave_and_every_call_form() {
     assert_eq!(values(&mut e, "m(1:7,:)"), values(&mut e, "c"));
     assert_eq!(values(&mut e, "m(8:9,:)"), values(&mut e, "c(1:2,:)"));
     assert_eq!(values(&mut e, "one"), values(&mut e, "c(1,:)"));
+    // turbo: first, middle and last entries of Google's published table.
+    e.execute("m = turbo; ends = [m(1,:) m(128,:) m(256,:)];")
+        .unwrap();
+    let published = [
+        0.18995, 0.07176, 0.23217, 0.63323, 0.99195, 0.23937, 0.4796, 0.01583, 0.01055,
+    ];
+    for (got, want) in values(&mut e, "ends").iter().zip(published) {
+        assert!((got - want).abs() < 1e-9, "{got} {want}");
+    }
     for name in [
+        "turbo",
         "winter",
         "spring",
         "summer",
@@ -646,4 +656,14 @@ fn label_rotation_round_trips() {
     e.execute("plot(1:3);h=ylabel('Y','Rotation',45);r=get(h,'Rotation');t=title('T','Rotation',30);q=get(t,'Rotation');").unwrap();
     assert_eq!(values(&mut e, "r"), [45.]);
     assert_eq!(values(&mut e, "q"), [30.]);
+}
+
+#[test]
+fn constant_lines_and_rectangles_print_no_answer() {
+    let mut e = Engine::default();
+    let result = e
+        .execute("plot(1:3)\nhold on\nyline(2)\nxline([1 2])\nrectangle('Position',[1 1 1 1])\nh = yline(1);")
+        .unwrap();
+    assert!(result.output.is_empty(), "{:?}", result.output);
+    assert!(e.array("ans").is_none() && e.array("h").is_some());
 }

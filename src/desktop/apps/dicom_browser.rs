@@ -2,6 +2,7 @@
 //! https://www.mathworks.com/help/images/ref/dicombrowser-app.html
 //! A single builder supplies private reads, workspace export and saved scripts.
 use super::{App, AppKind, Host, Outputs, Request, Runner, Snapshot};
+use crate::response_plot::BoxZoom;
 use crate::{theme::ThemedScrollArea, toolkits::Action};
 use eframe::egui;
 use matrust::{
@@ -35,6 +36,10 @@ const SERIES_NUMERIC: [bool; 6] = [false, false, false, false, true, true];
 const DATE_SAMPLE: &str = "2024-01-15 09:30:00";
 const EMPTY_DATE: &str = "—";
 const ROW_H: f32 = 24.;
+/// Least height of the preview in points.
+const PREVIEW: f32 = 192.;
+/// Least width of a main view that has the metadata beside the picture.
+const BESIDE: f32 = 560.;
 const SORT_GUTTER: f32 = 12.;
 const CELL_PAD: f32 = 4.;
 
@@ -920,38 +925,26 @@ impl App for DicomBrowser {
                 }
             });
         }
-        if let Some(axes) = &mut self.axes {
-            axes.extras.clim = Some([self.level - self.window / 2., self.level + self.window / 2.]);
-            let plot_id = egui::Id::new("dicom_preview");
-            egui_plot::Plot::new(plot_id)
-                .height(192.)
-                .data_aspect(1.)
-                .show_axes(false)
-                .show_grid(false)
-                .show(ui, |plot| {
-                    crate::figure_images::add(plot, axes, plot_id);
-                });
+        // The picture takes the height that is left, the metadata stand beside
+        // it. A main view too narrow for both has them below each other.
+        let room = ui.available_size();
+        if room.x < BESIDE {
+            self.preview(ui, egui::vec2(room.x, PREVIEW));
+            ui.add_space(8.);
+            self.metadata(ui, &current, 160.);
+            return;
         }
-        ui.add_space(8.);
-        ui.horizontal(|ui| {
-            ui.label("Metadata filter");
-            ui.text_edit_singleline(&mut self.filter);
+        let height = room.y.max(PREVIEW);
+        let picture = self.axes.as_ref().and_then(|a| a.extras.images.first());
+        let shape = picture.map_or(1., |i| i.cols as f32 / i.rows.max(1) as f32);
+        let width = (height * shape).clamp(PREVIEW, room.x * 0.6);
+        ui.horizontal_top(|ui| {
+            self.preview(ui, egui::vec2(width, height));
+            ui.add_space(8.);
+            // Under the filter and the captions of the table.
+            let table = height - crate::tokens::CONTROL - ROW_H - 16.;
+            ui.vertical(|ui| self.metadata(ui, &current, table));
         });
-        let filter = self.filter.to_lowercase();
-        let info_index = current.frame_info[self.shown_frame];
-        let fields = &current.metadata[info_index];
-        let visible: Vec<_> = fields
-            .iter()
-            .enumerate()
-            .filter_map(|(i, (name, value))| {
-                (filter.is_empty()
-                    || name.to_lowercase().contains(&filter)
-                    || value.to_lowercase().contains(&filter))
-                .then_some(i)
-            })
-            .collect();
-        let name_width = (ui.available_width() * 0.4).clamp(72., 224.);
-        metadata_table(ui, name_width, fields, &visible, 160.);
     }
 
     fn results(&self) -> Vec<(&'static str, String)> {
@@ -995,13 +988,60 @@ impl App for DicomBrowser {
     fn summary(&self) -> Option<String> {
         self.collection.as_ref().map(|c| {
             format!(
-                "{} series · {} frames",
+                "{} series · {}",
                 c.rows.len(),
-                c.rows
-                    .iter()
-                    .fold(0usize, |n, r| n.saturating_add(r.frames))
+                super::count(
+                    c.rows
+                        .iter()
+                        .fold(0usize, |n, r| n.saturating_add(r.frames)),
+                    "frame"
+                )
             )
         })
+    }
+}
+
+impl DicomBrowser {
+    fn preview(&mut self, ui: &mut egui::Ui, size: egui::Vec2) {
+        let Some(axes) = &mut self.axes else {
+            return;
+        };
+        axes.extras.clim = Some([self.level - self.window / 2., self.level + self.window / 2.]);
+        let plot_id = egui::Id::new("dicom_preview");
+        crate::response_plot::new_picture(plot_id)
+            .width(size.x)
+            .height(size.y)
+            // The wheel moves the page, as in the other apps.
+            .allow_scroll(false)
+            .data_aspect(1.)
+            .show_axes(false)
+            .show_grid(false)
+            .show_box_zoom(ui, |plot| {
+                crate::figure_images::add(plot, axes, plot_id);
+            });
+    }
+
+    /// The filter and the fields of the shown frame's file.
+    fn metadata(&mut self, ui: &mut egui::Ui, current: &Preview, height: f32) {
+        ui.horizontal(|ui| {
+            ui.label("Metadata filter");
+            ui.text_edit_singleline(&mut self.filter);
+        });
+        let filter = self.filter.to_lowercase();
+        let info_index = current.frame_info[self.shown_frame];
+        let fields = &current.metadata[info_index];
+        let visible: Vec<_> = fields
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (name, value))| {
+                (filter.is_empty()
+                    || name.to_lowercase().contains(&filter)
+                    || value.to_lowercase().contains(&filter))
+                .then_some(i)
+            })
+            .collect();
+        let name_width = (ui.available_width() * 0.4).clamp(72., 224.);
+        metadata_table(ui, name_width, fields, &visible, height);
     }
 }
 
@@ -1175,7 +1215,9 @@ pub(crate) fn skipped_label(count: &Result<usize, String>) -> Option<String> {
     match count {
         Ok(0) => None,
         Ok(n) => Some(format!(
-            "{n} file(s) in this folder could not be read as DICOM and were skipped"
+            "{} in this folder could not be read as DICOM and {} skipped",
+            super::count(*n, "file"),
+            if *n == 1 { "was" } else { "were" }
         )),
         Err(reason) => Some(format!("Skipped-file count is unknown: {reason}")),
     }
@@ -1455,7 +1497,7 @@ pub(crate) fn show(
     if !ui.ctx().will_discard() && std::mem::take(&mut host.app.pick_requested) {
         #[cfg(not(test))]
         {
-            let mut dialog = rfd::FileDialog::new();
+            let mut dialog = crate::file_dialogs::FileDialog::new();
             if let Some(folder) = ws.folder() {
                 dialog = dialog.set_directory(folder);
             }

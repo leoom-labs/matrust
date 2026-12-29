@@ -106,6 +106,8 @@ const PASS_THROUGH: &[&str] = &[
     "isobject",
     "ishandle",
     "isgraphics",
+    "maxk",
+    "mink",
 ];
 
 const DATETIME_ND: &str = "datetime: N-D datetime arrays are not supported yet";

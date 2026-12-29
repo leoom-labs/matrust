@@ -8,6 +8,31 @@ fn tool_tab_texts(shape: &egui::epaint::Shape, label: &str, found: &mut Vec<egui
         _ => {}
     }
 }
+// The colours of the drawn curves (three points or more) and of the markers
+// with their radius, in drawing order.
+fn plot_colors(output: &egui::FullOutput) -> (Vec<egui::Color32>, Vec<(egui::Color32, f32)>) {
+    fn add(
+        shape: &egui::Shape,
+        lines: &mut Vec<egui::Color32>,
+        markers: &mut Vec<(egui::Color32, f32)>,
+    ) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| add(s, lines, markers)),
+            egui::Shape::Path(path) if !path.closed && path.points.len() > 2 => {
+                if let egui::epaint::ColorMode::Solid(color) = path.stroke.color {
+                    lines.push(color);
+                }
+            }
+            egui::Shape::Circle(c) if c.radius >= 2. => markers.push((c.fill, c.radius)),
+            _ => {}
+        }
+    }
+    let (mut lines, mut markers) = (Vec::new(), Vec::new());
+    for s in &output.shapes {
+        add(&s.shape, &mut lines, &mut markers);
+    }
+    (lines, markers)
+}
 // Tool tab labels sit in the strip below the toolstrip buttons of the same name.
 fn tool_tab_label(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
     let mut found = Vec::new();

@@ -8,6 +8,8 @@
 //! `set_param(m,'SimulationCommand','start')` runs with it attached, and the
 //! desktop holds the same `Arc` (Engine::blocksim_live) to read it each frame
 //! and to pause, continue or stop the run from its UI thread.
+use super::block::SampleTime;
+use super::compile::Node;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -101,6 +103,8 @@ pub struct DecimatedTrace {
     pub id: TraceId,
     pub name: String,
     pub kind: String,
+    /// See [`TraceSpec::held`].
+    pub held: bool,
     /// Full signal width in the trace.
     pub total_width: usize,
     pub sample_count: usize,
@@ -229,6 +233,9 @@ pub struct TraceSpec {
     /// Compiled node index of a Display block (when `kind == "Display"`), so
     /// Live publishes the Display block's actual hit/decimation output and time.
     pub(crate) display_node: Option<usize>,
+    /// The signal has a discrete sample time: it keeps its value from one
+    /// sample to the next, so a plot of it goes in steps.
+    pub held: bool,
 }
 
 /// The newest samples of one trace.
@@ -240,6 +247,8 @@ pub struct Trace {
     block: usize,
     port: usize,
     display_node: Option<usize>,
+    /// See [`TraceSpec::held`].
+    pub held: bool,
     /// Values per sample (the signal width at the first sample).
     pub width: usize,
     pub t: VecDeque<f64>,
@@ -257,6 +266,7 @@ fn traces_of(specs: Vec<TraceSpec>) -> Vec<Trace> {
             block: s.block,
             port: s.port,
             display_node: s.display_node,
+            held: s.held,
             ..Trace::default()
         })
         .collect()
@@ -471,6 +481,17 @@ pub struct ChartActivity {
 
 const MAX_TUNE_ERRORS: usize = 256;
 
+/// Changes the model name at the front of a block path, or of a key such as
+/// `m/Gain:1`.
+pub fn rename_path(path: &mut String, old: &str, new: &str) {
+    if path
+        .strip_prefix(old)
+        .is_some_and(|rest| rest.starts_with(['/', ':']))
+    {
+        path.replace_range(..old.len(), new);
+    }
+}
+
 /// Shared state of one run.
 pub struct Live {
     status: AtomicU8,
@@ -635,6 +656,31 @@ impl Live {
         }
     }
 
+    /// The model got a new name (Save As): the stored curves, tuned values and
+    /// chart states go with it.
+    pub fn rename_model(&self, old: &str, new: &str) {
+        if let Ok(mut traces) = self.traces.lock() {
+            for trace in traces.iter_mut() {
+                match &mut trace.id {
+                    TraceId::Sink { block_path, .. } | TraceId::Logged { block_path, .. } => {
+                        rename_path(block_path, old, new);
+                    }
+                }
+                rename_path(&mut trace.name, old, new);
+            }
+        }
+        if let Ok(mut applied) = self.applied_tunes.lock() {
+            for (path, _, _) in applied.iter_mut() {
+                rename_path(path, old, new);
+            }
+        }
+        if let Ok(mut charts) = self.chart_states.lock() {
+            for chart in charts.iter_mut() {
+                rename_path(&mut chart.chart_path, old, new);
+            }
+        }
+    }
+
     /// Returns a snapshot of the last applied `(block_path, param, text)` tunes
     /// (retained until the next run clears tunes so viewers can reconcile on
     /// run completion).
@@ -723,6 +769,7 @@ impl Live {
                         block: tr.block,
                         port: tr.port,
                         display_node: tr.display_node,
+                        held: tr.held,
                     })
                     .collect()
             })
@@ -1093,6 +1140,7 @@ fn decimate_trace_ref(tr: &Trace, max_channels: usize, max_points: usize) -> Dec
         id: tr.id.clone(),
         name: tr.name.clone(),
         kind: tr.kind.clone(),
+        held: tr.held,
         total_width: tr.width,
         sample_count: tr.t.len(),
         first_t: tr.t.front().copied(),
@@ -1263,14 +1311,16 @@ impl Models {
 
 /// The traces of a compiled model: one per input of each Scope (also
 /// Floating), Display and XY Graph block that is fed by a block output, then
-/// one per logged signal (`logged`: (block, output) of each).
-pub fn trace_specs(
+/// one per logged signal (`logged`: the path of the block it leaves, its
+/// 0-based output there, and the (block, output) that carries it).
+pub fn trace_specs<'a>(
     model: &super::compile::Compiled,
     diagram: &super::diagram::Diagram,
-    logged: &[(usize, usize)],
+    logged: impl Iterator<Item = (&'a str, usize, (usize, usize))>,
 ) -> Vec<TraceSpec> {
     let blocks = &model.flat.as_ref().unwrap_or(diagram).blocks;
     let n = model.nodes.len();
+    let held = held_signals(&model.nodes);
     let mut specs = Vec::new();
     for (i, node) in model.nodes.iter().enumerate() {
         let Some(rec) = blocks.get(i) else { continue };
@@ -1298,25 +1348,56 @@ pub fn trace_specs(
                 block,
                 port,
                 display_node: (kind == "Display").then_some(i),
+                held: held[block],
             });
         }
     }
-    for &(block, port) in logged {
-        if let Some(node) = model.nodes.get(block) {
-            specs.push(TraceSpec {
-                id: TraceId::Logged {
-                    block_path: node.path.clone(),
-                    output_port: port,
-                },
-                name: format!("{}:{}", node.path, port + 1),
-                kind: "Logged".to_string(),
-                block,
-                port,
-                display_node: None,
-            });
-        }
+    for (path, output, (block, port)) in logged {
+        specs.push(TraceSpec {
+            id: TraceId::Logged {
+                block_path: path.to_string(),
+                output_port: output,
+            },
+            name: format!("{path}:{}", output + 1),
+            kind: "Logged".to_string(),
+            block,
+            port,
+            display_node: None,
+            held: held.get(block).is_some_and(|held| *held),
+        });
     }
     specs
+}
+
+/// For each block whether its outputs keep their value between two samples:
+/// it has a discrete sample time, or it runs in every major step but takes
+/// its values from such blocks only (discrete rates that do not fit into one
+/// another).
+fn held_signals(nodes: &[Node]) -> Vec<bool> {
+    let mut held: Vec<bool> = nodes
+        .iter()
+        .map(|node| matches!(node.rate, SampleTime::Discrete { .. }))
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (i, node) in nodes.iter().enumerate() {
+            if held[i] || node.rate != SampleTime::FixedInMinorStep {
+                continue;
+            }
+            let mut varying = node
+                .inputs
+                .iter()
+                .map(|&(source, _)| source)
+                .filter(|&s| s < nodes.len() && nodes[s].rate != SampleTime::Constant)
+                .peekable();
+            if varying.peek().is_some() && varying.all(|s| held[s]) {
+                held[i] = true;
+                changed = true;
+            }
+        }
+    }
+    held
 }
 
 #[cfg(test)]

@@ -1770,3 +1770,91 @@ fn deleting_all_rows_or_columns_exposes_insert_buttons_without_a_stale_cursor() 
         assert!(app.variables["A"].same_snapshot(&original));
     }
 }
+
+fn type_toolbar_literal(app: &mut Workspace, ctx: &egui::Context, text: &str) {
+    let pos = app.numeric_editor.field_rect.unwrap().center();
+    mouse(
+        app,
+        ctx,
+        pos,
+        egui::PointerButton::Primary,
+        egui::Modifiers::NONE,
+    );
+    press_keys(app, ctx, egui::Key::A, egui::Modifiers::COMMAND);
+    frame(
+        app,
+        ctx,
+        vec![egui::Event::Text(text.into())],
+        egui::Modifiers::NONE,
+        false,
+    );
+    assert_eq!(app.edit_value, text);
+    assert!(app.numeric_editor.toolbar_dirty);
+}
+
+#[test]
+fn toolbar_navigation_commits_the_original_cell_and_recovers_invalid_drafts() {
+    let (ctx, mut app) = open("A=[1 2;3 4]; B=A;");
+    type_toolbar_literal(&mut app, &ctx, "17");
+    click_cell(&mut app, &ctx, (1, 1), false);
+    finish(&mut app);
+    idle(&mut app, &ctx);
+    assert_eq!(grid_of(&app).2, [17., 2., 3., 4.]);
+    assert_eq!((app.edit_row, app.edit_col), (2, 2));
+    assert_eq!(app.edit_value, "4");
+    assert!(matches!(
+        app.variables["B"].scalar(0, 0),
+        Ok(matrust::Scalar::Real(1.))
+    ));
+
+    type_toolbar_literal(&mut app, &ctx, "not_valid");
+    click_cell(&mut app, &ctx, (0, 1), false);
+    finish(&mut app);
+    idle(&mut app, &ctx);
+    assert_eq!(grid_of(&app).2, [17., 2., 3., 4.]);
+    assert_eq!((app.edit_row, app.edit_col), (2, 2));
+    assert_eq!(app.edit_value, "not_valid");
+    assert!(app.numeric_editor.toolbar_dirty);
+    assert!(app.cell_error.is_some());
+}
+
+#[test]
+fn toolbar_copy_preserves_draft_and_apply_enter_escape_have_distinct_effects() {
+    let (ctx, mut app) = open("A=[1 2;3 4];");
+    type_toolbar_literal(&mut app, &ctx, "23");
+    click(&mut app, &ctx, "Copy cell", egui::Modifiers::NONE);
+    finish(&mut app);
+    let out = frame(&mut app, &ctx, vec![], egui::Modifiers::NONE, false);
+    assert_eq!(copied(out).as_deref(), Some("1"));
+    assert_eq!(grid_of(&app).2[0], 1.);
+    assert_eq!(app.edit_value, "23");
+    assert!(app.numeric_editor.toolbar_dirty);
+    click(&mut app, &ctx, "Apply cell", egui::Modifiers::NONE);
+    finish(&mut app);
+    idle(&mut app, &ctx);
+    assert_eq!(grid_of(&app).2[0], 23.);
+
+    type_toolbar_literal(&mut app, &ctx, "37");
+    click(&mut app, &ctx, "Undo", egui::Modifiers::NONE);
+    idle(&mut app, &ctx);
+    assert!(!app.busy && app.numeric_editor.toolbar_dirty);
+    assert_eq!(app.edit_value, "37");
+    assert_eq!(grid_of(&app).2[0], 23.);
+    let field = app.numeric_editor.field_rect.unwrap().center();
+    mouse(
+        &mut app,
+        &ctx,
+        field,
+        egui::PointerButton::Primary,
+        egui::Modifiers::NONE,
+    );
+    press_keys(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+    finish(&mut app);
+    idle(&mut app, &ctx);
+    assert_eq!(grid_of(&app).2[0], 37.);
+    type_toolbar_literal(&mut app, &ctx, "41");
+    press_keys(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(!app.busy && !app.numeric_editor.toolbar_dirty);
+    assert_eq!(app.edit_value, "37");
+    assert_eq!(grid_of(&app).2[0], 37.);
+}

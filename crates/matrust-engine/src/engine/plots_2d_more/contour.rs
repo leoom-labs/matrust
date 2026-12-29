@@ -134,6 +134,18 @@ fn grid_of(x: &Value, y: &Value, z: &Matrix, who: &str) -> Result<Grid> {
     Ok(Grid::Mesh { x, y })
 }
 
+/// X and Y range of a grid; the lines of a contour end before it does.
+fn grid_range(grid: &Grid) -> Option<[[f64; 2]; 2]> {
+    let range = |values: &[f64]| {
+        let finite = || values.iter().copied().filter(|v| v.is_finite());
+        Some([finite().reduce(f64::min)?, finite().reduce(f64::max)?])
+    };
+    match grid {
+        Grid::Tensor { x, y, .. } => Some([range(x)?, range(y)?]),
+        Grid::Mesh { x, y } => Some([range(x.data())?, range(y.data())?]),
+    }
+}
+
 fn index_grid(z: &Matrix) -> Grid {
     Grid::Tensor {
         x: (1..=z.cols()).map(|i| i as f64).collect(),
@@ -1124,6 +1136,7 @@ fn build(
     for s in &mut series {
         s.visible = rec.visible;
     }
+    series[0].data_range = grid_range(&rec.grid);
     let font = axes.extras.font_size.unwrap_or(10.);
     let room = MAX_TEXTS.saturating_sub(axes.extras.texts.len());
     let texts = match &rec.labels {
@@ -1401,6 +1414,12 @@ fn chart(e: &mut Engine, args: &[Value], fill: bool, who: &str) -> Result<Vec<Va
     // A replacing contour3 starts in view(3), as plot3 does.
     if rec.three && !previous.as_ref().is_some_and(|f| f.hold) {
         figure.axes.view = crate::plot::view3d::VIEW_3D;
+    }
+    // A new contour chart fills its axes from edge to edge.
+    if !previous.as_ref().is_some_and(|f| f.hold) {
+        let methods = &mut figure.axes.extras.limit_methods;
+        methods[0] = crate::plot::LimitMethod::Tight;
+        methods[1] = crate::plot::LimitMethod::Tight;
     }
     let sib = siblings(e, &figure.axes);
     let built = build(&mut rec, &figure.axes, &sib, who, &e.cancel)?;

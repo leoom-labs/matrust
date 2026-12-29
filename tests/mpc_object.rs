@@ -525,3 +525,28 @@ fn mpc_nested_set_evaluates_side_effecting_indices_once_and_rejects_temporaries(
         .unwrap();
     assert_eq!(scalar(&fresh, "p"), 20.);
 }
+
+/// The signals of a controller are those of its plant, so they start with the
+/// names and the units of its channels.
+#[test]
+fn mpc_signals_take_names_and_units_from_the_plant() {
+    let mut e = Engine::default();
+    e.execute(
+        "p=ss(-1,[1 1],[1;2],zeros(2),'InputName',{'force','wind'},'InputUnit',{'N','m/s'}, \
+         'OutputName',{'speed','heat'},'OutputUnit',{'km/h','K'}); \
+         p=setmpcsignals(p,'MV',1,'MD',2); c=mpc(p,0.1); \
+         q=mpc(ss(-1,1,1,0),0.1);",
+    )
+    .unwrap();
+    for (code, expected) in [
+        ("c.MV(1).Name", "force"),
+        ("c.MV(1).Units", "N"),
+        ("c.DV(1).Units", "m/s"),
+        ("c.OV(1).Units", "km/h"),
+        ("c.OV(2).Units", "K"),
+        ("q.MV(1).Units", ""),
+        ("q.OV(1).Units", ""),
+    ] {
+        assert_eq!(text(&mut e, code), expected, "{code}");
+    }
+}

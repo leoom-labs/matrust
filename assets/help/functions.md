@@ -39,10 +39,11 @@ Syntax: h = annotation(type, x, y, Name, Value)
 Syntax: h = annotation(type, dim, Name, Value)
 Syntax: h = annotation(fig, ...)
 Creates a figure-level annotation in normalized figure coordinates. Line types ('line', 'arrow', 'doublearrow', 'textarrow') take 2-element X and Y vectors; shape types ('rectangle', 'ellipse') and 'textbox' take a 4-element [x y w h] position vector. Supports Color, LineWidth, LineStyle, HeadStyle ('vback2', 'plain', 'none'), HeadLength, HeadWidth, String, FontSize, FaceColor and FaceAlpha.
+String can be a cell array or string array: one line of text per element.
 Example: f = figure; t = annotation(f, 'textbox', [0 0.9 1 0.1], 'String', 'Note', 'Interpreter', 'none', 'EdgeColor', 'none');   % text box at the top of the figure
 Example: a = annotation('arrow', [0.2 0.5], [0.2 0.5], 'Color', 'r');   % red arrow
 Example: r = annotation('rectangle', [0.1 0.1 0.3 0.2], 'FaceColor', 'b', 'FaceAlpha', 0.3);   % translucent blue rectangle
-Differences from MATLAB: Not checked against MATLAB yet. Normalized figure units only; HeadStyle supports 'vback2', 'plain' and 'none'; 'textbox' requires explicit Interpreter 'none' and EdgeColor 'none'.
+Differences from MATLAB: Normalized figure units only; HeadStyle supports 'vback2', 'plain' and 'none'; 'textbox' supports Interpreter 'tex' or 'none' and EdgeColor 'none' or black.
 
 ## any
 True if any element is nonzero.
@@ -73,8 +74,9 @@ Differences from MATLAB: Not checked against MATLAB yet. h = axes without parent
 ## axis
 Set axis limits of the current plot.
 Syntax: axis([xmin xmax ymin ymax])
-Syntax: axis tight
 Syntax: axis auto
+Syntax: axis tight
+Syntax: axis padded
 Syntax: axis equal
 Syntax: axis image
 Syntax: axis ij
@@ -82,8 +84,10 @@ Syntax: axis off
 Syntax: axis manual
 Syntax: axis(ax, ...)
 Syntax: axis(limits, option, ...)
-Sets both axis ranges, or returns them to automatic limits. axis equal makes one data unit as long in x as in y (widening the shorter range); axis image does the same with tight limits; axis square makes the plot box square; axis normal and axis fill turn these off. axis manual freezes the limits shown now. axis ij puts y = 0 at the top (images use it), axis xy restores it. axis off hides the frame, ticks and axis labels; axis on shows them. axis vis3d is accepted. Several arguments combine and apply left to right: axis equal tight, axis([0 1 0 1], 'square').
+Sets both axis ranges, or returns them to automatic limits. axis auto (also axis tickaligned) ends each axis at the axis number next to the data, so 0 to 9.7 shows 0 to 10; axis tight ends it at the data; axis padded leaves 7 percent of the data range free on each side. All three keep following the data. axis equal makes one data unit as long in x as in y (widening the shorter range); axis image does the same with tight limits; axis square makes the plot box square; axis normal and axis fill turn these off. axis manual freezes the limits shown now. axis ij puts y = 0 at the top (images use it), axis xy restores it. axis off hides the frame, ticks and axis labels; axis on shows them. axis vis3d is accepted. Several arguments combine and apply left to right: axis equal tight, axis([0 1 0 1], 'square').
 Example: axis([0 10 -1 1])   % x from 0 to 10, y from -1 to 1
+Example: plot([0 9.7], [2 48]); axis   % [0 10 0 50]
+Example: plot([0 9.7], [2 48]); axis tight; axis   % [0 9.7 2 48]
 Example: plot([0 1], [0 2]); axis equal
 Example: plot(1:3); axis manual; hold on; plot(1:10); xlim   % [1 3]
 Differences from MATLAB: axis equal widens the limits instead of shrinking the plot box; axis fill behaves like axis normal and axis vis3d changes nothing, since views are not rotated interactively.
@@ -92,11 +96,14 @@ Differences from MATLAB: axis equal widens the limits instead of shrinking the p
 Bar plot.
 Syntax: bar(y)
 Syntax: bar(x, y)
+Syntax: bar(names, y)
 Syntax: bar(..., style)
 Syntax: bar(..., width)
 Syntax: b = bar(...)
 Draws grouped or stacked bars ('grouped' or 'stacked'). A scalar width in (0,1], a single color letter, or Bar properties (BarLayout, BarWidth, FaceColor including 'flat' and 'none', EdgeColor, CData, FaceAlpha, LineStyle) can follow the data. Returns one Bar handle per column.
+names is a string array or a cell array of different texts: the bars stand at 1, 2, ... in this order and have the names as tick labels.
 Example: b = bar([1 2; 3 4], 'stacked'); b(1).FaceColor = 'flat'; b(1).CData(2,:) = [1 0 0];   % stacked bars with per-bar CData
+Example: bar(["old" "new"], [3 5]);
 Differences from MATLAB: Only a single color letter is accepted, not full line specs. Up to 16 figures and 64 series.
 
 ## bartlett
@@ -170,9 +177,9 @@ Differences from MATLAB: the 'like' form is not supported yet.
 Handle an error from a try block.
 Syntax: try; statements; catch; handler; end
 Syntax: try; statements; catch err; handler; end
-Runs the handler only if the try block raises a catchable error. The optional err variable is a scalar struct with message, identifier and stack fields. Its stack is an empty 0-by-1 struct with file, name and line fields. An error in the handler propagates to an enclosing try block.
-Example: try; error('plain msg'); catch err; disp(class(err)); end   % struct
-Differences from MATLAB: The caught value is a struct, not an MException. Cancellation and execution limits cannot be caught.
+Runs the handler only if the try block raises a catchable error. The optional err variable is an MException object with identifier, message, stack and cause. An error in the handler propagates to an enclosing try block.
+Example: try; error('plain msg'); catch err; disp(class(err)); end   % MException
+Differences from MATLAB: Cancellation and execution limits cannot be caught.
 
 ## ceil
 Round toward positive infinity.
@@ -194,10 +201,12 @@ Differences from MATLAB: Not checked against MATLAB yet. Two-dimensional output 
 Convert character codes to text, or stack text rows.
 Syntax: s = char(codes)
 Syntax: s = char(C)
-codes is an array of integers from 0 to 65535 (UTF-16 units); the result keeps its shape. Character input is returned unchanged. A cell array of character rows becomes a character matrix with one row per cell, in column-major order, shorter rows padded with spaces.
+Syntax: s = char(a1, a2, ...)
+codes is an array of integers from 0 to 65535 (UTF-16 units); the result keeps its shape. Character input is returned unchanged. A cell array of character rows becomes a character matrix with one row per cell, in column-major order, shorter rows padded with spaces. Several inputs (character arrays, codes, cell arrays or strings) are stacked in the same way; an empty input becomes a blank row (strvcat leaves it out).
 Example: char([72 105])   % 'Hi'
 Example: char({'a', 'bcd'})   % rows 'a  ' and 'bcd'
-Differences from MATLAB: Not checked against MATLAB yet. One input only (use strvcat for several); non-integer and out-of-range codes are rejected.
+Example: char('a', '', 'bcd')   % rows 'a  ', '   ' and 'bcd'
+Differences from MATLAB: Not checked against MATLAB yet. Non-integer and out-of-range codes are rejected.
 String inputs are supported with bounded two-dimensional storage.
 Example: char(["a" "bbb"])
 
@@ -377,7 +386,7 @@ Differences from MATLAB: 2-D data; scalar spacing or a vector X. Complex Y works
 Remove trailing spaces from text.
 Syntax: s = deblank(s)
 Syntax: c = deblank(c)
-Removes trailing white space and null characters. A character matrix loses the trailing columns that are blank in every row. A cell array of text gives a cell array.
+Removes trailing white space and null characters. A character matrix loses the trailing columns that are blank in every row. A cell array of text gives a cell array, a string array a string array.
 Example: deblank('ab   ')   % 'ab'
 Differences from MATLAB: Most cases are not checked against MATLAB yet.
 
@@ -515,7 +524,8 @@ Syntax: error(identifier, format, values...)
 Syntax: error(errStruct)
 Stops the current block unless an enclosing try/catch handles the error. An identifier such as 'Demo:bad' must be followed by a message. A scalar error struct needs a character message and may include a character identifier. An empty message takes no action. Formatted messages are limited to 65536 UTF-8 bytes; unsupported formatting is rejected.
 Example: try; error('A:b','v=%d',5); catch err; disp(err.message); end   % v=5
-Differences from MATLAB: MatRust uses error structs with an empty stack; MException objects are not supported.
+See also: MException, try, rethrow
+Differences from MATLAB: none known.
 
 ## exp
 Exponential.
@@ -573,9 +583,10 @@ Fast Fourier transform.
 Syntax: fft(X)
 Syntax: fft(X, n)
 Syntax: fft(X, n, dim)
-n pads or crops to length n; [] keeps the length. dim is 1 or 2. Length is at most 1048576.
+Transforms along the first dimension that is not 1, or along dimension dim. The other dimensions are left as they are, also in an N-D array: fft(X, [], 3) transforms across the pages.
+n pads or crops to length n; [] keeps the length. Length is at most 1048576.
 Example: abs(fft([1 0 0 0]))   % [1 1 1 1]
-Differences from MATLAB: Real, logical or complex 2-D input only; symmetry options are not supported.
+Example: x = cat(3, [1 2], [3 4]); y = fft(x, [], 3); y(:,:,1)   % [4 6]
 
 ## fieldnames
 List a struct's field names.
@@ -599,8 +610,10 @@ Differences from MATLAB: Default InnerPosition/OuterPosition equal Position; Win
 Folder, name and extension parts of a path.
 Syntax: folder = fileparts(path); [folder, name, ext] = fileparts(path)
 Returns the folder portion of a character path; it is empty if the path has no folder. name is the text after the last separator up to its last dot, ext that dot and what follows.
+A string array gives string arrays with the parts of each path, a cell array cell arrays.
 Example: [folder, name, ext] = fileparts('data/run1.csv')   % 'data', 'run1', '.csv'
-Differences from MATLAB: Character row input only.
+Example: [folder, name] = fileparts(["a/x.txt" "b/y.txt"])   % ["a" "b"] and ["x" "y"]
+Differences from MATLAB: none known.
 
 ## filter
 Digital filter.
@@ -737,7 +750,9 @@ Differences from MATLAB: MATLAB has no freqzmag. Points 1 to 65536.
 Build a file path.
 Syntax: p = fullfile(part1, part2, ...)
 Joins 1 to 64 character parts with the platform's separator.
+Parts can be string arrays or cell arrays of texts, all of one size next to single texts: the result then is an array of paths, of strings if any part is a string, else a cell array.
 Example: fullfile('data', 'run1.csv')   % 'data/run1.csv' (data\run1.csv on Windows)
+Example: fullfile("data", ["a.csv" "b.csv"])   % two paths
 Differences from MATLAB: Drive or device prefixes are rejected after the first part.
 
 ## function
@@ -751,7 +766,7 @@ A file twice.mr with these lines:
     y = 2 * x;
     end
 then twice(4) returns 8. Help for such a function prints its leading comment lines.
-Differences from MATLAB: Not checked against MATLAB yet. A file may hold only function definitions, so a definition cannot be typed in the command line together with other statements.
+Differences from MATLAB: Local functions may follow executable statements at the end of a script or command input, as well as follow the main function in a function file.
 
 ## gca
 Handle of the current axes.
@@ -912,9 +927,9 @@ Inverse fast Fourier transform.
 Syntax: ifft(X)
 Syntax: ifft(X, n)
 Syntax: ifft(X, n, dim)
-Same arguments as fft. The result is complex unless it is real by construction.
+Syntax: ifft(..., 'symmetric')
+Same arguments as fft. The result is complex unless it is real by construction; 'symmetric' treats the input as the transform of real data and gives a real result.
 Example: real(ifft(fft([1 2 3])))   % [1 2 3]
-Differences from MATLAB: Real, logical or complex 2-D input only; symmetry options are not supported.
 
 ## imag
 Imaginary part.
@@ -1007,14 +1022,6 @@ Arithmetic with the same class or a scalar double stays int8; other mixes are er
 Example: x = int8([2.5 -3.5 1000])
 Differences from MATLAB: complex input and the 'like' form are not supported yet.
 
-## interp1
-One-dimensional interpolation.
-Syntax: vq = interp1(x, v, xq)
-Syntax: vq = interp1(x, v, xq, method, fill)
-method is 'linear' (default) or 'nearest'. Queries outside x give NaN, or the scalar fill. The output has the shape of xq.
-Example: interp1([1 2 3], [10 20 30], 2.5)   % 25
-Differences from MATLAB: Finite real vectors with distinct x. No implicit x, matrix samples, extrapolation or other methods.
-
 ## intersect
 Values common to two sets.
 Syntax: C = intersect(A, B)
@@ -1100,7 +1107,7 @@ Differences from MATLAB: none known.
 Test whether a struct has named fields.
 Syntax: isfield(S, name)
 Syntax: isfield(S, names)
-A character name gives a logical scalar. A cell array of names gives a logical array of the same shape. Names must match exactly. A non-struct input, or a cell entry that is not a character row, gives false.
+A character row or string gives a logical scalar. A cell array of names or a string array gives a logical array of the same shape. Names must match exactly. A non-struct input, or a cell entry that is not a character row, gives false.
 Example: isfield(struct('a',1),{'a','z'})   % [true false]
 Differences from MATLAB: Logical display differs.
 
@@ -1184,6 +1191,8 @@ Syntax: tf = ismember(A, B)
 Syntax: [tf, loc] = ismember(A, B)
 Syntax: [tf, loc] = ismember(A, B, 'rows')
 tf marks elements of A found in B. loc is the first index in B, or 0. NaN never matches.
+A and B can also be strings, character rows or cell arrays of text: a whole text is then one element.
+Example: [tf, loc] = ismember(["red" "pink"], ["blue" "red"])   % tf = [true false], loc = [2 0]
 Example: [tf, loc] = ismember([1 7], [5 6 1])   % tf = [true false], loc = [3 0]
 Differences from MATLAB: Numeric/logical inputs support 2-D arrays with 'rows' (not 'legacy'). Character/cellstr forms also support 'legacy'; 'rows' warns and is ignored for cell inputs.
 
@@ -1427,9 +1436,11 @@ Differences from MATLAB: N-D arrays are not supported; sparse operands must be r
 Show a legend.
 Syntax: legend
 Syntax: legend('sin', 'cos')
+Syntax: legend(labels)
 Syntax: legend('sin', 'cos', 'Location', 'northeast')
-A legend handle exposes Title as a text handle; h.Title.String edits its heading, with FontWeight, FontSize, Color, Interpreter and Visible properties. Labels are given in series order, one per series. Interpreter defaults to tex; none draws source text literally and latex renders a $...$ / $$...$$ math subset. 'on' and 'off' show or hide it. Location accepts the eight compass points, outside variants, 'best' and 'bestoutside'. Supports NumColumns (positive integer, row-major), Orientation ('vertical' or 'horizontal'), Box ('on' or 'off'), Color (color name, RGB or 'none'), TextColor (color name or RGB) and EdgeColor (color name, RGB or 'none').
+A legend handle exposes Title as a text handle; h.Title.String edits its heading, with FontWeight, FontSize, Color, Interpreter and Visible properties. Labels are given in series order, one per series, as separate texts or as one cell array or string array; the String property takes the same lists. Interpreter defaults to tex; none draws source text literally and latex renders a $...$ / $$...$$ math subset. 'on' and 'off' show or hide it. Location accepts the eight compass points, outside variants, 'best' and 'bestoutside'. Supports NumColumns (positive integer, row-major), Orientation ('vertical' or 'horizontal'), Box ('on' or 'off'), Color (color name, RGB or 'none'), TextColor (color name or RGB) and EdgeColor (color name, RGB or 'none').
 Example: plot(1:3,1:3); hold on; plot(1:3,[3 2 1]); legend('sin','cos')   % labels both series
+Example: plot([1 2;2 3]); lg = legend(["low" "high"]); lg.String   % the two labels
 Differences from MATLAB: The label count must equal the series count. Some graphics-handle forms are limited.
 
 ## length
@@ -1562,9 +1573,11 @@ Median value.
 Syntax: median(A)
 Syntax: median(A, dim)
 Syntax: median(A, 'all', 'omitnan')
-dim is a positive integer or 'all'. 'omitnan' or 'includenan' may follow.
+Syntax: median(A, 'Weights', W)
+dim is a positive integer or 'all'. 'omitnan' or 'includenan' may follow. W holds a weight for each element along the dimension, or for each element of A; the result is the value where the weights of the sorted elements reach half of their sum, or the mean of two values when the half falls exactly between them.
 Example: median([3 1 2])   % 2
-Differences from MATLAB: Real and complex double arrays. Logical input, weights and vecdim are not supported. Complex values order by abs, then angle in (-pi, pi], NaN last; a lane with NaN gives NaN.
+Example: median([1 7 1 1 6], 'Weights', [1 2 1 2 3])   % 6
+Differences from MATLAB: Real and complex double arrays. vecdim is not supported; weights work for real 2-D input and not with 'all'. Complex values order by abs, then angle in (-pi, pi], NaN last; a lane with NaN gives NaN.
 
 ## meshgrid
 Create a 2-D grid with x varying across columns.
@@ -1620,7 +1633,7 @@ Number of input arguments of a function.
 Syntax: nargin
 Syntax: nargin(fun)
 Inside a function it returns how many inputs the caller passed.
-Example: n = nargin   % inside a function called with 2 inputs: 2
+Example: n = inputs(1, 2), function n = inputs(a,b); n = nargin; end   % 2
 Function names and handles report declared input counts; varargin makes the count negative. Builtin counts without signature metadata are unknown.
 
 ## nargout
@@ -1628,7 +1641,7 @@ Number of output arguments of a function.
 Syntax: nargout
 Syntax: nargout(fun)
 Inside a function it returns how many outputs the caller requested.
-Example: n = nargout   % inside a function called as [a,b] = f(): 2
+Example: [a,n] = outputs(), function [a,n] = outputs(); a = 10; n = nargout; end   % n = 2
 Function names and handles report declared output counts; varargout makes the count negative. Builtin counts without signature metadata are unknown.
 
 ## ndgrid
@@ -1674,13 +1687,6 @@ Example: nnz([1 0 2])   % 2
 Example: nnz(speye(4))   % 4
 Differences from MATLAB: none known, also for complex input.
 
-## norm
-Vector 2-norm.
-Syntax: norm(v)
-Returns the Euclidean length of a vector.
-Example: norm([3 4])   % 5
-Differences from MATLAB: Vectors only, no p argument. Matrices are rejected.
-
 ## not
 Logical negation.
 Syntax: not(A)
@@ -1691,8 +1697,9 @@ Differences from MATLAB: none known.
 ## num2cell
 Put each array element in its own cell.
 Syntax: c = num2cell(A)
-Returns a cell array of the same size as A. Numeric and logical input only, at most 65536 elements.
+Returns a cell array of the same size as A. Numeric, logical and string input, at most 65536 elements; each cell of a string array holds one string.
 Example: c = num2cell([1 2]); c{2}   % 2
+Example: c = num2cell(["a" "b"]); c{2}   % "b"
 Differences from MATLAB: Character input is not supported yet.
 
 ## num2str
@@ -1763,13 +1770,13 @@ Syntax: p = patch('XData', x, 'YData', y, 'FaceColor', color, 'EdgeColor', edge)
 Syntax: p = patch(ax, ...)
 Syntax: p = patch(s)
 Syntax: p = patch('Faces', f, 'Vertices', v, 'FaceVertexCData', c)
-Draws triangles or axis-aligned quadrilaterals with corners (x, y) in the given axes or current axes. Supports color letters/names/RGB or 'none', plus FaceAlpha, EdgeColor, EdgeAlpha, LineStyle, LineWidth, DisplayName and Visible. XData, YData and ZData can be updated with set(p, ...) to rebuild Faces and Vertices.
+Draws filled polygons with corners (x, y) (three or more vertices per face) in the given axes or current axes. Supports color letters/names/RGB or 'none', plus FaceAlpha, EdgeColor, EdgeAlpha, LineStyle, LineWidth, DisplayName and Visible. XData, YData and ZData can be updated with set(p, ...) to rebuild Faces and Vertices.
 Patch and surface support FaceLighting, EdgeLighting, BackFaceLighting, AmbientStrength, DiffuseStrength, SpecularStrength, SpecularExponent and SpecularColorReflectance through get/set and dot syntax.
-An isosurface or isocaps struct defines indexed 3-D triangles. Faces contain one-based vertex indices and FaceVertexCData, when supplied, contains a scalar per vertex. Indexed faces and edges default to black. Use FaceColor 'flat' or 'interp' to map FaceVertexCData through the axes colormap and color limits.
+An isosurface or isocaps struct, or an indexed Faces/Vertices call, defines indexed polygons (three or more columns in Faces, with optional NaN padding for mixed face widths, and two or three columns in Vertices). Faces contain one-based vertex indices and FaceVertexCData (or CData), when supplied, contains one scalar, one per face, or one per vertex. Indexed faces and edges default to black. Use FaceColor 'flat' or 'interp' to map FaceVertexCData through the axes colormap and color limits.
 Example: a = gca; p = patch(a, 'XData', [0;1;0], 'YData', [0;0;1], 'FaceColor', [1 0 0], 'EdgeColor', 'none'); get(p, 'Type')   % 'patch'
 Example: p = patch('Faces',[1 2 3],'Vertices',[0 0 1;1 0 1;0 1 2],'FaceVertexCData',[0;.5;1],'FaceColor','interp'); view(3);
 Example: p = patch([0 1 1], [0 0 1], 'g', 'FaceAlpha', 0.3); p.FaceAlpha   % 0.3
-Differences from MATLAB: Lighting properties are stored but do not affect rendering. patch(x,y,c) supports triangles and axis-aligned quadrilaterals. The XData/YData name-value form requires explicit FaceColor and EdgeColor. Indexed faces must be triangles, Vertices must have three columns, and FaceVertexCData supports one scalar per vertex. Interpolated faces use one averaged color per triangle.
+Differences from MATLAB: Lighting properties are stored but do not affect rendering. Faces and Vertices can be queried for both coordinate and indexed forms, but cannot be set directly after creation (update XData, YData or ZData with set instead). FaceVertexCData and CData accept scalar, per-face or per-vertex numeric values rather than per-face RGB triplets. Low-level patch objects are limited to 10,000 faces per figure, and indexed meshes to 100,000 faces.
 
 ## phasez
 Unwrapped phase response of a digital filter, in radians.
@@ -1942,7 +1949,7 @@ Repeat an array.
 Syntax: repmat(A, n)
 Syntax: repmat(A, r, c)
 Syntax: repmat(A, [r c])
-repmat(A, n) tiles A n-by-n times.
+repmat(A, n) tiles A n-by-n times. A string is repeated as an element: repmat("ab", 1, 2) is ["ab" "ab"].
 Example: repmat([1 2], 2, 2)   % [1 2 1 2; 1 2 1 2]
 Differences from MATLAB: Two-dimensional arrays only, including cell and struct arrays. Container results are limited to 65536 slots.
 
@@ -1950,7 +1957,7 @@ Differences from MATLAB: Two-dimensional arrays only, including cell and struct 
 Change the shape of an array.
 Syntax: reshape(A, r, c)
 Syntax: reshape(A, [r c])
-One size may be [] and is computed. Elements are taken in column order.
+One size may be [] and is computed. Elements are taken in column order; a string is one element.
 Example: reshape(1:6, 2, 3)   % [1 3 5; 2 4 6]
 Differences from MATLAB: Two-dimensional results only; trailing ones are accepted.
 
@@ -1972,7 +1979,7 @@ Differences from MATLAB: Not checked against MATLAB yet.
 Remove fields from a struct.
 Syntax: T = rmfield(S, name)
 Syntax: T = rmfield(S, names)
-Accepts a character name or a cell array of names. Removes those fields from every element, preserving the struct shape and remaining field order. S is unchanged unless the result is assigned back to S. A missing field raises an error.
+Accepts a character name, a string array or a cell array of names. Removes those fields from every element, preserving the struct shape and remaining field order. S is unchanged unless the result is assigned back to S. A missing field raises an error.
 Example: s=struct('a',1,'b','x'); t=rmfield(s,'a'); t.b   % 'x'
 Differences from MATLAB: none known.
 
@@ -2006,11 +2013,12 @@ Save workspace variables to a MAT file or ASCII text.
 Syntax: save('data.mat')
 Syntax: save('data.mat', 'A', 'B', '-v7.3')
 Syntax: save data.mat A
+Syntax: save('data.mat', 'B', '-append')
 Syntax: save data.txt A -ascii -double -tabs
-Without names it saves all variables. -ascii writes 2-D double arrays as text (complex arrays use their real parts); other types are skipped with a warning. An explicit ASCII filename is used as given. ASCII uses 8 significant digits by default and 17 with -double, spells special values Inf, -Inf and NaN, and separates columns with tabs when given -tabs. The default file is matlab.mat. Versions: -v6, -v7 (default), -v7.3; -nocompression needs -v7.
+Without names it saves all variables. MAT files support character rows up to 65,536 UTF-16 units. Select a shorter portion of long system or webread output before saving it. -ascii writes 2-D double arrays as text (complex arrays use their real parts); other types are skipped with a warning. An explicit ASCII filename is used as given. ASCII uses 8 significant digits by default and 17 with -double, spells special values Inf, -Inf and NaN, and separates columns with tabs when given -tabs. The default file is matlab.mat. -append adds the variables to an existing MAT file, replaces those with the same name and keeps the others and the format of the file. Versions: -v6, -v7 (default), -v7.3; -nocompression needs -v7.
 Example: A=5; save('data.mat','A')   % A is saved
 Plain structs preserve field order, shape and supported field types. The -struct option takes a scalar struct variable name and optionally field names; each selected field is saved as a separate variable. Sparse fields are supported in -v6 and -v7; v7.3 sparse persistence remains unsupported. Nonempty nonscalar structs without fields are also rejected in -v7.3 because the group has no field-reference shape.
-Differences from MATLAB: Statement only; no output assignment. No -append or wildcards. Objects and function handles cannot be saved.
+Differences from MATLAB: Statement only; no output assignment. No wildcards, and no -append for text files. Objects and function handles cannot be saved.
 
 ## saveas
 Save a figure in a chosen format.
@@ -2196,7 +2204,8 @@ I holds the original positions, so B equals A(I) for a vector.
 Equal values keep their original order. NaN values go last when ascending.
 Example: [B, I] = sort([3 1 2])   % B = [1 2 3], I = [2 3 1]
 Example: sort(reshape([3 1 2 4],1,2,2),3,'descend')
-Differences from MATLAB: Real, logical, complex, character and cellstr 2-D arrays are supported. Complex values order by abs, then angle in (-pi, pi], NaN last, stable in both directions; complex input accepts dim and 'ascend'/'descend' only. Cellstr input accepts no sorting options. N-D arrays (part 2): [B,I] = sort(A,dim,'ascend'|'descend') along any dimension for numeric, logical, char and complex input.
+Example: sort(["pear" "apple" "fig"])   % ["apple" "fig" "pear"]
+Differences from MATLAB: Real, logical, complex, character, string and cellstr 2-D arrays are supported. Strings sort by character code, so capital letters come before small ones; missing strings are placed like NaN. Complex values order by abs, then angle in (-pi, pi], NaN last, stable in both directions; complex input accepts dim and 'ascend'/'descend' only. Cellstr input accepts no sorting options. N-D arrays (part 2): [B,I] = sort(A,dim,'ascend'|'descend') along any dimension for numeric, logical, char and complex input.
 
 ## sortrows
 Sort rows of a matrix.
@@ -2205,6 +2214,30 @@ Syntax: [B, I] = sortrows(A, cols, 'descend', 'MissingPlacement', 'last')
 cols is a vector of signed column numbers; a negative number sorts that column in descending order. 'ascend' or 'descend' applies to all columns. NaN placement is auto, first or last.
 Example: sortrows([3 1; 1 2; 2 0])   % [1 2; 2 0; 3 1]
 Differences from MATLAB: Real, logical, character and cellstr 2-D arrays and tables are supported (see help table for sortrows(T, vars, direction)). No per-column direction arrays for arrays. Cellstr input accepts numeric column selectors, including negative columns, but no text options. Complex input sorts by abs, then angle, with numeric column selectors only.
+
+## maxk
+The k largest elements.
+Syntax: B = maxk(A, k)
+Syntax: B = maxk(A, k, dim)
+Syntax: B = maxk(..., 'ComparisonMethod', method)
+Syntax: [B, I] = maxk(...)
+Gives the k largest elements of a vector, or of each column of a matrix, largest first; dim chooses another dimension. With a k larger than the array you get all elements, in order. I holds their positions. Equal elements keep their order, and NaN, NaT and undefined categories are taken only when no other elements are left.
+A holds numbers, logical values, characters, datetimes, durations or ordinal categories. method is 'auto' (default: complex numbers by abs, then angle), 'real' (by real part, then imaginary part) or 'abs' (by abs, then angle).
+Example: [B, I] = maxk([3 9 1 9 5], 3)   % B = [9 9 5], I = [2 4 5]
+Example: maxk([-4 3 1], 2, 'ComparisonMethod', 'abs')   % [-4 3]
+See also: mink, max, sort
+Differences from MATLAB: Tables are not supported.
+
+## mink
+The k smallest elements.
+Syntax: B = mink(A, k)
+Syntax: B = mink(A, k, dim)
+Syntax: B = mink(..., 'ComparisonMethod', method)
+Syntax: [B, I] = mink(...)
+Gives the k smallest elements of a vector, or of each column of a matrix, smallest first. The inputs and options are those of maxk.
+Example: [B, I] = mink([3 9 1 9 5], 2)   % B = [1 3], I = [3 1]
+See also: maxk, min, sort
+Differences from MATLAB: Tables are not supported.
 
 ## sosfilt
 Filter with second-order sections.
@@ -2299,9 +2332,10 @@ Standard deviation.
 Syntax: std(A)
 Syntax: std(A, w, dim)
 Syntax: std(A, 0, 'all', 'omitnan')
-w is 0 (divide by n-1, default) or 1 (divide by n). dim is a positive integer or 'all'. 'omitnan' or 'includenan' may follow.
+w is 0 (divide by n-1, default), 1 (divide by n) or a vector with a weight for each element along the dimension: sqrt(sum(w.*(x-m).^2)/sum(w)) around the weighted mean m. dim is a positive integer or 'all'. 'omitnan' or 'includenan' may follow.
 Example: std([1 2 3 4])   % 1.2910
-Differences from MATLAB: Real and complex double arrays, one output. Vector weights and vecdim are not supported. Complex input gives a real result from abs(x - mean).^2.
+Example: std([1 5; 3 7; -9 2], [1 1 0.5])   % [4.4900 1.8330]
+Differences from MATLAB: Real and complex double arrays, one output. vecdim is not supported; weights work for real 2-D input and not with 'all'. Complex input gives a real result from abs(x - mean).^2.
 
 ## stem
 Stem plot.
@@ -2337,7 +2371,7 @@ Differences from MATLAB: string storage is two-dimensional and bounded.
 Stack text vertically, padding shorter rows with spaces.
 Syntax: s = strvcat(s1, s2, ...)
 Syntax: s = strvcat(C)
-Character arrays and exact integer UTF-16 codes are stacked into a character matrix. A cell array of character rows is read in column-major order. Empty inputs are omitted.
+Character arrays and exact integer UTF-16 codes are stacked into a character matrix. A cell array of character rows or a string array is read in column-major order. Empty inputs are omitted.
 Example: strvcat('a', 'bcd')   % rows 'a  ' and 'bcd'
 Differences from MATLAB: Two-dimensional arrays only, at most 65536 UTF-16 units. Numeric inputs must be exact integers from 0 to 65535; rounding and out-of-range conversion are unsupported.
 
@@ -2359,19 +2393,20 @@ Differences from MATLAB: none known.
 Find text inside text.
 Syntax: k = strfind(s, pattern)
 Syntax: c = strfind(c, pattern)
-Returns the start positions of pattern in s as a row, or [] if there is none. Matches may overlap. A cell array input gives a cell array of positions.
+Returns the start positions of pattern in s as a row, or [] if there is none. Matches may overlap. A cell array or string array gives a cell array of positions.
 Example: strfind('abcabc', 'bc')   % [2 5]
+Example: c = strfind(["abab" "x"], "ab"); c{1}   % [1 3]
 Differences from MATLAB: The ForceCellOutput option is not supported yet.
 
 ## strjoin
-Join the text pieces of a cell array.
+Join the text pieces of a cell array or string array.
 Syntax: s = strjoin(c)
 Syntax: s = strjoin(c, delimiter)
-Puts delimiter between the pieces. The default delimiter is one space. Escapes such as \n in the delimiter are converted.
+Puts delimiter between the pieces. The default delimiter is one space. Escapes such as \n in the delimiter are converted. A string array or cell array of delimiters has one for every gap, one fewer than the pieces, and is taken literally. String pieces give a string, a cell array gives a character row.
 Example: strjoin({'a','b','c'}, '-')   % 'a-b-c'
-Differences from MATLAB: A cell array of delimiters is not supported yet.
-String inputs are supported with bounded two-dimensional storage.
+Differences from MATLAB: none known.
 Example: strjoin(["a" "b"],",")
+Example: strjoin(["a" "b" "c"],["=" ";"])   % "a=b;c"
 
 ## strncmp
 Compare the first n characters of text, case-sensitive.
@@ -2402,8 +2437,9 @@ Split text at delimiters.
 Syntax: c = strsplit(s)
 Syntax: c = strsplit(s, delimiter)
 Syntax: c = strsplit(s, delimiter, 'CollapseDelimiters', tf)
-Returns a 1-by-n cell array of character rows. The default delimiter is any white space (space, \f, \n, \r, \t, \v). delimiter can be text or a cell array of text. Repeated delimiters count as one unless CollapseDelimiters is false. At most 65536 pieces.
+Returns a 1-by-n cell array of character rows. The default delimiter is any white space (space, \f, \n, \r, \t, \v). delimiter can be text, a string array or a cell array of text. A string s gives a string array. Repeated delimiters count as one unless CollapseDelimiters is false. At most 65536 pieces.
 Example: c = strsplit('a,b,c', ',')   % c = {'a', 'b', 'c'}
+Example: strsplit("a,b;c",["," ";"])   % ["a" "b" "c"]
 Differences from MATLAB: The DelimiterType option is not supported yet.
 
 ## strtrim
@@ -2456,6 +2492,7 @@ Syntax: status = system(command)
 Syntax: [status, output] = system(command)
 Syntax: [status, output] = system(command, '-echo')
 Runs command through sh -c (Linux and macOS) or cmd /C (Windows) and returns its exit status; output holds what it wrote to standard output and standard error, as text. With fewer than two outputs, or with '-echo', the output is also printed. Stop ends the command.
+Character rows longer than 65,536 UTF-16 units can be returned, but MAT-file saving, regular expressions and operations that construct a new long row have lower limits.
 Example: [status, out] = system('echo hi')   % status 0, out 'hi' and a newline
 Differences from MATLAB: Standard input of the command is empty; no environment-variable arguments; output is limited to 4 MiB. Not available in the browser console.
 
@@ -2590,7 +2627,8 @@ Syntax: try; statements; catch; handler; end
 Syntax: try; statements; end
 On success, skips the catch block. A catchable runtime error skips the remaining try statements and runs the handler. Without a catch block, a catchable error is suppressed. Blocks may be nested; assignments completed before an error remain available. Parse errors are rejected before execution.
 Example: try; error('stop'); catch; disp('caught'); end   % caught
-Differences from MATLAB: The catch value is a struct with an empty stack. Cancellation and execution limits cannot be caught.
+See also: catch, MException, error
+Differences from MATLAB: Cancellation and execution limits cannot be caught.
 
 ## typecast
 Reinterpret the bytes of a numeric vector as another class.
@@ -2637,7 +2675,7 @@ Combine two sets.
 Syntax: C = union(A, B)
 Syntax: [C, ia, ib] = union(A, B, 'stable')
 Syntax: [C, ia, ib] = union(A, B, 'rows')
-Result is sorted by default; 'stable' keeps input order.
+Result is sorted by default; 'stable' keeps input order. String arrays are compared text by text.
 Example: union([1 2], [2 3])   % [1 2 3]
 Differences from MATLAB: Numeric/logical inputs support 2-D arrays with 'rows', 'sorted', or 'stable' (not 'legacy'). Character/cellstr forms also support 'legacy'; 'rows' warns and is ignored for cell inputs.
 
@@ -2649,7 +2687,7 @@ Syntax: [C, ia, ic] = unique(A, 'rows')
 Syntax: [C, ia, ic] = unique(A, 'legacy')
 Sorted by default; 'stable' keeps first-occurrence order. ia gives first occurrences (or last with 'last'). Each NaN counts as distinct.
 Example: unique([3 1 3 2])   % [1 2 3]
-Differences from MATLAB: Real/logical 2-D arrays and character/cellstr inputs are supported. Real/logical inputs support 'rows', 'stable', 'sorted', 'first', 'last' and 'legacy' (R2012b behaviour: last occurrence unless 'first'; not with 'stable'). Character/cellstr forms also support 'legacy'; for cellstr, 'rows' warns and is ignored. Complex input supports 'rows', 'stable', 'sorted', 'first', 'last' and 'legacy', in the order of sort; NaNs stay distinct.
+Differences from MATLAB: Real/logical 2-D arrays and character/cellstr/string inputs are supported. Real/logical inputs support 'rows', 'stable', 'sorted', 'first', 'last' and 'legacy' (R2012b behaviour: last occurrence unless 'first'; not with 'stable'). Character/cellstr forms also support 'legacy'; for cellstr, 'rows' warns and is ignored. Complex input supports 'rows', 'stable', 'sorted', 'first', 'last' and 'legacy', in the order of sort; NaNs stay distinct.
 
 ## upfirdn
 Upsample, filter, then downsample.
@@ -2682,9 +2720,9 @@ Variance.
 Syntax: var(A)
 Syntax: var(A, w, dim)
 Syntax: var(A, 0, 'all', 'omitnan')
-w is 0 (divide by n-1, default) or 1 (divide by n). dim is a positive integer or 'all'. 'omitnan' or 'includenan' may follow.
+w is 0 (divide by n-1, default), 1 (divide by n) or a vector with a weight for each element along the dimension: sum(w.*(x-m).^2)/sum(w) around the weighted mean m. dim is a positive integer or 'all'. 'omitnan' or 'includenan' may follow.
 Example: var([1 2 3 4])   % 1.6667
-Differences from MATLAB: Real and complex double arrays, one output. Vector weights and vecdim are not supported. Complex input gives a real result from abs(x - mean).^2.
+Differences from MATLAB: Real and complex double arrays, one output. vecdim is not supported; weights work for real 2-D input and not with 'all'. Complex input gives a real result from abs(x - mean).^2.
 
 ## vec2ind
 Return the first largest element index of each column.
@@ -2718,9 +2756,10 @@ Differences from MATLAB: The camera properties (CameraPosition, CameraTarget, Ca
 Parallel for-loop.
 Syntax: parfor k = start:stop, statements, end
 Syntax: parfor (k = start:stop, M), statements, end
-Runs iterations on worker threads when the body allows it, else serially. Results equal those of the same for loop except random numbers: random calls draw from a per-iteration stream derived from the client generator, so calling rng(seed) before the loop repeats the same numbers on any number of workers, and they differ from the same for loop. Output prints in iteration order. M limits the number of worker threads (M = 0 runs serially).
+Runs iterations on worker threads when the body allows it and threads are faster, else serially. A few iterations are timed first, so a loop with little work in it runs as a for loop does. A body allows threads when it uses only sliced, broadcast, temporary and reduction variables, if and for, mathematical functions on arrays, and functions of your own (local or in files) that do the same; those may also use while, switch and return. These keep the loop serial: global and persistent variables, try, while and switch in the loop body itself, function handles and anonymous functions, varargin and varargout, arguments blocks, nested functions, objects, tables, files, graphics and eval. Results equal those of the same for loop except random numbers: random calls draw from a per-iteration stream derived from the client generator, so calling rng(seed) before the loop repeats the same numbers on any number of workers, and they differ from the same for loop. Output prints in iteration order. M limits the number of worker threads (M = 0 runs serially).
 Example: s = 0; parfor k = 1:4, s = s + k; end   % s = 10
-Differences from MATLAB: Only numeric or logical sliced, broadcast, temporary and reduction bodies run on threads; other bodies fall back to serial execution.
+Example: r = zeros(1, 4); parfor k = 1:4, r(k) = area(k); end; function a = area(d), a = pi*d^2/4; end   % areas of four circles
+Differences from MATLAB: Workers are threads of this program; there is no pool to start. Bodies that cannot run on threads run serially without a message.
 
 ## spmd
 Single program, multiple data block; runs serially in MatRust.
@@ -2850,15 +2889,16 @@ List workspace variables.
 Syntax: whos
 Syntax: whos name1 name2 ...
 Syntax: whos('-file', filename)
-Prints name, size, bytes and class for each variable. Workspace filters accept names and wildcard patterns. With -file and a MAT filename, lists catalog rows without loading values. Optional explicit names select rows.
+Prints a table with the name, size, bytes, class and attributes (global, persistent, complex, sparse) of each variable. Workspace filters accept names and wildcard patterns. With -file and a MAT filename, lists catalog rows without loading values. Optional explicit names select rows.
 Example: whos   % one line per variable
 Differences from MATLAB: Structure output is unavailable.
 
 ## writematrix
-Write a numeric matrix to a text file.
+Write a numeric matrix or string array to a text file.
 Syntax: writematrix(A, 'out.csv')
 Syntax: writematrix(A, 'out.csv', 'Delimiter', ';')
 Delimiter is comma (default), semicolon, tab or space (also named 'space' or 'whitespace'). Use a .csv, .txt or .dat name, or add 'FileType', 'text'. Call it as a statement.
+A text that contains the delimiter, quotes or a line break is written in double quotes; a missing string leaves its field empty.
 Example: writematrix([1 2; 3 4], 'out.csv')   % writes two lines: 1,2 and 3,4
 Differences from MATLAB: Statement only; no output assignment. Overwrites the file; no append. Writing spreadsheets (.xlsx, .xls) is not supported yet and gives an error.
 
@@ -2874,9 +2914,12 @@ Differences from MATLAB: Only a subset of text properties and TeX markup is supp
 Set x axis limits.
 Syntax: xlim([a b])
 Syntax: xlim('auto')
-Sets the visible x range, or returns it to automatic.
+Syntax: xlim('manual')
+Syntax: xlim('tickaligned' | 'tight' | 'padded')
+Syntax: L = xlim
+Syntax: xlim('mode'), xlim('method')
+Sets the visible x range, or returns it to automatic. 'manual' freezes the limits shown now. The other words choose how automatic limits follow the data: 'tickaligned' (the default) ends the axis at the axis number next to the data, 'tight' at the data, 'padded' leaves 7 percent of the data range free on each side. An infinite end, as in xlim([0 inf]), becomes the end of the data. xlim('mode') and xlim('method') return the words in use; the axes properties are XLim, XLimMode and XLimitMethod.
 Example: xlim([0 5])   % x from 0 to 5
-Differences from MATLAB: Numeric two-element limits or 'auto' only.
 
 ## xline
 Draw vertical constant line(s) at x.
@@ -2885,7 +2928,9 @@ Syntax: h = xline(x, linespec)
 Syntax: h = xline(x, linespec, label)
 Syntax: h = xline(ax, ..., Name, Value)
 Draws one ConstantLine per value in x, spanning the axes from bottom to top. Supports Color, LineStyle, LineWidth, Alpha, Label, LabelHorizontalAlignment and LabelVerticalAlignment.
+label is one text for all lines, or a cell array or string array with one text per line; for a single line, a list is one label of several text lines.
 Example: h = xline(2); h.Value   % 2
+Example: h = xline([1 3], '--', ["start" "stop"]); h(2).Label   % stop
 Differences from MATLAB: Not checked against MATLAB yet.
 
 ## xor
@@ -2915,9 +2960,12 @@ Differences from MATLAB: No other text properties; no handle output.
 Set y axis limits.
 Syntax: ylim([a b])
 Syntax: ylim('auto')
-Sets the visible y range, or returns it to automatic.
+Syntax: ylim('manual')
+Syntax: ylim('tickaligned' | 'tight' | 'padded')
+Syntax: L = ylim
+Syntax: ylim('mode'), ylim('method')
+Sets the visible y range, or returns it to automatic. 'manual' freezes the limits shown now. The other words choose how automatic limits follow the data: 'tickaligned' (the default) ends the axis at the axis number next to the data, 'tight' at the data, 'padded' leaves 7 percent of the data range free on each side. An infinite end, as in ylim([0 inf]), becomes the end of the data. ylim('mode') and ylim('method') return the words in use; the axes properties are YLim, YLimMode and YLimitMethod.
 Example: ylim([-1 1])   % y from -1 to 1
-Differences from MATLAB: Numeric two-element limits or 'auto' only.
 
 ## yline
 Draw horizontal constant line(s) at y.
@@ -2926,7 +2974,9 @@ Syntax: h = yline(y, linespec)
 Syntax: h = yline(y, linespec, label)
 Syntax: h = yline(ax, ..., Name, Value)
 Draws one ConstantLine per value in y, spanning the axes from left to right. Supports Color, LineStyle, LineWidth, Alpha, Label, LabelHorizontalAlignment and LabelVerticalAlignment.
+label is one text for all lines, or a cell array or string array with one text per line; for a single line, a list is one label of several text lines.
 Example: h = yline([1 3], '--r', 'lim'); h(1).Label   % 'lim'
+Example: h = yline([1 3], '--', ["low" "high"]); h(2).Label   % high
 Differences from MATLAB: Not checked against MATLAB yet.
 
 ## yscale
@@ -2964,10 +3014,12 @@ Set or query z axis limits.
 Syntax: zlim([a b])
 Syntax: zlim('auto')
 Syntax: zlim('manual')
+Syntax: zlim('tickaligned' | 'tight' | 'padded')
 Syntax: L = zlim
+Syntax: zlim('mode'), zlim('method')
 Syntax: zlim(ax, ...)
-Automatic limits span the z data of the axes (2-D lines count as z = 0) by the same rule as x and y. zlim('manual') freezes the current limits. axis([x1 x2 y1 y2 z1 z2]) sets all three; axis on a 3-D axes returns six values.
-Example: plot3([0 1], [0 1], [2 5]); L = zlim   % [2 5]
+Automatic limits span the z data of the axes (2-D lines count as z = 0) by the same rule as x and y (see xlim). zlim('manual') freezes the current limits. axis([x1 x2 y1 y2 z1 z2]) sets all three; axis on a 3-D axes returns six values.
+Example: plot3([0 1], [0 1], [2 4.8]); L = zlim   % [2 5]
 Differences from MATLAB: Infinite ends such as [0 inf] are supported for auto-scaling one side.
 
 ## xticks
@@ -3128,7 +3180,7 @@ Differences from MATLAB: none known.
 Call a function by handle or by name.
 Syntax: [y1, ..., yN] = feval(f, x1, ..., xM)
 Syntax: feval('name', x1, ..., xM)
-f may be a function handle or a character row naming a built-in or user function. The remaining arguments are passed through, and the outputs are returned.
+f may be a function handle, or a character row or string naming a built-in or user function. The remaining arguments are passed through, and the outputs are returned.
 Example: feval(@max, [3 9 4])   % 9
 Differences from MATLAB: none known.
 
@@ -3152,26 +3204,21 @@ Apply a function to each element of an array.
 Syntax: A = arrayfun(f, X)
 Syntax: [A, B] = arrayfun(f, X, Y)
 Syntax: C = arrayfun(f, X, 'UniformOutput', false)
+Syntax: A = arrayfun(f, X, 'ErrorHandler', h)
 Calls f once per element (all inputs must have the same size) and collects the results in an array of that size. Each call must return scalars of one class unless UniformOutput is false, which collects the results in cell arrays.
+When f fails, the ErrorHandler function h(err, x, ...) runs instead and its result is used; err is a struct with message, identifier and index.
 Example: arrayfun(@(x) x^2, [1 2 3])   % [1 4 9]
-Differences from MATLAB: ErrorHandler is not supported.
 
 ## cellfun
 Apply a function to each cell of a cell array.
 Syntax: A = cellfun(f, C)
 Syntax: A = cellfun('isempty', C)
 Syntax: C2 = cellfun(f, C, 'UniformOutput', false)
+Syntax: A = cellfun(f, C, 'ErrorHandler', h)
 Calls f once per cell (all cell inputs must have the same size) and collects scalar results in an array, or in cell arrays when UniformOutput is false. The legacy names 'isempty', 'length', 'isreal' and similar are accepted as text.
+When f fails, the ErrorHandler function h(err, c, ...) runs instead and its result is used; err is a struct with message, identifier and index.
 Example: cellfun(@length, {'ab', 'cde', ''})   % [2 3 0]
-Differences from MATLAB: ErrorHandler is not supported.
-
-## isequal
-Test whether arrays are equal.
-Syntax: tf = isequal(A, B)
-Syntax: tf = isequal(A, B, C, ...)
-True when every input has the same size and the same values. Numeric, logical and character inputs compare by value regardless of class. NaN is never equal to NaN.
-Example: isequal([1 2 3], [1 2 3])   % 1
-Differences from MATLAB: none known.
+Example: cellfun(@(c) c*[1;2], {[1 2], 'abc'}, 'ErrorHandler', @(err, c) NaN)   % [5 NaN]
 
 ## lu
 LU factorization with partial pivoting.
@@ -3517,7 +3564,7 @@ format may use %d %i %u %f %e %g %s %c, widths and %* to skip. The format is reu
 until the data ends or does not match; a zero width such as %0d reads nothing.
 %c also reads white space and line breaks. The result is a column of numbers; with
 only %s and %c it is a character row. sizeA is Inf, N or [m n].
-Example: A = fscanf(fid, '%d', [3 Inf])   % [1 4; 2 5; 3 6] for the file '1 2 3' and '4 5 6'
+Example: f=tempname; fid=fopen(f,'w'); fprintf(fid,'1 2 3 4 5 6'); fclose(fid); fid=fopen(f,'r'); A=fscanf(fid,'%d',[3 Inf]), fclose(fid); delete(f);   % [1 4; 2 5; 3 6]
 Differences from MATLAB: other conversions such as %x and %[ are not supported.
 
 ## textscan
@@ -3643,9 +3690,9 @@ shape is 'full' (default), 'same' (central part, same size as u) or 'valid'
 With 'full' the result has the orientation of the longer input (of v when
 both have the same length); with 'same' and 'valid' that of u.
 Example: conv([1 2 3], [1 1])   % [1 3 5 3]
-Differences from MATLAB: real, logical and complex double vectors only. The
-product is computed directly, with no FFT shortcut. Complex results with zero
-imaginary parts are real, as in MATLAB.
+Differences from MATLAB: Long, dense, finite real inputs may use a zero-padded
+FFT, which can change the last digits. Integer-valued vectors and complex inputs
+use direct sums. Results with all imaginary parts zero are real.
 
 ## deconv
 Polynomial division with remainder.
@@ -3716,12 +3763,15 @@ Syntax: vq = interp1(v, xq)
 Syntax: vq = interp1(x, v, xq, method)
 Syntax: vq = interp1(x, v, xq, method, extrapolation)
 method is 'linear' (default), 'nearest', 'next', 'previous', 'pchip',
-'cubic' (same as 'pchip'), 'spline' (not-a-knot) or 'v5cubic' (MATLAB 5
+'cubic' (same as 'pchip'), 'makima', 'spline' (not-a-knot) or 'v5cubic' (MATLAB 5
 cubic convolution; 'spline' when x is not equally spaced). extrapolation is
-'extrap' or a scalar fill value; outside the sample range the default is NaN,
-except 'pchip', 'cubic' and 'spline', which extrapolate; 'v5cubic' never
-extrapolates. If v is a matrix,
-each column is interpolated and xq must be a vector.
+'extrap' or a scalar fill value; both may be character rows or strings; outside the sample range the default is NaN,
+except 'pchip', 'cubic', 'makima' and 'spline', which extrapolate. 'v5cubic' never
+extrapolates. With vector samples the result has the shape of xq. Matrix
+samples require a vector query. Each column is interpolated separately,
+except for 'makima', which interpolates each row. Omit x to use 1 through
+the number of samples. N-D sample arrays are unsupported.
+Example: interp1([1 2 3], [10 20 30], 2.5)   % 25
 Example: interp1([1 2 3], [4 5 7], [0 4], 'linear', 'extrap')   % [3 9]
 Differences from MATLAB: x and xq must be real; complex v (and a complex fill
 value) is interpolated part by part, as in MATLAB. With
@@ -3733,7 +3783,7 @@ Syntax: vq = interp2(V, xq, yq)
 Syntax: vq = interp2(X, Y, V, xq, yq)
 Syntax: vq = interp2(..., method)
 Syntax: vq = interp2(..., method, extrapval)
-method is 'linear' (default) or 'nearest'. X and Y are grid vectors or
+method is 'linear' (default) or 'nearest', as characters or a string. X and Y are grid vectors or
 meshgrid matrices. If xq is a row and yq a column (or the reverse) the result
 is the grid of all pairs; otherwise xq and yq are paired. Points outside the
 grid give NaN, or extrapval.
@@ -4045,6 +4095,7 @@ Syntax: mpcobj = mpc(plant)
 Syntax: mpcobj = mpc(plant,Ts,p,m,W,MV,OV,DV)
 Properties: Ts, PredictionHorizon (p), ControlHorizon (m, scalar or blocking vector summing to p), Weights (MV/ManipulatedVariables, MVRate/ManipulatedVariablesRate, OV/OutputVariables, ECR), ManipulatedVariables (MV), OutputVariables (OV), DisturbanceVariables (DV), Model (Plant, Disturbance, Noise, Nominal), Optimizer (Algorithm, MaxIterations, ConstraintTolerance), Notes, UserData, History.
 Defaults: MV.Target='nominal', PredictionHorizon=10, ControlHorizon=2, Weights.OV=1, Weights.MV=0, Weights.MVRate=0.1, Weights.ECR=1e5, Optimizer.Algorithm='active-set', Optimizer.MaxIterations=120, Optimizer.ConstraintTolerance=1e-6.
+Name and Units of MV, OV and DV start with InputName, InputUnit, OutputName and OutputUnit of the plant.
 Continuous plants require Ts > 0 and are discretized with c2d (ZOH); discrete plants default Ts to plant.Ts and error if a different Ts is given (d2d resampling is not supported).
 Example: sys = ss(-1, 1, 1, 0); c = mpc(sys, 0.1); c.PredictionHorizon
 Differences from MATLAB: Value object (not handle). Out of scope: nlmpc, adaptive, gain-scheduled, explicit MPC, and code generation.
@@ -4669,9 +4720,11 @@ Syntax: d = bin2dec(s)
 Converts each row of a character array to a number. Spaces are ignored; other
 characters that are not 0 or 1 cause an error. Empty text returns a 0-by-0
 array; a row containing only spaces returns 0.
+A cell array of texts gives a column, a string array an array of its own size
+with NaN for a missing string.
 Example: bin2dec('101')   % 5
-Differences from MATLAB: Character array input only; cell arrays are not
-supported yet.
+Example: bin2dec(["101" "11"])   % [5 3]
+Differences from MATLAB: none known.
 
 ## dec2hex
 Decimal to hexadecimal text.
@@ -4687,9 +4740,11 @@ Hexadecimal text to decimal.
 Syntax: d = hex2dec(s)
 Converts each row of a character array (upper or lower case) to a number.
 Invalid characters, including embedded spaces, cause an error.
+A cell array of texts gives a column, a string array an array of its own size
+with NaN for a missing string.
 Example: hex2dec('FF')   % 255
-Differences from MATLAB: Character array input only; cell arrays are not
-supported yet.
+Example: hex2dec(["FF" "10"])   % [255 16]
+Differences from MATLAB: none known.
 
 ## dec2base
 Decimal to text in any base.
@@ -4705,9 +4760,11 @@ Text in any base to decimal.
 Syntax: d = base2dec(s, base)
 Converts each row of a character array. base is an integer from 2 to 36 or a
 character vector of symbols; invalid characters cause an error.
+A cell array of texts gives a column, a string array an array of its own size
+with NaN for a missing string.
 Example: base2dec('101', 3)   % 10
-Differences from MATLAB: Character array input only; cell arrays are not
-supported yet.
+Example: base2dec(["11" "zz"], 36)   % [37 1295]
+Differences from MATLAB: none known.
 
 ## nthroot
 Real n-th root.
@@ -4735,15 +4792,20 @@ the branches the match did not take are left out.
 \b is the backspace character; \< and \> match where a word starts and ends.
 'ignorecase', 'lineanchors', 'dotexceptnewline', 'freespacing' and
 'emptymatch' change how the expression matches.
-A cell array str or expression gives a cell array of results of its shape.
+A cell array str or expression, or a string array of expressions, gives a cell array of results of its shape.
 \w, \d and \s match ASCII characters only.
 Example: regexp('ab12cd345', '\d+', 'match')   % {'12', '345'}
-Differences from MATLAB: lookahead, lookbehind, backreferences such as \1,
-atomic groups, possessive quantifiers, conditionals and dynamic expressions
-are not supported yet and give an error. A lazy quantifier that can match
-empty text finds no match: regexp('aaa', 'a*?', 'match') gives {} where
-MATLAB gives {'a', 'a', 'a'}.
-String inputs are supported with bounded two-dimensional storage.
+(?=...) and (?!...) test what follows without taking it; (?<=...) and (?<!...)
+test what comes before. For example, regexp('5 kg, 6 m', '\d+(?= kg)', 'match')
+gives {'5'}. \1 through \9 and \k<name> repeat the text of an earlier token.
+(?>...) and a ++, *+ or ?+ keep what they took. A search with any of these that
+needs too many steps stops with an error.
+Without 'emptymatch', a lazy repetition such as a*? matches one a at a time.
+For combinations of several optional terms, an empty match can still hide a
+nonempty alternative. Conditionals and dynamic expressions give an error.
+String inputs are supported with bounded two-dimensional storage. For a string
+array, 'match' with 'once' gives a string array of the same size, with a
+missing string where nothing matches.
 Example: regexp("a1b2",'[a-z]','match')
 
 ## regexpi
@@ -4766,15 +4828,20 @@ N replaces only the Nth match. A cell array of expressions applies each in
 turn; replace may then be a cell array with one text per expression.
 A cell array str gives a cell array of the same shape.
 Example: regexprep('hello world', '(\w+) (\w+)', '$2 $1')   % 'world hello'
-Differences from MATLAB: 'preservecase' and dynamic replacements ${...} are
-not supported yet; the expression limits of regexp apply.
+Use 'preservecase' to match without regard to case and apply the matched
+word's uppercase, lowercase or initial capital to the replacement. Mixed
+case leaves the replacement as written. The last matching option controls
+case sensitivity. In replacement text, ${upper($1)} and ${lower($1)}
+convert a captured token. Use $0 for the entire match or $1 through $9 for
+a token. Other dynamic expressions give an error. Pattern limits match regexp.
 String inputs are supported with bounded two-dimensional storage.
 Example: regexprep(["a1" "b2"],'[0-9]','X')
 
 ## str2double
 Convert text to a double.
 Syntax: X = str2double(str)
-str is a character row or a cell array. Each text holding one real or
+A character matrix is read as one number in column-major order. In a cell
+array, each character row is read separately. Text holding a real or
 complex number, such as '3.14', '-2.5e3', '1,000', 'Inf' or '1+2i', converts
 to that number; anything else gives NaN. A cell array gives an array of its
 shape, with NaN for elements that are not text.
@@ -4802,8 +4869,8 @@ Syntax: T = strjust(S, 'right')
 Syntax: T = strjust(S, 'left')
 Syntax: T = strjust(S, 'center')
 Moves the text of each row to the right (default), left or center by
-moving its leading and trailing blanks. S is a character array or a cell
-array of them.
+moving its leading and trailing blanks. S is a character array a cell
+array of them or a string array.
 Example: strjust('a  ')   % '  a'
 
 ## isspace
@@ -4826,8 +4893,8 @@ Example: isletter('a1B')   % [true false true]
 Test characters for a category.
 Syntax: tf = isstrprop(str, category)
 category is 'alpha', 'alphanum', 'cntrl', 'digit', 'graphic', 'lower',
-'print', 'punct', 'wspace', 'upper' or 'xdigit'. A cell array gives a cell
-array of logical arrays. Numbers count as character codes. 'digit' and
+'print', 'punct', 'wspace', 'upper' or 'xdigit'. A cell array or string
+array gives a cell array of logical arrays. Numbers count as character codes. 'digit' and
 'xdigit' accept ASCII digits only. 'punct' is Unicode punctuation, so ASCII
 symbols such as $ + < = > ^ | ~ are not punctuation.
 Example: isstrprop('a1 B', 'digit')   % [false true false false]
@@ -4839,7 +4906,9 @@ Syntax: validStr = validatestring(str, validStrings, funcName, varName, argIndex
 Returns the element of validStrings that str matches, ignoring case. str
 may be the start of the valid text. When it starts several of them, the
 shortest is returned if it starts all the others; otherwise it is an error.
+validStrings is a cell array or a string array; a string array gives a string.
 Example: validatestring('app', {'apple', 'banana'})   % 'apple'
+Example: validatestring("app", ["apple" "banana"])   % "apple"
 
 ## isvarname
 True for a valid variable name.
@@ -4854,7 +4923,7 @@ Syntax: C = cat(dim, A, B, ...)
 cat(1, ...) stacks arrays vertically, cat(2, ...) joins them side by side.
 Numeric, logical and character inputs follow the same rules as [A, B] and [A; B].
 Text joined with numbers gives text (cat(2, 'a', 66) is 'aB'); cat(1, 'ab', 'cd') is a
-2-by-2 character array. Cell arrays join cell by cell; a non-cell input joined with
+2-by-2 character array. With a string array every other input becomes strings. Cell arrays join cell by cell; a non-cell input joined with
 cells becomes one cell. cat(dim, A) returns A. Empty inputs are skipped when another
 input is nonempty; when every input is empty their sizes must still agree.
 Mismatched sizes give "Dimensions of matrices being concatenated are not consistent."
@@ -4865,14 +4934,14 @@ results are not supported yet. The leftmost integer class wins; single wins over
 ## horzcat
 Join arrays side by side.
 Syntax: C = horzcat(A, B, ...)
-Same as [A, B, ...]; cell inputs join as in cat. horzcat() returns [].
+Same as [A, B, ...], also for string arrays; cell inputs join as in cat. horzcat() returns [].
 Example: horzcat([1 2], [3 4])   % [1 2 3 4]
 Differences from MATLAB: 2-D inputs only. Integer and single classes follow the same concatenation rules as bracket literals.
 
 ## vertcat
 Stack arrays on top of each other.
 Syntax: C = vertcat(A, B, ...)
-Same as [A; B; ...]; cell inputs join as in cat. vertcat() returns [].
+Same as [A; B; ...], also for string arrays; cell inputs join as in cat. vertcat() returns [].
 Example: vertcat([1 2], [3 4])   % [1 2; 3 4]
 Differences from MATLAB: Two-dimensional inputs only. Integer and single classes follow the same concatenation rules as bracket literals. Cell and struct payloads remain shared.
 
@@ -5047,6 +5116,7 @@ character data compare by value ('a' equals 97); NaN is not equal to NaN; cells 
 element by element; structs compare field by field and the field order does not matter.
 Objects of classdef classes compare class and property values; two handle objects are equal
 when they are the same object or have equal property values.
+Example: isequal([1 2 3], [1 2 3])   % 1
 Example: isequal({1, 'a'}, {1, 'a'})   % true
 Integer and single values are compared inside cells and structs too; 64-bit integers retain exact comparison.
 Differences from MATLAB: Function handle comparison is not supported yet.
@@ -5539,16 +5609,16 @@ Day 1 is 1-Jan-0000 in the proleptic Gregorian calendar; the time of day is the
 fraction. A month or day out of range rolls over: datenum(2016, 13, 1) is
 1-Jan-2017 and datenum(2016, 1, 0) is 31-Dec-2015. Scalar arguments combine
 with arrays of one common size. V is a date vector or a matrix of them (3 or 6
-columns); the result is a column. Text is read with the format (the tokens of
+columns); the result is a column. Text can be a character matrix, cell array or string array, with one date per row or element. It is read with the format (the tokens of
 datestr), or without one in the forms 'dd-mmm-yyyy HH:MM:SS', 'dd-mmm-yyyy',
 'mm/dd/yy', 'mm/dd/yyyy', 'mmm.dd,yyyy HH:MM:SS', 'mmm.dd,yyyy' and
 'yyyy-mm-dd HH:MM:SS'. A numeric second argument after text is the pivot year
 for two-digit years (default: the current year less 50).
 Example: datenum(2016, 3, 1)   % 736390
 Example: datenum('2016-03-01 12:30', 'yyyy-mm-dd HH:MM')   % 7.3639e+05
+Example: datenum(["2016-03-01"; "2016-03-02"], 'yyyy-mm-dd')   % [736390; 736391]
 Differences from MATLAB: Date text without a year (such as
-'15:00', which MATLAB places in the current year) is rejected; cell arrays of
-text are not supported yet.
+'15:00', which MATLAB places in the current year) is rejected.
 
 ## datestr
 Date as text.
@@ -5624,7 +5694,9 @@ See also: sym, str2sym
 ## str2sym
 Evaluate text as a symbolic expression.
 Syntax: s = str2sym(text)
+A string array or cell array of texts gives an array of expressions.
 Example: f = str2sym('2*x + 1'); class(f)
+Example: size(str2sym(["x+1" "y^2"]))   % [1 2]
 See also: sym, syms
 
 ## symfun
@@ -5640,6 +5712,7 @@ the arguments, formula(f) the body.
 Example: syms x; f(x) = x^2 + 1; f(2)
 Example: syms('g(x,y)'); argnames(g)
 Example: syms x; f(x) = sin(x); h = 2*f; formula(h)
+Differences from MATLAB: Direct construction with symfun(expr, vars) is not supported yet; define symbolic functions with syms f(x) or f(x) = expr.
 See also: syms, argnames, formula, subs
 
 ## assume
@@ -8082,9 +8155,12 @@ Syntax: [token, remainder] = strtok(str, delimiters)
 Skips leading delimiters and returns the text up to the next delimiter; the
 remainder starts at that delimiter. The default delimiters are whitespace
 (space, tab, newline, vertical tab, form feed, carriage return). For a cell
-array of character vectors both outputs are cell arrays of the same size.
+array of character vectors both outputs are cell arrays of the same size, for a
+string array string arrays; a missing string stays missing. The delimiters are
+a text, or a list of texts whose characters all count.
 Example: [t, r] = strtok('a,b,c', ',')   % t = 'a', r = ',b,c'
-Differences from MATLAB: string arrays are not supported.
+Example: [t, r] = strtok(["one two" "three"])   % ["one" "three"] and [" two" ""]
+Differences from MATLAB: none known.
 
 ## assert
 Throw an error when a condition is false.
@@ -8129,7 +8205,9 @@ an output is requested, a text that is one expression returns its value and
 the outer statement controls display. Otherwise, statements inside the text
 control display, including their semicolons. With catchExpression, that text
 runs instead when the first one fails.
+The code is a character vector or one string.
 Example: eval('y = 2 + 3;'); y   % 5
+Example: eval("z = 4;"); z   % 4
 Differences from MATLAB: function definitions are rejected.
 Syntax errors other than an incomplete statement
 keep MatRust's parser wording after "Error: ".
@@ -8460,16 +8538,21 @@ Differences from MATLAB: vectors only; no dim argument.
 ## orderfields
 Order structure fields by name.
 Syntax: S = orderfields(S1)
-Returns S1 with its fields in ASCII order of their names.
+Syntax: S = orderfields(S1, S2)
+Syntax: S = orderfields(S1, names)
+Syntax: S = orderfields(S1, positions)
+Syntax: [S, P] = orderfields(...)
+Returns S1 with its fields in ASCII order of their names, in the order of the fields of the structure S2, in the order of names (a cell array or string array), or by position. The second input has to name every field exactly once. P is the column of positions the fields came from.
 Example: s.b = 1; s.a = 2; fieldnames(orderfields(s))   % {'a'; 'b'}
-Differences from MATLAB: one input and one output only.
+Example: s.b = 1; s.a = 2; s.c = 3; fieldnames(orderfields(s, ["c" "a" "b"]))   % {'c'; 'a'; 'b'}
+Differences from MATLAB: none known.
 
 ## narginchk
 Check the number of input arguments.
 Syntax: narginchk(minArgs, maxArgs)
 Inside a function, stops with "Not enough input arguments." or "Too many
 input arguments." when nargin is outside [minArgs, maxArgs].
-Example: narginchk(1, 2)
+Example: checked(4), function y = checked(x); narginchk(1, 2); y = x; end   % 4
 Differences from MATLAB: none known.
 
 ## optimset
@@ -8905,7 +8988,7 @@ Differences from MATLAB: Complex data, SamplePoints and dimensions above 2 are n
 ## repelem
 Repeat individual array elements.
 Syntax: B = repelem(A, R) or repelem(A, R1, R2)
-The two-input form repeats each vector element. The three-input form repeats rows and columns; each repetition factor can be a scalar or a vector matching its dimension. Numeric classes, logical, character and cell values retain their class.
+The two-input form repeats each vector element. The three-input form repeats rows and columns; each repetition factor can be a scalar or a vector matching its dimension. Numeric classes, logical, character, string and cell values retain their class.
 Example: repelem([1 2 3], [1 0 2])   % [1 3 3]
 Differences from MATLAB: More than two dimensions and handle arrays are not supported yet.
 
@@ -9017,8 +9100,9 @@ Differences from MATLAB: Character output is limited to 65536 UTF-16 units.
 ## hex2num
 Convert hexadecimal bit patterns to floating-point values.
 Syntax: hex2num(S)
-Accepts a character matrix or a cell array of character vectors and returns a column of doubles; empty input returns []. Blanks and short rows are padded with zeros. Both upper- and lower-case hexadecimal digits are accepted.
+Accepts a character matrix or a cell array of character vectors and returns a column of doubles; a string array gives an array of its own size; empty input returns []. Blanks and short rows are padded with zeros. Both upper- and lower-case hexadecimal digits are accepted.
 Example: hex2num('3ff')   % 1
+Example: hex2num(["3ff" "4"])   % [1 2]
 Differences from MATLAB: Character inputs are limited to 65536 UTF-16 units.
 
 ## flipdim
@@ -9142,12 +9226,14 @@ Differences from MATLAB: A sparse array with more than 16777216 elements cannot 
 ## evalc
 Evaluate code and capture its console text.
 Syntax: text = evalc(code); [text, value] = evalc(expression)
+The code is a character vector or one string.
 Example: strcmp(evalc('disp(5)'), sprintf('     5\n\n'))   % true
 Differences from MATLAB: At most one expression result in addition to captured text. Debugger pauses inside the capture, including called functions, are suppressed.
 
 ## evalin
 Evaluate code in the base or caller workspace.
 Syntax: value = evalin('base'|'caller', code [, catchCode])
+The code is a character vector or one string.
 Example: a=7; evalin('base','a+1')   % 8
 Differences from MATLAB: Function definitions inside evaluated text are rejected.
 
@@ -9202,6 +9288,7 @@ Differences from MATLAB: Emits MATLAB's deprecation warning.
 Validate an array's class, shape and values.
 Syntax: validateattributes(value, classes, attributes [, functionName, argumentName, position])
 Unknown attribute names warn and are skipped, as in MATLAB. A failed size check has the identifier MATLAB:incorrectSize, or MATLAB:functionName:incorrectSize when a function name is given.
+classes and attributes can be string arrays or cell arrays.
 Example: validateattributes([1 2],{'double'},{'row','positive'});   % no output
 Differences from MATLAB: Arrays are two-dimensional, so 3d always passes and ndims passes only for 2. Messages for numel, nrows, ncols, ndims, even, odd, binary and diag are not checked against MATLAB yet.
 
@@ -9245,6 +9332,7 @@ Differences from MATLAB: Uses tagged structure storage; callbacks run at interpr
 ## cell2struct
 Convert cell contents to fields along a selected dimension.
 Syntax: structure = cell2struct(cells, fieldNames, dimension)
+fieldNames is a cell array, string array or character matrix of names.
 Example: s=cell2struct({3;'hi'},{'n','text'},1); s.n   % 3
 Differences from MATLAB: Dimensions 1 and 2 only.
 
@@ -9276,6 +9364,7 @@ Differences from MATLAB: Two-dimensional arrays only.
 Scan formatted values from character text.
 Syntax: [values, count, message, nextIndex] = sscanf(text, format [, size])
 count is the number of successful conversions, so sscanf('abc','%s') counts 1.
+text and format are character vectors or single strings.
 Example: sscanf('3 4 5','%d')'   % [3 4 5]
 Differences from MATLAB: Conversions other than d, i, u, f, e, g, s, c, x and o are rejected.
 
@@ -9299,7 +9388,8 @@ Differences from MATLAB: none known for these forms.
 
 ## strmatch
 Find rows beginning with a prefix, optionally requiring an exact match.
-Syntax: indices = strmatch(prefix, charMatrixOrCells [, 'exact'])
+Syntax: indices = strmatch(prefix, list [, 'exact'])
+list is a character matrix, cell array or string array.
 Example: strmatch('ab',{'abc','xab','ab'})'   % [1 3]
 Differences from MATLAB: none known for these forms.
 
@@ -9311,7 +9401,8 @@ Differences from MATLAB: Character inputs only.
 
 ## regexptranslate
 Escape regular-expression metacharacters or translate wildcards.
-Syntax: result = regexptranslate('escape'|'wildcard', textOrCells)
+Syntax: result = regexptranslate('escape'|'wildcard', texts)
+texts is a character vector, a cell array or a string array, and so is the result.
 Example: regexptranslate('wildcard','*.m')   % .*\.m
 Differences from MATLAB: Only escape and wildcard modes are supported.
 
@@ -9330,6 +9421,7 @@ Differences from MATLAB: Cell input is rejected, as in MATLAB.
 ## symvar
 Extract sorted variable names from an expression string.
 Syntax: names = symvar(expression)
+expression is a character vector or one string.
 Example: symvar('x+y*z')   % {'x'; 'y'; 'z'}
 Differences from MATLAB: A lexical scan identifies names; no symbolic engine is used.
 
@@ -9660,7 +9752,7 @@ Create a map from keys to values (a handle object).
 Syntax: m = containers.Map(keys, values)
 Syntax: m = containers.Map('KeyType', kt, 'ValueType', vt)
 Syntax: m = containers.Map(keys, values, 'UniformValues', tf)
-Keys are char rows or real scalars (double, single, int32, uint32, int64, uint64), kept sorted. m(key) reads a value and m(key) = value adds or replaces one. Properties: Count (uint64), KeyType, ValueType. Copies such as m2 = m share one map. size(m) is [Count 1].
+Keys are char rows, strings (["a" "b"] or "a", stored as char rows) or real scalars (double, single, int32, uint32, int64, uint64), kept sorted. m(key) reads a value and m(key) = value adds or replaces one. Properties: Count (uint64), KeyType, ValueType. Copies such as m2 = m share one map. size(m) is [Count 1].
 Example: m = containers.Map({'a','b'}, {1, 2}); m('b')   % 2
 Example: m = containers.Map(); m('k') = 7; m2 = m; m2('j') = 8; m.Count   % 2
 Differences from MATLAB: none known.
@@ -9756,7 +9848,7 @@ Differences from MATLAB: none known.
 Compress files into a ZIP archive.
 Syntax: zip(zipfilename, files)
 Syntax: entrynames = zip(zipfilename, files, rootfolder)
-files is a name or a cell array of names; folders are added recursively and * or ? wildcards match in the last name part. Names are relative to rootfolder (default: the current folder) and stored with / separators. '.zip' is appended when the name has another extension. Entries use Deflate compression.
+files is a name, a cell array or a string array of names; folders are added recursively and * or ? wildcards match in the last name part. Names are relative to rootfolder (default: the current folder) and stored with / separators. '.zip' is appended when the name has another extension. Entries use Deflate compression.
 Example: d=tempname(pwd); mkdir(d); fid=fopen(fullfile(d,'a.txt'),'w'); fprintf(fid,'hi'); fclose(fid); names=zip(fullfile(d,'a.zip'),'a.txt',d); rmdir(d,'s'); names{1}   % a.txt
 Differences from MATLAB: A file given by an absolute path outside the root folder is stored under its own name only. Folder entries are not stored; at most 10000 files and 256 MiB in total.
 
@@ -9823,7 +9915,7 @@ Example: f=[tempname(pwd) '.jpg']; imwrite(uint16([0 1000 4095]), f, 'BitDepth',
 JPEG 2000 files (JP2 files, JPX files that keep the JP2 structure, and raw codestreams, usually .j2c or .j2k) return all their channels in the order they are stored, with the stored values: logical for 1-bit samples, uint8 or int8 up to 8 bits, uint16 or int16 up to 16 bits; the colormap and alpha outputs are []. 'ReductionLevel' L reads the image at 1/2^L of its resolution (L from 0 to the WaveletDecompositionLevels field of imfinfo); 'PixelRegion' {[first last], [first last]} reads those rows and columns only (one-based, counted in the image after the reduction); 'V79Compatible' false is the default.
 Example: f=[tempname(pwd) '.jp2']; imwrite(uint8(magic(8)), f, 'Mode', 'lossless'); A=imread(f, 'PixelRegion', {[2 3], [1 4]}); delete(f); A   % [9 55 54 12; 17 47 46 20] uint8
 HDF4 files ('.hdf' or fmt 'hdf'): 8-bit raster images (RIS8, uncompressed or RLE, with optional 256-entry palette in map) and 24-bit raster images (RIS24, uncompressed or RLE, pixel/line/plane interlace). Pass a positive integer reference number ref (from imfinfo) as imread(filename, ref) or imread(filename, 'hdf', ref) to select an image; without ref, the first image is read.
-Differences from MATLAB: GIF and ICO/CUR are not supported yet, nor interlaced PNG, multi-page TIFF, CMYK JPEG, progressive or arithmetic-coded 12-bit JPEG, the 'Index' and 'Frames' options, or 'PixelRegion' for TIFF; HDF4 IMCOMP/JPEG compression and special storage elements are not supported yet. JPEG 2000: files with a palette (as in MATLAB), with subsampled components, with more than 16 bits per sample or with signed and unsigned components together are refused; 'V79Compatible' true is accepted only for a file whose stored channels are a grayscale or an RGB image already; a truncated or damaged file is an error (no partial image), and so is a file whose image or coding structure (precincts and code-blocks) needs more decoder memory than the memory limit, even for a small 'PixelRegion'. JPEG, BMP and TIFF need the desktop build. A 1-bit BMP or a 1-bit TIFF without CCITT compression is read as uint8 (MATLAB returns logical). CCITT data must decode exactly (a damaged row is an error, not a blank row); tiled CCITT pages and the CCITT uncompressed mode are refused. 12-bit and lossless JPEG files must hold all their components in one scan, and a truncated or damaged one is an error (no partial image).
+Differences from MATLAB: GIF and ICO/CUR are not supported yet, nor interlaced PNG, multi-page TIFF, CMYK JPEG, progressive or arithmetic-coded 12-bit JPEG, the 'Index' and 'Frames' options, or 'PixelRegion' for TIFF; HDF4 IMCOMP/JPEG compression and special storage elements are not supported yet. JPEG 2000: files with a palette (as in MATLAB), with subsampled components, with more than 16 bits per sample or with signed and unsigned components together are refused; 'V79Compatible' true is accepted only for a file whose stored channels are a grayscale or an RGB image already; a truncated or damaged file is an error (no partial image), and so is a file whose image or coding structure (precincts and code-blocks) needs more decoder memory than the memory limit, even for a small 'PixelRegion'. JPEG, BMP and TIFF need the desktop build. A 1-bit BMP or a 1-bit TIFF without CCITT compression is read as uint8 (MATLAB returns logical). An 8-bit JPEG file that was cut off is read with the warning MATLAB:imagesci:jpg:libraryMessage and its missing part filled in. CCITT data must decode exactly (a damaged row is an error, not a blank row); tiled CCITT pages and the CCITT uncompressed mode are refused. 12-bit and lossless JPEG files must hold all their components in one scan, and a truncated or damaged one is an error (no partial image).
 
 ## imwrite
 Write a PNG, JPEG, JPEG 2000, BMP, TIFF, GIF, PBM/PGM/PPM/PNM, RAS, PCX or XWD image.
@@ -10749,7 +10841,7 @@ Differences from MATLAB: none known.
 ## genvarname
 Construct a valid, unique variable name.
 Syntax: name = genvarname(candidate); name = genvarname(candidate, protected)
-Spaces are removed and the next letter capitalized, other invalid characters become 0xHH codes, an initial non-letter or a keyword gets an x prefix, and a number is appended until the name differs from protected names. A cell input gives a cell of mutually unique names.
+Spaces are removed and the next letter capitalized, other invalid characters become 0xHH codes, an initial non-letter or a keyword gets an x prefix, and a number is appended until the name differs from protected names. A cell or string array gives an array of the same kind with mutually unique names.
 Example: genvarname('my var')   % myVar
 Differences from MATLAB: none known for these forms.
 
@@ -10778,7 +10870,7 @@ Handles to the local functions of the running file.
 Syntax: c = localfunctions
 Inside a function file it returns a column cell of handles to the file's local functions in file order; elsewhere it returns {}.
 Example: localfunctions   % {}
-Differences from MATLAB: A handle made by localfunctions is resolved by name when it is called.
+Differences from MATLAB: Handles retain the defining file's local function scope; nested functions are not included.
 
 ## dbstack
 Show the stack of named function and script calls.
@@ -11674,12 +11766,20 @@ the corresponding denominator length.
 The constructors tf, zpk and ss accept trailing property name-value pairs.
 Use dot syntax, get(sys,'Property'), and set(sys,'Property',value). Use
 copy=set(sys,...) to return a modified value. Common properties include Ts,
-Variable, InputName, OutputName, Name, Notes, and UserData. Ts is zero for
+TimeUnit, Variable, InputName, InputUnit, OutputName, OutputUnit, Name, Notes,
+and UserData. Ts is zero for
 continuous time, positive for a specified sample period, or -1 for unspecified
 discrete time. Continuous variables are 's' and 'p'. Discrete variables are
 'z', 'q', 'z^-1', and 'q^-1'. Signal names are stored as column cells.
+InputUnit and OutputUnit hold one text per channel, for example 'V' or
+{'m/s','rad'}. They are labels only, and the signals of an mpc controller take
+their units from them. TimeUnit is 'nanoseconds', 'microseconds',
+'milliseconds', 'seconds' (default), 'minutes', 'hours', 'days', 'weeks',
+'months' or 'years'. It is the unit of Ts, of the delays and of the time in
+responses. A new TimeUnit does not convert any number of the model, and models
+with different time units cannot be combined.
 InputDelay, OutputDelay and IODelay are finite, nonnegative SISO delays in
-seconds or in whole sample periods for discrete time.
+TimeUnit or in whole sample periods for discrete time.
 Use sys(outputs,inputs) to select channels by scalar, vector, or colon.
 Use sys(i,j)=rhs to replace a channel in a tf or zpk model with a SISO model.
 Copies have value semantics.
@@ -11842,13 +11942,18 @@ Example: G=ss(eye(2)); H=ss([1 2;3 4]); R=parallel(G,H,2,1,1,2);
 Differences from MATLAB: Indexed and MIMO connections use ordinary delay-free state-space realizations. Name-based routing is unsupported.
 
 ## append
-Group LTI models by appending inputs and outputs.
+Join texts, or group LTI models by appending inputs and outputs.
+Syntax: s = append(text1,text2,...)
 Syntax: R = append(G,H,...)
+Texts are joined element by element and keep their blanks; single texts go with
+every element of an array. The result has strings if any input has, is a cell
+array if any other input is one, and is a character vector else. For models,
 
-The result has a block-diagonal input-to-output transfer matrix. Each model
+the result has a block-diagonal input-to-output transfer matrix. Each model
 keeps its own input and output ports, in argument order. Static numeric
 gains can appear alongside LTI models. Model precedence is ss > zpk > tf.
 Example: R=append(tf(1,[1 1]),ss(-2,1,1,0),eye(2)); size(R)
+Example: append(["a" "b"], "_1")   % ["a_1" "b_1"]
 Differences from MATLAB: Multiple operands must be delay-free (no MIMO transport delays yet); improper tf/zpk operands are fine.
 
 ## pole
@@ -11927,10 +12032,15 @@ Inverse Tustin clears a cancelled direct term only within a componentwise
 that envelope cannot reliably be distinguished from cancellation error.
 
 ## isstable
-Test strict asymptotic stability of an LTI model.
+Test strict asymptotic stability of an LTI model or a digital filter.
 Syntax: ok = isstable(sys)
+Syntax: ok = isstable(b, a)
+Syntax: ok = isstable(sos)
 
-`ok=isstable(sys)` returns a logical scalar. Every pole must have negative
+`ok=isstable(sys)` returns a logical scalar. `isstable(b,a)` and
+`isstable(sos)` test a digital filter from its coefficients or its
+second-order sections: every pole must have magnitude less than one.
+For a model, every pole must have negative
 real part in continuous time or magnitude less than one in discrete time.
 Boundary poles are unstable; no tolerance is applied. ss includes hidden
 state modes. A static gain with no poles is stable.
@@ -11976,9 +12086,9 @@ Design an analog Bessel low-pass filter.
 Syntax: [b,a] = besself(n, Wo)
 Syntax: [z,p,k] = besself(n, Wo)
 Syntax: [A,B,C,D] = besself(n, Wo)
-Wo is a positive analog radian frequency; n is 1 through 20. The normalization is unit group delay at DC, matching the standard Thomson delay normalization. State-space output uses controllable canonical companion form.
+Wo is a positive analog radian frequency; n is 1 through 25. The group delay stays nearly constant up to about Wo. The poles are normalized as in besselap: far below and far above Wo the response equals a Butterworth filter of the same order with cutoff Wo, and at Wo itself the magnitude is below 1/sqrt(2). State-space output uses controllable canonical companion form.
 Example: [b,a] = besself(4, 10)
-Differences from MATLAB: Only analog low-pass designs through order 20 are supported.
+Differences from MATLAB: Only analog low-pass designs through order 25 are supported.
 
 ## butter
 Design a Butterworth IIR filter as transfer coefficients, zeros/poles/gain, or state space.
@@ -12055,6 +12165,13 @@ Syntax: [z,p,k] = tf2zp(b, a)
 Coefficients are in descending powers.
 Example: [z,p,k] = tf2zp([1 2], [1 3 2])
 Differences from MATLAB: Only real coefficient vectors are supported; degree is limited to 40.
+
+## tf2zpk
+Convert digital filter coefficients into zeros, poles and gain.
+Syntax: [z,p,k] = tf2zpk(b, a)
+Coefficients are in ascending powers of z^-1. The shorter vector is padded with zeros, zeros at the end of both cancel, and the remaining ones are roots at z = 0. For powers of s, or of z, use tf2zp.
+Example: [z,p,k] = tf2zpk([1 0.5], [1 -0.9 0.2])
+Differences from MATLAB: Only real coefficient vectors are supported.
 
 ## ss2tf
 Convert a SISO state-space system into transfer coefficients.
@@ -12205,7 +12322,7 @@ Differences from MATLAB: proper real SISO models only, at most 128 poles and 409
 Unit-step responses of a continuous or discrete LTI model.
 Syntax: [y,t,x] = step(sys[,t_or_final_time])
 Syntax: step(sys1,sys2,...[,t_or_final_time])
-The outputs y and x have time in the first dimension, output or state in the second, and the excited input in the third. t is a time column. Without outputs, draws one axes per I/O pair with a shared time axis; several systems overlay. Continuous uniform-grid propagation uses one augmented matrix exponential and exact constant-input recursion, up to floating-point rounding. Discrete propagation uses the model matrices at Ts. SISO transport delays shift the response; the automatic horizon includes the delay.
+The outputs y and x have time in the first dimension, output or state in the second, and the excited input in the third. t is a time column. Without outputs, draws the Step Response, Amplitude over Time (seconds), one axes per I/O pair with a shared time axis, in place of the plot before it (also of a whole bode picture) unless hold is on. Several systems overlay, and without a time argument all curves of stable systems end at the longest automatic time. Continuous uniform-grid propagation uses one augmented matrix exponential and exact constant-input recursion, up to floating-point rounding. Discrete propagation uses the model matrices at Ts. SISO transport delays shift the response; the automatic horizon includes the delay.
 Automatic time: poles with abs(p)<=1e-10 are treated as integrators and contribute 10; other stable poles contribute 7/abs(real(p)); other unstable or purely imaginary poles contribute 10/abs(p). Use the largest contribution (10 if there are no poles). For discrete poles, p means log(z)/Ts, and a zero pole contributes no rate. Rates above the integrator threshold with abs(real(p))<=1e-10*abs(p) are treated as purely imaginary and contribute 10/abs(p), including rates obtained from discrete poles. Continuous grids use clamp(ceil(25*Tfinal*fastest_pole_rate)+1,100,10000) samples. Default discrete grids clamp floor(Tfinal/Ts)+1 to 100..10000 samples at Ts, extending or truncating the pole-derived horizon; static models use 101 samples. Explicit scalar final times use floor(Tfinal/Ts)+1 and requests exceeding 10000 samples are rejected. A supplied time vector must be uniform, start at zero and have 2..10000 samples; discrete spacing must equal Ts. A scalar positive final time uses the same sampling rule. Responses are limited to 256 states, 64 ports, 4 million combined state/output entries and bounded work.
 Example: G=tf(1,[1 0.4 1]); [y,t]=step(G,0:0.1:10)
 Example: G=tf(1,[1 1]); step(G,G,0:0.1:5)
@@ -12215,7 +12332,7 @@ Differences from MATLAB: Time vectors must be uniform and start at zero. Automat
 Impulse responses of an LTI model.
 Syntax: [y,t,x] = impulse(sys[,t_or_final_time])
 Syntax: impulse(sys1,sys2,...[,t_or_final_time])
-The outputs y and x have time in the first dimension, output or state in the second, and the excited input in the third. t is a time column. Without outputs, plots or overlays the responses with a shared time axis. Continuous responses return the regular part C*exp(A*t)*B; a direct-feedthrough Dirac delta is omitted. Discrete input is 1/Ts at the first sample and zero thereafter, so its sampled area is one. SISO transport delays shift the response.
+The outputs y and x have time in the first dimension, output or state in the second, and the excited input in the third. t is a time column. Without outputs, plots or overlays the responses with a shared time axis; without a time argument all curves of stable systems end at the longest automatic time. Continuous responses return the regular part C*exp(A*t)*B; a direct-feedthrough Dirac delta is omitted. Discrete input is 1/Ts at the first sample and zero thereafter, so its sampled area is one. SISO transport delays shift the response.
 Automatic time and bounds follow step: poles with abs(p)<=1e-10 are treated as integrators and contribute 10; other stable poles contribute 7/abs(real(p)), other unstable or imaginary poles 10/abs(p). Use the largest contribution; fallback 10 for static continuous models, 100*Ts for static discrete models. Discrete poles use log(z)/Ts. Rates above the integrator threshold with abs(real(p))<=1e-10*abs(p) are treated as purely imaginary and contribute 10/abs(p), including rates obtained from discrete poles. Continuous grids have clamp(ceil(25*Tfinal*fastest_pole_rate)+1,100,10000) points; discrete grids use floor(Tfinal/Ts)+1 at Ts (at most 10000). Default discrete counts are clamped to 100..10000 while keeping Ts, extending or truncating the horizon. Explicit grids must start at zero, be uniform and have 2..10000 points; discrete spacing is Ts.
 Example: G=tf(1,[1 0.4 1]); [y,t]=impulse(G,0:0.1:10)
 Differences from MATLAB: Continuous feedthrough impulses are omitted, and automatic grids differ. No impulse configuration options.
@@ -12252,7 +12369,7 @@ Differences from MATLAB: Thresholds are fixed at 10%-90% and 2%. Only the listed
 Magnitude and unwrapped phase of an LTI frequency response.
 Syntax: [mag,phase,w] = bode(sys[,w])
 Syntax: bode(sys1[,LineSpec1],sys2[,LineSpec2],...[,w][,Name,Value,...])
-mag is absolute amplitude and phase is unwrapped degrees. Returned arrays have dimensions outputs by inputs by frequencies (1x1xN for SISO). Without outputs, plots magnitude in dB above phase with logarithmic frequency, one pair of axes per I/O pair. Several systems overlay with optional per-system LineSpec strings, an optional frequency vector or {wmin,wmax} range, and trailing line Name/Value pairs applied to every line. Continuous evaluation uses s=j*w; discrete evaluation uses z=exp(j*w*Ts), with w in radians per model time unit. State-space evaluation reduces A to Hessenberg form once, then solves each shifted system without inversion; Rational models use polynomial evaluation for each channel. Transport delays contribute -w*tau radians, where tau is the total delay in seconds.
+mag is absolute amplitude and phase is unwrapped degrees. Returned arrays have dimensions outputs by inputs by frequencies (1x1xN for SISO). Without outputs, draws the Bode Diagram: Magnitude (dB) above Phase (deg) over one logarithmic Frequency (rad/s), one pair of axes per I/O pair. Several systems overlay with optional per-system LineSpec strings, an optional frequency vector or {wmin,wmax} range, and trailing line Name/Value pairs applied to every line. Continuous evaluation uses s=j*w; discrete evaluation uses z=exp(j*w*Ts), with w in rad/s. State-space evaluation reduces A to Hessenberg form once, then solves each shifted system without inversion; Rational models use polynomial evaluation for each channel. Transport delays contribute -w*tau radians, where tau is the total delay in seconds.
 Automatic frequency: 1000 logarithmic points from one decade below floor(log10(smallest pole/zero magnitude above 1e-10)) to one decade above ceil(log10(largest magnitude)); if no finite scales above 1e-10 exist use 0.01..100. Discrete scales are abs(log(z))/Ts; the upper endpoint is always exactly pi/Ts, evaluated at z=-1, and the lower endpoint is at least two decades below it. MIMO models use pole scales only. Explicit w is a strictly increasing nonnegative real vector of at most 10000 points; discrete frequencies cannot exceed pi/Ts.
 Models with zero inputs or zero outputs are rejected with an error; at least one input and one output are required.
 Example: G=tf(1,[1 0.4 1]); [mag,phase,w]=bode(G,logspace(-2,2,50))
@@ -12273,7 +12390,7 @@ Differences from MATLAB: No contour indentation around imaginary-axis poles; exa
 Evaluate a frequency grid and return complex LTI responses.
 Syntax: H = freqresp(sys,w)
 Returned arrays have dimensions outputs by inputs by frequencies (1x1xN for SISO). Continuous models evaluate s=j*w and discrete models evaluate z=exp(j*w*Ts). State-space models use one Hessenberg reduction followed by a pivoted solve per frequency. Exact poles are rejected.
-No automatic frequency grid: supply an increasing nonnegative vector of 1..10000 finite frequencies in radians per model time unit; discrete frequencies must not exceed pi/Ts. bode and nyquist provide automatic grids based on pole/zero decades.
+No automatic frequency grid: supply an increasing nonnegative vector of 1..10000 finite frequencies in rad/s; discrete frequencies must not exceed pi/Ts. bode and nyquist provide automatic grids based on pole/zero decades.
 Models with zero inputs or zero outputs are rejected with an error; at least one input and one output are required.
 Example: G=tf(1,[1 1]); H=freqresp(G,[0 1 10])
 Differences from MATLAB: Frequency units and multidimensional model arrays are unsupported.
@@ -12291,9 +12408,9 @@ Differences from MATLAB: Only finite scalar evaluation points and real-coefficie
 Classical SISO gain and phase margins.
 Syntax: [Gm,Pm,Wcg,Wcp] = margin(sys)
 Syntax: [Gm,Pm,Wcg,Wcp] = margin(mag,phase,w)
-Gm is an absolute gain factor at the negative-real-axis crossing Wcg; Pm is degrees from -180 at the unity-magnitude crossing Wcp. Frequencies are radians per model time unit. Among multiple crossings, selects gain closest to unity on a logarithmic scale and phase closest to zero. An absent crossing returns Inf for its margin and NaN for its frequency. Model crossings are bracketed on the automatic grid and refined by bisection; data crossings interpolate log magnitude and phase against log frequency (linear frequency when the left sample is zero).
+Gm is an absolute gain factor at the negative-real-axis crossing Wcg; Pm is degrees from -180 at the unity-magnitude crossing Wcp. Frequencies are in rad/s. Among multiple crossings, selects gain closest to unity on a logarithmic scale and phase closest to zero. An absent crossing returns Inf for its margin and NaN for its frequency. Model crossings are bracketed on the automatic grid and refined by bisection; data crossings interpolate log magnitude and phase against log frequency (linear frequency when the left sample is zero).
 Automatic frequency starts with the 1000-point bode grid based on pole/zero scales above 1e-10 (default 0.01..100). Continuous models expand both ends to bounds for the finite nonzero gain and phase crossing frequencies, with one extra decade on each side. Models with delays also sample the
-delay-induced phase turns within the bounded search grid. The expanded grid retains at least the original logarithmic density, up to 10000 points; requests exceeding this bound or representable coefficient/range limits require sampled frequency data. Discrete scales are abs(log(z))/Ts; the upper endpoint is always exactly pi/Ts, evaluated at z=-1, with at least two decades of span. A negative real H(-1) counts as a gain-margin crossing at that endpoint. Without outputs, both forms draw a Bode plot with margins in the title; multiple SISO models overlay. Data require nonnegative absolute magnitudes, unwrapped phase in degrees and strictly increasing nonnegative frequencies, all with equal length 2..10000.
+delay-induced phase turns within the bounded search grid. The expanded grid retains at least the original logarithmic density, up to 10000 points; requests exceeding this bound or representable coefficient/range limits require sampled frequency data. Discrete scales are abs(log(z))/Ts; the upper endpoint is always exactly pi/Ts, evaluated at z=-1, with at least two decades of span. A negative real H(-1) counts as a gain-margin crossing at that endpoint. Without outputs, both forms draw the Bode Diagram with the two margins in the second line of its title; multiple SISO models overlay. Data require nonnegative absolute magnitudes, unwrapped phase in degrees and strictly increasing nonnegative frequencies, all with equal length 2..10000.
 Models with zero inputs or zero outputs are rejected with an error; at least one input and one output are required.
 Example: G=tf(10,[1 6 11 6]); [Gm,Pm,Wcg,Wcp]=margin(G)
 Example: G=tf(2,[1 1 0]); margin(G)
@@ -12319,7 +12436,7 @@ Differences from MATLAB: grid bracketing can miss tangential or closely spaced c
 Nichols response: open-loop gain in dB against phase.
 Syntax: [mag,phase,w] = nichols(sys[,w])
 Syntax: nichols(sys1[,LineSpec1],sys2[,LineSpec2],...[,w])
-mag, phase and w are the arrays bode returns (absolute magnitude, unwrapped degrees, the same automatic grid). w may be a frequency vector or a range {wmin, wmax} (1000 logarithmic points, wmax clipped at pi/Ts for discrete models). Without outputs, plots 20*log10(mag) against phase on one axes per I/O pair with the title Nichols chart; several systems overlay with optional line specifications. The grid is off; ngrid adds Nichols grid lines.
+mag, phase and w are the arrays bode returns (absolute magnitude, unwrapped degrees, the same automatic grid). w may be a frequency vector or a range {wmin, wmax} (1000 logarithmic points, wmax clipped at pi/Ts for discrete models). Without outputs, plots 20*log10(mag) against phase on one axes per I/O pair with the title Nichols Chart; several systems overlay with optional line specifications. The grid is off; ngrid adds Nichols grid lines.
 Example: G=tf(1,[1 0.4 1]); [mag,phase,w]=nichols(G,logspace(-1,1,20))
 Example: nichols(tf(4,[1 2 1 0])); ngrid
 Differences from MATLAB: MIMO responses use flattened 2-D columns like bode; automatic grids and plots differ. No plot-option objects or model arrays.
@@ -12387,6 +12504,17 @@ Square-root balancing (Laub et al.) of the stable part: the gramians of sysb are
 Example: [sysb,g] = balreal(ss([-1 0;1 -2],[1;0],[0 1],0))
 Example: [sysb,g,T,Ti] = balreal(tf(1,[1 3 2]))
 Differences from MATLAB: no balredOptions object; the result is always an ss model.
+
+## canon
+Modal or companion state-space form of a model.
+Syntax: csys = canon(sys)
+Syntax: csys = canon(sys,'modal')
+Syntax: csys = canon(sys,'companion')
+Syntax: [csys,T] = canon(sys,type)
+csys has the same response as sys in the states xc = T*x, where x are the states of ss(sys). 'modal' (default): A is block diagonal, with p for a real pole and [re im; -im re] for a pair of complex poles, so every state or pair of states belongs to one mode; each mode has input and output gains of the same length. 'companion': the last column of A holds the characteristic polynomial with the opposite sign, ones stand below the diagonal and the first column of B is [1;0;...;0]; the model must be controllable from its first input. The companion form of a model with many or very different poles is sensitive to rounding: prefer the modal form for calculations.
+Example: csys = canon(tf([1 8],[1 6 25 0]),'modal'); csys.A
+Example: [csys,T] = canon(ss([-1 1;0 -2],[0;1],[1 0],0),'companion')
+Differences from MATLAB: equal or nearly equal poles are an error in the modal form (no larger blocks, no condition argument); the scaling of the modal states differs; state names are not kept.
 
 ## balred
 Reduce model order by balanced truncation or singular perturbation.
@@ -12484,7 +12612,7 @@ Syntax: [C,info] = pidtune(G,type)
 Syntax: [C,info] = pidtune(G,type,wc)
 Syntax: [C,info] = pidtune(G,type,opts)
 Syntax: [C,info] = pidtune(G,type,wc,opts)
-type is 'P', 'I', 'PI', 'PD', 'PDF', 'PID' or 'PIDF'. Returns a parallel pid object and info with fields Stable, CrossoverFrequency and PhaseMargin. opts comes from pidtuneOptions; its PhaseMargin (default 60 degrees) sets the target, and wc = [] keeps the default crossover. The gains differ from MATLAB's pidtune, which uses a different (unpublished) method. Rule used here: at the crossover wc the loop must satisfy abs(C(jwc)*G(jwc)) = 1 and angle = PhaseMargin - 180 degrees (-120 for the default 60). Integral types fix Ki = Kp*wc/10 (a 5.71 degree lag at wc), except PI with a given wc, which solves Kp and Ki for the target when the needed phase lies between -90 and 0 degrees; PDF and PIDF fix Tf = 1/(10*wc). P, I and PI have one free gain at the default wc: Kp (or Ki for I) gives abs(C*G) = 1, and the default wc is the frequency where the phase of G equals the target minus the controller's own phase (0 for P, -90 for I, -5.71 for PI), so the margin is exactly the target; with a given wc, P and I reach whatever margin results. PD, PDF, PID and PIDF solve Kp and Kd in closed form from the complex target; their default wc is where the phase of G is the target minus 30 degrees (-150 for a 60 degree margin). If the required phase never occurs, wc falls back to the gain crossover of G, then to 1 rad/s. The closed loop feedback(C*G,1) is checked; an unstable result (or one that needs negative gains) is an error.
+type is 'P', 'I', 'PI', 'PD', 'PDF', 'PID' or 'PIDF'. Returns a parallel pid object and info with fields Stable, CrossoverFrequency and PhaseMargin. opts comes from pidtuneOptions; its PhaseMargin (default 60 degrees) sets the target, and wc = [] keeps the default crossover. The gains differ from MATLAB's pidtune, which uses a different (unpublished) method. Rule used here: at the crossover wc the loop must satisfy abs(C(jwc)*G(jwc)) = 1 and angle = PhaseMargin - 180 degrees (-120 for the default 60). Integral types fix Ki = Kp*wc/10 (a 5.71 degree lag at wc), except PI with a given wc, which solves Kp and Ki for the target when the needed phase lies between -90 and 0 degrees; PDF and PIDF fix Tf = 1/(10*wc). P, I and PI have one free gain at the default wc: Kp (or Ki for I) gives abs(C*G) = 1, and the default wc is the frequency where the phase of G equals the target minus the controller's own phase (0 for P, -90 for I, -5.71 for PI), so the margin is exactly the target; with a given wc, P and I reach whatever margin results. PD, PDF, PID and PIDF solve Kp and Kd in closed form from the complex target; their default wc is where the phase of G is the target minus 30 degrees (-150 for a 60 degree margin). If the required phase never occurs, wc falls back to the gain crossover of G, then to 1 rad/s. For a stable plant the default wc is never above ten times its bandwidth (where the gain is 3 dB below the DC gain); the margin is then larger than the target. Where the plant needs no lead at wc, as a first-order plant, PD, PDF, PID and PIDF return Kd = 0 and the gains of P or PI. The closed loop feedback(C*G,1) is checked; an unstable result (or one that needs negative gains) is an error.
 Example: G=tf(1,[1 3 3 1]); [C,info]=pidtune(G,'PID')
 Example: [C,info]=pidtune(tf(1,[1 2 0]),'PI',0.5);
 Example: [C,info]=pidtune(tf(1,[1 3 3 1]),'PIDF',[],pidtuneOptions('PhaseMargin',45));
@@ -12542,21 +12670,25 @@ Example: [h,w] = tfestimate(1:64,filter([0.5 0.5],1,1:64));
 Differences from MATLAB: only H1 is implemented; no H2 estimator, confidence intervals, or frequency-vector grids. Finite arrays and pwelch resource limits apply. Finite segments can bias comparisons with a filter's exact response.
 
 ## spectrogram
-Complex short-time transforms and optional per-frame power density.
+Power over time and frequency: a picture, or the short-time transforms.
+Syntax: spectrogram(x,window,noverlap,nfft,fs,'yaxis')
 Syntax: [s,f,t] = spectrogram(x,window,noverlap,nfft)
 Syntax: [s,f,t,ps] = spectrogram(x,window,noverlap,nfft,fs)
-Returns raw windowed FFTs in columns, frequencies in a column and frame-center times in a row. Required segment parameters accept [] for pwelch defaults: symmetric Hamming of max(1,floor(2*N/9)) samples, 50 percent overlap, nfft=max(256,next power of two of window length). A scalar window selects a Hamming length. Uses complete frames, no boundary padding and no detrending. Default range is one-sided for real input, two-sided for complex input; trailing 'onesided', 'twosided', 'centered' select it. The fourth output is abs(s)^2/(fs*sum(window.^2)) with one-sided interior doubling. Without fs, frequency is radians/sample, times are samples, and density is power per radian/sample. 'power' selects squared-window-sum normalization. With fs, frequency is Hz and times are seconds. Request outputs; image plotting is unavailable.
+Without outputs, draws the power density of every frame as a picture in decibels, 10*log10(ps+eps), with a labelled color bar. 'yaxis' puts time on the horizontal and frequency on the vertical axis; 'xaxis', the default, puts frequency on the horizontal axis. With fs the axes count in Hz, kHz or MHz and in s or ms, without fs in samples and in multiples of pi rad/sample. With outputs, returns raw windowed FFTs in columns, frequencies in a column and frame-center times in a row, and ignores 'xaxis' and 'yaxis'. Segment parameters left out or [] take the pwelch defaults: symmetric Hamming of max(1,floor(2*N/9)) samples, 50 percent overlap, nfft=max(256,next power of two of window length). A scalar window selects a Hamming length. Uses complete frames, no boundary padding and no detrending. Default range is one-sided for real input, two-sided for complex input; trailing 'onesided', 'twosided', 'centered' select it. The fourth output is abs(s)^2/(fs*sum(window.^2)) with one-sided interior doubling. Without fs, frequency is radians/sample, times are samples, and density is power per radian/sample. 'power' selects squared-window-sum normalization. With fs, frequency is Hz and times are seconds.
 Example: [s,f,t,ps] = spectrogram(sin(1:128),hamming(32),16,64,100);
-Differences from MATLAB: vectors only; no image plots, reassignment, or frequency-vector grids. FFT length must be at least window length and at most 1048576; work and memory limits apply.
+Example: t = 0:0.001:2; x = sin(2*pi*(20*t+80*t.^2)); spectrogram(x,128,96,256,1000,'yaxis')
+Differences from MATLAB: vectors only; no reassignment, thresholds or frequency-vector grids. The time axis of the picture stays in seconds for long recordings. FFT length must be at least window length and at most 1048576; work and memory limits apply.
 
 ## stft
 Short-time Fourier transform with boundary padding.
+Syntax: stft(x,fs)
 Syntax: [s,f,t] = stft(x)
 Syntax: [s,f,t] = stft(x,fs,'Window',w,'OverlapLength',n,'FFTLength',m)
-Returns raw windowed FFTs in columns, frequencies in a column, and center times in a row. Defaults: symmetric Hann window of min(128,length(x)) samples, overlap=floor(3*window length/4), FFT length=window length, two-sided centered frequency ordering, no detrending. 'FrequencyRange' accepts 'centered', 'twosided', 'onesided' (real input only). Pads floor(window length/2) zeros at both ends and pads the tail to a whole hop. The first frame is centered at sample zero. Without fs, frequency is radians/sample and time is samples; fs selects Hz and seconds. Optional fourth output gives per-frame PSD. Request outputs; image plotting is unavailable.
+Without outputs, draws 20*log10(abs(s)+eps) as a picture with time on the horizontal and frequency on the vertical axis and a labelled color bar; the axes count as in spectrogram. With outputs, returns raw windowed FFTs in columns, frequencies in a column, and center times in a row. Defaults: symmetric Hann window of min(128,length(x)) samples, overlap=floor(3*window length/4), FFT length=window length, two-sided centered frequency ordering, no detrending. 'FrequencyRange' accepts 'centered', 'twosided', 'onesided' (real input only). Pads floor(window length/2) zeros at both ends and pads the tail to a whole hop. The first frame is centered at sample zero. Without fs, frequency is radians/sample and time is samples; fs selects Hz and seconds. Optional fourth output gives per-frame PSD.
 Example: [s,f,t] = stft(sin(1:128));
 Example: [s,f,t] = stft(1:64,100,'Window',hann(16),'OverlapLength',8,'FFTLength',32);
-Differences from MATLAB: vectors only, raw FFT normalization, explicit zero boundary padding, no image plots or timetable inputs. Output length after inversion can include padded tail samples. FFT, work, and memory limits apply.
+Example: stft(sin(2*pi*50*(0:0.001:1)),1000,'FrequencyRange','onesided')
+Differences from MATLAB: vectors only, raw FFT normalization, explicit zero boundary padding, no timetable inputs. Output length after inversion can include padded tail samples. FFT, work, and memory limits apply.
 
 ## istft
 Reconstruct a signal by weighted overlap-add of short-time transforms.
@@ -12680,7 +12812,7 @@ Differences from MATLAB: the stated mesh and jump conventions are explicit. Odd 
 ## firpm
 Design an equiripple FIR by iterative Remez exchange.
 Syntax: b = firpm(n,f,a[,w][,'bandpass'|'hilbert'|'differentiator'])
-Each increasing pair in f defines a constrained band relative to Nyquist; a supplies the two endpoint amplitudes per band and interpolates linearly inside it. w supplies one positive error weight per band, default one. 'bandpass' selects symmetric linear phase (also for lowpass, highpass and multiband responses). 'hilbert' selects antisymmetry. 'differentiator' also uses a(f) itself as the desired amplitude, with error weight w/f on bands with nonzero desired amplitudes; [0 pi] over [0 1] requests magnitude omega in radians/sample. Odd/even tap counts cover symmetry types I-IV. Follows alternating-error exchange (McClellan, Parks and Rabiner, 1973), using barycentric Lagrange interpolation on a dense mesh of 128 points per independent coefficient. Both edges of every band are candidates; the exchange retains the largest alternating errors. A failed or unconverged exchange returns an error.
+Each increasing pair in f defines a constrained band relative to Nyquist; a supplies the two endpoint amplitudes per band and interpolates linearly inside it. w supplies one positive error weight per band, default one. 'bandpass' selects symmetric linear phase (also for lowpass, highpass and multiband responses). 'hilbert' selects antisymmetry. 'differentiator' also uses a(f) itself as the desired amplitude, with error weight w/f on bands with nonzero desired amplitudes; [0 pi] over [0 1] requests magnitude omega in radians/sample. Odd/even tap counts cover symmetry types I-IV. Follows alternating-error exchange (McClellan, Parks and Rabiner, 1973), using barycentric Lagrange interpolation on a dense mesh of 128 points per independent coefficient. Both edges of every band are candidates; the exchange retains the largest alternating errors. A failed or unconverged exchange returns an error, and so does a design that rounding has destroyed: bands that cover little of 0..1 need a low order.
 Example: b = firpm(32,[0 0.3 0.45 1],[1 1 0 0]);
 Example: b = firpm(31,[0.1 1],[1 1],'hilbert');
 Example: b = firpm(21,[0 1],[0 pi],'differentiator');
@@ -12714,8 +12846,10 @@ Differences from MATLAB: bounded 2-D string storage (65536 elements, 2 MiB text)
 ## ismissing
 Identify numeric NaNs, empty char rows in cellstr, or missing string elements.
 Syntax: tf = ismissing(s)
-Returns a logical array with the same shape.
+Syntax: tf = ismissing(s, indicator)
+Returns a logical array with the same shape. With indicator (numbers for a numeric array; a string array, cell array or text for strings and cellstr) the elements equal to one of its values count as missing instead of the standard ones.
 Example: ismissing(["a" missing])
+Example: ismissing(["a" "n/a"], "n/a")   % [false true]
 Differences from MATLAB: bounded 2-D string storage (65536 elements, 2 MiB text); MAT persistence and N-D strings are not implemented.
 
 
@@ -12795,7 +12929,9 @@ Syntax: [y,m,d] = split(cd,{'years','months','days'})
 For calendarDuration input, split returns numeric years, months and days, and optionally a duration for the time unit; units must be unique and in calendar order.
 Example: [y,m,d] = split(calendarDuration(1,2,3),{'years','months','days'})
 A scalar becomes a column. Column vectors add a second axis with equal piece counts. Row vectors and matrices requiring a third axis are unsupported. Repeated delimiters collapse by default; pass 'CollapseDelimiters',false to retain empty pieces.
+The delimiter can be a string array or a cell array of texts: the text is cut at each of them, and where several fit at one place the first in the list counts.
 Example: split("a,b",",")
+Example: split("a,b;c",["," ";"])   % ["a"; "b"; "c"]
 Differences from MATLAB: bounded 2-D string storage (65536 elements, 2 MiB text); MAT persistence and N-D strings are not implemented.
 
 
@@ -13063,7 +13199,7 @@ Syntax: colormap name
 Syntax: colormap(map)
 Syntax: colormap(target, map)
 Syntax: map = colormap
-name is one of viridis, parula, gray, hot, cool, jet, hsv, bone, copper, winter, spring, summer, autumn, pink, lines, white, colorcube, prism, flag or default; map is an n-by-3 matrix of RGB values in [0,1]. With a figure (or no) target the map applies to every axes of the figure; with an axes handle only to that axes. colormap with no arguments returns the current map, 256 rows by default.
+name is one of viridis, turbo, parula, gray, hot, cool, jet, hsv, bone, copper, winter, spring, summer, autumn, pink, lines, white, colorcube, prism, flag or default; map is an n-by-3 matrix of RGB values in [0,1]. With a figure (or no) target the map applies to every axes of the figure; with an axes handle only to that axes. colormap with no arguments returns the current map, 256 rows by default.
 Example: colormap('hot'); m = colormap; size(m)   % [256 3]
 Example: colormap(gray(8)); m = colormap; m(end,:)   % [1 1 1]
 Differences from MATLAB: The default map is viridis (van der Walt and Smith, CC0), not parula; the name parula gives viridis too. colormap(...) only returns a value in the no-argument form.
@@ -13184,6 +13320,14 @@ Syntax: map = viridis(n)
 Returns an n-by-3 matrix of RGB rows (256 by default), interpolated from the published 256-entry viridis table (van der Walt and Smith, 2015, released CC0). It is MatRust's default colormap.
 Example: m = viridis(3); size(m)   % [3 3]
 Differences from MATLAB: MATLAB has no viridis function; it is provided because its table may be reproduced.
+
+## turbo
+Turbo colormap: dark blue through green and yellow to dark red.
+Syntax: map = turbo
+Syntax: map = turbo(n)
+Returns an n-by-3 matrix of RGB rows (256 by default), interpolated from the published 256-entry turbo table (Anton Mikhailov, Google, 2019, Apache License 2.0).
+Example: m = turbo(5); size(m)   % [5 3]
+Differences from MATLAB: none known for the default size.
 
 ## parula
 Default colormap under MATLAB's name; gives viridis in MatRust.
@@ -13351,13 +13495,16 @@ Differences from MATLAB: at most 3000 rows and 24 columns. Face colours come fro
 Horizontal bar plot.
 Syntax: b = barh(y)
 Syntax: b = barh(x, y)
+Syntax: b = barh(names, y)
 Syntax: b = barh(..., width)
 Syntax: b = barh(..., 'grouped')
 Syntax: b = barh(..., 'stacked')
 Syntax: b = barh(..., Name, Value)
 Draws one horizontal bar per element of y at the positions x (default 1:n). A matrix y gives one bar series per column, grouped side by side or stacked. Options: BarWidth (default 0.8), BaseValue, BarLayout, FaceColor, EdgeColor, LineWidth and DisplayName. get answers XData, YData, BarWidth, BaseValue, BarLayout and Horizontal.
+names is a string array or a cell array of different texts: the bars stand at 1, 2, ... in this order and have the names as tick labels.
 Example: b = barh([3 5 2]); get(b, 'Horizontal')   % 'on'
 Example: barh([1 2; 3 4], 'stacked');
+Example: barh(["old" "new"], [3 5]);
 Differences from MATLAB: at most 2500 groups and 32 series. No baseline object.
 
 ## pie
@@ -13366,7 +13513,7 @@ Syntax: p = pie(x)
 Syntax: p = pie(x, explode)
 Syntax: p = pie(x, labels)
 Syntax: p = pie(x, explode, labels)
-Draws one slice per nonzero element of x, clockwise from 12 o'clock. When sum(x) is less than 1 the values are fractions and the pie is partial. Slices are labelled with their percentage (round(100*x/sum(x)), "< 1%" for tiny slices), inside the slice from 6 % up and outside below 6 %; labels is a cell array of texts used instead. Nonzero explode entries offset their slices. p holds a patch and a text handle per slice.
+Draws one slice per nonzero element of x, clockwise from 12 o'clock. When sum(x) is less than 1 the values are fractions and the pie is partial. Slices are labelled with their percentage (round(100*x/sum(x)), "< 1%" for tiny slices), inside the slice from 6 % up and outside below 6 %; labels is a cell array or string array of texts used instead. Nonzero explode entries offset their slices. p holds a patch and a text handle per slice.
 Example: p = pie([1 2 3 4]); numel(p)   % 8
 Example: pie([0.2 0.3], [1 0], {'first', 'second'});
 Differences from MATLAB: slice colours come from the plot palette, not the colormap. Labels are figure textboxes placed for the default figure size. The pie is drawn on Cartesian axes with the tick labels hidden.
@@ -13528,7 +13675,7 @@ Heatmap of a matrix.
 Syntax: h = heatmap(cdata)
 Syntax: h = heatmap(xvalues, yvalues, cdata)
 Syntax: h = heatmap(..., Name, Value)
-Draws one coloured cell per element of cdata, row 1 at the top, with the value written in each cell and a colour scale on the right. xvalues and yvalues (cell arrays of texts or numbers) label the columns and rows. Options: ColorLimits, CellLabelColor ('none' hides the cell values), ColorbarVisible, Title, XLabel and YLabel. NaN cells are grey. get answers ColorData, ColorLimits and CellLabelColor.
+Draws one coloured cell per element of cdata, row 1 at the top, with the value written in each cell and a colour scale on the right. xvalues and yvalues (string arrays, cell arrays of texts, or numbers) label the columns and rows. Options: ColorLimits, CellLabelColor ('none' hides the cell values), ColorbarVisible, Title, XLabel and YLabel. NaN cells are grey. get answers ColorData, ColorLimits and CellLabelColor.
 Example: h = heatmap([1 2; 3 4]); get(h, 'ColorData')   % [1 2; 3 4]
 Example: heatmap({'a', 'b'}, {'x', 'y'}, magic(2), 'Title', 'Counts');
 Differences from MATLAB: the colour scale is a 16-step sequential ramp from the first plot-palette colour, not a colormap. Labels are figure textboxes (at most 64 per figure): cell values are left out when they do not fit, and category labels too for large matrices. At most 100 by 100 cells. The cells are drawn on Cartesian axes with the tick labels hidden.
@@ -13884,6 +14031,13 @@ Reads .xlsx, .xlsm, .xlsb or .xls files. sheet is a sheet name or 1-based index 
 Example: [num, txt] = xlsread('book.xlsx', 'Data')   % numbers and header text of sheet Data
 Differences from MATLAB: No Excel automation: no interactive selection (-1), no custom processing function and no formula evaluation (stored cached results are read). Error cells read as NaN; dates read as Excel serial numbers. raw is limited to 65536 cells; an .xls workbook is read whole and is limited to 16777216 cells over all its sheets.
 
+## sheetnames
+List the sheet names of a spreadsheet file.
+Syntax: names = sheetnames('book.xlsx')
+Reads .xlsx, .xlsm, .xlsb or .xls files and returns the names as a string column, in the order of the tabs. Chart sheets are listed too. readcell, readmatrix and xlsread accept each name as their sheet.
+Example: xlswrite('book.xlsx', [1 2; 3 4], 'Data'); names = sheetnames('book.xlsx'), delete('book.xlsx')
+Differences from MATLAB: Text files, datastores and remote files are not supported.
+
 ## xlswrite
 Write a matrix or cell array to a spreadsheet (legacy form).
 Syntax: xlswrite('book.xlsx', A)
@@ -13902,9 +14056,10 @@ Syntax: data = webread(url)
 Syntax: data = webread(url, name1, value1, ...)
 Syntax: data = webread(..., options)
 Name/value pairs are added to the URL as a percent-encoded query (numeric values as comma-separated numbers). options comes from weboptions. With ContentType 'auto', a JSON response (application/json or +json) is decoded as jsondecode does, a text response (text/*, XML, JavaScript) is returned as a character vector and anything else as a uint8 column vector of the bytes. ContentType 'text', 'json' and 'binary' force one of these; 'raw' returns text responses as text without decoding JSON. Redirects are followed (at most 10). A status of 400 or more is an error.
+Character rows longer than 65,536 UTF-16 units can be returned, but MAT-file saving, regular expressions and operations that construct a new long row have lower limits.
 Example: data = webread('https://api.example.org/items', 'page', 2)   % decoded JSON struct
 Example: html = webread('https://example.org', weboptions('Timeout', 20))
-Differences from MATLAB: Requests run through the system curl program (Windows 10 and later, macOS and most Linux systems include it); there is no webread in the browser console. GET only; no Username/Password, key or certificate options. Images, audio, tables and XML documents are not parsed (ContentType 'image', 'audio', 'table', 'xmldom'); image and audio responses come back as uint8 bytes. Responses are limited to 64 MiB.
+Differences from MATLAB: Requests run through the system curl program (Windows 10 and later, macOS and most Linux systems include it); there is no webread in the browser console. GET only; no Username/Password, key or certificate options. Images, audio, tables and XML documents are not parsed (ContentType 'image', 'audio', 'table', 'xmldom'); image and audio responses come back as uint8 bytes. Character decoding supports UTF-8, US-ASCII, ISO-8859-1 and windows-1252; other charsets error unless ContentType is 'binary'. Responses are limited to 64 MiB.
 
 ## websave
 Save content from a web service to a file.
@@ -14081,6 +14236,24 @@ Returns a 1-based permutation found by a pseudo-peripheral breadth-first travers
 Example: p = symrcm(sparse([1 1 0; 1 1 1; 0 1 1]))
 Differences from MATLAB: none known.
 
+## numgrid
+Number the grid points inside a region.
+Syntax: G = numgrid(region, n)
+Puts an n-by-n grid over the square from -1 to 1. Points inside the region are numbered down the columns; all others, and the border, are 0. region is 'S' (the square), 'L' (the square without its lower left quarter) or 'D' (the disc of radius 1). delsq turns the grid into a matrix.
+Example: numgrid('S', 4)   % [0 0 0 0; 0 1 3 0; 0 2 4 0; 0 0 0 0]
+Example: G = numgrid('L', 32); max(G(:))   % 675
+See also: delsq, spy
+Differences from MATLAB: The regions 'A', 'B', 'C', 'H' and 'N' are not implemented.
+
+## delsq
+Five-point difference Laplacian on a numbered grid.
+Syntax: A = delsq(G)
+Gives a sparse symmetric matrix with 4 on the diagonal and -1 for each pair of points that are neighbours in a row or column of G. A/h^2 approximates minus the Laplacian with zero values outside the region, for a grid with the step h. G holds the numbers 1, 2, 3, ... of its points, as numgrid makes them, and 0 elsewhere.
+Example: full(delsq(numgrid('S', 4)))   % [4 -1 -1 0; -1 4 0 -1; -1 0 4 -1; 0 -1 -1 4]
+Example: A = delsq(numgrid('D', 20)); u = A \ ones(size(A,1),1); max(u) > 0
+See also: numgrid, del2, sparse
+Differences from MATLAB: The points must be numbered 1, 2, 3, ... without gaps.
+
 ## ichol
 Incomplete Cholesky factorization of a sparse matrix.
 Syntax: L = ichol(A)
@@ -14120,7 +14293,7 @@ Example: Age = [31; 45]; T = table(Age); T.Height = [1.6; 1.8]; T.Age(2)   % 45
 Example: T = table([1; 2; 3], 'RowNames', {'a', 'b', 'c'}); T({'c', 'a'}, :)   % rows c and a
 Example: T = table([3; 1; 2], [10; 20; 30]); S = T(T.Var1 > 1, :)   % 2x2 table
 Example: T = table([1; 2]); T(end+1, :) = {3}; height(T)   % 3
-Differences from MATLAB: Part 1 of tables. Not supported yet (planned): joins (join, innerjoin, outerjoin), groupsummary, varfun and rowfun, timetable, readtable datetime detection, xlsx tables, categorical variables, the 'Size'/'VariableTypes' constructor, nested tables, sparse, function handle and graphics handle variables (a cell variable may hold handles) and growing a table by assigning past the end of one variable. Tables cannot be saved to MAT files yet. A brace write into a cell variable takes a non-cell value as the content of one cell. Wide tables are not wrapped to the console width.
+Differences from MATLAB: Part 1 of tables. Not supported yet (planned): joins (join, innerjoin, outerjoin), groupsummary, varfun and rowfun, timetable, xlsx tables, categorical variables, the 'Size'/'VariableTypes' constructor, nested tables, sparse, function handle and graphics handle variables (a cell variable may hold handles) and growing a table by assigning past the end of one variable. Tables cannot be saved to MAT files yet. A brace write into a cell variable takes a non-cell value as the content of one cell. Wide tables are not wrapped to the console width.
 
 ## table.disp
 Display table variable names and their row values.
@@ -14310,10 +14483,11 @@ Differences from MATLAB: 2-D arrays only.
 Fill missing entries.
 Syntax: [F, TF] = fillmissing(A, 'constant', v)
 Syntax: F = fillmissing(A, method, dim, 'EndValues', ev)
+Syntax: F = fillmissing(A, 'movmean', window)
 Syntax: F = fillmissing(T, method, 'DataVariables', vars)
-Methods: constant, previous, next, nearest, linear (double data). Each column (or dim) is filled on its own; 'EndValues' is 'extrap' (default: the method itself, linear extrapolates), 'none', 'previous', 'next', 'nearest' or a constant. For tables a constant may give one value per variable.
+Methods: constant, previous, next, nearest; for double data also linear, spline, pchip, makima (curves through the known values) and movmean, movmedian. The moving methods need WINDOW, a number of entries or [before after], and take the mean or median of the known values in it; a window without a known value leaves the entry missing. Each column (or dim) is filled on its own; 'EndValues' is 'extrap' (default: the method itself, linear and the curves extrapolate), 'none', 'previous', 'next', 'nearest' or a constant. For tables a constant may give one value per variable.
 Example: fillmissing([NaN 1 NaN 3], 'linear')   % [0 1 2 3]
-Differences from MATLAB: No spline/pchip/makima/moving methods, SamplePoints, MaxGap or MissingLocations; 2-D arrays only.
+Differences from MATLAB: No knn method, SamplePoints, MaxGap or MissingLocations; entries count as equally spaced, also in a timetable; 2-D arrays only.
 
 ## standardizeMissing
 Replace indicator values with the standard missing value.
@@ -14329,15 +14503,19 @@ Syntax: T = readtable(filename)
 Syntax: T = readtable(filename, 'Delimiter', d, 'ReadVariableNames', tf, 'NumHeaderLines', n, 'TextType', type)
 Syntax: T = readtable(filename, opts)
 Syntax: T = readtable(filename, opts, 'ReadVariableNames', tf)
+Syntax: T = readtable(filename, opts, 'ReadRowNames', tf)
+Use LineEnding for a custom text record separator. With ExtraColumnsRule set to 'wrap', extra fields continue on the next row.
 Syntax: T = readtable(filename, 'Range', r, 'Sheet', s, 'DataLines', lines, 'VariableNamesLine', k, 'SelectedVariableNames', names, 'DatetimeType', type, 'TreatAsMissing', texts, 'MissingRule', rule)
-With import options from detectImportOptions (or with any option beyond Delimiter, ReadVariableNames, NumHeaderLines and TextType, or for a spreadsheet), the file is read as those options say: the selected variables in the order of SelectedVariableNames, each converted to its type (double, single, integer, logical, char, string, datetime, duration, categorical), the data lines (DataLines) or cells (Sheet, DataRange), variable units from VariableUnitsLine, row names from RowNamesColumn, empty fields and TreatAsMissing texts as missing, MissingRule and ImportErrorRule ('fill' with the FillValue, 'error', 'omitrow', 'omitvar'), and extra fields per ExtraColumnsRule. Without options the detection of detectImportOptions is used (dates, durations and decimal commas are recognized there).
-Without those options the file is read as readcell reads it (delimiter detection, quoted fields, empty fields; blank lines are skipped). After NumHeaderLines lines, the first line holds the variable names (unless 'ReadVariableNames', false gives Var1, Var2, ...); names are made valid: blanks are removed and the next letter capitalized, other invalid characters become '_', a name not starting with a letter gets an 'x' prefix, an empty name is Var<k>, and later duplicates get _1, _2, ... (a name equal to 'Properties', 'Row' or 'Variables' is renamed the same way: Row_1). A column of numbers and empty fields becomes a double variable (empty is NaN); a column with only empty fields, and every column of a file with no data lines, is double too (as in MATLAB). Any other column a cellstr variable ('' for empty fields), or a string variable with 'TextType', 'string' (<missing> for empty fields).
+With import options from detectImportOptions (or with any option beyond Delimiter, ReadVariableNames, NumHeaderLines and TextType, or for a spreadsheet), the file is read as those options say: the selected variables in the order of SelectedVariableNames, each converted to its type (double, single, integer, logical, char, string, datetime, duration, categorical), the data lines (DataLines) or cells (Sheet, DataRange), variable units from VariableUnitsLine or VariableUnitsRange, variable descriptions from VariableDescriptionsLine or VariableDescriptionsRange, row names from RowNamesColumn or RowNamesRange, empty fields and TreatAsMissing texts as missing, MissingRule and ImportErrorRule ('fill' with the FillValue, 'error', 'omitrow', 'omitvar'), and extra fields per ExtraColumnsRule. Without options the detection of detectImportOptions is used (dates, durations and decimal commas are recognized there).
+Without those options the file is read as readcell reads it (delimiter detection, quoted fields, empty fields; blank lines are skipped). After NumHeaderLines lines, the first line holds the variable names (unless 'ReadVariableNames', false gives Var1, Var2, ...); names are made valid: blanks are removed and the next letter capitalized, other invalid characters become '_', a name not starting with a letter gets an 'x' prefix, an empty name is Var<k>, and later duplicates get _1, _2, ... (a name equal to 'Properties', 'Row' or 'Variables' is renamed the same way: Row_1). A column of numbers and empty fields becomes a double variable (empty is NaN); a column with only empty fields, and every column of a file with no data lines, is double too (as in MATLAB). A column of dates in one form becomes a datetime variable (empty and NaT are NaT) and a column of durations such as 00:01:30 a duration variable (empty and NaN are NaN); the forms are those of detectImportOptions. Any other column is a cellstr variable ('' for empty fields), or a string variable with 'TextType', 'string' (<missing> for empty fields).
 Example: writetable(table([1; 2], {'a'; 'b'}, 'VariableNames', {'x', 'y'}), 'parts.csv'); T = readtable('parts.csv')   % 2x2 table
-Differences from MATLAB: readtable(filename) with only the original four options keeps its earlier rules: dates and times stay text, quoted numbers stay text, and numbers in a text column are shown as numbers print. Text variables (cellstr) hold at most 65536 rows (use 'TextType', 'string' for more). Variable names must be valid identifiers, so 'VariableNamingRule', 'preserve' names are made valid in the table. No Format option, 'ExtraColumnsRule', 'wrap' or named ranges; spreadsheet dates stored as numbers read as Excel serial dates only in datetime variables.
+Example: writelines(["time,volts", "2026-03-02 09:00:10,20", "2026-03-02 09:01:20,30"], 'log.csv'); T = readtable('log.csv'); T.time(2) - T.time(1)   % 00:01:10
+Differences from MATLAB: readtable(filename) with only the original four options keeps its earlier rules: quoted numbers stay text, and numbers in a text column are shown as numbers print. Text variables (cellstr) hold at most 65536 rows (use 'TextType', 'string' for more). Variable names must be valid identifiers, so 'VariableNamingRule', 'preserve' names are made valid in the table. No Format option or named ranges; spreadsheet dates stored as numbers read as Excel serial dates only in datetime variables.
 
 ## detectImportOptions
 Detect how to import a delimited text file or a spreadsheet.
 Syntax: opts = detectImportOptions(filename)
+Syntax: opts = detectImportOptions(filename, 'LineEnding', ending, 'VariableDescriptionsLine', k)
 Syntax: opts = detectImportOptions(filename, 'FileType', type, 'Delimiter', d, 'NumHeaderLines', n, 'ReadVariableNames', tf)
 Syntax: opts = detectImportOptions(filename, 'Sheet', s, 'Range', r, 'VariableNamingRule', rule, 'TextType', type, 'DatetimeType', type)
 Returns a matlab.io.text.DelimitedTextImportOptions object for text files and a matlab.io.spreadsheet.SpreadsheetImportOptions object for .xlsx, .xlsm, .xlsb and .xls files (or 'FileType', 'spreadsheet'). For text files, delimiter detection picks the comma, tab, semicolon or bar that gives the most sampled lines the same number of fields. Space is the fallback when none of those delimiters occurs. Delimiter also accepts ' ', 'space', 'whitespace' or a list of delimiters such as {' ', '\t'}. When space is a delimiter, runs of spaces and tabs are joined by default and leading and trailing whitespace is ignored. Detection also finds header lines (lines before the first line with that many fields), the variable-names line (a first line holding only text), a units line (a text line after the names over numeric data), the first data line, and each column's type: 'double' (numbers, Inf, NaN; also numbers with a decimal comma, which set DecimalSeparator ','; a column of mostly numbers whose other texts become import errors), 'datetime' (ISO forms such as 2024-01-15 or 2024-01-15T08:30:00, MM/dd/yyyy, dd/MM/yyyy when a day exceeds 12, dd.MM.yyyy, dd-MMM-yyyy), 'duration' (hh:mm:ss), otherwise text ('char', or 'string' with 'TextType', 'string'); categorical is never detected. Read and change the result with dot names (opts.SelectedVariableNames = {...}, opts.DataLines = [3 Inf], opts.VariableNames{2} = 'T'); options objects are values: changing a copy leaves the original as it was. Also accepted: 'DecimalSeparator', 'ThousandsSeparator', 'TreatAsMissing', 'MissingRule', 'ImportErrorRule', 'EmptyLineRule', 'ExtraColumnsRule', 'Whitespace', 'CommentStyle', 'VariableNamesLine', 'VariableUnitsLine', 'DataLines', 'SelectedVariableNames', 'RowNamesColumn', 'ReadRowNames' and the three DelimitersRule options.
@@ -15014,6 +15192,13 @@ Options also include Ctrs, Edges and NParams. Default bins are ten equal-width b
 Example: [h,p,s] = chi2gof([1 2 3],'Ctrs',[1 2 3],'Frequency',[10 20 30],'Expected',[20 20 20],'EMin',0)
 Differences from MATLAB: vectors only; distribution objects are not supported yet.
 
+## crosstab
+Counts of observations by two or more grouping variables, with a test of independence.
+Syntax: [tbl,chi2,p,labels] = crosstab(x1,x2[,...,xn])
+Each input holds one value per observation; all have the same number of observations. tbl(i,j) counts the observations in group i of x1 and group j of x2; more inputs give more dimensions. Groups of numbers and logical values are sorted, those of a categorical array follow its categories, and those of text (string array, cell array of character vectors, rows of a character matrix) follow their first appearance. Observations with a missing value are not counted. chi2 is Pearson's chi-square statistic for independence of the variables and p its probability, both NaN when nothing was counted; groups without observations do not add to them. labels is a cell array with the group names of each input in its column, filled up with empty cells.
+Example: [tbl,chi2,p,labels] = crosstab([1 1 2 2 2 1],{'a','b','b','b','b','a'})
+Differences from MATLAB: table inputs, the options IncludeMissingGroups and OutputFormat, and dates or durations are not supported yet.
+
 ## ranksum
 Wilcoxon rank-sum test with tied midranks.
 Syntax: [p,h,stats] = ranksum(x,y[,'Alpha',a,'Tail',tail,'Method',method])
@@ -15334,7 +15519,7 @@ Create text or numeric edit field component.
 Syntax: ef = uieditfield
 Syntax: ef = uieditfield(parent, Name, Value)
 Syntax: ef = uieditfield(parent, style, Name, Value)
-Creates a single-line text ('text', default; Value, Editable, Placeholder) or numeric ('numeric'; Value, Limits, ValueDisplayFormat, LowerLimitInclusive, UpperLimitInclusive, RoundFractionalValues, Editable) edit field with ValueChangedFcn and ValueChangingFcn.
+Creates a single-line text ('text', default; Value, Editable, Placeholder) or numeric ('numeric'; Value, Limits, ValueDisplayFormat, LowerLimitInclusive, UpperLimitInclusive, RoundFractionalValues, Editable) edit field with ValueChangedFcn and ValueChangingFcn. In a text field ValueChangingFcn runs while you type, with the text in event.Value; ValueChangedFcn runs once when you press Enter or leave the field.
 Example: fig = uifigure; ef = uieditfield(fig, 'numeric', 'Limits', [0 10], 'Value', 5); ef.Value; delete(fig)
 Differences from MATLAB: CharacterLimits, AllowEmpty, and font colour/alignment styling properties are not supported yet.
 
@@ -15342,7 +15527,7 @@ Differences from MATLAB: CharacterLimits, AllowEmpty, and font colour/alignment 
 Create multiline text area component.
 Syntax: ta = uitextarea
 Syntax: ta = uitextarea(parent, Name, Value)
-Stores multiline text as a column cell array of character vectors in Value, with Editable, WordWrap, ValueChangedFcn, and ValueChangingFcn.
+Stores multiline text as a column cell array of character vectors in Value, with Editable, WordWrap, ValueChangedFcn, and ValueChangingFcn. ValueChangingFcn runs while you type; ValueChangedFcn runs once when you leave the text area.
 Example: fig = uifigure; ta = uitextarea(fig, 'Value', {'Line 1', 'Line 2'}); numel(ta.Value); delete(fig)
 Differences from MATLAB: Placeholder, HorizontalAlignment, and programmatic scrolling are not supported yet.
 
@@ -15391,7 +15576,7 @@ Create slider component.
 Syntax: sld = uislider
 Syntax: sld = uislider(parent, Name, Value)
 Syntax: sld = uislider(parent, 'slider', Name, Value)
-Selects a numeric Value within Limits with MajorTicks, Orientation ('horizontal' or 'vertical'), ValueChangedFcn, and ValueChangingFcn.
+Selects a numeric Value within Limits with MajorTicks, Orientation ('horizontal' or 'vertical'), ValueChangedFcn, and ValueChangingFcn. While the handle moves, ValueChangingFcn runs with the new number in event.Value and Value keeps the old one; when the handle is released, Value changes and ValueChangedFcn runs once.
 Example: fig = uifigure; sld = uislider(fig, 'Limits', [0 10], 'Value', 4); sld.Value; delete(fig)
 Differences from MATLAB: 'range' slider style, minor ticks, MajorTickLabels, and Step are not supported yet.
 
@@ -15539,9 +15724,10 @@ Box plot of data columns or groups.
 Syntax: boxplot(x)
 Syntax: boxplot(x, g)
 Syntax: h = boxplot(x, 'Labels', labels, 'Whisker', w)
-Each column of a matrix, or each group of g (numbers, text or categorical), gets one box at x = 1, 2, ...: the box spans the 25th to 75th percentiles (prctile midpoint rule), a red line marks the median, dashed whiskers reach the most extreme points within w (default 1.5) interquartile ranges, and red + marks the outliers beyond them. h is 7-by-k: upper and lower whisker, upper and lower adjacent value, box, median, outliers.
+Each column of a matrix, or each group of g (numbers, text or categorical), gets one box at x = 1, 2, ...: the box spans the 25th to 75th percentiles (prctile midpoint rule), a red line marks the median, dashed whiskers reach the most extreme points within w (default 1.5) interquartile ranges, and red + marks the outliers beyond them. Below each box stands its label: the entry of labels (a string array, cell array or character matrix with one text per box), the name of the group, or the column number. h is 7-by-k: upper and lower whisker, upper and lower adjacent value, box, median, outliers.
 Example: h = boxplot([1 2 3 4 5 6 7 8 9 30]');   % 30 is an outlier
-Differences from MATLAB: Group labels are not drawn as tick labels yet; notches, 'PlotStyle', 'Orientation' and other options are not supported yet.
+Example: boxplot([1 2; 3 4; 5 9], 'Labels', ["before" "after"]);
+Differences from MATLAB: notches, 'PlotStyle', 'Orientation' and other options are not supported yet.
 
 ## histfit
 Histogram with a fitted distribution curve.
@@ -15783,10 +15969,11 @@ Fit a nearest-neighbour classification model.
 Syntax: mdl = fitcknn(X,Y)
 Syntax: mdl = fitcknn(tbl,'ResponseVarName')
 Syntax: mdl = fitcknn(tbl,Y)
-Syntax: mdl = fitcknn(X,Y,'NumNeighbors',k,'Distance',metric,'Standardize',true)
-Distances are euclidean (default), cityblock, chebychev and minkowski (exponent 2). Scores are neighbour class fractions in sorted ClassNames order; ties choose the first class. Labels preserve their numeric, logical, cellstr, string or categorical type. Common properties are ClassNames, ResponseName, PredictorNames, NumObservations, X and Y. Numeric table predictor columns are supported; prediction tables select training predictor names in training order.
+Syntax: mdl = fitcknn(X,Y,'NumNeighbors',k,'Distance',metric,'DistanceWeight',weight,'Standardize',true)
+Distances are euclidean (default), cityblock, chebychev, minkowski (exponent 2) and cosine (one minus the cosine of the angle between two rows). DistanceWeight is equal (default, one vote per neighbour), inverse (1/d) or squaredinverse (1/d^2); a neighbour at distance zero outweighs every other one. Scores are the shares of the votes in sorted ClassNames order; ties choose the first class. NumNeighbors, Distance and DistanceWeight can be read back. Labels preserve their numeric, logical, cellstr, string or categorical type. Common properties are ClassNames, ResponseName, PredictorNames, NumObservations, X and Y. Numeric table predictor columns are supported; prediction tables select training predictor names in training order.
 Example: mdl=fitcknn([0;2],[1;2]); [label,score]=predict(mdl,1)
-Differences from MATLAB: advanced distance weights and custom metrics are unsupported. Training is bounded to 20000 rows, 512 predictors, 2000000 elements and 256 classes; prediction comparison work is bounded, so large queries should be batched.
+Example: mdl=fitcknn([1 0;0 1;1 1],[1;2;3],'Distance','cosine','DistanceWeight','inverse'); label=predict(mdl,[3 0.1])
+Differences from MATLAB: distance weights and metrics given as functions are unsupported. The cosine distance needs rows with at least one nonzero predictor. Training is bounded to 20000 rows, 512 predictors, 2000000 elements and 256 classes; prediction comparison work is bounded, so large queries should be batched.
 
 ## fitctree
 Fit a CART classification tree using Gini impurity.
@@ -15794,7 +15981,7 @@ Syntax: mdl = fitctree(X,Y)
 Syntax: mdl = fitctree(tbl,'ResponseVarName')
 Syntax: mdl = fitctree(tbl,Y)
 Syntax: mdl = fitctree(X,Y,'MaxNumSplits',n,'MinLeafSize',m,'MinParentSize',p,'SplitCriterion','gdi')
-Defaults are MinLeafSize 1, MinParentSize 10, and at most NumObservations-1 splits. MaxNumSplits bounds the total splits, choosing the largest impurity reduction among pending leaves. Scores are class fractions at the reached leaf. NumNodes and Children expose tree structure; Children uses one-based node indices and zero for a leaf.
+Defaults are MinLeafSize 1, MinParentSize 10, and at most NumObservations-1 splits. MaxNumSplits bounds the total splits, choosing the largest impurity reduction among pending leaves. Scores are class fractions at the reached leaf. Tree structure, one entry or row per node: NumNodes; Children (one-based node numbers, zero for a leaf); CutPredictor (name of the predictor a branch compares, empty for a leaf); CutPoint (rows with a value up to the cut point go to the first child, NaN for a leaf); NodeClass (most frequent class).
 Example: mdl=fitctree([0;2],[1;2],'MinParentSize',2); [label,score]=predict(mdl,[0;2])
 Differences from MATLAB: only finite numeric predictors and Gini splits are supported; pruning, categorical predictors, surrogates and view are unsupported. The split search is bounded to 50000000 row-feature visits, in addition to common classifier training limits.
 
@@ -15804,19 +15991,21 @@ Syntax: mdl = fitcsvm(X,Y)
 Syntax: mdl = fitcsvm(tbl,'ResponseVarName')
 Syntax: mdl = fitcsvm(tbl,Y)
 Syntax: mdl = fitcsvm(X,Y,'KernelFunction','rbf','KernelScale',s,'BoxConstraint',C,'Standardize',true)
-The default kernel is linear; rbf and gaussian use exp(-squaredDistance/KernelScale^2). BoxConstraint defaults to 1. Scores are [-f f], where f is the signed decision value. Alpha contains nonnegative support-vector coefficients; Bias and SupportVectors are available, and Beta gives the linear coefficient vector. With Standardize enabled, SupportVectors and Beta use standardized predictor coordinates.
+Syntax: mdl = fitcsvm(X,Y,'KernelFunction','polynomial','PolynomialOrder',q)
+The predictors are divided by KernelScale (default 1) first. Kernels: linear (default), a'*b; gaussian or rbf, exp(-|a-b|^2); polynomial, (1+a'*b)^q with PolynomialOrder q (default 3, at most 16). KernelScale 'auto' takes the median distance between the training rows. BoxConstraint defaults to 1. Scores are [-f f], where f is the signed decision value. Alpha contains nonnegative support-vector coefficients; Bias, SupportVectors and KernelParameters (Function, Scale, Order) are available, and Beta gives the linear coefficient vector. With Standardize enabled, SupportVectors and Beta use standardized predictor coordinates.
 Example: mdl=fitcsvm([-2;-1;1;2],[1;1;2;2]); [label,score]=predict(mdl,[-1;1])
-Differences from MATLAB: only binary C-SVC with linear and RBF kernels is supported; use fitcecoc for multiclass classification. KernelScale affects both linear and RBF kernels. The serial solver is bounded to 2048 observations, 100000000 kernel element products and 200000 pair updates; nonconvergence errors explicitly.
+Differences from MATLAB: only binary C-SVC is supported; use fitcecoc for multiclass classification. KernelScale 'auto' does not draw random numbers, so its value differs from MATLAB's subsample. The serial solver is bounded to 2048 observations, 100000000 kernel element products and 200000 pair updates; a run that ends before its tolerance returns the model with a warning. Predictors of very different size are the usual cause: use Standardize.
 
 ## fitcnb
-Fit a Gaussian naive-Bayes classification model.
+Fit a naive-Bayes classification model with Gaussian or kernel densities.
 Syntax: mdl = fitcnb(X,Y)
 Syntax: mdl = fitcnb(tbl,'ResponseVarName')
 Syntax: mdl = fitcnb(tbl,Y)
 Syntax: mdl = fitcnb(X,Y,'DistributionNames','normal','Prior','empirical')
-Scores are normalized posterior probabilities with empirical class priors. DistributionParameters is a class-by-predictor cell array; each cell contains [mean;sampleStandardDeviation]. Sample variances are unbiased and floored at 1e-12 for constant or singleton groups.
+Syntax: mdl = fitcnb(X,Y,'DistributionNames','kernel')
+Scores are normalized posterior probabilities with empirical class priors. DistributionParameters is a class-by-predictor cell array; each cell contains [mean;sampleStandardDeviation]. Sample variances are unbiased and floored at 1e-12 for constant or singleton groups. DistributionNames 'kernel' describes each predictor of each class by a smooth density with a normal kernel instead. Width is the class-by-predictor matrix of its kernel widths: sigma*(4/(3n))^(1/5) for the n rows of the class, with the robust sigma = median(|x-median(x)|)/0.6745.
 Example: mdl=fitcnb([0;1;4;5],[1;1;2;2]); [label,score]=predict(mdl,[.2;4.2]); p=mdl.DistributionParameters;
-Differences from MATLAB: only Gaussian distributions and empirical priors are supported; kernel and multinomial distributions are rejected. Common classifier training limits apply.
+Differences from MATLAB: one distribution holds for all predictors; multinomial distributions, other kernels, a given Width or Support and other priors are unsupported, and a kernel model has no DistributionParameters. Common classifier training limits apply.
 
 ## crossval
 Refit a classifier on randomized training and validation partitions.
@@ -15833,10 +16022,11 @@ Differences from MATLAB: class-stratified partitions and supplied CVPartition ob
 Predict responses from a fitted regression model or labels and scores from a classifier.
 Syntax: ypred = predict(mdl,Xnew); [ypred,yci] = predict(mdl,Xnew); ypred = predict(mdl,tbl)
 Syntax: label = predict(mdl,Xnew); [label,score] = predict(mdl,Xnew); [label,score] = predict(mdl,tbl)
-Regression (LinearModel, GeneralizedLinearModel): matrix columns match the original predictor order; table predictors are matched by name and unused variables may be omitted. The second output has lower and upper 95 percent confidence bounds for the mean response; linear and normal GLM models use Student's t, binomial and poisson models use normal bounds on the linear predictor transformed through the inverse link. Classifiers: score columns follow mdl.ClassNames; prediction tables select numeric columns by mdl.PredictorNames, in any order.
+Syntax: [label,negLoss,binaryScore] = predict(ecocModel,Xnew)
+Regression (LinearModel, GeneralizedLinearModel): matrix columns match the original predictor order; table predictors are matched by name and unused variables may be omitted. The second output has lower and upper 95 percent confidence bounds for the mean response; linear and normal GLM models use Student's t, binomial and poisson models use normal bounds on the linear predictor transformed through the inverse link. Classifiers: score columns follow mdl.ClassNames; the third output of a fitcecoc model has one column per binary learner with the score of its positive class; prediction tables select numeric columns by mdl.PredictorNames, in any order.
 Example: mdl=fitlm([0;1;2;3;4],[1;3;4;8;9]); [ypred,yci]=predict(mdl,[1.5;2.5])
 Differences from MATLAB: only the two positional arguments are supported; no Alpha, simultaneous bounds or observation prediction intervals. Rank deficient regression models return NaN confidence intervals. Partitioned classifiers use kfoldPredict; other model types raise a named unsupported-model error.
-Identified models: yp = predict(sys, data, k) returns the k-step-ahead prediction (default k = 1, Inf = simulation) of an idpoly, idtf, idss or idproc model as an iddata object, with zero initial conditions (yhat = y - Hk(q) e, Hk the first k terms of the noise model).
+Identified models: yp = predict(sys, data, k) returns the k-step-ahead prediction (default k = 1, Inf = simulation) of an idpoly, idtf, idss or idproc model as an iddata object, yhat = y - Hk(q) e, Hk the first k terms of the noise model. predict(..., 'InitialCondition', ic) takes 'e' (default: the start of the model is estimated from the data by least squares) or 'z' (zero).
 
 ## resubLoss
 Compute classifier resubstitution misclassification loss.
@@ -16051,6 +16241,18 @@ Without bl every border with a region on both sides is removed; regions joined b
 Example: gd=[3 3;4 4;0 1;2 3;2 3;0 1;0 0.5;0 0.5;1 1.5;1 1.5]; [dl,bt]=decsg(gd,'R1+R2',['R1';'R2']'); [dl2,bt2]=csgdel(dl,bt); size(dl2)
 Differences from MATLAB: line pieces and arc pieces that become consecutive on one boundary stay split at their old junction points.
 
+## squareg
+Geometry function of the square with corners at (-1,-1) and (1,1).
+Syntax: ne = squareg; d = squareg(bs); [x,y] = squareg(bs,s)
+Without inputs it returns the number of edges, 4. For the edge numbers bs, each column of d holds the start and end parameter, then the region to the left and to the right of one edge (0 outside). [x,y] are the points of the edges bs at the parameters s; bs is one edge or has the size of s. Edge 1 is the top, 2 the right, 3 the bottom and 4 the left side.
+Example: m=createpde(); g=geometryFromEdges(m,@squareg); g.NumEdges
+
+## circleg
+Geometry function of the unit circle around the origin.
+Syntax: ne = circleg; d = circleg(bs); [x,y] = circleg(bs,s)
+The outputs follow squareg. Four quarter circles run counter-clockwise from the point (1,0); the parameter is the angle.
+Example: m=createpde(); g=geometryFromEdges(m,@circleg); g.NumEdges
+
 ## createpde
 Create a 2-D PDE model handle object.
 Syntax: model = createpde; model = createpde(N)
@@ -16059,16 +16261,17 @@ Example: m = createpde(2); m.PDESystemSize
 Differences from MATLAB: 2-D general PDE models only; specialised structural, thermal, and electromagnetic models (createpde('thermal', ...), femodel) and 3-D geometries are not supported.
 
 ## geometryFromEdges
-Attach a 2-D decomposed geometry matrix to a PDE model.
+Attach a 2-D geometry to a PDE model.
 Syntax: g = geometryFromEdges(model, dl)
-Validates the decomposed geometry matrix dl (as produced by decsg or csgdel), stores the resulting pde.AnalyticGeometry object in model.Geometry, and returns it. The geometry exposes NumFaces, NumEdges, NumVertices, and Vertices (distinct edge endpoints in first-appearance order along dl columns). Raises an error if dl has an invalid row count, an open region boundary, or if model already has a mesh.
+Syntax: g = geometryFromEdges(model, @geometryFunction)
+Validates the decomposed geometry matrix dl (as produced by decsg or csgdel), stores the resulting pde.AnalyticGeometry object in model.Geometry, and returns it. The geometry exposes NumFaces, NumEdges, NumVertices, and Vertices (distinct edge endpoints in first-appearance order along dl columns). Raises an error if dl has an invalid row count, an open region boundary, or if model already has a mesh. A geometry function is squareg, circleg or your own function with the same three call forms; pdegplot and initmesh take one too.
 Example: R1=[3;4;-1;1;1;-1;-1;-1;1;1]; C1=[1;0;0;0.5;0;0;0;0;0;0]; dl=decsg([R1 C1],'R1-C1',['R1';'C1']'); m=createpde(); g=geometryFromEdges(m,dl); g.NumEdges
-Differences from MATLAB: accepts decomposed geometry matrices dl only; function-handle geometry descriptions and 3-D geometries are not supported.
+Differences from MATLAB: the edges of a geometry function must be straight lines or circular arcs; 3-D geometries are not supported.
 
 ## pdegplot
 Plot a 2-D PDE geometry with optional edge, face, and vertex labels.
 Syntax: pdegplot(g); pdegplot(g, 'EdgeLabels', 'on', 'FaceLabels', 'on', 'VertexLabels', 'on'); h = pdegplot(...)
-Plots every boundary edge of a pde.PDEModel, pde.AnalyticGeometry, or decomposed geometry matrix dl as a line object in the current axes with equal axis scaling. Circular and elliptical arcs are sampled smoothly. EdgeLabels ('E1'..), FaceLabels ('F1'.. at an interior point of each face), and VertexLabels ('V1'..) default to 'off' and accept 'on'/'off' or true/false. Returns the line handle array when an output argument is requested. If the geometry has more edges than available series slots on the axes (at most 64 series), all edges are combined into a single NaN-separated line object and a single handle is returned.
+Plots every boundary edge of a pde.PDEModel, pde.AnalyticGeometry, or decomposed geometry matrix dl as a line object in the current axes with equal axis scaling. Circular and elliptical arcs are sampled smoothly. EdgeLabels ('E1'..), FaceLabels ('F1'.. at an interior point of each face), and VertexLabels ('V1'..) default to 'off' and accept 'on'/'off' or true/false. An edge name stands beside the middle of its edge, on the side of the material, and a vertex name beside its corner. Returns the line handle array when an output argument is requested. If the geometry has more edges than available series slots on the axes (at most 64 series), all edges are combined into a single NaN-separated line object and a single handle is returned.
 Example: R1=[3;4;-1;1;1;-1;-1;-1;1;1]; dl=decsg(R1); h=pdegplot(dl,'EdgeLabels','on','FaceLabels','on'); numel(h)
 Differences from MATLAB: 2-D geometries only; SubdomainLabels, FaceAlpha, and 3-D cell labels are not supported.
 
@@ -16260,8 +16463,9 @@ Differences from MATLAB: Solver names lbfgs and sparsa select deterministic buil
 ## fitcecoc
 Fit a multiclass error-correcting output code classifier.
 Syntax: mdl = fitcecoc(X,Y,'Coding','onevsone','Learners','svm')
-Coding supports onevsone (default) and onevsall. Learners supports svm (linear kernel default), linear, tree, knn, discriminant, naivebayes or templateSVM/templateTree/templateLinear/templateDiscriminant. CodingMatrix contains class codes. predict returns labels and negated average binary losses, ignoring zero-coded learners for each class. Hinge loss is used for SVM scores and quadratic loss for posterior scores.
+Coding supports onevsone (default) and onevsall. Learners supports svm (linear kernel default), linear, tree, knn, discriminant, naivebayes or templateSVM/templateTree/templateLinear/templateDiscriminant. CodingMatrix contains class codes, one column per binary learner, and BinaryLearners is a cell column with the binary models in the same order; their classes are 1 and -1. predict returns labels, negated average binary losses and the scores of the positive class of every binary learner, ignoring zero-coded learners for each class. Hinge loss is used for SVM scores and quadratic loss for posterior scores.
 Example: m=fitcecoc([0;1;4;5;8;9],[1;1;2;2;3;3]); [y,negLoss]=predict(m,[0;4;9])
+Example: m=fitcecoc([0;1;4;5;8;9],[1;1;2;2;3;3]); [y,negLoss,score]=predict(m,[0;4;9]); b=m.BinaryLearners{1}.Bias
 Differences from MATLAB: Only homogeneous OVO/OVA coding is supported, with at most 512 binary learners and 128 MiB retained model storage. Posterior calibration, custom decoding and custom codes are unsupported.
 
 
@@ -16312,8 +16516,9 @@ Differences from MATLAB: Surrogate and permutation importance are unsupported.
 ## templateSVM
 Create a svm learner template.
 Syntax: t = templateSVM(Name,Value)
-Pass the template as Learners to fitcecoc. Supported options match the corresponding learner subset.
+Pass the template as Learners to fitcecoc. Options as in fitcsvm: BoxConstraint, KernelFunction (linear, gaussian, rbf, polynomial), KernelScale (a positive number or 'auto'), PolynomialOrder and Standardize.
 Example: t=templateSVM()
+Example: t=templateSVM('KernelFunction','polynomial','PolynomialOrder',2); m=fitcecoc([0;1;4;5;8;9],[1;1;2;2;3;3],'Learners',t);
 Differences from MATLAB: Templates are immutable value structs; heterogeneous learner arrays are unsupported.
 
 
@@ -16376,13 +16581,13 @@ Differences from MATLAB: numeric predictors only; categorical predictors, weight
 
 
 ## fitrsvm
-Fit epsilon-insensitive support vector regression with a converged dual SMO solve.
+Fit epsilon-insensitive support vector regression.
 Syntax: mdl = fitrsvm(X,Y)
 Syntax: mdl = fitrsvm(tbl,'response~a+b'); mdl = fitrsvm(tbl,'ResponseVarName')
 Syntax: mdl = fitrsvm(X,Y,'KernelFunction','gaussian','KernelScale',1,'BoxConstraint',2,'Epsilon',0.1,'Standardize',true)
 KernelFunction accepts linear, gaussian/rbf and polynomial; PolynomialOrder defaults to 3. KernelScale divides predictor coordinates; the RBF kernel is exp(-squaredDistance/KernelScale^2). Standardize uses sample standard deviations. Alpha contains signed nonzero dual coefficients in SupportVectors order; IsSupportVector indexes the retained training rows. Bias is unpenalized. Default BoxConstraint is iqr(Y)/1.349 for gaussian/rbf and 1 for linear/polynomial. Default Epsilon is iqr(Y)/13.49 (0.1 for zero IQR). A zero-IQR gaussian/rbf response uses C=1.
 Example: m=fitrsvm([0;1;2;3],[0;1;2;3],'BoxConstraint',2,'Epsilon',0.1); predict(m,[0.5;2.5])
-Differences from MATLAB: KernelScale='auto' uses a seeded sampled median-distance heuristic. The solver supports 2048 rows and 100000000 kernel element products, checks a 1e-9 dual KKT gap and errors on work or convergence limits.
+Differences from MATLAB: KernelScale='auto' uses a seeded sampled median-distance heuristic. The solver supports 2048 rows and 100000000 kernel element products, checks a 1e-9 dual KKT gap; a run that ends before its tolerance returns the model with a warning. Predictors of very different size are the usual cause: set Standardize.
 
 
 ## fitrgp
@@ -16744,7 +16949,7 @@ Compare model output with measured data.
 Syntax: [y, fit, x0] = compare(data, sys)
 Syntax: [y, fit, x0] = compare(data, sys, k)
 Syntax: [y, fit, x0] = compare(data, sys, 'InitialCondition', ic)
-y is an iddata object with the simulated (k = Inf, default) or k-step-predicted output; fit = 100 (1 - norm(y - yhat)/norm(y - mean(y))). ic is 'e' (estimate the initial state by least squares, default), 'z' (zero) or a state vector of the sampled realisation; x0 is that state.
+y is an iddata object with the simulated (k = Inf, default) or k-step-predicted output; fit = 100 (1 - norm(y - yhat)/norm(y - mean(y))). ic is 'e' (estimate the initial state by least squares, default), 'z' (zero) or, for k = Inf, a state vector of the sampled realisation; x0 is that state.
 Example: d = iddata(filter([0 1],[1 -0.5],ones(20,1)),ones(20,1),1); [~,fit] = compare(d, idpoly([1 -0.5],[0 1]))   % 100
 Differences from MATLAB: one model per call; no plot (called without outputs it returns y).
 
@@ -16752,7 +16957,8 @@ Differences from MATLAB: one model per call; no plot (called without outputs it 
 Residuals and their correlation tests.
 Syntax: [E, R, S] = resid(data, sys)
 Syntax: [E, R, S] = resid(data, sys, M)
-E is an iddata object of one-step prediction errors (zero initial conditions). R is the (M+1)-by-2-by-2 covariance array R(tau+1,i,j) = 1/N sum z_i(t+tau) z_j(t) of z = [e u] (M = 25 by default). S has Lags, AutoCorr (normalised), AutoBound = 2.5758/sqrt(N), CrossLags (-M..M), CrossCorr (e(t) with u(t-tau), normalised), CrossBound = 2.5758 sqrt(P/N) with P = sum rho_e(k) rho_u(k), and Confidence (99).
+Syntax: [E, R, S] = resid(..., 'InitialCondition', ic)
+E is an iddata object of one-step prediction errors. ic is 'e' (default: the start of the model that makes the sum of squares of the errors smallest) or 'z' (the model starts at rest); from rest a record that begins in the middle of a movement leaves a transient in E that looks like a bad model. R is the (M+1)-by-2-by-2 covariance array R(tau+1,i,j) = 1/N sum z_i(t+tau) z_j(t) of z = [e u] (M = 25 by default). S has Lags, AutoCorr (normalised), AutoBound = 2.5758/sqrt(N), CrossLags (-M..M), CrossCorr (e(t) with u(t-tau), normalised), CrossBound = 2.5758 sqrt(P/N) with P = sum rho_e(k) rho_u(k), and Confidence (99).
 Example: d = iddata(randn(50,1),randn(50,1),1); [E,R,S] = resid(d, idpoly(1,[0 0])); S.AutoBound
 Differences from MATLAB: S is a MatRust addition replacing the plot; frequency-domain residual tests are not supported.
 
@@ -16800,7 +17006,7 @@ Derivative: in each major step (u(t) - u(t_prev))/(t - t_prev) over the previous
 Transport Delay: u(t - DelayTime) by linear interpolation of the inputs logged at the major steps, InitialOutput until t - DelayTime reaches the start time; DelayTime and InitialOutput may be vectors (one per element). A delay shorter than the step holds the newest logged input. BufferSize is the initial buffer size; FixedBuffer 'on' keeps only that many samples. Direct feedthrough only for a zero delay; PadeOrder and TransDelayFeedthrough (linearization only) have no effect.
 From Workspace: plays back the data VariableName names (any expression, evaluated when the run starts): a matrix [t, u] with the time in the first column and one signal element per further column, a structure with time and signals.values (one row per time value), or a timeseries. Interpolate 'on' interpolates linearly between the data points and, before the first one, along the first two points; 'off' holds the previous data point (zero before the first one), changes the output at major steps only, and makes a variable-step run land a step on every data time. OutputAfterFinalValue is 'Extrapolation' (along the last two points; needs Interpolate 'on'), 'Setting to zero', 'Holding final value' or 'Cyclic repetition' (needs Interpolate 'off' and a structure without time: time [] and a discrete SampleTime, one sample per period). Two samples with one time are a jump: the later one counts from that time on.
 In1 (root Inport): outputs zero unless external input is loaded. With the model parameter LoadExternalInput 'on', ExternalInput (default '[t, u]') is evaluated in the base workspace when the run starts: a matrix [t, u1, ..., un] gives each Inport, in port order, as many columns as its PortDimensions say (one each when they are -1; all of them for a single Inport); a timeseries serves one Inport; a Simulink.SimulationData.Dataset or a structure with time gives one element or signals(k) per Inport; a comma-separated list such as 'a, [], c' has one item per Inport, [] for a port without data. The Inport's Interpolate 'on' interpolates linearly and extrapolates along the first and the last two points; 'off' holds each point until the next and outputs zero before the first and after the last point.
-PID Controller and Discrete PID Controller: Controller P, I, PI, PD or PID; Form 'Parallel' P + I/s + D*N/(1 + N/s) or 'Ideal' P*(1 + I/s + D*N/(1 + N/s)); InitialConditionForIntegrator and InitialConditionForFilter. TimeDomain 'Discrete-time' needs an explicit SampleTime (inherited -1 is not supported yet) and replaces 1/s by Ts/(z-1) ('Forward Euler'), Ts*z/(z-1) ('Backward Euler') or Ts/2*(z+1)/(z-1) ('Trapezoidal') per IntegratorMethod and FilterMethod. Output saturation (LimitOutput), anti-windup, external reset, external initial conditions and UseFilter 'off' are not supported yet and are errors.
+PID Controller and Discrete PID Controller: Controller P, I, PI, PD or PID; Form 'Parallel' P + I/s + D*N/(1 + N/s) or 'Ideal' P*(1 + I/s + D*N/(1 + N/s)); InitialConditionForIntegrator and InitialConditionForFilter. TimeDomain 'Discrete-time' needs an explicit SampleTime (inherited -1 is not supported yet) and replaces 1/s by Ts/(z-1) ('Forward Euler'), Ts*z/(z-1) ('Backward Euler') or Ts/2*(z+1)/(z-1) ('Trapezoidal') per IntegratorMethod and FilterMethod. LimitOutput 'on' keeps the output between LowerSaturationLimit and UpperSaturationLimit. AntiWindupMode says what the integrator does meanwhile: 'none' (the default) goes on integrating, 'back-calculation' adds Kb*(limited output - output before the limit) to its input, 'clamping' stops it while the output is beyond a limit and the integral would push it further. External reset, external initial conditions and UseFilter 'off' are not supported yet and are errors.
 Example: new_system('m'); add_block('simulink/Sources/Constant','m/c','Value','2'); add_block('simulink/Continuous/Integrator','m/x','InitialCondition','1'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','x/1'); add_line('m','x/1','y/1'); out = sim('m','SaveFormat','Array','Solver','ode1','FixedStep','0.5','StopTime','1'); out.yout'   % [1 2 3]
 Example: new_system('m'); add_block('simulink/Sources/Constant','m/c','Value','2'); add_block('simulink/Continuous/Integrator','m/x','InitialCondition','1'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','x/1'); add_line('m','x/1','y/1'); set_param('m','SaveFormat','Array','StopTime','2','FixedStep','0.5'); out = sim('m'); out.tout'   % [0 0.5 1 1.5 2]
 Example: new_system('m'); add_block('simulink/Sources/Clock','m/t'); add_block('simulink/Math Operations/Gain','m/g','Gain','K'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','t/1','g/1'); add_line('m','g/1','y/1'); K = 3; out = sim('m','SaveFormat','Array','StopTime','2'); out.yout(end)   % 6
@@ -16887,7 +17093,7 @@ Differences from MATLAB: finite matrices of equal size, at least two observation
 Plot receiver operating characteristics and a diagonal reference.
 Syntax: h = plotroc(targets,outputs)
 Syntax: h = plotroc(t1,y1,name1,t2,y2,name2,...)
-Creates a new figure with class legends; named datasets occupy separate subplots. Numeric inputs follow roc.
+Creates a new figure with class legends; named datasets occupy separate subplots. The dashed diagonal, named Random guess, is what a classifier without any skill reaches. Numeric inputs follow roc.
 Example: h = plotroc([0 1 1],[.1 .9 .2]);
 Differences from MATLAB: finite numeric matrices only; at most 16 datasets and 63 class curves per axes.
 
@@ -17077,13 +17283,13 @@ Example: x=[0 1 0 1;0 0 1 1]; n=configure(selforgmap([2 2]),x); f=plotsomnc(n)
 ## plotsomnd
 Plot an editable self-organizing map view.
 Syntax: f = plotsomnd(net)
-Uses ordinary patch, line and text objects. Geometry follows the neuron positions. One or two topology dimensions are supported. Faces are triangulated and batched; weight/distance colors use 31/32 levels. At most 16 weight planes and 10000 faces are supported; hit labels are shown for up to 256 neurons.
+The colour between two neighbours shows how far their weights are apart: yellow for near ones, darker for far ones. Uses ordinary patch, line and text objects. Geometry follows the neuron positions. One or two topology dimensions are supported. Faces are triangulated and batched; weight/distance colors use 31/32 levels. At most 16 weight planes and 10000 faces are supported; hit labels are shown for up to 256 neurons.
 Example: x=[0 1 0 1;0 0 1 1]; n=configure(selforgmap([2 2]),x); f=plotsomnd(n)
 
 ## plotsomplanes
 Plot an editable self-organizing map view.
 Syntax: f = plotsomplanes(net)
-Uses ordinary patch, line and text objects. Geometry follows the neuron positions. One or two topology dimensions are supported. Faces are triangulated and batched; weight colors use up to 31 levels (fewer with several planes, which share the 64-series plot limit); distance colors use 32. At most 16 weight planes and 10000 faces are supported; hit labels are shown for up to 256 neurons.
+One map per input, titled Weights from Input 1, 2 and so on; its colours show the weights from that input. Uses ordinary patch, line and text objects. Geometry follows the neuron positions. One or two topology dimensions are supported. Faces are triangulated and batched; weight colors use up to 31 levels (fewer with several planes, which share the 64-series plot limit); distance colors use 32. At most 16 weight planes and 10000 faces are supported; hit labels are shown for up to 256 neurons.
 Example: x=[0 1 0 1;0 0 1 1]; n=configure(selforgmap([2 2]),x); f=plotsomplanes(n)
 
 ## plotsomhits
@@ -17095,7 +17301,7 @@ Example: x=[0 1 0 1;0 0 1 1]; n=configure(selforgmap([2 2]),x); f=plotsomhits(n,
 ## plotsompos
 Plot an editable self-organizing map view.
 Syntax: f = plotsompos(net[,x])
-Uses ordinary patch, line and text objects. Geometry follows the neuron positions. One or two topology dimensions are supported. Faces are triangulated and batched; weight/distance colors use 31/32 levels. At most 16 weight planes and 10000 faces are supported; hit labels are shown for up to 256 neurons.
+Shows the neurons at their weights; the axes Weight 1 and Weight 2 belong to the first and the second input. Uses ordinary patch, line and text objects. Geometry follows the neuron positions. One or two topology dimensions are supported. Faces are triangulated and batched; weight/distance colors use 31/32 levels. At most 16 weight planes and 10000 faces are supported; hit labels are shown for up to 256 neurons.
 Example: x=[0 1 0 1;0 0 1 1]; n=configure(selforgmap([2 2]),x); f=plotsompos(n,x)
 
 ## nnstart
@@ -17113,7 +17319,7 @@ Differences from MATLAB: requires the desktop; no arguments or outputs. Data is 
 ## nprtool
 Open Neural Net Pattern Recognition in the desktop.
 Syntax: nprtool
-Choose one-hot targets or categorical/integer class labels. Class labels are converted to category codes and then indicator columns with ind2vec; their order follows categorical. The synthetic example contains two generated Gaussian classes. Training progress, Stop, confusion counts and ROC curves stay inside the app.
+Choose one-hot targets or categorical/integer class labels. Class labels are converted to category codes and then indicator columns with ind2vec; their order follows categorical, and the confusion matrix and the ROC curves carry their names. Labels can also be a string array or a cell array of character vectors. The synthetic example contains two generated Gaussian classes. Training progress, Stop, confusion counts and ROC curves stay inside the app.
 Differences from MATLAB: requires the desktop; no arguments or outputs. The data and script limits are the same as nftool, with additional class limits from the neural plotting functions. Only registered training algorithms are offered.
 
 ## nctool
@@ -17389,7 +17595,7 @@ Differences from MATLAB: requires the desktop. Supports the engine's built-in ty
 ## appdesigner
 Build, edit, save and run graphical MATLAB apps in the desktop.
 Syntax: appdesigner; appdesigner('MyApp.m'); appdesigner('MyApp.mlapp')
-Open App Designer with a new app named app1, or open an existing app file. Files saved by MatRust App Designer open for editing in Design View and Code View; hand-written classdef .m files and simple-layout .mlapp files open read-only as code. Place UI components from the palette into uigridlayout cells, inspect and edit properties, add and edit callbacks in Code View, save as a plain classdef .m file (< matlab.apps.AppBase), and run the app as a live uifigure window.
+Open App Designer with a new app named app1, or open an existing app file. Files saved by MatRust App Designer open for editing in Design View and Code View; hand-written classdef .m files and simple-layout .mlapp files open read-only as code. Place UI components from the palette into uigridlayout cells, panels and tabs (a Tab goes into a Tab Group, a Radio Button into a Button Group), type row heights and column widths such as 40, 1x, fit when the figure is selected, inspect and edit properties, add and edit callbacks in Code View, save as a plain classdef .m file (< matlab.apps.AppBase), and run the app as a live uifigure window.
 Differences from MATLAB: requires the desktop; the command-line engine reports "appdesigner requires the desktop". Saves plain classdef .m files only and opens .mlapp files read-only. GUIDE .fig files, uihtml, App Testing Framework (matlab.uitest), web apps, compiler deployment, Live Editor tasks and custom UI component authoring (ComponentContainer) are not supported.
 
 ## int2bit
@@ -17699,11 +17905,13 @@ Opens the Probability Distributions window; not available in -batch.
 Train and compare classification models.
 Syntax: classificationLearner; classificationLearner()
 Opens the Classification Learner window; not available in -batch.
+A warning of a fit stands under the results, and the list of models marks the model.
 
 ## regressionLearner
 Train and compare regression models.
 Syntax: regressionLearner; regressionLearner()
 Opens the Regression Learner window; not available in -batch.
+A warning of a fit stands under the results, and the list of models marks the model.
 
 ## imageViewer
 Inspect image pixels, adjust contrast and measure distances.
@@ -17857,43 +18065,55 @@ Differences from MATLAB: numeric 2-D inputs and default Shape='same' only; table
 Reference: https://www.mathworks.com/help/econ/lagmatrix.html
 
 ## arima
-Create a scalar-variance ARIMA or ARIMAX model.
+Create an ARIMA or ARIMAX model with scalar or conditional variance.
 Syntax: arima(p,D,q) or arima(Name=Value)
+Variance accepts a positive scalar, NaN, or a garch, egarch or gjr conditional variance model.
 Example: m = arima(1,1,1); m.P
-Differences from MATLAB: Numeric series only; lag degrees up to 256 per component and 128 active parameters. Conditional variance objects are not supported yet.
+Differences from MATLAB: Numeric series only; lag degrees up to 256 per component (128 for conditional variance) and 128 active parameters.
 
 ## estimate
 Estimate NaN parameters of ARIMA, ARIMAX (regARIMA), and GARCH, EGARCH or GJR models by conditional maximum likelihood, including ARIMA with a conditional Variance model.
 Syntax: [m,cov,logL,info] = estimate(m,y,Name=Value)
 Example: m = arima(0,0,0); o = optimoptions(@fmincon,Algorithm="sqp",ConstraintTolerance=1e-7); f = estimate(m,[1;2;1;3;2;4],Options=o,Display="off"); f.Constant
-Options accepts optimoptions(@fmincon,...) or a scalar struct. Algorithm="sqp" (default), "interior-point", "active-set", and the legacy "quasi-newton" name all run the same native dense SQP with OPG covariance. Supported controls include ConstraintTolerance (default 1e-7), OptimalityTolerance, StepTolerance, MaxIterations, MaxFunctionEvaluations and Display ("off", "none", "iter", "final"). Options.Display only controls optimizer iteration output; estimate's Display ("params" default, "full", "iter", "diagnostics", "off") controls the parameter report and diagnostics (Display="off" suppresses all output).
+Example: estimate(garch(),[1;-1;2;-2],Display='off')
+GARCH/EGARCH/GJR degree P refers to variance lags and Q to innovation lags. Gaussian and standardized Student t innovations are supported. Options accepts optimoptions(@fmincon,...) or a scalar struct. Algorithm="sqp" (default), "interior-point", "active-set", and the legacy "quasi-newton" name all run the same native dense SQP with OPG covariance. Supported controls include ConstraintTolerance (default 1e-7), OptimalityTolerance, StepTolerance, MaxIterations, MaxFunctionEvaluations and Display ("off", "none", "iter", "final"). Options.Display only controls optimizer iteration output; estimate's Display ("params" default, "full", "iter", "diagnostics", "off") controls the parameter report and diagnostics (Display="off" suppresses all output).
 Constraints: positive innovation variance or GARCH/GJR constant; Student t DoF > 2; stationary nonseasonal/seasonal AR and invertible MA polynomials. GARCH/GJR coefficients are nonnegative and sum(GARCH)+sum(ARCH)+0.5*sum(Leverage) <= 1-ConstraintTolerance (the leverage term applies to GJR). GJR also requires ARCH+Leverage >= 0 at every lag. EGARCH requires a stable GARCH polynomial; its ARCH and leverage coefficients are unrestricted. Polynomial constraints use a scaled Schur test to bound companion-root moduli by 1-ConstraintTolerance (lag-operator roots lie outside the reciprocal radius). Known parameters stay fixed. User-given starting values (Constant0, AR0, SAR0, MA0, SMA0, Beta0, Variance0, DoF0, GARCH0, ARCH0, Leverage0, Offset0) override automatic starts and must be feasible (infeasible user starts error).
 Differences from MATLAB: numeric series only; up to 128 active parameters and lag degrees up to 256 per ARIMA component (128 for volatility). The accepted algorithm names share one SQP implementation. Conditional likelihood uses the supplied presamples or the documented model-specific defaults; it is not an exact stationary Kalman likelihood. With X and no Y0, the first P responses are the presample, so the effective sample is P observations shorter.
 Reference: https://www.mathworks.com/help/econ/arima.estimate.html and https://www.mathworks.com/help/econ/garch.estimate.html
 
 ## infer
-Infer conditional ARIMA innovations and constant innovation variances.
+Infer conditional innovations, variances and log-likelihood for ARIMA, ARIMAX, and GARCH, EGARCH or GJR models.
 Syntax: [E,V,logL] = infer(m,y,Name=Value)
+Syntax: [v,logL] = infer(m,y,E0=e0,V0=v0)
+Supports Gaussian and standardized Student t innovations for both ARIMA (including conditional Variance models) and standalone GARCH, EGARCH or GJR models (degree P variance lags, Q innovation lags).
 Example: m = arima(Constant=0,AR=0.5,Variance=1); infer(m,[1;2;3],Y0=0)
-Differences from MATLAB: Numeric series only; lag degrees up to 256 per component and 128 active parameters. Conditional variance objects are not supported yet.
+Example: infer(garch(Constant=0.1,GARCH=0.7,ARCH=0.2),[1;-1;2])
+Differences from MATLAB: Numeric series only; lag degrees up to 256 per ARIMA component (128 for volatility) and 128 active parameters.
 
 ## forecast
-Forecast responses and integrated psi-weight mean square errors.
+Forecast ARIMA or ARIMAX responses and mean square errors, or conditional variances from GARCH, EGARCH or GJR models.
 Syntax: [Y,YMSE,V] = forecast(m,n,Y0,Name=Value)
+Syntax: v = forecast(m,numPeriods,Y0,V0=v0)
+Supports Gaussian and standardized Student t innovations for both ARIMA (including conditional Variance models) and standalone GARCH, EGARCH or GJR models.
 Example: m = arima(Constant=0,AR=0.5,Variance=1); [y,mse] = forecast(m,3,2)
-Differences from MATLAB: Numeric series only; lag degrees up to 256 per component and 128 active parameters. Conditional variance objects are not supported yet. An ARIMAX forecast infers E0 from Y0 only when X0 is given; otherwise E0 = 0.
+Example: forecast(garch(Constant=0.1,GARCH=0.7,ARCH=0.2),3,[1;-1;2])
+Differences from MATLAB: Numeric series only; lag degrees up to 256 per ARIMA component (128 for volatility) and 128 active parameters. An ARIMAX forecast infers E0 from Y0 only when X0 is given; otherwise E0 = 0. EGARCH forecasts exponentiate expected log variance and have the documented Jensen bias.
 
 ## simulate
-Simulate ARIMA responses using the session random stream.
+Simulate ARIMA or ARIMAX responses, or conditional variances and innovations from GARCH, EGARCH or GJR models, using the session random stream.
 Syntax: [Y,E,V] = simulate(m,n,Name=Value)
+Syntax: [v,y] = simulate(m,numObs,NumPaths=numPaths)
+Supports Gaussian and standardized Student t innovations for both ARIMA (including conditional Variance models) and standalone GARCH, EGARCH or GJR models.
 Example: rng(1); m = arima(Constant=0,Variance=1); simulate(m,3)
-Differences from MATLAB: Numeric series only; lag degrees up to 256 per component and 128 active parameters. Conditional variance objects are not supported yet.
+Example: rng(1);simulate(garch(Constant=0.1,GARCH=0.7,ARCH=0.2),3)
+Differences from MATLAB: Numeric series only; lag degrees up to 256 per ARIMA component (128 for volatility) and 128 active parameters.
 
 ## summarize
-Display or return ARIMA estimation results and parameter tables.
+Display or return ARIMA, ARIMAX, GARCH, EGARCH or GJR estimation results and parameter tables.
 Syntax: results = summarize(m)
 Example: m = arima(1,0,0); summarize(m)
-Differences from MATLAB: Numeric series only; lag degrees up to 256 per component and 128 active parameters. Conditional variance objects are not supported yet.
+Example: summarize(garch(1,1))
+Differences from MATLAB: Numeric series only; lag degrees up to 256 per ARIMA component (128 for volatility) and 128 active parameters.
 
 ## aicbic
 Compute AIC, BIC and corrected, consistent and Hannan-Quinn criteria.
@@ -17920,41 +18140,6 @@ Create a GJR asymmetric conditional variance model.
 Syntax: m = gjr(P,Q)
 GARCH degree P refers to variance lags; Q refers to innovation lags. NaN parameters are estimated, known values stay fixed. Gaussian and standardized Student t innovations are supported.
 Example: gjr(1,1)
-Differences from MATLAB: numeric arrays only; degree limited to 128 and estimated parameters to 128. MLE uses the shared native constrained SQP with OPG covariance (see estimate for algorithms and constraints). EGARCH forecasts exponentiate expected log variance and have the documented Jensen bias.
-
-## estimate
-Estimate unknown conditional variance parameters by maximum likelihood.
-Syntax: [m,cov,logL,info] = estimate(m,y,Name=Value)
-GARCH degree P refers to variance lags; Q refers to innovation lags. NaN parameters are estimated, known values stay fixed. Gaussian and standardized Student t innovations are supported.
-Example: estimate(garch(),[1;-1;2;-2],Display='off')
-Differences from MATLAB: numeric arrays only; degree limited to 128 and estimated parameters to 128. MLE uses the shared native constrained SQP with OPG covariance (see estimate for algorithms and constraints). EGARCH forecasts exponentiate expected log variance and have the documented Jensen bias.
-
-## infer
-Infer conditional variances and log likelihood.
-Syntax: [v,logL] = infer(m,y,E0=e0,V0=v0)
-GARCH degree P refers to variance lags; Q refers to innovation lags. NaN parameters are estimated, known values stay fixed. Gaussian and standardized Student t innovations are supported.
-Example: infer(garch(Constant=0.1,GARCH=0.7,ARCH=0.2),[1;-1;2])
-Differences from MATLAB: numeric arrays only; degree limited to 128 and estimated parameters to 128. MLE uses the shared native constrained SQP with OPG covariance (see estimate for algorithms and constraints). EGARCH forecasts exponentiate expected log variance and have the documented Jensen bias.
-
-## forecast
-Forecast conditional variances from a volatility model.
-Syntax: v = forecast(m,numPeriods,Y0,V0=v0)
-GARCH degree P refers to variance lags; Q refers to innovation lags. NaN parameters are estimated, known values stay fixed. Gaussian and standardized Student t innovations are supported.
-Example: forecast(garch(Constant=0.1,GARCH=0.7,ARCH=0.2),3,[1;-1;2])
-Differences from MATLAB: numeric arrays only; degree limited to 128 and estimated parameters to 128. MLE uses the shared native constrained SQP with OPG covariance (see estimate for algorithms and constraints). EGARCH forecasts exponentiate expected log variance and have the documented Jensen bias.
-
-## simulate
-Simulate conditional variances and responses.
-Syntax: [v,y] = simulate(m,numObs,NumPaths=numPaths)
-GARCH degree P refers to variance lags; Q refers to innovation lags. NaN parameters are estimated, known values stay fixed. Gaussian and standardized Student t innovations are supported.
-Example: rng(1);simulate(garch(Constant=0.1,GARCH=0.7,ARCH=0.2),3)
-Differences from MATLAB: numeric arrays only; degree limited to 128 and estimated parameters to 128. MLE uses the shared native constrained SQP with OPG covariance (see estimate for algorithms and constraints). EGARCH forecasts exponentiate expected log variance and have the documented Jensen bias.
-
-## summarize
-Display or return volatility model estimation results.
-Syntax: results = summarize(m)
-GARCH degree P refers to variance lags; Q refers to innovation lags. NaN parameters are estimated, known values stay fixed. Gaussian and standardized Student t innovations are supported.
-Example: summarize(garch(1,1))
 Differences from MATLAB: numeric arrays only; degree limited to 128 and estimated parameters to 128. MLE uses the shared native constrained SQP with OPG covariance (see estimate for algorithms and constraints). EGARCH forecasts exponentiate expected log variance and have the documented Jensen bias.
 
 ## getEstimator
@@ -18173,7 +18358,7 @@ Open the desktop Registration Estimator to align a moving image with a fixed ima
 Syntax: registrationEstimator
 Syntax: registrationEstimator(moving, fixed)
 Example: try, registrationEstimator; catch err, disp(err.message); end
-Requires the MatRust desktop; CLI calls report "registrationEstimator requires the desktop". moving and fixed are workspace variables holding H-by-W gray images (uint8, uint16, int16, single or double) or H-by-W-by-3 RGB images (uint8, uint16, single or double); RGB images are registered on their rgb2gray version and the registered image keeps its colour. Use sample data loads a synthetic pair (two Gaussian blobs at 0-255, moving = fixed under rigidtform2d(8,[6 -4])) and selects Rigid; Generate script then rebuilds that pair itself. Images can also be read from files, and optional imref2d variables place either image in world coordinates. Each Register press runs imregtform off the UI thread (cancellable) with the chosen technique (monomodal: MeanSquares and RegularStepGradientDescent; multimodal: MattesMutualInformation and OnePlusOneEvolutionary), transformation type (translation, rigid, similarity or affine), pyramid levels, maximum iterations, maximum step length or initial radius and optional initial transformation, then warps the moving image into the fixed frame with imwarp and OutputView. Every run is listed with its time and the normalized correlation of the registered and fixed images over the fixed frame; runs are kept until the images change. The view overlays fixed and moving or registered images with imfuse (falsecolor, blend, checkerboard or diff). Export writes the transformation, the registered image, its imref2d and the quality value of the selected run (existing names are replaced transactionally); Generate script saves the code that reproduces that run.
+Requires the MatRust desktop; CLI calls report "registrationEstimator requires the desktop". moving and fixed are workspace variables holding H-by-W gray images (uint8, uint16, int16, single or double) or H-by-W-by-3 RGB images (uint8, uint16, single or double); RGB images are registered on their rgb2gray version and the registered image keeps its colour. Use sample data loads a synthetic pair (two Gaussian blobs at 0-255, moving = fixed under rigidtform2d(8,[6 -4])) and selects Rigid; Generate script then rebuilds that pair itself. Images can also be read from files, and optional imref2d variables place either image in world coordinates. Each Register press runs imregtform off the UI thread (cancellable) with the chosen technique (monomodal: MeanSquares and RegularStepGradientDescent; multimodal: MattesMutualInformation and OnePlusOneEvolutionary), transformation type (translation, rigid, similarity or affine), pyramid levels, maximum iterations, maximum step length or initial radius and optional initial transformation, then warps the moving image into the fixed frame with imwarp and OutputView. Every run is listed with its time and the normalized correlation of the registered and fixed images over the pixels that both images cover; runs are kept until the images change. The view overlays fixed and moving or registered images with imfuse (falsecolor, blend, checkerboard or diff). Export writes the transformation, the registered image, its imref2d and the quality value of the selected run (existing names are replaced transactionally); Generate script saves the code that reproduces that run.
 Differences from MATLAB: 2-D images only; no feature-based techniques, nonrigid (displacement field) registration, masks or session files.
 Reference: https://www.mathworks.com/help/images/ref/registrationestimator-app.html
 
@@ -18220,15 +18405,15 @@ Example: exist('dicomwrite','builtin')   % 5
 ## readlines
 Read lines of text file as a string array.
 Syntax: lines = readlines(filename); lines = readlines(filename, Name, Value)
-Returns a column string array. A trailing line ending does not add an empty last line. Supports WhitespaceRule ('preserve', 'trim', 'trimleading', 'trimtrailing'), EmptyLineRule ('read', 'skip', 'error'), LineEnding (default ["\n","\r\n","\r"]), and Encoding ('UTF-8', 'US-ASCII', 'ISO-8859-1', 'system'). LineEnding interprets escape notation such as "\n" and "\r\n"; readlines with "\r\n" also accepts lone CR and LF.
-Example: writelines(["a"; "b"], "lines.txt"); lines = readlines("lines.txt")   % ["a"; "b"]
-Differences from MATLAB: A trailing line ending does not add an empty last line. Text is bounded to 256 KiB per file and 65536 strings; UTF-16/UTF-32 encodings are not supported yet.
+Returns a column string array. The text after the last line ending is a line too, so a file that ends with a line ending gives an empty last string; EmptyLineRule "skip" leaves it out. Supports WhitespaceRule ('preserve', 'trim', 'trimleading', 'trimtrailing'), EmptyLineRule ('read', 'skip', 'error'), LineEnding (default ["\n","\r\n","\r"]), and Encoding ('UTF-8', 'US-ASCII', 'ISO-8859-1', 'system'). LineEnding interprets escape notation such as "\n" and "\r\n"; readlines with "\r\n" also accepts lone CR and LF.
+Example: writelines(["a"; "b"], "lines.txt"); lines = readlines("lines.txt", "EmptyLineRule", "skip")   % ["a"; "b"]
+Differences from MATLAB: With EmptyLineRule "error" the empty string after the last line ending is not an error. Text is bounded to 256 KiB per file and 65536 strings; UTF-16/UTF-32 encodings are not supported yet.
 
 ## writelines
 Write text lines to a file.
 Syntax: writelines(lines, filename); writelines(lines, filename, Name, Value)
 Writes a string array, character array, or cell array of character vectors to filename, one line per element or row. Supports WriteMode ('overwrite' default, 'append'), LineEnding (default "\n" on all platforms), and Encoding ('UTF-8', 'US-ASCII', 'ISO-8859-1', 'system'). LineEnding interprets escape notation such as "\n" and "\r\n".
-Example: writelines(["one"; "two"], "out.txt"); readlines("out.txt")   % ["one"; "two"]
+Example: writelines(["one"; "two"], "out.txt"); readlines("out.txt")   % ["one"; "two"; ""]
 Differences from MATLAB: LineEnding defaults to "\n" on all platforms; text is bounded to 256 KiB.
 
 ## ferror
@@ -18269,8 +18454,9 @@ Differences from MATLAB: Only http:// and https:// URLs and the '-browser' optio
 ## waitfor
 Wait for a dialog to close.
 Syntax: waitfor(h)
-For a headless message or progress dialog, returns immediately.
-Example: h = waitbar(0); waitfor(h); close(h);
+Syntax: waitfor(h, timeout)
+The optional nonnegative timeout is in seconds. A headless message or progress dialog returns immediately. Waiting for a property change is unsupported.
+Example: h = waitbar(0); waitfor(h,0.2); if ishandle(h), close(h); end
 Differences from MATLAB: Only message and progress dialog handles are supported.
 
 ## listdlg
@@ -18294,7 +18480,7 @@ Solve 2-D elliptic, parabolic, hyperbolic and eigenvalue PDEs (desktop).
 Syntax: pdeModeler
 Syntax: pdeModeler close
 Example: try, pdeModeler; catch err, disp(err.message); end
-Open the PDE Modeler desktop app to draw 2-D constructive solid geometry domains (Rectangle, Circle, Ellipse, Polygon, Select, Snap, Fit), edit shape coordinates and set formulas, decompose geometry into labelled edges, assign per-edge Dirichlet or Neumann boundary conditions, choose Elliptic, Parabolic, Hyperbolic, or Eigen PDE coefficients and mesh settings (Hmax, Linear/Quadratic), and run Mesh or Solve (with Cancel while running). Switch between the Draw, Geometry (pdegplot), Mesh (pdemesh), and Solution (pdeplot with Contour, Mesh overlay, and 3-D surface toggles) tabs; step through parabolic or hyperbolic time steps with the time slider and Play/Pause, or pick eigenmodes with λ shown. Use one-click samples (Plate with a hole, Heat in a plate), export model and results variables to the workspace, or generate a reproducible createpde script. The command requires the MatRust desktop.
+Open the PDE Modeler desktop app to draw 2-D constructive solid geometry domains (Rectangle, Circle, Ellipse, Polygon, Select, Snap, Fit), edit shape coordinates and set formulas, decompose geometry into labelled edges, assign per-edge Dirichlet or Neumann boundary conditions, choose Elliptic, Parabolic, Hyperbolic, or Eigen PDE coefficients and mesh settings (Hmax, Linear/Quadratic), and run Generate mesh or Solve (with Cancel while running). Switch between the Draw, Geometry (pdegplot), Mesh (pdemesh), and Solution (pdeplot with Contour, Mesh overlay, and 3-D surface toggles) tabs; step through parabolic or hyperbolic time steps with the time slider and Play/Pause, or pick eigenmodes with λ shown. Use one-click samples (Plate with a hole, Heat in a plate), export model and results variables to the workspace, or generate a reproducible createpde script. The command requires the MatRust desktop.
 Differences from MATLAB: 2-D scalar PDEs only; 3-D geometry and STL import, specialised models (structural, thermal, electromagnetic, femodel), adaptive mesh refinement (adaptmesh), and the legacy assempde/parabolic/hyperbolic solvers are out of scope; the legacy mesh functions initmesh and refinemesh are available. Parabolic and hyperbolic solves are refused above 4096 nodes x equations (increase Hmax). Boundary conditions are Dirichlet or Neumann only, on outer boundary edges. One coefficient set applies to all faces (no per-subdomain coefficients).
 
 ## arguments
@@ -18303,7 +18489,7 @@ Syntax: arguments; name (dims) class {validators} = default; end
 Syntax: arguments; opts.Name (dims) class {validators} = default; end
 Syntax: arguments (Repeating); name (dims) class {validators}; end
 Specifies size, class, validator functions, and default values for positional, name-value (`opts.Name`), repeating (`Repeating`), and output (`Output`) function arguments at the start of a function body. Name-value arguments accept `'Name', value` pairs, `Name=value` syntax, or a scalar struct, with case-insensitive unique partial name matching. Repeating arguments are validated per group and delivered as cell arrays.
-Example: af([1 2], 'Scale', 3); function y = af(x, opts); arguments; x (1,:) double {mustBeNonnegative}; opts.Scale (1,1) double = 1; end; y = x * opts.Scale; end   % [3 6]
+Example: af([1 2], 'Scale', 3), function y = af(x, opts); arguments; x (1,:) double {mustBeNonnegative}; opts.Scale (1,1) double = 1; end; y = x * opts.Scale; end   % [3 6]
 Differences from MATLAB: Package-qualified custom validator functions on the path follow standard function resolution.
 
 ## mustBePositive
@@ -18559,30 +18745,30 @@ Differences from MATLAB: Uses IRLS with canonical and common link functions; cus
 ## ClassificationKNN
 k-nearest neighbor classification model returned by fitcknn.
 Syntax: mdl = fitcknn(X, Y)
-Stores training predictors, class labels, neighbor count, distance metric and standardization state. Evaluate with predict, resubLoss, loss and crossval.
+Stores training predictors, class labels, NumNeighbors, Distance, DistanceWeight and the standardization state. Evaluate with predict, resubLoss, loss and crossval.
 Example: mdl = fitcknn([0 0; 1 1; 2 2], [1; 1; 2]); class(mdl)   % 'ClassificationKNN'
 Differences from MATLAB: Numeric predictors only; exhaustive search without KD-tree indexing.
 
 ## ClassificationTree
 Decision tree classification model returned by fitctree.
 Syntax: mdl = fitctree(X, Y)
-Stores binary split nodes, class probabilities and predictor metadata. Evaluate with predict, resubLoss, loss, crossval and predictorImportance.
+Stores binary split nodes (NumNodes, Children, CutPredictor, CutPoint, NodeClass), class probabilities and predictor metadata. Evaluate with predict, resubLoss, loss, crossval and predictorImportance.
 Example: mdl = fitctree([0; 1; 2; 3], [1; 1; 2; 2]); class(mdl)   % 'ClassificationTree'
 Differences from MATLAB: Numeric predictors only; surrogate splits and prune are not supported yet.
 
 ## ClassificationSVM
 Support vector machine classification model returned by fitcsvm.
 Syntax: mdl = fitcsvm(X, Y)
-Stores support vectors, dual coefficients, bias, kernel settings and class names for binary classification. Evaluate with predict, resubLoss, loss and crossval.
+Stores SupportVectors, dual coefficients (Alpha), Bias, KernelParameters and class names for binary classification. Evaluate with predict, resubLoss, loss and crossval.
 Example: mdl = fitcsvm([-2; -1; 1; 2], [-1; -1; 1; 1]); class(mdl)   % 'ClassificationSVM'
-Differences from MATLAB: Binary classification with linear, RBF and gaussian kernels (gaussian is RBF). Polynomial kernels, outlier fraction and custom kernel functions are not supported yet.
+Differences from MATLAB: Binary classification with linear, gaussian (also called rbf) and polynomial kernels. Outlier fraction and custom kernel functions are not supported yet.
 
 ## ClassificationNaiveBayes
 Naive Bayes classification model returned by fitcnb.
 Syntax: mdl = fitcnb(X, Y)
-Stores per-class feature distribution parameters and class priors. Evaluate with predict, resubLoss, loss and crossval.
+Stores DistributionNames, class priors and per class and predictor the DistributionParameters ('normal') or the kernel Width ('kernel'). Evaluate with predict, resubLoss, loss and crossval.
 Example: mdl = fitcnb([0; 0.2; 2; 2.2], [1; 1; 2; 2]); class(mdl)   % 'ClassificationNaiveBayes'
-Differences from MATLAB: Gaussian ('normal') distributions on numeric predictors only. Kernel and multinomial ('mn') distributions are not supported yet.
+Differences from MATLAB: Gaussian ('normal') and kernel distributions on numeric predictors only. Multinomial ('mn') distributions are not supported yet.
 
 ## ClassificationDiscriminant
 Discriminant analysis classification model returned by fitcdiscr.
@@ -18601,7 +18787,7 @@ Differences from MATLAB: Dense numeric predictors; binary classification only.
 ## ClassificationECOC
 Multiclass error-correcting output codes classification model returned by fitcecoc.
 Syntax: mdl = fitcecoc(X, Y)
-Combines binary learners using a coding matrix for multiclass classification. Evaluate with predict, resubLoss, loss and crossval.
+Combines BinaryLearners using a CodingMatrix for multiclass classification. Evaluate with predict, resubLoss, loss and crossval.
 Example: mdl = fitcecoc([0; 1; 5; 6; 10; 11], [1; 1; 2; 2; 3; 3]); class(mdl)   % 'ClassificationECOC'
 Differences from MATLAB: Supports one-vs-one and one-vs-all coding with MatRust learner templates.
 
@@ -18916,49 +19102,49 @@ Differences from MATLAB: Executes eagerly and serially in MatRust; remote cluste
 Import options object for delimited text files returned by detectImportOptions.
 Syntax: opts = detectImportOptions('file.csv')
 Holds delimiter, header lines, data lines, variable names, variable types, selected variables and per-variable VariableOptions. Customize with setvartype, getvaropts and setvaropts, then pass to readtable, readtimetable, readmatrix, readcell or preview.
-Differences from MATLAB: Value object supporting core CSV/TSV options; fixed-width and custom rule callbacks are not supported yet.
+Differences from MATLAB: Value object supporting core CSV/TSV options (including custom LineEnding, VariableDescriptionsLine and ExtraColumnsRule 'wrap'); no direct class constructor (use detectImportOptions); fixed-width files and custom rule callbacks are not supported yet.
 
 ## matlab.io.spreadsheet.SpreadsheetImportOptions
 Import options object for spreadsheet files returned by detectImportOptions.
 Syntax: opts = detectImportOptions('file.xlsx')
 Holds sheet selection, data range, variable names, variable types, selected variables and per-variable VariableOptions. Customize with setvartype, getvaropts and setvaropts, then pass to readtable, readtimetable, readmatrix, readcell or preview.
-Differences from MATLAB: Value object supporting core XLSX import options; legacy XLS binary workbooks are not supported.
+Differences from MATLAB: Value object supporting .xlsx, .xlsm, .xlsb and legacy .xls workbooks; no direct class constructor (use detectImportOptions); named ranges are not supported yet.
 
 ## matlab.io.NumericVariableImportOptions
 Per-variable import options object for numeric columns returned by getvaropts or opts.VariableOptions.
 Syntax: v = getvaropts(opts, varName)
 Controls Name, Type, FillValue, TreatAsMissing, DecimalSeparator and ThousandsSeparator for a numeric table variable.
-Differences from MATLAB: Value object; empty-field and error-rule callbacks are limited to built-in rules.
+Differences from MATLAB: Value object; no direct class constructor (use getvaropts); NumberSystem supports 'decimal' only; empty-field and error-rule callbacks are limited to built-in rules.
 
 ## matlab.io.TextVariableImportOptions
 Per-variable import options object for char or string columns returned by getvaropts or opts.VariableOptions.
 Syntax: v = getvaropts(opts, varName)
 Controls Name, Type, FillValue, TreatAsMissing, WhitespaceRule, QuoteRule, Prefixes and Suffixes for a text table variable.
-Differences from MATLAB: Value object. Prefixes and Suffixes strip matching text when the table is read.
+Differences from MATLAB: Value object; no direct class constructor (use getvaropts). Prefixes and Suffixes strip matching text when the table is read.
 
 ## matlab.io.DatetimeVariableImportOptions
 Per-variable import options object for datetime columns returned by getvaropts or opts.VariableOptions.
 Syntax: v = getvaropts(opts, varName)
-Controls Name, Type, InputFormat, DatetimeFormat, TimeZone and FillValue for a datetime table variable.
-Differences from MATLAB: Value object; locale-specific month names are limited to English.
+Controls Name, Type, InputFormat, DatetimeFormat, TimeZone and FillValue for a datetime table variable. DatetimeFormat 'defaultdate' hides the time of day without discarding it.
+Differences from MATLAB: Value object; no direct class constructor (use getvaropts); TimeZone supports '' or 'UTC' only; locale-specific month names are limited to English.
 
 ## matlab.io.DurationVariableImportOptions
 Per-variable import options object for duration columns returned by getvaropts or opts.VariableOptions.
 Syntax: v = getvaropts(opts, varName)
-Controls Name, Type, InputFormat, DurationFormat and FillValue for a duration table variable.
-Differences from MATLAB: Value object; supports standard h:m:s and scalar-unit duration formats.
+Controls Name, Type, InputFormat, DurationFormat, FieldSeparator, DecimalSeparator and FillValue for a duration table variable. FieldSeparator separates time fields even when InputFormat is set.
+Differences from MATLAB: Value object; no direct class constructor (use getvaropts); InputFormat accepts h:m:s-style formats only, while DurationFormat supports both h:m:s and scalar-unit formats.
 
 ## matlab.io.CategoricalVariableImportOptions
 Per-variable import options object for categorical columns returned by getvaropts or opts.VariableOptions.
 Syntax: v = getvaropts(opts, varName)
-Controls Name, Type, Categories, Ordinal, Protected and FillValue for a categorical table variable.
-Differences from MATLAB: Value object; supports core category list and ordinality properties.
+Controls Name, Type, Categories, Ordinal, Protected and FillValue for a categorical table variable. Protected prevents adding categories after import. With empty Categories, the imported values define the category set.
+Differences from MATLAB: Value object; no direct class constructor (use getvaropts); supports Categories, Ordinal and Protected.
 
 ## matlab.io.LogicalVariableImportOptions
 Per-variable import options object for logical columns returned by getvaropts or opts.VariableOptions.
 Syntax: v = getvaropts(opts, varName)
 Controls Name, Type, FillValue, TrueSymbols, FalseSymbols and CaseSensitive for a logical table variable.
-Differences from MATLAB: Value object. TrueSymbols and FalseSymbols are the texts read as true and false.
+Differences from MATLAB: Value object; no direct class constructor (use getvaropts). TrueSymbols and FalseSymbols define the accepted text. Unlisted text, including numeric text, follows ImportErrorRule.
 
 ## registration.optimizer.RegularStepGradientDescent
 Gradient-descent optimizer configuration object returned by imregconfig('monomodal').
@@ -19047,7 +19233,7 @@ See also: Text
 Colorbar graphics object returned by colorbar.
 Syntax: c = colorbar
 Holds Location, Limits, Label, Orientation, FontSize and Visible properties attached to an axes.
-Differences from MATLAB: Ticks and TickLabels cannot be queried or set; ticks follow the colour limits.
+Differences from MATLAB: Only the eastoutside and southoutside Location values are supported. Ticks and TickLabels cannot be queried or set; ticks follow the colour limits.
 
 ## Image
 Image graphics object returned by image, imagesc or imshow.
@@ -19116,11 +19302,11 @@ Example: h = rectangle('Position', [0 0 2 1]); set(h, 'LineWidth', 2); get(h, 'L
 See also: Rectangle
 
 ## Patch
-Polygon or triangulated surface patch graphics object returned by patch.
+Polygon or indexed surface patch graphics object returned by patch.
 Syntax: p = patch(x, y, c)
 Syntax: p = patch('Faces', F, 'Vertices', V)
-patch(x, y, c) draws triangles or axis-aligned quadrilaterals and exposes Type, Parent, FaceColor, FaceAlpha, EdgeColor, EdgeAlpha, LineStyle, LineWidth, DisplayName and Visible. Faces and Vertices are not properties of that form. The indexed form requires triangular faces (three columns) and three-column Vertices; those objects also expose Faces, Vertices, FaceVertexCData and VertexNormals.
-Differences from MATLAB: Indexed faces must be triangles. Quad meshes are not supported.
+Both coordinate and indexed forms draw polygons with three or more vertices per face and expose Type, Parent, XData, YData, ZData, Faces, Vertices, CData, FaceVertexCData, FaceColor, FaceAlpha, EdgeColor, EdgeAlpha, LineStyle, LineWidth, DisplayName and Visible (indexed objects also expose VertexNormals). Indexed Faces accepts three or more columns (triangles, quadrilaterals and general polygons, with optional NaN padding for mixed widths) and Vertices accepts two or three columns.
+Differences from MATLAB: Faces and Vertices can be queried but cannot be set directly after creation (update XData, YData or ZData with set instead). Lighting properties are stored but do not affect rendering.
 
 ## Patch.set
 Set a property of a patch.
@@ -22192,7 +22378,7 @@ Reference: https://dicom.nema.org/medical/dicom/current/output/chtml/part10/chap
 Read metadata from a DNG (Digital Negative) camera RAW file.
 Syntax: info = rawinfo(filename)
 Returns a struct with the documented fields: Filename, CFASensorType ("Bayer", "Fuji X-Trans" or "Non-Bayer"), CFALayout (for Bayer sensors, such as "RGGB", from the top-left of the visible image), CFAImageSize [rows cols], SamplesPerPixel, ImageSizeInfo, ColorInfo, ExifTags, LensInfo, MiscInfo, XMPData, FormatSpecificInfo and LibrawVersion. Text fields are string scalars. ImageSizeInfo holds CFAImageSize, VisibleImageSize (the DNG ActiveArea), VisibleImageStartLocation [row col] (1-based), PixelAspectRatio (DefaultScale horizontal/vertical), ImageRotation (0, 90, 180 or 270 degrees from Orientation) and RenderedImageSize. ColorInfo holds LinearizationTable (1-by-65536 uint16; identity without the tag, the last entry repeated past a short table), BlackLevel and WhiteLevel (1-by-4 for CFA images: one value per cell of the 2-by-2 block in raw2planar plane order), CameraToXYZ and CameraTosRGB (3-by-3, for white-balanced camera values, D65), CameraAsTakenWhiteBalance and D65WhiteBalance (multipliers in CFALayout order) and ICCProfile (uint8 bytes of AsShotICCProfile, or []). ExifTags lists the Exif directory by tag name (text as strings, rationals as doubles, undefined data as uint8). LensInfo holds LensMake, LensModel, LensSerialNumber, FocalLength and the four LensSpecification values. MiscInfo holds CameraMake, CameraModel, UniqueCameraModel, CameraSerialNumber, Software, Artist, Copyright, ImageDescription, DateTime, FileModDate and FileSize. FormatSpecificInfo holds Format ("DNG"), FormatVersion, BackwardVersion, ByteOrder, Width, Height, BitsPerSample, Compression, PhotometricInterpretation, SampleFormat and DNGTags (every DNG 1.4 tag present, by name, as stored).
-Example: e=@(t,y,n,v)[typecast(uint16([t y]),'uint8') typecast(uint32([n v]),'uint8')]; b=[uint8([73 73 42 0 8 0 0 0 8 0]) e(256,3,1,4) e(257,3,1,2) e(258,3,1,8) e(262,3,1,32803) e(273,4,1,110) e(279,4,1,8) e(33422,1,4,33620224) e(50706,1,4,1025) uint8([0 0 0 0 1:8])]; f=fopen('tiny.dng','w'); fwrite(f,b); fclose(f); info=rawinfo('tiny.dng'); info.CFALayout   % "RGGB"
+Example: e=@(t,y,n,v)[typecast(uint16([t y]),'uint8') typecast(uint32([n v]),'uint8')]; b=[uint8([73 73 42 0 8 0 0 0 8 0]) e(256,3,1,4) e(257,3,1,2) e(258,3,1,8) e(262,3,1,32803) e(273,4,1,110) e(279,4,1,8) e(33422,1,4,33620224) e(50706,1,4,1025) uint8([0 0 0 0 1:8])]; f=fopen('tiny.dng','w'); fwrite(f,b); fclose(f); info=rawinfo('tiny.dng'); delete('tiny.dng'); info.CFALayout   % "RGGB"
 Differences from MATLAB: only DNG files are read; other RAW formats (CR2, CR3, NEF, ARW, RAF, ORF, RW2 and so on) raise an error naming the format. No LibRaw is used, so LibrawVersion is "". The colour matrices follow the DNG specification: XYZ to camera = AnalogBalance * CameraCalibration * ColorMatrix for the D65 calibration (else the first), scaled so that D65 white gives equal camera values; D65WhiteBalance holds those scale factors, and the matrices and white balances are [] when the file has no ColorMatrix or as-shot white tags. The subfields of ExifTags, LensInfo, MiscInfo and FormatSpecificInfo are not listed on the reference page and are this implementation's choice; mirrored orientations report ImageRotation 0. Classic TIFF layout only (no BigTIFF), at most 4 GiB, 64 directories, 16 MiB per tag value (1 MiB in the tag listings). File functions are unavailable in the browser.
 Reference: https://www.mathworks.com/help/images/ref/rawinfo.html
 Reference: Adobe Digital Negative (DNG) Specification 1.4.0.0
@@ -22203,7 +22389,7 @@ Syntax: cfa = rawread(filename)
 Syntax: cfa = rawread(filename, 'VisibleImageOnly', tf)
 Syntax: cfa = rawread(filename, VisibleImageOnly=tf)
 Returns the unprocessed sensor mosaic as an m-by-n uint16 matrix (single for floating-point DNG files). With VisibleImageOnly true (the default) the size is info.ImageSizeInfo.VisibleImageSize of rawinfo; with false the masked frame is included and the size is info.CFAImageSize. Stored values are returned as they are: apply ColorInfo.LinearizationTable, BlackLevel and WhiteLevel from rawinfo yourself. Reads strips and tiles, either byte order, uncompressed 8 to 16 bits per sample (8, 16 and packed depths), uncompressed 32-bit floating point, and lossless JPEG (predictors 1 to 7, restart intervals).
-Example: e=@(t,y,n,v)[typecast(uint16([t y]),'uint8') typecast(uint32([n v]),'uint8')]; b=[uint8([73 73 42 0 8 0 0 0 8 0]) e(256,3,1,4) e(257,3,1,2) e(258,3,1,8) e(262,3,1,32803) e(273,4,1,110) e(279,4,1,8) e(33422,1,4,33620224) e(50706,1,4,1025) uint8([0 0 0 0 1:8])]; f=fopen('tiny.dng','w'); fwrite(f,b); fclose(f); cfa=rawread('tiny.dng'); planes=raw2planar(cfa); size(planes)   % [1 2 4]
+Example: e=@(t,y,n,v)[typecast(uint16([t y]),'uint8') typecast(uint32([n v]),'uint8')]; b=[uint8([73 73 42 0 8 0 0 0 8 0]) e(256,3,1,4) e(257,3,1,2) e(258,3,1,8) e(262,3,1,32803) e(273,4,1,110) e(279,4,1,8) e(33422,1,4,33620224) e(50706,1,4,1025) uint8([0 0 0 0 1:8])]; f=fopen('tiny.dng','w'); fwrite(f,b); fclose(f); cfa=rawread('tiny.dng'); delete('tiny.dng'); planes=raw2planar(cfa); size(planes)   % [1 2 4]
 Differences from MATLAB: only DNG files with CFA data are read. Lossy JPEG, Deflate and JPEG XL compressed DNG data, LinearRaw (demosaiced) DNG files and other RAW formats raise an error that names the storage or format. A lossless JPEG frame must span its whole strip or tile width. The output is bounded by the engine element limit and workspace budget; the read is cancellable. File functions are unavailable in the browser.
 Reference: https://www.mathworks.com/help/images/ref/rawread.html
 Reference: ITU-T T.81 Annex H (lossless JPEG)
@@ -23321,15 +23507,24 @@ Closes the current system's model, the model sys (name, handle or cell array of 
 Example: new_system('a'); new_system('b'); bdclose('all'); numel(find_system)   % 0
 Reference: https://www.mathworks.com/help/simulink/slref/bdclose.html
 
+## bdIsLoaded
+Whether a model is loaded.
+Syntax: tf = bdIsLoaded(sys)
+Returns true when a model of the name sys is loaded, whether its window is open or not. For a cell array or a string array of names tf is a logical array of the same size, with one answer per name.
+Example: new_system('m'); [bdIsLoaded('m'), bdIsLoaded('other')]   % [1 0]
+Example: new_system('a'); new_system('b'); bdIsLoaded({'a', 'c', 'b'})   % [1 0 1]
+Reference: https://www.mathworks.com/help/simulink/slref/bdisloaded.html
+
 ## add_block
 Add a block to a model.
 Syntax: h = add_block(source, dest)
 Syntax: h = add_block(source, dest, Name, Value, ...)
-Copies the library block source, for example 'simulink/Continuous/Integrator', 'simulink/Commonly Used Blocks/Gain' or 'built-in/Gain', or a block of a loaded model such as 'm/Gain', to the path dest ('model/Block name'; '//' is a slash inside a name). Name-value pairs set block parameters as set_param does. 'MakeNameUnique','on' renames the copy when dest is taken (Gain becomes Gain1); otherwise a taken name is an error. 'Position' sets [left top right bottom]. The new block becomes the current block (gcb). h is the block handle.
+Copies the library block source, for example 'simulink/Continuous/Integrator', 'simulink/Commonly Used Blocks/Gain' or 'built-in/Gain', or a block of a loaded model such as 'm/Gain', to the path dest ('model/Block name'; '//' is a slash inside a name). The copy of a block holds all that the block holds, also in another model: a subsystem comes with its blocks at every depth, their lines, its mask and its charts. Name-value pairs set block parameters as set_param does. 'MakeNameUnique','on' renames the copy when dest is taken (Gain becomes Gain1); otherwise a taken name is an error. 'Position' sets [left top right bottom]. The new block becomes the current block (gcb). h is the block handle.
 Library blocks: Sources (Constant, Clock, Step, Ramp, Sine Wave, Pulse Generator, From Workspace, Ground, In1), Sinks (Out1, Scope, To Workspace, Terminator), Continuous (Integrator, Integrator Limited, Derivative, Transfer Fcn, State-Space, Zero-Pole, Transport Delay, PID Controller), Discontinuities (Saturation, Relay, Hit Crossing), Discrete (Unit Delay, Discrete PID Controller), Math Operations (Gain, Sum, Product, Abs, Sign, Trigonometric Function, Algebraic Constraint) and Signal Routing (Switch).
 Example: new_system('m'); h = add_block('simulink/Math Operations/Gain','m/Gain','Gain','2.5'); get_param(h,'Gain')   % '2.5'
 Example: new_system('m'); add_block('simulink/Math Operations/Gain','m/Gain'); add_block('m/Gain','m/Gain','MakeNameUnique','on'); find_system('m','BlockType','Gain')   % {'m/Gain'; 'm/Gain1'}
-Differences from MATLAB: subsystems and the other library blocks are not supported yet.
+Example: new_system('m'); add_block('simulink/Ports & Subsystems/Subsystem','m/A'); add_block('m/A','m/B'); find_system('m/B')   % {'m/B'; 'm/B/In1'; 'm/B/Out1'}
+Differences from MATLAB: only the blocks of the library of the Block Diagram window can be added.
 Reference: https://www.mathworks.com/help/simulink/slref/add_block.html
 
 ## delete_block
@@ -23439,9 +23634,10 @@ Syntax: paths = find_system
 Syntax: paths = find_system(sys)
 Syntax: paths = find_system(sys, option, value, ..., name, value, ...)
 Syntax: paths = find_system(name, value, ...)
-Returns a column cell array with the full paths of sys (all loaded models when sys is omitted) and its blocks, model first, blocks in the order they were added. With no loaded model the result is a 0-by-1 cell array. Name-value pairs keep the objects whose parameter matches, for example 'BlockType','Gain', 'Name','Sum' or 'Type','block'; objects without the parameter are left out. Options: 'SearchDepth' (0 = the system only), 'RegExp','on' (values are regular expressions), 'CaseSensitive','off', and 'FindAll','on', which also searches lines and returns handles. When sys is a handle the result holds handles. Other options (LookUnderMasks, FollowLinks, ...) are accepted and have no effect.
+Returns a column cell array with the full paths of sys (all loaded models when sys is omitted) and the blocks in it at every depth: sys first, then the blocks in the order they were added. sys is a model or the path of a block; for a subsystem the search covers the blocks inside it. With no loaded model the result is a 0-by-1 cell array. Name-value pairs keep the objects whose parameter matches, for example 'BlockType','Gain', 'Name','Sum' or 'Type','block'; objects without the parameter are left out. Options: 'SearchDepth' (0 = sys only, 1 = also the blocks directly in it, 2 = also the blocks in the subsystems of that level, and so on), 'LookUnderMasks' (which masked subsystems are searched: 'none', 'graphical' = those whose mask has no parameters and no initialization commands, the default, 'functional' = those whose mask has no parameters, 'all'), 'RegExp','on' (values are regular expressions), 'CaseSensitive','off', and 'FindAll','on', which also searches lines and returns handles. When sys is a handle the result holds handles. Other options (FollowLinks, ...) are accepted and have no effect.
 Example: new_system('m'); add_block('simulink/Sources/Constant','m/c'); find_system('m')   % {'m'; 'm/c'}
 Example: new_system('m'); add_block('simulink/Sources/Constant','m/c'); find_system('m','SearchDepth',0)   % {'m'}
+Example: new_system('m'); add_block('simulink/Ports & Subsystems/Subsystem','m/A'); numel(find_system('m','SearchDepth',1))   % 2
 Differences from MATLAB: MatchFilter is not supported yet; ports are not returned by FindAll.
 Reference: https://www.mathworks.com/help/simulink/slref/find_system.html
 
@@ -23455,7 +23651,7 @@ Holds the variables a run logged as properties: the time vector (tout, a column)
 Example: new_system('m'); add_block('simulink/Sources/Constant','m/c','Value','2'); add_block('simulink/Continuous/Integrator','m/x','InitialCondition','1'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','x/1'); add_line('m','x/1','y/1'); out = sim('m','SaveFormat','Array','StopTime','1'); class(out)   % 'Simulink.SimulationOutput'
 Example: new_system('m'); add_block('simulink/Sources/Constant','m/c','Value','2'); add_block('simulink/Continuous/Integrator','m/x','InitialCondition','1'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','x/1'); add_line('m','x/1','y/1'); out = sim('m','SaveFormat','Array','StopTime','1'); out.who   % {'tout'; 'yout'}
 Example: new_system('m'); add_block('simulink/Sources/Constant','m/c','Value','2'); add_block('simulink/Continuous/Integrator','m/x','InitialCondition','1'); add_block('simulink/Sinks/Out1','m/y'); add_line('m','c/1','x/1'); add_line('m','x/1','y/1'); out = sim('m','SaveFormat','Array','StopTime','1'); y = out.get('yout'); y(1)   % 1
-Differences from MATLAB: SimulationMetadata and the plot, setUserData and removeProperty methods are not supported yet. out.who returns the names instead of printing them, as names = who(out) does; who(out) without an output is not supported. get of a name that was not logged is an error.
+Differences from MATLAB: SimulationMetadata and the plot, setUserData and removeProperty methods are not supported yet. out.who returns the names instead of printing them, as names = who(out) does; who(out) without an output is not supported. get of a name that was not logged is an error. A SimulationOutput cannot be created directly by calling the class name.
 Reference: https://www.mathworks.com/help/simulink/slref/simulink.simulationoutput.html
 
 ## timeseries

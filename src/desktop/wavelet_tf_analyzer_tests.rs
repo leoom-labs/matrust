@@ -7,6 +7,7 @@ mod wavelet_tf_analyzer_tests {
     use apps::wavelet_tf_analyzer::{Region, Transform, Wavelet, WaveletTfAnalyzer};
     use apps::{App, AppKind, Host, Snapshot};
     use toolkits::Tool;
+    use wave_plots_frames as drawn;
 
     const TONES: &str = "t = (0:1023)/1024; x = cos(2*pi*40*t) + 0.5*sin(2*pi*90*t);";
 
@@ -119,7 +120,7 @@ mod wavelet_tf_analyzer_tests {
         all_close(&f, &floats(&want["f"]), 1e-10, "f");
         assert_eq!(f, view.f);
         let xrec = real(&fresh, "xrec");
-        assert_eq!(xrec, view.rec);
+        assert_eq!(xrec, view.rec.values());
         all_close(
             &every(&xrec, 16),
             &floats(&want["icwt_full"]),
@@ -135,7 +136,7 @@ mod wavelet_tf_analyzer_tests {
         let bound = want["icwt_full_relerr"].as_f64().unwrap();
         assert!(relerr <= bound * (1. + 1e-6), "{relerr} > {bound}");
         assert!(relerr < 0.01);
-        assert_eq!(view.x, x);
+        assert_eq!(view.x.values(), x);
 
         // Peaks of the middle column lie within one voice of the true tones.
         let mut peaks = Vec::new();
@@ -199,7 +200,7 @@ mod wavelet_tf_analyzer_tests {
             "region",
         );
         let view = host.app.current.as_ref().unwrap();
-        assert_eq!(view.rec, xrec);
+        assert_eq!(view.rec.values(), xrec);
         let ratio = want["region_energy_ratio"].as_f64().unwrap();
         assert!((view.ratio - ratio).abs() < 1e-9, "{}", view.ratio);
         assert!(
@@ -295,7 +296,10 @@ mod wavelet_tf_analyzer_tests {
         };
         let mut target = engine.clone();
         target.execute(&code).unwrap();
-        assert_eq!(real(&target, "x"), host.app.current.as_ref().unwrap().rec);
+        assert_eq!(
+            real(&target, "x"),
+            host.app.current.as_ref().unwrap().rec.values()
+        );
         assert_eq!(real(&target, "wtf_x"), [7.]);
         assert_eq!(real(&target, "wtf_wt"), [8.]);
         assert!(target.array("wt").is_some() && target.array("f").is_some());
@@ -483,6 +487,126 @@ mod wavelet_tf_analyzer_tests {
                 assert!(!output.shapes.is_empty());
                 assert_eq!(desktop.toolkits.selected_tool(), Some(Tool::App(kind)));
                 desktop.close_tool_tab(Tool::App(kind));
+            }
+        }
+    }
+
+    /// Faults 200, 205, 206 and 207.
+    #[test]
+    fn wavelet_tf_analyzer_pictures_line_up_and_read_only_inside() {
+        let (_, ws) = workspace(TONES);
+        let mut host = tones_host();
+        compute(&mut host, &ws).unwrap();
+        let ctx = egui::Context::default();
+        let app = &mut host.app;
+        let paint = |app: &mut WaveletTfAnalyzer, events| {
+            drawn::frame(&ctx, [1100., 860.], events, |ui| app.main_ui(ui))
+        };
+        for _ in 0..3 {
+            paint(app, vec![]);
+        }
+        let output = paint(app, vec![]);
+        let signal = drawn::plot(&ctx, "wavelet_tf_signal");
+        let picture = drawn::plot(&ctx, "wavelet_tf_scalogram");
+        let frame = *picture.frame();
+        drawn::assert_over_each_other(&signal, &picture);
+        drawn::assert_names_above(&output, ["Signal", "Reconstruction"], *signal.frame());
+        // The signal is within 1.5: 0 and a number on each side at least.
+        assert!(drawn::numbers(&output, *signal.frame()).len() >= 3);
+        assert!(drawn::numbers(&output, frame).contains(&100.));
+        // The colour scale beside the picture: its quantity and its numbers.
+        let beside: Vec<String> = clear_panes_texts(&output)
+            .into_iter()
+            .filter(|t| t.rect.left() >= frame.right() && !t.marker)
+            .map(|t| t.text)
+            .collect();
+        assert!(beside.iter().any(|t| t == "|c|"), "{beside:?}");
+        let numbers = beside.iter().filter(|t| t.parse::<f64>().is_ok());
+        assert!(numbers.count() >= 3, "{beside:?}");
+
+        // A reading exists only on the picture.
+        let hover = |app: &mut WaveletTfAnalyzer, pos| {
+            paint(app, vec![egui::Event::PointerMoved(pos)]);
+            paint(app, vec![]);
+            app.hover
+        };
+        let [t, f, _] = hover(app, frame.center()).unwrap();
+        assert!((t - 0.5).abs() < 0.01 && f > 1.);
+        for pos in [
+            frame.center_bottom() + egui::vec2(0., 12.),
+            frame.center_top() - egui::vec2(0., 12.),
+            frame.left_center() - egui::vec2(12., 0.),
+            frame.right_center() + egui::vec2(12., 0.),
+            // On the plot, beside the picture.
+            frame.center_bottom() - egui::vec2(0., 1.),
+            frame.center_top() + egui::vec2(0., 1.),
+        ] {
+            assert_eq!(hover(app, pos), None, "{pos:?}");
+        }
+        let view = app.current.as_ref().unwrap();
+        let [low, high] = view.frequency_range();
+        assert!(view.magnitude(0.5, low).is_some() && view.magnitude(0.5, high).is_some());
+        // 10 voices per octave: half a row is a factor of 2^(1/20).
+        assert!(view.magnitude(0.5, low / 1.04).is_none());
+        assert!(view.magnitude(0.5, high * 1.04).is_none());
+        assert!(view.magnitude(-0.01, 50.).is_none() && view.magnitude(1.01, 50.).is_none());
+
+        // A busy program sees several moves at once: the way to the first corner,
+        // the press and a first move, then the last move and the release.
+        let at = |t: f64, f: f64| {
+            picture.position_from_point(&egui_plot::PlotPoint::new(t, f.log10()))
+        };
+        let (from, to) = (at(0.25, 60.), at(0.75, 130.));
+        let first = egui::PointerButton::Primary;
+        paint(app, vec![egui::Event::PointerMoved(frame.center())]);
+        paint(
+            app,
+            vec![
+                egui::Event::PointerMoved(from),
+                drawn::button(from, first, true),
+                egui::Event::PointerMoved(from + (to - from) / 3.),
+            ],
+        );
+        paint(app, vec![egui::Event::PointerMoved(from + (to - from) / 2.)]);
+        paint(
+            app,
+            vec![
+                egui::Event::PointerMoved(to),
+                drawn::button(to, first, false),
+            ],
+        );
+        let region = app.region().unwrap();
+        for (got, want) in region.t.iter().chain(&region.f).zip([0.25, 0.75, 60., 130.]) {
+            assert!((got / want - 1.).abs() < 1e-3, "{region:?}");
+        }
+        compute(&mut host, &ws).unwrap();
+        let results = host.app.results();
+        let row = results.iter().find(|(name, _)| *name == "Region").unwrap();
+        assert!(row.1.contains("\u{a0}s, ") && row.1.ends_with("\u{a0}Hz"), "{}", row.1);
+    }
+
+    /// Faults 204 and 208: only the three outputs arrive, and the
+    /// reconstruction of a column is a column.
+    #[test]
+    fn wavelet_tf_analyzer_leaves_no_helpers_and_keeps_the_shape() {
+        let column = format!("{TONES} x = x.'; clear t");
+        let row = format!("{TONES} clear t");
+        for (code, dims) in [(&column, [1024, 1]), (&row, [1, 1024])] {
+            let (engine, ws) = workspace(code);
+            for transform in [Transform::Cwt, Transform::Wsst] {
+                let mut host = tones_host();
+                host.app.set_transform(transform);
+                compute(&mut host, &ws).unwrap();
+                let export = match host.export(&ws).unwrap() {
+                    toolkits::Action::ExportScript(s) => s,
+                    _ => panic!("wrong export"),
+                };
+                for script in [export, host.app.script(&ws).unwrap()] {
+                    let mut target = engine.clone();
+                    target.execute(&script).unwrap();
+                    assert_eq!(drawn::variables(&target), ["f", "wt", "x", "xrec"]);
+                    assert_eq!(target.array("xrec").unwrap().dims().as_ref(), &dims);
+                }
             }
         }
     }

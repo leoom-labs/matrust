@@ -172,9 +172,40 @@ fn valid(header: &Header) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(test)]
+thread_local! {
+    /// The files a test asked the system viewer to show, instead of a real viewer.
+    pub static VIEWED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// Shows a PDF in the system's own viewer, where MatRust has no preview (Linux, macOS).
+pub fn open_in_system_viewer(path: &Path) -> Result<()> {
+    #[cfg(test)]
+    {
+        VIEWED.with(|files| files.borrow_mut().push(path.to_owned()));
+        Ok(())
+    }
+    #[cfg(not(test))]
+    {
+        let (program, args) = matrust::bench::share::opener(&path.to_string_lossy());
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| {
+                "MatRust previews PDF files on Windows only, and no PDF viewer could be started here."
+            })?;
+        std::thread::spawn(move || child.wait());
+        Ok(())
+    }
+}
 pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Arc<Document>> {
     if !cfg!(windows) {
-        return Err("PDF preview currently requires Windows".into());
+        return Err(
+            "PDF preview requires Windows. To preview here, export the figure as SVG or PNG."
+                .into(),
+        );
     }
     check(cancel)?;
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;

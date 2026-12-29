@@ -906,7 +906,7 @@ impl Engine {
                 ..Axes::default()
             },
             layout: old.and_then(|f| f.layout.clone()),
-            textboxes: crate::engine::plots_2d_more::p2_kept_textboxes(self),
+            textboxes: old.map_or_else(Vec::new, |f| f.textboxes.clone()),
             annotations: old.map_or_else(Vec::new, |f| f.annotations.clone()),
             name: old.map_or_else(String::new, |f| f.name.clone()),
             color: old.map_or([255; 3], |f| f.color),
@@ -962,6 +962,10 @@ impl Engine {
         };
         if !low_level && previous.as_ref().is_none_or(|f| !f.hold) {
             figure.axes.view = if who == "pcolor" {
+                // A new pcolor chart fills its axes from edge to edge.
+                let methods = &mut figure.axes.extras.limit_methods;
+                methods[0] = crate::plot::LimitMethod::Tight;
+                methods[1] = crate::plot::LimitMethod::Tight;
                 view3d::VIEW_2D
             } else {
                 view3d::VIEW_3D

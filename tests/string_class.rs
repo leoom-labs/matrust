@@ -13,7 +13,7 @@ fn merged_courses_dispatch_keeps_string_array_guard() {
     ] {
         let error = Engine::default().execute(source).unwrap_err();
         assert!(
-            error.contains("does not support string arrays yet"),
+            error.contains("does not take a string array here"),
             "{source}: {error}"
         );
     }
@@ -398,29 +398,23 @@ fn review_08_scalar_string_equality_and_unsupported_array_consumers() {
     numeric(&e, "a", &[1.]);
     numeric(&e, "b", &[0.]);
     numeric(&e, "c", &[1.]);
-    for (name, code) in [
-        ("full", r#"full("a")"#),
-        ("shiftdim", r#"[a,b]=shiftdim("a")"#),
-        ("repelem", r#"repelem("a",1)"#),
-        ("mat2cell", r#"mat2cell("a",1,1)"#),
+    for (words, code) in [
+        ("full takes numeric or logical arrays", r#"full("a")"#),
         (
-            "validateattributes",
-            r#"validateattributes("a",{'string'},{})"#,
+            "ismembertol takes numeric or logical arrays",
+            r#"ismembertol(1,"a")"#,
         ),
-        ("ismembertol", r#"ismembertol(1,"a")"#),
-        ("permute", r#"permute("a",[1 2])"#),
-        ("onCleanup", r#"onCleanup("a")"#),
-        ("substruct", r#"substruct('.',"a")"#),
-        ("assignin", r#"assignin('base','x',"a")"#),
+        ("onCleanup takes a function handle", r#"onCleanup("a")"#),
     ] {
         let err = e.execute(code).unwrap_err();
-        assert!(
-            err.contains(&format!(
-                "{name} does not support string arrays yet; convert with char(...) or cellstr(...)"
-            )),
-            "{code}: {err}"
-        );
+        assert!(err.contains(words), "{code}: {err}");
     }
+    // These take a string as the value it is, or as text.
+    e.execute(r#"[a,b]=shiftdim("a"); c=mat2cell("a",1,1); validateattributes("a",{'string'},{}); s=substruct('.',"a"); assignin('base','x',"a");"#)
+        .unwrap();
+    text(&e, "a", "a");
+    numeric(&e, "b", &[0.]);
+    text(&e, "x", "a");
     e.execute(r#"options=optimset('Display',"off"); display_mode=options.Display;"#)
         .unwrap();
     text(&e, "display_mode", "off");
@@ -428,12 +422,152 @@ fn review_08_scalar_string_equality_and_unsupported_array_consumers() {
         .unwrap();
     numeric(&e, "s", &[2., 1.]);
     chars(&e, "f", "ok");
-    e.execute(r#"r=repmat("ab",1,2); [sorted,idx]=sort("ba"); [row,ri]=sortrows("ba"); reshaped=reshape("ab",1,2);"#).unwrap();
-    chars(&e, "r", "abab");
-    chars(&e, "sorted", "ab");
-    numeric(&e, "idx", &[2., 1.]);
-    chars(&e, "row", "ba");
-    chars(&e, "reshaped", "ab");
+    // One string is one element of a string array, not a row of characters.
+    e.execute(r#"r=repmat("ab",1,2); [sorted,idx]=sort("ba"); [row,ri]=sortrows("ba"); reshaped=reshape("ab",1,1);"#).unwrap();
+    strings(&e, "r", 1, 2, &[Some("ab"), Some("ab")]);
+    text(&e, "sorted", "ba");
+    numeric(&e, "idx", &[1.]);
+    text(&e, "row", "ba");
+    text(&e, "reshaped", "ab");
+    assert!(e.execute(r#"reshape("ab",1,2)"#).is_err());
+}
+
+#[test]
+fn joining_functions_take_string_arrays_like_brackets() {
+    let e = run(r#"s=["a";"b"]; q=["c";"d"];
+        v=vertcat(s,q); h=horzcat(s,q); c1=cat(1,s,q);
+        h2=horzcat("n",5,'t'); same=isequal(v,[s;q]) && isequal(h,[s,q]);"#);
+    strings(&e, "v", 4, 1, &[Some("a"), Some("b"), Some("c"), Some("d")]);
+    strings(&e, "h", 2, 2, &[Some("a"), Some("b"), Some("c"), Some("d")]);
+    strings(
+        &e,
+        "c1",
+        4,
+        1,
+        &[Some("a"), Some("b"), Some("c"), Some("d")],
+    );
+    strings(&e, "h2", 1, 3, &[Some("n"), Some("5"), Some("t")]);
+    numeric(&e, "same", &[1.]);
+}
+
+#[test]
+fn array_functions_move_and_order_strings() {
+    let e = run(r#"s=["pear" "apple";"fig" missing];
+        r=reshape(s,1,4); f=flip(["a" "b" "c"]); p=permute(s,[2 1]); t=rot90(["a" "b"]);
+        e2=repelem(["a" "b"],[2 1]); m=repmat(["a";"b"],1,2);
+        [o,i]=sort(["pear" "apple" "fig"]); d=sort(["pear";"apple";"fig"],'descend');
+        [u,ia,ic]=unique(["b" "a" "b" "c"]); st=unique(["b" "a" "b"],'stable');
+        w=sortrows(["b" "x";"a" "z";"a" "y"]); k=issorted(["a" "b"]);
+        z=sort(["B" "a" "C"]);"#);
+    strings(
+        &e,
+        "r",
+        1,
+        4,
+        &[Some("pear"), Some("fig"), Some("apple"), None],
+    );
+    strings(&e, "f", 1, 3, &[Some("c"), Some("b"), Some("a")]);
+    strings(
+        &e,
+        "p",
+        2,
+        2,
+        &[Some("pear"), Some("apple"), Some("fig"), None],
+    );
+    strings(&e, "t", 2, 1, &[Some("b"), Some("a")]);
+    strings(&e, "e2", 1, 3, &[Some("a"), Some("a"), Some("b")]);
+    strings(&e, "m", 2, 2, &[Some("a"), Some("b"), Some("a"), Some("b")]);
+    strings(&e, "o", 1, 3, &[Some("apple"), Some("fig"), Some("pear")]);
+    numeric(&e, "i", &[2., 3., 1.]);
+    strings(&e, "d", 3, 1, &[Some("pear"), Some("fig"), Some("apple")]);
+    strings(&e, "u", 1, 3, &[Some("a"), Some("b"), Some("c")]);
+    numeric(&e, "ia", &[2., 1., 4.]);
+    numeric(&e, "ic", &[2., 1., 2., 3.]);
+    strings(&e, "st", 1, 2, &[Some("b"), Some("a")]);
+    strings(
+        &e,
+        "w",
+        3,
+        2,
+        &[
+            Some("a"),
+            Some("a"),
+            Some("b"),
+            Some("y"),
+            Some("z"),
+            Some("x"),
+        ],
+    );
+    numeric(&e, "k", &[1.]);
+    // Capital letters sort before small ones, as their character codes do.
+    strings(&e, "z", 1, 3, &[Some("B"), Some("C"), Some("a")]);
+}
+
+#[test]
+fn set_functions_compare_strings() {
+    let e = run(r#"s=["red" "green";"blue" missing];
+        [tf,at]=ismember(s,["blue" "red" missing]); one=ismember("red",s);
+        c=ismember("b",{'a','b'}); d=ismember({'a','z'},["a" "b"]); g=ismember('red',s);
+        u=union(["b" "a"],["c" "b"]); [n,ia,ib]=intersect(["b" "a"],["c" "b"]);
+        f=setdiff(["b" "a" "d"],"a"); x=setxor(["a" "b"],["b" "c"]);"#);
+    numeric(&e, "tf", &[1., 1., 0., 0.]);
+    numeric(&e, "at", &[2., 1., 0., 0.]);
+    numeric(&e, "one", &[1.]);
+    numeric(&e, "c", &[1.]);
+    numeric(&e, "d", &[1., 0.]);
+    numeric(&e, "g", &[1.]);
+    strings(&e, "u", 1, 3, &[Some("a"), Some("b"), Some("c")]);
+    text(&e, "n", "b");
+    numeric(&e, "ia", &[1.]);
+    numeric(&e, "ib", &[2.]);
+    strings(&e, "f", 1, 2, &[Some("b"), Some("d")]);
+    strings(&e, "x", 1, 2, &[Some("a"), Some("c")]);
+    // Characters without a string array keep their own rules.
+    let e = run("[tf,at]=ismember('ab','cab');");
+    numeric(&e, "at", &[2., 3.]);
+}
+
+#[test]
+fn names_and_options_may_be_strings() {
+    let e = run(r#"x=1:3; y=[10 20 40];
+        a=interp1(x,y,2.5,"linear"); b=interp1(x,y,5,"nearest","extrap");
+        c=interp2([1 2;3 4],1.5,1.5,"linear"); d=conv([1 2 3],[1 1],"same");
+        e1=conv2(ones(3),ones(2),"valid"); f=filter2(1,[1 2],"same");
+        g=feval("max",[3 9 4]); h=cellfun("isempty",{1,[]}); k=str2func("cos"); k0=k(0);
+        s=struct('a',1,'b',2); n=getfield(s,"b"); t=setfield(s,"a",7); ta=t.a;
+        in=isfield(s,"a"); many=isfield(s,["a" "z";"b" "y"]); r=rmfield(s,["a"]); left=numel(fieldnames(r));"#);
+    for (name, expected) in [
+        ("a", &[30.][..]),
+        ("b", &[40.]),
+        ("c", &[2.5]),
+        ("d", &[3., 5., 3.]),
+        ("e1", &[4., 4., 4., 4.]),
+        ("f", &[1., 2.]),
+        ("g", &[9.]),
+        ("h", &[0., 1.]),
+        ("k0", &[1.]),
+        ("n", &[2.]),
+        ("ta", &[7.]),
+        ("in", &[1.]),
+        ("many", &[1., 1., 0., 0.]),
+        ("left", &[1.]),
+    ] {
+        numeric(&e, name, expected);
+    }
+}
+
+#[test]
+fn regexp_once_gives_a_string_for_every_string() {
+    let e = run(r#"s=["trip 12 km";"no number";"7 m"];
+        m=regexp(s,'\d+','match','once'); n=str2double(rmmissing(m));
+        one=regexp("a1b2",'\d','match','once'); all=regexp(s,'\d+','match');"#);
+    strings(&e, "m", 3, 1, &[Some("12"), None, Some("7")]);
+    numeric(&e, "n", &[12., 7.]);
+    text(&e, "one", "1");
+    let Array::Cell(all) = e.array("all").unwrap() else {
+        panic!("expected a cell array")
+    };
+    assert_eq!((all.rows(), all.cols()), (3, 1));
 }
 
 #[test]
@@ -785,12 +919,9 @@ fn guards_limits_and_cancellation() {
             .contains("string arrays")
     );
     for (code, fragment) in [
-        (
-            "inv(s)",
-            "inv does not support string arrays yet; convert with char(...) or cellstr(...)",
-        ),
-        ("[a,b]=eig(s)", "eig does not support string arrays yet"),
-        ("num2str(s)", "does not support string arrays yet"),
+        ("inv(s)", "inv takes numeric or logical arrays, not strings"),
+        ("[a,b]=eig(s)", "eig takes numeric or logical arrays"),
+        ("num2str(s)", "num2str takes numeric or logical arrays"),
         (r#"num2str("a")"#, "does not accept string"),
         (r#"split(["a:b" "c"],':')"#, "same number"),
         ("strings(65537,1)", "65536"),
@@ -858,7 +989,9 @@ fn mat_saving_rejects_strings_atomically_including_empty_and_cells() {
                 .execute(&format!("save('{}','s','{option}');", path.display()))
                 .unwrap_err();
             assert!(
-                err.contains("string arrays cannot be saved to MAT files yet; use cellstr(...)"),
+                err.contains(
+                    "has the class string, which MAT files cannot hold yet; use cellstr(...)"
+                ),
                 "{err}"
             );
             assert_eq!(std::fs::read(&path).unwrap(), b"keep");
@@ -872,7 +1005,9 @@ fn mat_saving_rejects_strings_atomically_including_empty_and_cells() {
                 .execute(&format!("save('{}','s','-v7.3');", path.display()))
                 .unwrap_err();
             assert!(
-                err.contains("string arrays cannot be saved to MAT files yet; use cellstr(...)"),
+                err.contains(
+                    "has the class string, which MAT files cannot hold yet; use cellstr(...)"
+                ),
                 "{err}"
             );
             assert_eq!(std::fs::read(&path).unwrap(), b"keep");
@@ -1205,4 +1340,127 @@ fn fix14_sprintf_rejects_too_many_empty_string_arguments_before_allocating_items
     let error = e.execute(&call).unwrap_err();
     assert!(error.contains("sprintf: too many arguments"), "{error}");
     assert!(e.array("s").is_none());
+}
+
+#[test]
+fn regexprep_string_arrays_share_patterns_across_elements() {
+    // Rules apply in order to each element; missing and shape are kept.
+    let e = run(
+        r#"s=["a1" missing "";"b22" "a a" "zz"]; r=regexprep(s,["a" "b"],["b" "c"]); t=regexprep(s,'(\w)(\d)','$2$1'); once=regexprep(["aaa" "baa"],"a","x","once"); nth=regexprep(["aaa" "ba"],'a','x',2); ci=regexprep(["Ab" "aB"],"a","x","ignorecase"); em=regexprep(["ab" ""],'^','>','emptymatch'); no=regexprep(["ab" ""],'^','>'); u=regexprep(["é1" "😀2"],'\d','ü');"#,
+    );
+    strings(
+        &e,
+        "r",
+        2,
+        3,
+        &[
+            Some("c1"),
+            Some("c22"),
+            None,
+            Some("c c"),
+            Some(""),
+            Some("zz"),
+        ],
+    );
+    strings(
+        &e,
+        "t",
+        2,
+        3,
+        &[
+            Some("1a"),
+            Some("2b2"),
+            None,
+            Some("a a"),
+            Some(""),
+            Some("zz"),
+        ],
+    );
+    strings(&e, "once", 1, 2, &[Some("xaa"), Some("bxa")]);
+    strings(&e, "nth", 1, 2, &[Some("axa"), Some("ba")]);
+    strings(&e, "ci", 1, 2, &[Some("xb"), Some("xB")]);
+    strings(&e, "em", 1, 2, &[Some(">ab"), Some(">")]);
+    strings(&e, "no", 1, 2, &[Some("ab"), Some("")]);
+    strings(&e, "u", 1, 2, &[Some("éü"), Some("😀ü")]);
+}
+
+#[test]
+fn regexprep_string_arrays_keep_missing_and_error_order() {
+    // A missing pattern or replacement makes the element missing before any
+    // later pattern is compiled; missing subjects never look at the pattern.
+    let mut e = run(
+        r#"a=regexprep(["a" "b"],[missing "("],"x"); b=regexprep(["a" "b"],["a" "b"],["x" missing]); c=regexprep([missing missing],"(","x","nosuchoption"); d=regexprep(strings(0,3),"(","x"); sz=size(d);"#,
+    );
+    strings(&e, "a", 1, 2, &[None, None]);
+    strings(&e, "b", 1, 2, &[None, None]);
+    strings(&e, "c", 1, 2, &[None, None]);
+    numeric(&e, "sz", &[0., 3.]);
+    for (code, fragment) in [
+        (r#"regexprep(["a" "b"],"[","x")"#, "regexprep"),
+        (
+            r#"regexprep(["a" "b"],"a","x","nosuchoption")"#,
+            "Invalid option for regexprep: nosuchoption",
+        ),
+        (r#"regexprep(["a" "b"],"a","x",missing)"#, "missing"),
+        (r#"regexprep(["a" "b"],["a" "b"],["x" "y" "z"])"#, "equal"),
+    ] {
+        let err = e.execute(code).unwrap_err();
+        assert!(err.contains(fragment), "{code}: {err}");
+    }
+}
+
+#[test]
+fn regexprep_string_arrays_beyond_the_kept_patterns_and_size_limits() {
+    // 40 patterns, more than one call keeps compiled: a chain p0 -> p1 -> ... -> p40.
+    let mut e = run(
+        r#"p=strings(1,40); q=strings(1,40); for k=1:40; p(k)="^p"+(k-1)+"$"; q(k)="p"+k; end; r=regexprep(["p0" "p39" "p40" "x"],p,q);"#,
+    );
+    strings(
+        &e,
+        "r",
+        1,
+        4,
+        &[Some("p40"), Some("p40"), Some("p40"), Some("x")],
+    );
+    e.execute(r#"big=string(repmat('a',1,40000));"#).unwrap();
+    // One element may not exceed 65536 UTF-16 units.
+    let err = e.execute(r#"regexprep(big,"a","bb")"#).unwrap_err();
+    assert!(err.contains("65536"), "{err}");
+    // All elements together may not exceed 2 MiB of text.
+    e.execute(
+        r#"many=strings(1,40); ins=string(repmat('a',1,20000)); for t=1:40; many(t)=ins; end;"#,
+    )
+    .unwrap();
+    let err = e.execute(r#"regexprep(many,"a","bbb")"#).unwrap_err();
+    assert!(err.contains("2 MiB"), "{err}");
+    e.cancellation().store(true, Ordering::Relaxed);
+    let err = e.execute(r#"regexprep(many,"a","b")"#).unwrap_err();
+    assert!(err.contains("cancelled"), "{err}");
+}
+
+#[test]
+fn map_keys_may_be_strings() {
+    let mut e = run(
+        r#"m=containers.Map(["b" "a"],[1 2]); a=m("a"); b=m('b'); k=keys(m); t=m.KeyType;
+        one=containers.Map("x",5); c=one('x'); mixed=containers.Map({"p","q"},{1,'text'}); d=mixed.Count;
+        n=containers.Map('KeyType',"char",'ValueType',"double"); n("z")=3; f=n('z');
+        in=isKey(m,["a" "q"]); v=values(m,["a" "b"]); remove(m,"a"); left=m.Count;"#,
+    );
+    for (name, expected) in [
+        ("a", &[2.][..]),
+        ("b", &[1.]),
+        ("c", &[5.]),
+        ("d", &[2.]),
+        ("f", &[3.]),
+        ("in", &[1., 0.]),
+        ("left", &[1.]),
+    ] {
+        numeric(&e, name, expected);
+    }
+    cellstr(&e, "k", (1, 2), &["a", "b"]);
+    chars(&e, "t", "char");
+    let error = e
+        .execute("containers.Map([\"a\" missing],[1 2]);")
+        .unwrap_err();
+    assert!(error.contains("Specified key type"), "{error}");
 }

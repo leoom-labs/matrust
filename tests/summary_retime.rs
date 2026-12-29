@@ -42,22 +42,22 @@ fn summary_prints_table_and_timetable() {
     );
     for expected_sub in [
         "Num:",
-        "4x1 double",
+        "4\u{d7}1 double",
         "Description:  Numeric col",
         "Min",
         "Median",
         "Max",
         "NumMissing",
         "Flag:",
-        "4x1 logical",
+        "4\u{d7}1 logical",
         "True",
         "False",
         "Cat:",
-        "4x1 categorical",
+        "4\u{d7}1 categorical",
         "Txt:",
-        "4x1 string",
+        "4\u{d7}1 string",
         "Dt:",
-        "4x1 datetime",
+        "4\u{d7}1 datetime",
     ] {
         assert!(
             out.contains(expected_sub),

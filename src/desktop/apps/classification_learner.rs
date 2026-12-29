@@ -2,8 +2,8 @@
 //! One script implements validation, plots and the all-data fit. The UI reads
 //! its outputs; each queued model runs in the framework's cancellable Runner.
 use super::{App, AppKind, Outputs, Request, Runner, Snapshot, field, short};
+use crate::egui;
 use crate::toolkits::{Action, AppStatus};
-use eframe::egui;
 use matrust::Array;
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -13,63 +13,8 @@ pub const MAX_ROWS: usize = 10_000;
 pub const MAX_PREDICTORS: usize = 64;
 pub const MAX_CLASSES: usize = 32;
 
-// Script setup names must not shadow data or user-selected outputs.
-fn internal_name(name: &str) -> bool {
-    const NAMES: &[&str] = &[
-        "clAccuracy",
-        "clArea",
-        "clBoostMethod",
-        "clAuc",
-        "clC",
-        "clCenter",
-        "clClass",
-        "clClasses",
-        "clCoeff",
-        "clCol",
-        "clComponents",
-        "clConfusion",
-        "clCost",
-        "clDropped",
-        "clEvaluated",
-        "clExplained",
-        "clFinal",
-        "clFinalX",
-        "clFirst",
-        "clGrouping",
-        "clFold",
-        "clFoldId",
-        "clFoldPred",
-        "clFoldScores",
-        "clFpr",
-        "clGuess",
-        "clKeep",
-        "clLabels",
-        "clLen",
-        "clMean",
-        "clModel",
-        "clN",
-        "clPartition",
-        "clPrecision",
-        "clPred",
-        "clRecall",
-        "clRocLen",
-        "clRocX",
-        "clRocY",
-        "clRow",
-        "clScale",
-        "clScores",
-        "clTest",
-        "clTestX",
-        "clTpr",
-        "clTrain",
-        "clTrainX",
-        "clTruth",
-        "clValidationRows",
-        "clX",
-        "clY",
-    ];
-    NAMES.contains(&name)
-}
+/// The function that holds all of the script's work and its helper names.
+const RUN: &str = "classificationLearnerRun";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
@@ -186,87 +131,103 @@ impl Model {
             Preset::QuadraticDiscriminant | Preset::GaussianBayes | Preset::KernelBayes
         )
     }
+    /// Whether the kernel has a scale of its own to choose.
+    fn has_scale(&self) -> bool {
+        matches!(
+            self.preset,
+            Preset::QuadraticSvm | Preset::CubicSvm | Preset::GaussianSvm
+        )
+    }
+    /// The call that fits this model. Every margin and linear learner goes
+    /// through `fitcecoc`: it takes two classes and more, and gives one score
+    /// per class in the order of the classes.
     pub fn fit(&self, x: &str, y: &str) -> Result<String, String> {
         use Preset::*;
         // Typed numeric controls still go through the real single-expression parser.
         let p = numeric(&self.parameter, self.parameter_label(), 0., 20_000., false)?;
         let integer = |max| numeric(&self.parameter, self.parameter_label(), 1., max, true);
-        let call = match self.preset {
+        let svm = |kernel: &str| -> Result<String, String> {
+            let scale = if !self.has_scale() {
+                String::new()
+            } else if self.scale.trim() == "auto" {
+                ", 'KernelScale', 'auto'".into()
+            } else {
+                let scale = numeric(&self.scale, "Kernel scale", f64::MIN_POSITIVE, 1e10, false)
+                    .map_err(|e| format!("{e}, or auto"))?;
+                format!(", 'KernelScale', {scale}")
+            };
+            Ok(format!(
+                "fitcecoc({x}, {y}, 'Learners', templateSVM('KernelFunction', {kernel}, 'BoxConstraint', {p}{scale}))"
+            ))
+        };
+        let linear = |learner: &str| {
+            format!(
+                "fitcecoc({x}, {y}, 'Learners', templateLinear('Learner', '{learner}', 'Lambda', {p}))"
+            )
+        };
+        Ok(match self.preset {
             FineTree | MediumTree | CoarseTree => format!(
-                "fitctree({x},{y},'MaxNumSplits',{},'MinLeafSize',{})",
+                "fitctree({x}, {y}, 'MaxNumSplits', {}, 'MinLeafSize', {})",
                 integer(20_000.)?,
                 numeric(&self.leaf, "Minimum leaf size", 1., 10_000., true)?
             ),
             LinearDiscriminant => format!(
-                "fitcdiscr({x},{y},'DiscrimType','linear','Gamma',{})",
+                "fitcdiscr({x}, {y}, 'DiscrimType', 'linear', 'Gamma', {})",
                 numeric(&self.parameter, "Covariance shrinkage", 0., 1., false)?
             ),
-            QuadraticDiscriminant => format!("fitcdiscr({x},{y},'DiscrimType','quadratic')"),
-            GaussianBayes => format!("fitcnb({x},{y},'DistributionNames','normal')"),
-            KernelBayes => {
-                return Err(
-                    "Kernel naive Bayes: the engine supports Gaussian distributions only".into(),
-                );
+            QuadraticDiscriminant => {
+                format!("fitcdiscr({x}, {y}, 'DiscrimType', 'quadratic')")
             }
-            QuadraticSvm | CubicSvm => {
-                return Err(
-                    "Polynomial SVM: the engine supports linear and Gaussian kernels only".into(),
-                );
+            GaussianBayes => format!("fitcnb({x}, {y}, 'DistributionNames', 'normal')"),
+            KernelBayes => format!("fitcnb({x}, {y}, 'DistributionNames', 'kernel')"),
+            LinearSvm => svm("'linear'")?,
+            QuadraticSvm => svm("'polynomial', 'PolynomialOrder', 2")?,
+            CubicSvm => svm("'polynomial', 'PolynomialOrder', 3")?,
+            GaussianSvm => svm("'gaussian'")?,
+            FineKnn | MediumKnn => {
+                format!("fitcknn({x}, {y}, 'NumNeighbors', {})", integer(10_000.)?)
             }
-            LinearSvm | GaussianSvm => {
-                let scale = if self.preset == GaussianSvm {
-                    super::single_expression(self.scale.trim())?;
-                    if self.scale.trim() == "auto" {
-                        return Err("Gaussian SVM: automatic KernelScale is not supported; enter a positive scale".into());
-                    }
-                    format!(
-                        ",'KernelScale',{}",
-                        numeric(&self.scale, "Kernel scale", f64::MIN_POSITIVE, 1e10, false)?
-                    )
-                } else {
-                    String::new()
-                };
-                // ECOC works for both two and many classes and preserves score order.
-                format!(
-                    "fitcecoc({x},{y},'Learners',templateSVM('KernelFunction','{}','BoxConstraint',{p}{scale}))",
-                    if self.preset == LinearSvm {
-                        "linear"
-                    } else {
-                        "gaussian"
-                    }
-                )
-            }
-            FineKnn | MediumKnn => format!("fitcknn({x},{y},'NumNeighbors',{})", integer(10_000.)?),
-            CosineKnn => {
-                return Err("Cosine KNN: this distance is not supported by the engine".into());
-            }
-            WeightedKnn => {
-                return Err("Weighted KNN: DistanceWeight is not supported by the engine".into());
-            }
+            CosineKnn => format!(
+                "fitcknn({x}, {y}, 'NumNeighbors', {}, 'Distance', 'cosine')",
+                integer(10_000.)?
+            ),
+            WeightedKnn => format!(
+                "fitcknn({x}, {y}, 'NumNeighbors', {}, 'DistanceWeight', 'squaredinverse')",
+                integer(10_000.)?
+            ),
             BaggedTrees | BoostedTrees => format!(
-                "fitcensemble({x},{y},'Method',{},'NumLearningCycles',{},'LearnRate',{},'Learners',templateTree('MaxNumSplits',{},'MinLeafSize',{}))",
+                "fitcensemble({x}, {y}, 'Method', {}, 'NumLearningCycles', {}, 'LearnRate', {}, 'Learners', templateTree('MaxNumSplits', {}, 'MinLeafSize', {}))",
                 if self.preset == BaggedTrees {
                     "'Bag'"
                 } else {
-                    "clBoostMethod"
+                    BOOST
                 },
                 integer(1000.)?,
                 numeric(&self.rate, "Learning rate", f64::MIN_POSITIVE, 1., false)?,
                 if self.preset == BaggedTrees { 100 } else { 1 },
                 numeric(&self.leaf, "Minimum leaf size", 1., 10_000., true)?
             ),
-            Logistic | Linear => format!(
-                "fitclinear({x},{y},'Learner','{}','Lambda',{p})",
-                if self.preset == Logistic {
-                    "logistic"
-                } else {
-                    "svm"
-                }
-            ),
+            Logistic => linear("logistic"),
+            Linear => linear("svm"),
+        })
+    }
+    /// The same call for the reader. The boosting method follows from the
+    /// number of classes, which is known once the model is trained.
+    fn call(&self, classes: Option<usize>) -> Option<String> {
+        let call = self.fit("X", "Y").ok()?;
+        if !call.contains(BOOST) {
+            return Some(call);
+        }
+        let method = match classes? {
+            2 => "'AdaBoostM1'",
+            _ => "'AdaBoostM2'",
         };
-        Ok(call)
+        Some(call.replace(BOOST, method))
     }
 }
+
+/// The variable of the script that holds the boosting method.
+const BOOST: &str = "boostMethod";
 
 fn numeric(text: &str, what: &str, min: f64, max: f64, integer: bool) -> Result<String, String> {
     let text = text.trim();
@@ -275,9 +236,15 @@ fn numeric(text: &str, what: &str, min: f64, max: f64, integer: bool) -> Result<
         .parse()
         .map_err(|_| format!("{what}: enter a number"))?;
     if !value.is_finite() || value < min || value > max || (integer && value.fract() != 0.) {
+        // The smallest number stands for "above 0"; written out it has 300 zeros.
+        let range = if min == f64::MIN_POSITIVE {
+            format!("above 0, at most {max}")
+        } else {
+            format!("from {min} to {max}")
+        };
         return Err(format!(
-            "{what}: enter {}from {min} to {max}",
-            if integer { "an integer " } else { "a number " }
+            "{what}: enter {} {range}",
+            if integer { "an integer" } else { "a number" }
         ));
     }
     Ok(super::number(value))
@@ -332,7 +299,24 @@ impl Default for Spec {
     }
 }
 impl Spec {
+    fn description(&self) -> String {
+        match self.validation {
+            Validation::KFold => format!("{} folds", self.folds),
+            Validation::Holdout => format!("{}% holdout", self.holdout),
+            Validation::Resubstitution => "Resubstitution".into(),
+        }
+    }
+    /// The name of a predictor on an axis: its table variable, else its number.
+    fn predictor(&self, index: usize) -> String {
+        match self.predictors.get(index) {
+            Some(name) if self.table => name.clone(),
+            _ => format!("Predictor {}", index + 1),
+        }
+    }
     fn inputs(&self, ws: &Snapshot) -> Result<Vec<String>, String> {
+        if self.table && self.x.is_empty() {
+            return Err("Choose a workspace table".into());
+        }
         let expressions: Vec<&str> = if self.table {
             vec![&self.x]
         } else {
@@ -346,7 +330,7 @@ impl Spec {
             super::single_expression(text)?;
             for name in super::optimize_app::identifiers(text) {
                 if ws.contains(&name) && !names.contains(&name) {
-                    if internal_name(&name) {
+                    if name == RUN {
                         return Err(
                             "This input name is reserved by the generated script; choose another variable"
                                 .into(),
@@ -395,6 +379,8 @@ pub struct ResultView {
     pub cols: usize,
     pub actual: Vec<f64>,
     pub predicted: Vec<f64>,
+    /// The last warning of the fits.
+    pub warning: Option<String>,
 }
 fn values(outputs: &Outputs, name: &str) -> Result<Vec<f64>, String> {
     outputs
@@ -426,6 +412,15 @@ fn labels(array: &Array) -> Vec<String> {
             })
             .collect(),
         _ => Vec::new(),
+    }
+}
+/// The end of a message about a result that has a warning. Its text stands under
+/// the results; the status line has no room for it.
+const SAID: &str = " · with a warning";
+fn said(result: &ResultView) -> &'static str {
+    match result.warning {
+        Some(_) => SAID,
+        None => "",
     }
 }
 impl ResultView {
@@ -469,27 +464,35 @@ impl ResultView {
             cols: x.cols(),
             actual: values(outputs, "clY")?,
             predicted: values(outputs, "clPred")?,
+            warning: super::run_warning(outputs, WARNING),
         })
     }
 }
-const PROBE: [&str; 16] = [
-    "clAccuracy",
-    "clCost",
-    "clDropped",
-    "clClasses",
-    "clConfusion",
-    "clPrecision",
-    "clRecall",
-    "clAuc",
-    "clRocX",
-    "clRocY",
-    "clRocLen",
-    "clX",
-    "clY",
-    "clPred",
-    "clFoldId",
-    "clScores",
+/// What a preview reads: the variable and the field of the function's third
+/// output that it takes.
+const PROBE: [(&str, &str); 16] = [
+    ("clAccuracy", "Accuracy"),
+    ("clCost", "Cost"),
+    ("clDropped", "Dropped"),
+    ("clClasses", "Classes"),
+    ("clConfusion", "Confusion"),
+    ("clPrecision", "Precision"),
+    ("clRecall", "Recall"),
+    ("clAuc", "AUC"),
+    ("clRocX", "RocX"),
+    ("clRocY", "RocY"),
+    ("clRocLen", "RocLength"),
+    ("clX", "X"),
+    ("clY", "Y"),
+    ("clPred", "Predicted"),
+    ("clFoldId", "Fold"),
+    ("clScores", "Scores"),
 ];
+const WARNING: &str = "clWarning";
+fn probe_names() -> Vec<String> {
+    let names = PROBE.iter().map(|(name, _)| *name);
+    names.chain([WARNING]).map(str::to_owned).collect()
+}
 
 #[derive(Clone)]
 pub struct Row {
@@ -500,6 +503,8 @@ pub struct Row {
     applied: Option<Spec>,
     fitted: Option<Model>,
     versions: Vec<(String, u64)>,
+    /// Whether the data, the settings or the model changed since the training.
+    outdated: bool,
 }
 impl Row {
     fn new(preset: Preset) -> Self {
@@ -511,9 +516,28 @@ impl Row {
             applied: None,
             fitted: None,
             versions: Vec::new(),
+            outdated: false,
         }
     }
+    /// Whether the model was trained with other data, settings or options
+    /// than the inputs show now.
+    fn changed(&self, spec: &Spec, ws: &Snapshot) -> bool {
+        self.applied.as_ref().is_some_and(|applied| {
+            applied != spec
+                || self.fitted.as_ref() != Some(&self.model)
+                || self.versions.iter().any(|(n, v)| ws.version(n) != Some(*v))
+        })
+    }
+    /// Whether the shown result came with a warning.
+    fn warned(&self) -> bool {
+        self.result.as_ref().is_some_and(|r| r.warning.is_some())
+    }
+    /// Whether the user stopped the last training; nothing went wrong then.
+    fn stopped(&self) -> bool {
+        self.error.as_deref() == Some(STOPPED)
+    }
 }
+const STOPPED: &str = "Stopped";
 
 pub struct ClassificationLearner {
     pub spec: Spec,
@@ -528,7 +552,12 @@ pub struct ClassificationLearner {
     pub predictions_name: String,
     pub export_predictions: bool,
     pub message: String,
+    /// The result of the last Export or saved script, until the next training.
+    note: Option<(String, AppStatus)>,
+    /// The data expression of the other kind of input, matrix or table.
+    other_x: String,
     pub(super) saving: bool,
+    own: super::Exports,
     runner: Runner,
     queue: VecDeque<usize>,
     active: Option<(usize, Instant, Spec, Model)>,
@@ -553,7 +582,10 @@ impl Default for ClassificationLearner {
             predictions_name: "validationPredictions".into(),
             export_predictions: false,
             message: String::new(),
+            note: None,
+            other_x: String::new(),
             saving: false,
+            own: super::Exports::default(),
             runner: Runner::default(),
             queue: VecDeque::new(),
             active: None,
@@ -580,6 +612,7 @@ impl ClassificationLearner {
         self.stop();
         self.stopped = false;
         self.message.clear();
+        self.note = None;
         self.training_spec = self.spec.clone();
         self.training_versions = self
             .spec
@@ -608,7 +641,7 @@ impl ClassificationLearner {
     }
     pub fn stop(&mut self) {
         if let Some((index, _, _, _)) = self.active.take() {
-            self.models[index].error = Some("Stopped".into());
+            self.models[index].error = Some(STOPPED.into());
         }
         self.queue.clear();
         self.runner.stop();
@@ -634,7 +667,7 @@ impl ClassificationLearner {
                         model.preset.label(),
                         result.accuracy,
                         result.dropped
-                    );
+                    ) + said(&result);
                     row.result = Some(result);
                     row.error = None;
                     row.versions = self.training_versions.clone();
@@ -654,26 +687,25 @@ impl ClassificationLearner {
             let spec = self.training_spec.clone();
             let model = self.models[index].model.clone();
             self.serial += 1;
-            let request = script_text(&spec, &model, &self.training_ws, "trainedModel", None)
-                .and_then(|code| {
-                    let inputs = spec
-                        .inputs(&self.training_ws)?
-                        .into_iter()
-                        .map(|name| {
-                            self.training_ws
-                                .get(&name)
-                                .cloned()
-                                .map(|a| (name, a))
-                                .ok_or("Missing input".into())
-                        })
-                        .collect::<Result<Vec<_>, String>>()?;
-                    Ok(Request {
-                        key: self.serial,
-                        inputs,
-                        code,
-                        outputs: PROBE.iter().map(|s| (*s).into()).collect(),
+            let request = preview_text(&spec, &model, &self.training_ws).and_then(|code| {
+                let inputs = spec
+                    .inputs(&self.training_ws)?
+                    .into_iter()
+                    .map(|name| {
+                        self.training_ws
+                            .get(&name)
+                            .cloned()
+                            .map(|a| (name, a))
+                            .ok_or("Missing input".into())
                     })
-                });
+                    .collect::<Result<Vec<_>, String>>()?;
+                Ok(Request {
+                    key: self.serial,
+                    inputs,
+                    code,
+                    outputs: probe_names(),
+                })
+            });
             match request {
                 Ok(request) => {
                     self.models[index].error = None;
@@ -698,20 +730,52 @@ impl ClassificationLearner {
                 AppStatus::Plain,
             );
         }
-        if let Some(error) = self.models.iter().rev().find_map(|r| r.error.as_ref()) {
+        if let Some(note) = &self.note {
+            return note.clone();
+        }
+        let failed = self.models.iter().rev().filter(|r| !r.stopped());
+        if let Some(error) = failed.filter_map(|r| r.error.as_ref()).next() {
             return (format!("Classification Learner: {error}"), AppStatus::Error);
         }
         if self.stopped {
             return ("Classification Learner: stopped".into(), AppStatus::Plain);
         }
+        if !self.message.is_empty() {
+            return (
+                self.message.clone(),
+                if self.message.contains(SAID) {
+                    AppStatus::Plain
+                } else {
+                    AppStatus::Success
+                },
+            );
+        }
         (
-            if self.message.is_empty() {
-                "Classification Learner".into()
+            if self.models.is_empty() {
+                "Classification Learner: choose data and train a model".into()
             } else {
-                self.message.clone()
+                "Classification Learner".into()
             },
-            AppStatus::Success,
+            AppStatus::Plain,
         )
+    }
+    pub(super) fn set_saving(&mut self, saving: bool, message: String) {
+        self.saving = saving;
+        self.note = (!message.is_empty()).then_some((message, AppStatus::Plain));
+    }
+    /// What to do before there is a model to export. A request, not an error.
+    fn request(&self, ws: &Snapshot) -> Option<&'static str> {
+        let Some(row) = self.current() else {
+            return Some("Add a model, then train it");
+        };
+        if row.applied.is_none() {
+            return (row.error.is_none() || row.stopped()).then_some("Train the selected model");
+        }
+        if row.stopped() {
+            return Some("Train the selected model again");
+        }
+        (row.error.is_none() && row.changed(&self.spec, ws))
+            .then_some("Inputs changed. Train again before exporting")
     }
     fn current(&self) -> Option<&Row> {
         self.models.get(self.selected)
@@ -728,7 +792,7 @@ impl ClassificationLearner {
         for (i, name) in names.iter().enumerate() {
             super::single_expression(name)?;
             super::check_export_name(name)?;
-            if !matrust::files::valid_name(name) || name == "end" || internal_name(name) {
+            if !matrust::files::valid_name(name) || name == "end" || name == RUN {
                 return Err(
                     "Choose output names distinct from the generated script variables".into(),
                 );
@@ -740,10 +804,11 @@ impl ClassificationLearner {
         Ok(names)
     }
     pub fn export(&mut self, ws: &Snapshot) -> Option<Action> {
-        let script = self.script(ws).map_err(|e| self.message = e).ok()?;
+        let script = self.script(ws).ok()?;
         let names = self.exported(ws);
-        self.message = format!("Exported {} to the workspace", names.join(", "));
-        Some(Action::ExportScript(super::all_or_nothing(&script, &names)))
+        let action = Action::ExportScript(super::all_or_nothing(&script, &names));
+        self.note = Some((self.own.started(names, ws), AppStatus::Plain));
+        Some(action)
     }
     pub fn generate(&self, ws: &Snapshot, time: u64) -> Option<Action> {
         self.script(ws).ok().map(|script| {
@@ -761,6 +826,20 @@ impl ClassificationLearner {
         action: &mut Option<Action>,
     ) {
         self.refresh(ui.ctx());
+        if let Some((text, good)) = self.own.publish(ui, ws, busy)
+            && let Some(note) = &mut self.note
+            && note.0.starts_with(super::WRITING)
+        {
+            let status = if good {
+                AppStatus::Success
+            } else {
+                AppStatus::Error
+            };
+            *note = (text, status);
+        }
+        for row in &mut self.models {
+            row.outdated = row.changed(&self.spec, ws);
+        }
         let ready = !busy && !self.saving && !self.running() && self.script(ws).is_ok();
         let mut click = None;
         super::three_areas(
@@ -772,6 +851,9 @@ impl ClassificationLearner {
                 super::Area::Main => self.main_ui(ui),
                 super::Area::Output => {
                     super::result_block(ui, &self.results());
+                    if let Some(warning) = self.good().and_then(|r| r.warning.as_ref()) {
+                        super::warning_line(ui, warning);
+                    }
                     ui.add_space(crate::tokens::S);
                     self.names_ui(ui, ws);
                     ui.add_space(crate::tokens::S);
@@ -787,8 +869,8 @@ impl ClassificationLearner {
     }
 }
 
-/// The sole script builder. All validation work and the final all-data fit
-/// appear here, so preview, export and saved scripts execute identical code.
+/// The script of Export and Generate script: one call that gives the outputs
+/// the user chose, then the function that does the work.
 pub fn script_text(
     spec: &Spec,
     model: &Model,
@@ -806,7 +888,7 @@ pub fn script_text(
         super::check_export_name(output)?;
         if !matrust::files::valid_name(output)
             || *output == "end"
-            || internal_name(output)
+            || *output == RUN
             || inputs.iter().any(|n| n.as_str() == *output)
             || output_names[..i].contains(output)
         {
@@ -815,6 +897,42 @@ pub fn script_text(
             );
         }
     }
+    let outputs = match predictions {
+        Some(predictions) => format!("[{name}, {predictions}]"),
+        None => name.to_owned(),
+    };
+    program(spec, model, ws, &outputs, "")
+}
+
+/// The script of the preview: the same function, whose third output holds the
+/// validation results that the app shows.
+pub fn preview_text(spec: &Spec, model: &Model, ws: &Snapshot) -> Result<String, String> {
+    let reads: String = std::iter::once(format!("{WARNING} = lastwarn;\n"))
+        .chain(
+            PROBE
+                .iter()
+                .map(|(name, field)| format!("{name} = clResult.{field};\n")),
+        )
+        .collect();
+    program(
+        spec,
+        model,
+        ws,
+        "[clModel, clPredictions, clResult]",
+        &reads,
+    )
+}
+
+/// The sole program builder. All validation work and the final all-data fit
+/// are in one local function, so preview, export and saved scripts compute the
+/// same and leave no helper names behind.
+fn program(
+    spec: &Spec,
+    model: &Model,
+    ws: &Snapshot,
+    outputs: &str,
+    after: &str,
+) -> Result<String, String> {
     let seed = numeric(&spec.seed, "Seed", 0., u32::MAX as f64, true)?;
     let variance = if spec.pca {
         numeric(
@@ -827,8 +945,8 @@ pub fn script_text(
     } else {
         "100".into()
     };
-    let fit = model.fit("clTrainX", "clY(clTrain)")?;
-    let final_fit = model.fit("clFinalX", "clLabels")?;
+    let fit = model.fit("trainX", "y(trainRows)")?;
+    let final_fit = model.fit("finalX", "labels")?;
     let (x, y) = if spec.table {
         let Some(Array::Table(table)) = ws.get(spec.x.trim()) else {
             return Err("Choose a workspace table".into());
@@ -874,151 +992,177 @@ pub fn script_text(
     }
     let partition = match spec.validation {
         Validation::KFold => format!(
-            "clPartition = cvpartition(clY,'KFold',{});",
+            "partition = cvpartition(y, 'KFold', {});",
             numeric(&spec.folds, "Folds", 2., 100., true)?
         ),
         Validation::Holdout => format!(
-            "clPartition = cvpartition(clY,'Holdout',({})/100);",
+            "partition = cvpartition(y, 'Holdout', {} / 100);",
             numeric(&spec.holdout, "Holdout (%)", 0.01, 99.99, false)?
         ),
-        Validation::Resubstitution => "clPartition = cvpartition(clY,'Resubstitution');".into(),
+        Validation::Resubstitution => "partition = cvpartition(y, 'Resubstitution');".into(),
     };
     let mut out = format!(
-        r#"% Classification Learner: {}
-% Validation fits preprocessing on training rows only.
-rng({seed});
-clX = {x};
-clLabels = {y};
-assert(isnumeric(clX) || islogical(clX),'Predictors must be numeric');
-assert(ismatrix(clX),'Predictors must be a matrix');
-assert(isvector(clLabels),'Response must be a label vector');
-clLabels = clLabels(:);
-assert(size(clX,1)==numel(clLabels),'Predictor and response row counts must match');
-assert(size(clX,1)<={MAX_ROWS} && size(clX,2)<={MAX_PREDICTORS} && size(clX,2)>0,'Data exceeds app limits');
-if isa(clLabels,'logical')
-clKeep = true(size(clLabels));
+        r#"% {}: {}
+% Validation fits preprocessing on training rows only. Rows without a response
+% are left out. Validation predictions have one entry per evaluated row.
+{outputs} = {RUN}({x}, {y});
+{after}
+function [model, predictions, result] = {RUN}(X, labels)
+assert(isnumeric(X) || islogical(X), 'Predictors must be numeric');
+assert(ismatrix(X), 'Predictors must be a matrix');
+assert(isvector(labels), 'Response must be a label vector');
+labels = labels(:);
+assert(size(X,1) == numel(labels), 'Predictor and response row counts must match');
+assert(size(X,1) <= {MAX_ROWS} && size(X,2) <= {MAX_PREDICTORS} && size(X,2) > 0, 'Data exceeds app limits');
+if isa(labels, 'logical')
+    keep = true(size(labels));
 else
-clKeep = ~ismissing(clLabels);
+    keep = ~ismissing(labels);
 end
-clDropped = sum(~clKeep);
-clX = double(clX(clKeep,:));
-clLabels = clLabels(clKeep);
-assert(all(isfinite(clX(:))),'Predictors must be finite');
-clGrouping = clLabels;
-if isa(clLabels,'string'), clGrouping = cellstr(clLabels); end
-[~,clFirst,clY] = unique(clGrouping);
-clClasses = clLabels(clFirst);
-clY = double(clY(:));
-clN = size(clX,1);
-clC = numel(clClasses);
-assert(clC>=2 && clC<={MAX_CLASSES},'Classification requires 2 to {MAX_CLASSES} classes');
-clBoostMethod = 'AdaBoostM2';
-if clC==2, clBoostMethod = 'AdaBoostM1'; end
+X = double(X(keep,:));
+labels = labels(keep);
+assert(all(isfinite(X(:))), 'Predictors must be finite');
+groups = labels;
+if isa(labels, 'string'), groups = cellstr(labels); end
+[~, firstRows, y] = unique(groups);
+classes = labels(firstRows);
+y = double(y(:));
+n = size(X,1);
+c = numel(classes);
+assert(c >= 2 && c <= {MAX_CLASSES}, 'Classification requires 2 to {MAX_CLASSES} classes');
+{boost}rng({seed});
 {partition}
-clPred = NaN(clN,1);
-clScores = NaN(clN,clC);
-clFoldId = zeros(clN,1);
-for clFold = 1:clPartition.NumTestSets
-clTrain = training(clPartition,clFold);
-clTest = test(clPartition,clFold);
-assert(numel(unique(clY(clTrain)))==clC,'Every training fold must contain every class');
-clTrainX = clX(clTrain,:);
-clTestX = clX(clTest,:);
+predicted = NaN(n,1);
+scores = NaN(n,c);
+foldId = zeros(n,1);
+for fold = 1:partition.NumTestSets
+    trainRows = training(partition, fold);
+    testRows = test(partition, fold);
+    assert(numel(unique(y(trainRows))) == c, 'Every training fold must contain every class');
+    trainX = X(trainRows,:);
+    testX = X(testRows,:);
 "#,
-        model.preset.label()
+        model.preset.label(),
+        spec.description(),
+        boost = if fit.contains(BOOST) {
+            format!("{BOOST} = 'AdaBoostM2';\nif c == 2, {BOOST} = 'AdaBoostM1'; end\n")
+        } else {
+            String::new()
+        }
     );
-    out += &preprocess(spec, "clTrainX", Some("clTestX"), &variance);
+    out += &preprocess(spec, "trainX", Some("testX"), &variance, "    ");
     out += &format!(
-        r#"clModel = {fit};
-[clFoldPred,clFoldScores] = predict(clModel,clTestX);
-clPred(clTest) = clFoldPred;
-clScores(clTest,:) = clFoldScores;
-clFoldId(clTest) = clFold;
+        r#"    fitted = {fit};
+    [foldPredicted, foldScores] = predict(fitted, testX);
+    predicted(testRows) = foldPredicted;
+    scores(testRows,:) = foldScores;
+    foldId(testRows) = fold;
 end
-clEvaluated = ~isnan(clPred);
-clTruth = clY(clEvaluated);
-clGuess = clPred(clEvaluated);
-clCost = sum(clTruth~=clGuess);
-clAccuracy = 100*(1-clCost/numel(clTruth));
-clConfusion = confusionmat(clTruth,clGuess,'Order',(1:clC)');
-clPrecision = diag(clConfusion)./sum(clConfusion,1)';
-clRecall = diag(clConfusion)./sum(clConfusion,2);
-clAuc = NaN(clC,1);
-clRocX = NaN(clN+1,clC);
-clRocY = NaN(clN+1,clC);
-clRocLen = zeros(clC,1);
-for clClass = 1:clC
-if any(clTruth==clClass) && any(clTruth~=clClass)
-[clFpr,clTpr,~,clArea] = perfcurve(clTruth,clScores(clEvaluated,clClass),clClass);
-clLen = numel(clFpr);
-clRocX(1:clLen,clClass) = clFpr;
-clRocY(1:clLen,clClass) = clTpr;
-clRocLen(clClass) = clLen;
-clAuc(clClass) = clArea;
+evaluated = ~isnan(predicted);
+truth = y(evaluated);
+guess = predicted(evaluated);
+wrong = sum(truth ~= guess);
+accuracy = 100*(1 - wrong/numel(truth));
+confusion = confusionmat(truth, guess, 'Order', (1:c)');
+areas = NaN(c,1);
+rocX = NaN(n+1,c);
+rocY = NaN(n+1,c);
+rocLength = zeros(c,1);
+for k = 1:c
+    if any(truth == k) && any(truth ~= k)
+        [falseRate, trueRate, ~, areas(k)] = perfcurve(truth, scores(evaluated,k), k);
+        rocLength(k) = numel(falseRate);
+        rocX(1:rocLength(k),k) = falseRate;
+        rocY(1:rocLength(k),k) = trueRate;
+    end
 end
-end
-% Confusion counts: rows are actual classes, columns are predictions.
-figure; imagesc(clConfusion); xlabel('Predicted class'); ylabel('Actual class'); title('Validation counts');
-for clRow=1:clC
-for clCol=1:clC
-text(clCol,clRow,num2str(clConfusion(clRow,clCol)));
-end
-end
-figure; hold on;
-for clClass=1:clC
-clLen=clRocLen(clClass);
-if clLen>0
-plot(clRocX(1:clLen,clClass),clRocY(1:clLen,clClass));
-end
-end
-xlabel('False positive rate'); ylabel('True positive rate'); title('One versus rest ROC'); hold off;
-% Final model uses every retained response, independently of validation.
-clFinalX = clX;
+% The final model uses every retained response, independently of validation.
+finalX = X;
 "#
     );
-    out += &preprocess(spec, "clFinalX", None, &variance);
-    out += &format!("clFinal = {final_fit};\n");
+    out += &preprocess(spec, "finalX", None, &variance, "");
     if spec.standardize || spec.pca {
-        let mut transform = "X".to_owned();
+        out += &format!("final = {final_fit};\n");
+        if !spec.standardize {
+            out += "mu = zeros(1,size(X,2)); sigma = ones(1,size(X,2));\n";
+        }
+        if !spec.pca {
+            out += "center = zeros(1,size(X,2)); coefficients = eye(size(X,2));\n";
+        }
+        let mut transform = "newX".to_owned();
         if spec.standardize {
-            transform = format!("bsxfun(@rdivide,bsxfun(@minus,{transform},clMean),clScale)");
+            transform = format!("bsxfun(@rdivide, bsxfun(@minus, {transform}, mu), sigma)");
         }
         if spec.pca {
-            transform = format!("(bsxfun(@minus,{transform},clCenter)*clCoeff)");
+            transform = format!("bsxfun(@minus, {transform}, center)*coefficients");
         }
         out += &format!(
-            "{name} = struct('ClassificationModel',clFinal,'predictFcn',@(X) predict(clFinal,{transform}));\n"
+            r#"model.ClassificationModel = final;
+model.PredictorMean = mu; model.PredictorScale = sigma;
+model.PCACenter = center; model.PCACoefficients = coefficients;
+model.predictFcn = @(newX) predict(final, {transform});
+"#
         );
     } else {
-        out += &format!("{name} = clFinal;\n");
+        out += &format!("model = {final_fit};\n");
     }
-    if let Some(predictions) = predictions {
-        // Only evaluated rows are returned; clValidationRows maps to cleaned input.
-        out += &format!(
-            "{predictions} = clClasses(clGuess);\nclValidationRows = find(clEvaluated);\n"
-        );
-    }
+    out += r#"predictions = classes(guess);
+result.Accuracy = accuracy; result.Cost = wrong; result.Dropped = sum(~keep);
+result.Classes = classes; result.Confusion = confusion;
+result.Precision = diag(confusion)./sum(confusion,1)';
+result.Recall = diag(confusion)./sum(confusion,2);
+result.AUC = areas; result.RocX = rocX; result.RocY = rocY; result.RocLength = rocLength;
+result.X = X; result.Y = y; result.Predicted = predicted;
+result.Fold = foldId; result.Scores = scores;
+% Confusion counts: rows are actual classes, columns are predictions.
+figure; imagesc(confusion); xlabel('Predicted class'); ylabel('Actual class');
+title(sprintf('Validation counts, accuracy %.2f %%', accuracy));
+for i = 1:c
+    for j = 1:c
+        text(j, i, num2str(confusion(i,j)));
+    end
+end
+figure; hold on;
+for k = 1:c
+    plot(rocX(1:rocLength(k),k), rocY(1:rocLength(k),k));
+end
+plot([0 1], [0 1], '--', 'Color', [0.5 0.5 0.5]);
+xlabel('False positive rate'); ylabel('True positive rate'); title('One versus rest ROC'); hold off;
+end
+"#;
     Ok(out)
 }
-fn preprocess(spec: &Spec, train: &str, test: Option<&str>, variance: &str) -> String {
-    let mut out = String::new();
+fn preprocess(
+    spec: &Spec,
+    train: &str,
+    test: Option<&str>,
+    variance: &str,
+    indent: &str,
+) -> String {
+    let mut lines = Vec::new();
+    let standard = |x: &str| format!("{x} = bsxfun(@rdivide, bsxfun(@minus, {x}, mu), sigma);");
+    let project = |x: &str| format!("{x} = bsxfun(@minus, {x}, center)*coefficients;");
     if spec.standardize {
-        out += &format!(
-            "clMean = mean({train},1);\nclScale = std({train},0,1);\nclScale(clScale==0) = 1;\n{train} = bsxfun(@rdivide,bsxfun(@minus,{train},clMean),clScale);\n"
-        );
-        if let Some(test) = test {
-            out += &format!("{test} = bsxfun(@rdivide,bsxfun(@minus,{test},clMean),clScale);\n");
-        }
+        lines.push(format!("mu = mean({train},1);"));
+        lines.push(format!("sigma = std({train},0,1);"));
+        lines.push("sigma(sigma == 0) = 1;".into());
+        lines.extend(std::iter::once(train).chain(test).map(standard));
     }
     if spec.pca {
-        out += &format!(
-            "[clCoeff,~,~,~,clExplained,clCenter] = pca({train});\nclComponents = find(cumsum(clExplained)>={variance},1);\nif isempty(clComponents), clComponents = size(clCoeff,2); end\nclCoeff = clCoeff(:,1:clComponents);\n{train} = bsxfun(@minus,{train},clCenter)*clCoeff;\n"
-        );
-        if let Some(test) = test {
-            out += &format!("{test} = bsxfun(@minus,{test},clCenter)*clCoeff;\n");
-        }
+        lines.push(format!(
+            "[coefficients, ~, ~, ~, explained, center] = pca({train});"
+        ));
+        lines.push(format!(
+            "components = find(cumsum(explained) >= {variance}, 1);"
+        ));
+        lines.push("if isempty(components), components = size(coefficients,2); end".into());
+        lines.push("coefficients = coefficients(:,1:components);".into());
+        lines.extend(std::iter::once(train).chain(test).map(project));
     }
-    out
+    lines
+        .iter()
+        .map(|line| format!("{indent}{line}\n"))
+        .collect()
 }
 fn numeric_array(a: &Array) -> bool {
     matches!(a, Array::Numeric(_) | Array::Typed(_) | Array::Logical(_)) && !a.is_nd()
@@ -1029,24 +1173,13 @@ impl App for ClassificationLearner {
         AppKind::ClassificationLearner
     }
     fn script(&self, ws: &Snapshot) -> Result<String, String> {
+        if let Some(request) = self.request(ws) {
+            return Err(request.into());
+        }
         let row = self.current().ok_or("Add a model, then train it")?;
-        let spec = row
-            .applied
-            .as_ref()
-            .ok_or("Train the selected model first")?;
-        let model = row
-            .fitted
-            .as_ref()
-            .ok_or("Train the selected model first")?;
-        if row.error.is_some() {
-            return Err("The selected model failed; fix its inputs and train again".into());
-        }
-        if &self.spec != spec
-            || &row.model != model
-            || row.versions.iter().any(|(n, v)| ws.version(n) != Some(*v))
-        {
-            return Err("Inputs changed; train again before exporting".into());
-        }
+        let (Some(spec), Some(model), None) = (&row.applied, &row.fitted, &row.error) else {
+            return Err("The selected model failed. Fix its inputs and train again".into());
+        };
         let names = self.names(ws, spec)?;
         script_text(spec, model, ws, &names[0], names.get(1).map(String::as_str))
     }
@@ -1055,8 +1188,16 @@ impl App for ClassificationLearner {
             .map(|r| r.versions.iter().map(|(n, _)| n.clone()).collect())
             .unwrap_or_default()
     }
+    fn execution_script(&self, ws: &Snapshot) -> Result<String, String> {
+        self.script(ws)?;
+        let row = self.current().ok_or("Add a model, then train it")?;
+        let (Some(spec), Some(model)) = (&row.applied, &row.fitted) else {
+            return Err("Train the selected model".into());
+        };
+        preview_text(spec, model, ws)
+    }
     fn probe(&self, _ws: &Snapshot) -> (String, Vec<String>) {
-        (String::new(), PROBE.iter().map(|s| (*s).into()).collect())
+        (String::new(), probe_names())
     }
     fn receive(&mut self, outputs: &Outputs) -> Result<(), String> {
         let result = ResultView::from_outputs(outputs)?;
@@ -1096,20 +1237,24 @@ impl App for ClassificationLearner {
         // Freeze editable controls while a batch is queued; Stop is always live.
         let editable = !self.running();
         ui.add_enabled_ui(editable, |ui| {
+            let table = self.spec.table;
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.spec.table, false, "Matrix");
                 ui.selectable_value(&mut self.spec.table, true, "Table");
             });
+            if table != self.spec.table {
+                std::mem::swap(&mut self.spec.x, &mut self.other_x);
+            }
             if self.spec.table {
                 let old = self.spec.x.clone();
+                let tables = super::curve_fitter::tables(ws);
+                super::take_only(&mut self.spec.x, tables.iter().map(|(name, _)| name));
                 field(ui, "Workspace table", |ui| {
                     egui::ComboBox::from_id_salt("cl_table")
-                        .selected_text(&self.spec.x)
+                        .selected_text(super::table_choice(&self.spec.x, tables.is_empty()))
                         .show_ui(ui, |ui| {
-                            for (n, a) in ws.variables() {
-                                if matches!(a, Array::Table(_)) {
-                                    ui.selectable_value(&mut self.spec.x, n.to_owned(), n);
-                                }
+                            for (n, _) in &tables {
+                                ui.selectable_value(&mut self.spec.x, n.clone(), n);
                             }
                         });
                 });
@@ -1120,7 +1265,7 @@ impl App for ClassificationLearner {
                 if let Some(Array::Table(table)) = ws.get(&self.spec.x) {
                     field(ui, "Response", |ui| {
                         egui::ComboBox::from_id_salt("cl_response")
-                            .selected_text(&self.spec.response)
+                            .selected_text(super::choice(&self.spec.response))
                             .show_ui(ui, |ui| {
                                 for n in table.names() {
                                     ui.selectable_value(&mut self.spec.response, n.clone(), n);
@@ -1217,15 +1362,13 @@ impl App for ClassificationLearner {
                 ) {
                     expression_field(ui, "Minimum leaf size", &mut row.model.leaf);
                 }
-                if row.model.preset == Preset::GaussianSvm {
-                    expression_field(ui, "Kernel scale (auto unavailable)", &mut row.model.scale);
+                if row.model.has_scale() {
+                    expression_field(ui, "Kernel scale", &mut row.model.scale);
                 }
                 if row.model.preset == Preset::BoostedTrees {
                     expression_field(ui, "Learning rate", &mut row.model.rate);
                 }
-                if let Err(e) = row.model.fit("X", "Y") {
-                    super::expression_message(ui, Err(e));
-                }
+                super::expression_message(ui, row.model.fit("X", "Y").map(|_| ()));
             }
         });
     }
@@ -1304,6 +1447,10 @@ impl App for ClassificationLearner {
                             "Queued"
                         } else if let Some(e) = &row.error {
                             e
+                        } else if row.outdated {
+                            "Out of date"
+                        } else if row.warned() {
+                            "Trained with a warning"
                         } else if row.result.is_some() {
                             "Trained"
                         } else {
@@ -1328,69 +1475,56 @@ impl App for ClassificationLearner {
         let p = crate::tokens::palette(ui.ctx());
         match self.view {
             View::Scatter => {
-                let cols = self.good().unwrap().cols;
-                for (axis, label) in ["Horizontal predictor", "Vertical predictor"]
-                    .iter()
-                    .enumerate()
-                {
-                    self.axes[axis] = self.axes[axis].min(cols.saturating_sub(1));
+                let row = &self.models[self.selected];
+                let Some(r) = &row.result else { return };
+                let name = |j: usize| {
+                    row.applied
+                        .as_ref()
+                        .map_or_else(|| format!("Predictor {}", j + 1), |spec| spec.predictor(j))
+                };
+                for (axis, label) in ["Horizontal", "Vertical"].into_iter().enumerate() {
+                    self.axes[axis] = self.axes[axis].min(r.cols.saturating_sub(1));
                     egui::ComboBox::from_id_salt(("cl_axis", axis))
-                        .selected_text(format!("{} {}", label, self.axes[axis] + 1))
+                        .selected_text(format!("{label}: {}", name(self.axes[axis])))
                         .show_ui(ui, |ui| {
-                            for j in 0..cols {
-                                ui.selectable_value(
-                                    &mut self.axes[axis],
-                                    j,
-                                    format!("Predictor {}", j + 1),
-                                );
+                            for j in 0..r.cols {
+                                ui.selectable_value(&mut self.axes[axis], j, name(j));
                             }
                         });
                 }
-                let r = self.good().unwrap();
+                let bad: Vec<usize> = (0..r.rows)
+                    .filter(|i| r.predicted[*i].is_finite() && r.actual[*i] != r.predicted[*i])
+                    .collect();
+                scatter_legend(ui, &r.classes, !bad.is_empty());
+                let at = |i: usize| self.axes.map(|axis| r.x[i + axis * r.rows]);
                 chart(
                     "cl_scatter",
-                    (height - 2. * crate::tokens::CONTROL).max(80.),
-                    "Predictor",
-                    "Predictor",
+                    ui.available_height().max(80.),
+                    &name(self.axes[0]),
+                    &name(self.axes[1]),
                 )
-                .legend(egui_plot::Legend::default())
                 .show(ui, |plot| {
                     for k in 0..r.classes.len() {
-                        let pts = (0..r.rows)
+                        let points: Vec<_> = (0..r.rows)
                             .filter(|i| r.actual[*i] == (k + 1) as f64)
                             .take(5000)
-                            .map(|i| {
-                                [
-                                    r.x[i + self.axes[0] * r.rows],
-                                    r.x[i + self.axes[1] * r.rows],
-                                ]
-                            })
-                            .collect::<Vec<_>>();
+                            .map(at)
+                            .collect();
                         plot.points(
-                            egui_plot::Points::new(&r.classes[k], pts)
-                                .radius(3.)
+                            egui_plot::Points::new(&r.classes[k], points)
+                                .radius(MARKER)
                                 .shape(marker(k))
-                                .color(
-                                    p.accent_fill
-                                        .lerp_to_gamma(p.surface_sunken, (k % 5) as f32 * 0.13),
-                                )
-                                .filled(k % 2 == 0),
+                                .color(crate::response_plot::series_color(k)),
                         );
                     }
-                    let bad = (0..r.rows)
-                        .filter(|i| r.predicted[*i].is_finite() && r.actual[*i] != r.predicted[*i])
-                        .map(|i| {
-                            [
-                                r.x[i + self.axes[0] * r.rows],
-                                r.x[i + self.axes[1] * r.rows],
-                            ]
-                        })
-                        .collect::<Vec<_>>();
                     plot.points(
-                        egui_plot::Points::new("Misclassified", bad)
-                            .shape(egui_plot::MarkerShape::Cross)
-                            .color(p.text)
-                            .radius(6.),
+                        egui_plot::Points::new(
+                            MISCLASSIFIED,
+                            bad.iter().copied().map(at).collect::<Vec<_>>(),
+                        )
+                        .shape(egui_plot::MarkerShape::Cross)
+                        .color(p.text)
+                        .radius(CROSS),
                     );
                 });
             }
@@ -1434,29 +1568,44 @@ impl App for ClassificationLearner {
             }
             View::Roc => {
                 let r = self.good().unwrap();
-                chart(
+                let legend = super::ChartLegend::new(ui, "cl_curves");
+                let chart_shown = chart(
                     "cl_roc",
                     height,
                     "False positive rate",
                     "True positive rate",
                 )
-                .legend(egui_plot::Legend::default())
+                .legend(legend.place())
                 .show(ui, |plot| {
+                    let name = |k: usize| format!("{} · AUC {}", r.classes[k], short(r.auc[k]));
+                    let colour = crate::response_plot::series_color;
+                    legend.list(
+                        plot,
+                        std::iter::once(("Chance".to_owned(), p.text_muted))
+                            .chain((0..r.roc.len()).map(|k| (name(k), colour(k)))),
+                    );
+                    // A guess at random: as many false alarms as hits.
+                    plot.line(
+                        egui_plot::Line::new("Chance", vec![[0., 0.], [1., 1.]])
+                            .color(p.text_muted)
+                            .width(1.)
+                            .style(egui_plot::LineStyle::dashed_dense())
+                            .allow_hover(false),
+                    );
                     for (k, curve) in r.roc.iter().enumerate() {
                         plot.line(
-                            egui_plot::Line::new(
-                                format!("{} · AUC {}", r.classes[k], short(r.auc[k])),
-                                curve.clone(),
-                            )
-                            .color(p.accent_fill)
-                            .style(if k % 2 == 0 {
-                                egui_plot::LineStyle::Solid
-                            } else {
-                                egui_plot::LineStyle::dashed_dense()
-                            }),
+                            egui_plot::Line::new(name(k), curve.clone())
+                                .color(colour(k))
+                                // The colours start again after the last one.
+                                .style(if k < matrust::plot::COLORS.len() {
+                                    egui_plot::LineStyle::Solid
+                                } else {
+                                    egui_plot::LineStyle::dashed_dense()
+                                }),
                         );
                     }
                 });
+                legend.settle(ui, &chart_shown.transform);
             }
             View::Models => {}
         }
@@ -1480,14 +1629,9 @@ impl App for ClassificationLearner {
             ("Misclassification cost", short(r.cost)),
             (
                 "Validation",
-                row.applied.as_ref().map_or_else(
-                    || "—".into(),
-                    |s| match s.validation {
-                        Validation::KFold => format!("{} folds", s.folds),
-                        Validation::Holdout => format!("{}% holdout", s.holdout),
-                        Validation::Resubstitution => "Resubstitution".into(),
-                    },
-                ),
+                row.applied
+                    .as_ref()
+                    .map_or_else(|| "—".into(), Spec::description),
             ),
             ("Missing responses dropped", r.dropped.to_string()),
         ]
@@ -1505,21 +1649,21 @@ impl App for ClassificationLearner {
         }
         if let Some(row) = self.current() {
             let model = row.fitted.as_ref().unwrap_or(&row.model);
-            crate::tokens::helper(ui, model.fit("X", "Y").unwrap_or_else(|e| e));
+            if let Some(call) = model.call(row.result.as_ref().map(|r| r.classes.len())) {
+                crate::tokens::helper(ui, call);
+            }
             if let Some(spec) = &row.applied {
-                crate::tokens::helper(
-                    ui,
-                    format!(
-                        "Seed {} · standardize {} · PCA {}",
-                        spec.seed,
-                        spec.standardize,
-                        if spec.pca {
-                            format!("{}%", spec.variance)
-                        } else {
-                            "off".into()
-                        }
-                    ),
-                );
+                let pca = if spec.pca {
+                    format!("PCA {}%", spec.variance)
+                } else {
+                    "no PCA".into()
+                };
+                let standard = if spec.standardize {
+                    "standardized"
+                } else {
+                    "not standardized"
+                };
+                crate::tokens::helper(ui, format!("Seed {} · {standard} · {pca}", spec.seed));
             }
         }
         ui.add_space(crate::tokens::S);
@@ -1531,8 +1675,11 @@ impl App for ClassificationLearner {
         if self.export_predictions {
             super::name_field(ui, "Predictions name", &mut self.predictions_name, ws);
         }
-        if let Err(e) = self.script(ws) {
-            super::expression_message(ui, Err(e));
+        match self.request(ws) {
+            Some(request) => {
+                crate::tokens::helper(ui, request);
+            }
+            None => super::expression_message(ui, self.script(ws).map(|_| ())),
         }
     }
     fn exported(&self, ws: &Snapshot) -> Vec<String> {
@@ -1546,7 +1693,7 @@ impl App for ClassificationLearner {
             format!(
                 "{:.2}% accuracy · {} missing responses dropped",
                 r.accuracy, r.dropped
-            )
+            ) + said(r)
         })
     }
 }
@@ -1560,22 +1707,110 @@ fn expression_field(ui: &mut egui::Ui, label: &str, text: &mut String) {
     });
 }
 fn chart<'a>(id: &str, height: f32, x: &str, y: &str) -> egui_plot::Plot<'a> {
-    egui_plot::Plot::new(id.to_owned())
+    crate::response_plot::new_plot(id.to_owned())
         .height(height)
         .allow_scroll(false)
         .allow_drag(false)
         .allow_zoom(false)
         .allow_boxed_zoom(false)
         .show_background(false)
+        // The steps of this data are often just below the usual 60 points, and
+        // then one single number is left on the axis.
+        .custom_x_axes(vec![
+            egui_plot::AxisHints::new_x().label_spacing(44.0..=44.0),
+        ])
         .x_axis_label(x)
         .y_axis_label(y)
 }
+const MISCLASSIFIED: &str = "Misclassified";
+/// The size of a class marker, and of the cross over a misclassified point.
+const MARKER: f32 = 3.;
+const CROSS: f32 = 6.;
+
+/// Shape of class `i`. Five shapes and seven colours give every class of the
+/// limit its own pair; the cross stays free for misclassified points.
 fn marker(i: usize) -> egui_plot::MarkerShape {
     use egui_plot::MarkerShape;
     [
         MarkerShape::Circle,
         MarkerShape::Square,
         MarkerShape::Diamond,
-        MarkerShape::Plus,
-    ][i % 4]
+        MarkerShape::Up,
+        MarkerShape::Down,
+    ][i % 5]
+}
+
+/// The legend of the scatter plot, above it: the points reach every corner.
+/// It shows the markers as the plot draws them.
+fn scatter_legend(ui: &mut egui::Ui, classes: &[String], bad: bool) {
+    let p = crate::tokens::palette(ui.ctx());
+    let entries = classes
+        .iter()
+        .enumerate()
+        .map(|(k, name)| {
+            let color = crate::response_plot::series_color(k);
+            (name.as_str(), marker(k), color, MARKER)
+        })
+        .chain(bad.then_some((MISCLASSIFIED, egui_plot::MarkerShape::Cross, p.text, CROSS)));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(crate::tokens::L, 0.);
+        for (name, shape, color, radius) in entries {
+            let text = ui.painter().layout_no_wrap(
+                name.to_owned(),
+                egui::FontId::proportional(crate::tokens::BODY),
+                p.text,
+            );
+            let picture = egui::vec2(12., crate::tokens::ROW);
+            let size = egui::vec2(picture.x + crate::tokens::XS + text.size().x, picture.y);
+            let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+            let center = egui::Rect::from_min_size(rect.min, picture).center();
+            draw_marker(ui.painter(), center, shape, color, radius);
+            let at = egui::pos2(
+                rect.right() - text.size().x,
+                rect.center().y - text.size().y / 2.,
+            );
+            ui.painter().galley(at, text, p.text);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
+        }
+    });
+}
+
+/// One marker with the outline that egui_plot gives it.
+fn draw_marker(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    shape: egui_plot::MarkerShape,
+    color: egui::Color32,
+    radius: f32,
+) {
+    use egui_plot::MarkerShape;
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let wide = 0.5 * 3_f32.sqrt();
+    let corners: &[[f32; 2]] = match shape {
+        MarkerShape::Square => &[[-half, half], [-half, -half], [half, -half], [half, half]],
+        MarkerShape::Diamond => &[[0., 1.], [-1., 0.], [0., -1.], [1., 0.]],
+        MarkerShape::Up => &[[0., -1.], [wide, 0.5], [-wide, 0.5]],
+        MarkerShape::Down => &[[0., 1.], [-wide, -0.5], [wide, -0.5]],
+        MarkerShape::Cross => {
+            let stroke = egui::Stroke::new(radius / 5., color);
+            let (a, b) = (egui::vec2(half, half), egui::vec2(half, -half));
+            for d in [a * radius, b * radius] {
+                painter.line_segment([center - d, center + d], stroke);
+            }
+            return;
+        }
+        _ => {
+            painter.circle_filled(center, radius, color);
+            return;
+        }
+    };
+    let points = corners
+        .iter()
+        .map(|[x, y]| center + radius * egui::vec2(*x, *y))
+        .collect();
+    painter.add(egui::Shape::convex_polygon(
+        points,
+        color,
+        egui::Stroke::NONE,
+    ));
 }

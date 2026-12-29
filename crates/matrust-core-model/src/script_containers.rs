@@ -105,6 +105,10 @@ impl<T> CellTable<T> {
     pub(crate) fn weak_storage(&self) -> std::sync::Weak<Vec<Arc<T>>> {
         Arc::downgrade(&self.slots)
     }
+    /// Mutable slots only while no other table or weak observer shares them.
+    pub(crate) fn unique_slots(&mut self) -> Option<&mut [Arc<T>]> {
+        Arc::get_mut(&mut self.slots).map(Vec::as_mut_slice)
+    }
     /// Logical slot metadata only; excludes Arc headers, capacity and T payloads.
     pub fn slot_bytes(&self) -> usize {
         self.len() * std::mem::size_of::<Arc<T>>()
@@ -213,6 +217,43 @@ impl CharacterRow {
             units: Arc::new(units),
             nd: None,
         })
+    }
+    /// One text row from a host source with its own size bound (command output, a
+    /// web response). It alone may pass `MAX_CHARACTER_UNITS`, up to `max_units`;
+    /// every operation that builds a new character array keeps the normal limit.
+    pub fn from_bounded_text(text: &str, max_units: usize, cancel: &AtomicBool) -> Result<Self> {
+        check(cancel)?;
+        let mut count = 0usize;
+        for _ in text.encode_utf16() {
+            if count.is_multiple_of(CHUNK) {
+                check(cancel)?;
+            }
+            if count == max_units {
+                return Err(format!("Character row exceeds {max_units} UTF-16 units"));
+            }
+            count += 1;
+        }
+        let mut units = Vec::new();
+        units
+            .try_reserve_exact(count)
+            .map_err(|_| "Unable to allocate character row")?;
+        for (index, unit) in text.encode_utf16().enumerate() {
+            if index.is_multiple_of(CHUNK) {
+                check(cancel)?;
+            }
+            units.push(unit);
+        }
+        check(cancel)?;
+        Ok(Self {
+            rows: usize::from(count != 0),
+            cols: count,
+            units: Arc::new(units),
+            nd: None,
+        })
+    }
+    /// Longer than the normal limit: such a row is not saved or recovered yet.
+    pub fn is_oversized(&self) -> bool {
+        self.units.len() > MAX_CHARACTER_UNITS
     }
     pub fn rows(&self) -> usize {
         self.rows
@@ -408,6 +449,28 @@ mod tests {
         let retry = table.replaced(0, CHUNK * 3, Arc::new(9), &cancel).unwrap();
         assert_eq!(**retry.get(0, CHUNK * 3).unwrap(), 9);
         assert_eq!(**table.get(0, CHUNK * 3).unwrap(), 7);
+    }
+
+    #[test]
+    fn bounded_text_passes_only_its_own_limit() {
+        let cancel = AtomicBool::new(false);
+        let long = "a".repeat(MAX_CHARACTER_UNITS + 1);
+        let row = CharacterRow::from_bounded_text(&long, long.len(), &cancel).unwrap();
+        assert_eq!((row.rows(), row.cols()), (1, long.len()));
+        assert!(row.is_oversized());
+        assert_eq!(row.to_utf8(&cancel).unwrap(), long);
+        // The limit counts UTF-16 units: this character needs two.
+        assert!(CharacterRow::from_bounded_text("\u{1f600}", 1, &cancel).is_err());
+        let pair = CharacterRow::from_bounded_text("\u{1f600}", 2, &cancel).unwrap();
+        assert_eq!(pair.units(), [0xd83d, 0xde00]);
+        assert!(!pair.is_oversized());
+        let empty = CharacterRow::from_bounded_text("", 0, &cancel).unwrap();
+        assert_eq!((empty.rows(), empty.cols()), (0, 0));
+        // The normal constructors keep their limit.
+        assert!(CharacterRow::from_text(&long, &cancel).is_err());
+        assert!(CharacterRow::from_units(row.units().to_vec(), &cancel).is_err());
+        cancel.store(true, Ordering::Relaxed);
+        assert!(CharacterRow::from_bounded_text("a", 1, &cancel).is_err());
     }
 
     #[test]

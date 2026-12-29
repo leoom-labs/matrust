@@ -394,4 +394,56 @@ assert(fits==18); assert(all(isfinite(LL(:))));");
             "full-data log likelihood {likelihood:.16} below SciPy {expected:.16}"
         );
     }
+    // The noise parameter hits its lower bound before the other parameters
+    // converge. These two subsets previously exhausted the line search and
+    // the iteration limit, respectively. See tool/refs/stats_models/rq_boundary.py.
+    for (omit, reference) in [
+        ("2 8 13 21 29 30 32 33 41 45 49 57", 66.23809603251783),
+        ("1 11 14 25 32 35 44 50 51 55 59 60", 68.80052557563948),
+    ] {
+        run(
+            &mut e,
+            &format!(
+                "idx=true(60,1); idx([{omit}])=false; \
+                 m=fitrgp(X(idx,:),y(idx),'KernelFunction','rationalquadratic', \
+                 'Sigma',0.1,'KernelParameters',[10 1 100],'BasisFunction','constant'); \
+                 ll=m.LogLikelihood;"
+            ),
+        );
+        let ll = numbers(&e, "ll")[0];
+        assert!((ll - reference).abs() < 1e-5, "{omit}: got {ll}");
+    }
+}
+/// The size of a predictor only weakens the penalty on its slope. From 1e3 on
+/// the penalty is negligible, so the predictions must stay. The multipliers
+/// shrink with the size; a fixed threshold once took them all for zero from 1e6
+/// on, and the model was a constant.
+#[test]
+fn svr_predicts_the_same_for_a_predictor_of_any_size() {
+    let fit = |size: &str| {
+        let mut e = Engine::default();
+        let shown = e
+            .execute(&format!(
+                "rng(1);u=(1:40)'/10;y=2*u+1+0.05*randn(40,1);x=[{size}*u 1e-3*randn(40,1)];m=fitrsvm(x,y);p=predict(m,x);n=numel(m.Alpha);"
+            ))
+            .unwrap()
+            .output
+            .concat();
+        (numbers(&e, "p"), numbers(&e, "n")[0], shown)
+    };
+    let (expected, ..) = fit("1e3");
+    for size in ["1e5", "1e6", "1e7", "1e8"] {
+        let (p, vectors, shown) = fit(size);
+        assert!(vectors >= 2., "{size}: {vectors} support vectors");
+        let off = p
+            .iter()
+            .zip(&expected)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0., f64::max);
+        assert!(shown.contains("Warning") || off < 0.02, "{size}: {off}");
+        assert!(
+            size != "1e5" && size != "1e6" || off < 0.02,
+            "{size}: {off}"
+        );
+    }
 }

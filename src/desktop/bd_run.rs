@@ -27,7 +27,7 @@ pub struct RunFinished {
     pub logs: Option<Vec<matrust::LoggedSignal>>,
     /// Warning lines emitted during the run (e.g. algebraic-loop warnings).
     pub warnings: Vec<String>,
-    /// Failure message from a toolbar run (kept out of the Command Window echo).
+    /// Failure message from a toolbar run (the Command Window shows it too).
     pub error: Option<String>,
     /// True when the run terminated because the user requested Stop.
     pub stopped: bool,
@@ -87,6 +87,26 @@ impl BdRun {
         self.stop_time_error = None;
         self.synced_stop_time.clear();
         self.stop_time_focused = false;
+    }
+
+    /// Whether the shown model has run to an end and nothing runs now.
+    pub fn has_finished(&self) -> bool {
+        !self.is_running()
+            && !self.cleared_for_new_run
+            && self
+                .live
+                .as_ref()
+                .is_some_and(|live| live.status() == Status::Stopped && live.time() > 0.)
+    }
+
+    /// The shown model got a new name (Save As): its last run stays.
+    pub fn rename_model(&mut self, old: &str, new: &str) {
+        if self.model.as_deref() == Some(old) {
+            self.model = Some(new.to_string());
+            if let Some(live) = &self.live {
+                live.rename_model(old, new);
+            }
+        }
     }
 
     /// Syncs the model name and StopTime field from the latest `Diagram` snapshot.
@@ -307,8 +327,12 @@ impl BdRun {
         diagram: Option<&Diagram>,
         logs_panel: &mut super::bd_logs::BdLogs,
     ) {
-        if let Some(finished_live) = self.receive_run(&finished.model, finished.live, ok) {
-            logs_panel.on_run_finished(&finished.model, diagram, &finished_live, finished.logs);
+        // While it ran, the user may have chosen another model.
+        let other_shown = self.model.as_ref().is_some_and(|m| *m != finished.model);
+        let own = finished.live.clone().filter(|_| ok);
+        let shown = self.receive_run(&finished.model, finished.live, ok);
+        if let Some(live) = if other_shown { own } else { shown } {
+            logs_panel.on_run_finished(&finished.model, diagram, &live, finished.logs);
         }
     }
 

@@ -2,11 +2,11 @@
 use super::{
     Engine, GraphicsArray, GraphicsHandle, GraphicsKind, Result, Value, handle, text, vector,
 };
-use crate::Matrix;
 use crate::plot::{
     ConstantLineHAlign, ConstantLineObject, ConstantLineVAlign, InterceptAxis, LinePattern,
     MAX_CONSTANT_LINES, MAX_RECTANGLES, MAX_TEXT_BYTES, RectangleObject,
 };
+use crate::{Array, Matrix};
 use std::sync::Arc;
 
 fn is_constant_line_property(name: &str) -> bool {
@@ -167,7 +167,11 @@ pub(super) fn constant_line_get(
     }
 }
 
-pub(super) fn constant_line_set(line: &mut ConstantLineObject, pair: &[Value; 2]) -> Result<()> {
+pub(super) fn constant_line_set(
+    line: &mut ConstantLineObject,
+    pair: &[Value; 2],
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
     match text(&pair[0])?.to_ascii_lowercase().as_str() {
         "value" => {
             let v = vector(&pair[1], 1)?[0];
@@ -198,11 +202,12 @@ pub(super) fn constant_line_set(line: &mut ConstantLineObject, pair: &[Value; 2]
             line.alpha = a;
         }
         "label" => {
-            let s = text(&pair[1])?;
+            // A list of texts is one label of several lines.
+            let (s, _) = super::super::graphics_text_lines(&pair[1], cancel)?;
             if s.len() > MAX_TEXT_BYTES {
                 return Err("ConstantLine label exceeds 4096 UTF-8 bytes".into());
             }
-            line.label = s.to_owned();
+            line.label = s;
         }
         "labelhorizontalalignment" => {
             line.label_h_align = ConstantLineHAlign::parse(text(&pair[1])?)?
@@ -327,8 +332,7 @@ impl Engine {
             } else {
                 let (c, p) = parse_linespec(s)?;
                 if args.len() > 2 && !(args.len() - 2).is_multiple_of(2) {
-                    let lbl = text(&args[2])?.to_owned();
-                    (c, p, Some(lbl), &args[3..])
+                    (c, p, Some(&args[2]), &args[3..])
                 } else {
                     (c, p, None, &args[2..])
                 }
@@ -346,8 +350,22 @@ impl Engine {
         if let Some(p) = spec_pattern {
             template.pattern = p;
         }
-        if let Some(lbl) = label_arg {
-            template.label = lbl;
+        // One label per line, or one label for all of them.
+        let mut labels = Vec::new();
+        if let Some(label) = label_arg {
+            let count = match label {
+                Value::Container(Array::Cell(list)) => list.len(),
+                Value::Container(Array::Str(list)) => list.len(),
+                _ => 1,
+            };
+            let (label, _) = super::super::graphics_text_lines(label, &self.cancel)?;
+            if values.len() > 1 && count == values.len() {
+                labels.extend(label.split('\n').map(str::to_owned));
+            } else if count == 1 || values.len() == 1 {
+                template.label = label;
+            } else {
+                return Err("xline/yline needs one label, or as many labels as lines".into());
+            }
         }
         for pair in pair_args.as_chunks::<2>().0 {
             if text(&pair[0])?.eq_ignore_ascii_case("parent") {
@@ -362,7 +380,7 @@ impl Engine {
                 }
                 target = Some(self.locate_graphics(h)?);
             } else {
-                constant_line_set(&mut template, pair)?;
+                constant_line_set(&mut template, pair, &self.cancel)?;
             }
         }
 
@@ -386,8 +404,11 @@ impl Engine {
             return Err("Axes exceeds 256 constant line objects".into());
         }
         let mut handles = Vec::with_capacity(values.len());
-        for v in values {
+        for (k, v) in values.into_iter().enumerate() {
             let mut obj = template.clone();
+            if let Some(label) = labels.get(k) {
+                obj.label.clone_from(label);
+            }
             obj.identity = crate::ObjectIdentity::default();
             obj.value = v;
             obj.validate()?;
@@ -397,6 +418,14 @@ impl Engine {
                 &obj.identity,
                 GraphicsKind::ConstantLine,
             );
+            if let Some(state) = &mut figure.axes.legend_state
+                && state.auto_update
+            {
+                state.members.push(obj.identity.clone());
+                if obj.display_name.is_empty() {
+                    obj.display_name = format!("data{}", state.members.len());
+                }
+            }
             figure.axes.extras.constant_lines.push(obj);
             handles.push(Arc::new(h));
         }

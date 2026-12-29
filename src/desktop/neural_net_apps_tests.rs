@@ -518,8 +518,10 @@ mod neural_net_apps_tests {
             // Construction: oscillator is exactly zero before the first step.
             assert!(targets[..29].iter().all(|v| *v == 0.));
             assert!((targets[29] - 0.05).abs() < 1e-14);
-            assert_eq!(h.app.current.as_ref().unwrap().charts.len(), 7);
-            for view in 0..7 {
+            // Without an external input nothing correlates with one.
+            let count = if problem == Problem::Nar { 6 } else { 7 };
+            assert_eq!(h.app.current.as_ref().unwrap().charts.len(), count);
+            for view in 0..count {
                 h.app.view = view;
                 frame(&mut h, &ctx, &ws);
             }
@@ -958,5 +960,482 @@ mod neural_net_apps_tests {
                 );
             }
         }
+    }
+
+    /// The body of the app on a usual screen: 1536 x 864 points.
+    fn screen(h: &mut Host<NeuralNet>, ctx: &egui::Context, ws: &Snapshot) -> egui::FullOutput {
+        let mut out = None;
+        for _ in 0..4 {
+            out = Some(app_framework_tests::layout_frame(
+                ctx,
+                egui::vec2(1536., 760.),
+                vec![],
+                |ui| neural_net_apps::show(h, ui, ws, false, &mut None),
+            ));
+        }
+        out.unwrap()
+    }
+    /// Texts between the two side columns, in reading order.
+    fn plot_texts(out: &egui::FullOutput) -> Vec<ClearPanesText> {
+        let mut texts: Vec<_> = clear_panes_texts(out)
+            .into_iter()
+            .filter(|t| {
+                !t.marker
+                    && t.rect.left() > apps::COLUMN
+                    && t.rect.right() < 1536. - apps::COLUMN
+                    && t.clip.intersects(t.glyphs)
+            })
+            .collect();
+        texts.sort_by(|a, b| {
+            let key = |t: &ClearPanesText| (t.rect.top().round(), t.rect.left());
+            key(a).partial_cmp(&key(b)).unwrap()
+        });
+        texts
+    }
+    fn shows(texts: &[ClearPanesText], wanted: &str) -> bool {
+        texts.iter().any(|t| t.text == wanted)
+    }
+    /// Every line, dot and area of the frame with its colour.
+    fn inks(out: &egui::FullOutput) -> Vec<(egui::Color32, egui::Shape)> {
+        let mut inks = vec![];
+        for s in &out.shapes {
+            crate::figure_view::title_artwork_tests::visit_shapes(&s.shape, s.clip_rect, &mut |shape, _| {
+                let color = match shape {
+                    egui::Shape::LineSegment { stroke, .. } => stroke.color,
+                    egui::Shape::Path(p) if p.fill != egui::Color32::TRANSPARENT => p.fill,
+                    egui::Shape::Path(p) => match p.stroke.color {
+                        egui::epaint::ColorMode::Solid(color) => color,
+                        _ => return,
+                    },
+                    egui::Shape::Circle(c) if c.fill != egui::Color32::TRANSPARENT => c.fill,
+                    egui::Shape::Circle(c) => c.stroke.color,
+                    _ => return,
+                };
+                inks.push((color, shape.clone()));
+            });
+        }
+        inks
+    }
+    /// The figures that the script of the app draws, in their order.
+    fn figures(h: &Host<NeuralNet>, ws: &Snapshot) -> Vec<matrust::plot::Figure> {
+        let mut e = Engine::default();
+        for (name, value) in ws.variables() {
+            e.insert_array(name, value.clone()).unwrap();
+        }
+        e.execute(&h.app.script(ws).unwrap()).unwrap();
+        let mut figures: Vec<_> = e.figures().map(|(id, f)| (id, f.clone())).collect();
+        figures.sort_by_key(|(id, _)| *id);
+        figures.into_iter().map(|(_, f)| f).collect()
+    }
+
+    /// Faults 164 and 173: all curves had the accent colour, and one of the
+    /// ROC plot was called data4.
+    #[test]
+    fn neural_net_plots_have_the_colours_and_names_of_the_figures() {
+        let (ctx, _app) = redesign_app(session::DesktopTheme::Light);
+        let ws = Snapshot::default();
+        for mode in [Mode::Fitting, Mode::PatternRecognition, Mode::TimeSeries] {
+            let mut h = host(mode);
+            start(&mut h, &ctx, &ws);
+            let mut compared = 0;
+            for (view, figure) in figures(&h, &ws).iter().enumerate() {
+                if mode == Mode::PatternRecognition && view == 3 {
+                    continue; // the matrix
+                }
+                h.app.view = view;
+                let out = screen(&mut h, &ctx, &ws);
+                let (inks, texts) = (inks(&out), plot_texts(&out));
+                for (_, axes) in figure.all_axes() {
+                    let several = axes
+                        .series
+                        .iter()
+                        .any(|s| s.color != axes.series[0].color);
+                    for series in &axes.series {
+                        let [r, g, b] = series.color;
+                        let color = egui::Color32::from_rgb(r, g, b);
+                        assert!(
+                            inks.iter().any(|(ink, _)| *ink == color),
+                            "{mode:?} view {view}: {} is not {color:?}",
+                            series.label
+                        );
+                        if several {
+                            assert!(shows(&texts, &series.label), "no name {}", series.label);
+                            compared += 1;
+                        }
+                    }
+                }
+                assert!(
+                    texts.iter().all(|t| !t.text.starts_with("data")),
+                    "{mode:?} view {view} has a curve without a name"
+                );
+            }
+            assert!(compared >= 7, "{mode:?}: {compared}");
+        }
+    }
+
+    /// Fault 164 on dark paper: the best epoch is a black line in the figure.
+    #[test]
+    fn neural_net_curves_stand_out_on_dark_paper() {
+        let (ctx, _app) = redesign_app(session::DesktopTheme::Dark);
+        let ws = Snapshot::default();
+        let mut h = host(Mode::Fitting);
+        start(&mut h, &ctx, &ws);
+        let paper = tokens::palette(&ctx).surface;
+        for view in 0..4 {
+            h.app.view = view;
+            for (ink, shape) in inks(&screen(&mut h, &ctx, &ws)) {
+                let egui::Shape::Path(path) = &shape else {
+                    continue;
+                };
+                // Neighbouring bars have a hair of paper between them.
+                if ink != paper && ink.a() == 255 && path.fill == egui::Color32::TRANSPARENT && path.points.len() > 2
+                {
+                    let contrast = clear_panes_contrast(ink, paper);
+                    assert!(contrast >= 2.9, "view {view}: {ink:?} has {contrast}");
+                }
+            }
+        }
+    }
+
+    /// Fault 165: correlations were drawn as a zigzag line.
+    #[test]
+    fn neural_net_correlations_are_separate_stems() {
+        let (ctx, _app) = redesign_app(session::DesktopTheme::Light);
+        let ws = Snapshot::default();
+        let mut h = host(Mode::TimeSeries);
+        start(&mut h, &ctx, &ws);
+        for (view, figure) in figures(&h, &ws).iter().enumerate().skip(4).take(2) {
+            h.app.view = view;
+            let out = screen(&mut h, &ctx, &ws);
+            let (_, axes) = figure.all_axes().next().unwrap();
+            let [r, g, b] = axes.series[0].color;
+            let color = egui::Color32::from_rgb(r, g, b);
+            let mut stems = vec![];
+            for (ink, shape) in inks(&out) {
+                if let egui::Shape::Path(p) = shape
+                    && ink == color
+                {
+                    let [a, b] = p.points[..] else {
+                        panic!("{} points joined", p.points.len())
+                    };
+                    assert!((a.x - b.x).abs() < 0.1, "a line between two lags");
+                    assert!(p.stroke.width > 1., "a faint stem");
+                    stems.push(a.x);
+                }
+            }
+            // Lags -20 to 20.
+            assert_eq!(stems.len(), 41);
+        }
+    }
+
+    /// Faults 166 and 167: the numbers were missing, the cells were triangles
+    /// with lines, on a grid, and the planes were all called Neuron.
+    #[test]
+    fn neural_net_maps_show_even_cells_with_their_numbers() {
+        for theme in [session::DesktopTheme::Light, session::DesktopTheme::Dark] {
+            let (ctx, _app) = redesign_app(theme);
+            let ws = Snapshot::default();
+            for hex in [true, false] {
+                let mut h = host(Mode::Clustering);
+                h.app.spec.map_rows = 4;
+                h.app.spec.map_cols = 5;
+                h.app.spec.hex = hex;
+                start(&mut h, &ctx, &ws);
+                let corners = if hex { 6 } else { 4 };
+                for (view, maps) in [(0, 1), (1, 1), (3, 2), (4, 1)] {
+                    h.app.view = view;
+                    let out = screen(&mut h, &ctx, &ws);
+                    let mut cells = vec![];
+                    for (ink, shape) in inks(&out) {
+                        if let egui::Shape::Path(p) = &shape
+                            && p.fill != egui::Color32::TRANSPARENT
+                            && p.points.len() == corners
+                            && p.visual_bounding_rect().width() > 12.
+                        {
+                            assert!(p.stroke.is_empty(), "a cell with lines: {:?}", p.stroke);
+                            assert_eq!(ink.a(), 255, "something shines through a cell");
+                            cells.push((p.visual_bounding_rect(), ink));
+                        }
+                    }
+                    let texts = plot_texts(&out);
+                    if view > 0 || hex {
+                        assert_eq!(cells.len(), 20 * maps, "{hex} view {view}");
+                    }
+                    assert!(!shows(&texts, "Neuron"), "a legend on the map");
+                    if view == 1 {
+                        let hits = output(&h, "hits");
+                        let mut wanted: Vec<_> = hits.iter().map(|n| format!("{n}")).collect();
+                        for (cell, fill) in &cells {
+                            let number = texts
+                                .iter()
+                                .find(|t| cell.contains(t.rect.center()))
+                                .expect("a number in every cell");
+                            let at = wanted.iter().position(|n| *n == number.text);
+                            wanted.remove(at.expect("the hits of the cell"));
+                            assert!((number.rect.center() - cell.center()).length() < 1.5);
+                            let ink = number_ink(&out, number.rect.min);
+                            let contrast = clear_panes_contrast(ink, *fill);
+                            assert!(contrast >= 4.5, "{} has {contrast}", number.text);
+                        }
+                        assert!(wanted.is_empty());
+                    }
+                    if view == 0 && hex {
+                        // The links between the cells: pale to near neighbours.
+                        let p = tokens::palette(&ctx);
+                        let link = |(ink, shape): &(egui::Color32, egui::Shape)| {
+                            matches!(shape, egui::Shape::Path(path) if path.points.len() == 4
+                                && path.fill != egui::Color32::TRANSPARENT)
+                            .then(|| clear_panes_contrast(*ink, p.surface))
+                        };
+                        let links: Vec<_> = inks(&out).iter().filter_map(link).collect();
+                        assert!(links.len() > 20, "{} links", links.len());
+                        let nearest = links.iter().copied().fold(f64::INFINITY, f64::min);
+                        let farthest = links.iter().copied().fold(0., f64::max);
+                        assert!(nearest < 1.4 && farthest > 3., "{theme:?}: {nearest} {farthest}");
+                    }
+                    if view == 3 {
+                        for title in ["Weights from Input 1", "Weights from Input 2"] {
+                            assert!(shows(&texts, title), "{title}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fn number_ink(out: &egui::FullOutput, at: egui::Pos2) -> egui::Color32 {
+        let mut ink = None;
+        for s in &out.shapes {
+            crate::figure_view::title_artwork_tests::visit_shapes(&s.shape, s.clip_rect, &mut |shape, _| {
+                if let egui::Shape::Text(t) = shape
+                    && t.pos == at
+                {
+                    let color = t.galley.job.sections[0].format.color;
+                    ink = Some(match t.override_text_color {
+                        Some(color) => color,
+                        None if color == egui::Color32::PLACEHOLDER => t.fallback_color,
+                        None => color,
+                    });
+                }
+            });
+        }
+        ink.unwrap()
+    }
+
+    /// Faults 168 and 169: a red message before anything went wrong, and the
+    /// place of a mistake in a script that nobody sees.
+    #[test]
+    fn neural_net_messages_say_what_to_do() {
+        let ctx = egui::Context::default();
+        let none = Snapshot::default();
+        for (mode, hint) in [
+            (Mode::Fitting, "Choose the predictors and the responses"),
+            (Mode::PatternRecognition, "Choose the predictors and the responses"),
+            (Mode::Clustering, "Choose the predictors, or"),
+            (Mode::TimeSeries, "Choose the predictors and the responses"),
+        ] {
+            let mut h = host(mode);
+            h.app.spec.example = false;
+            frame(&mut h, &ctx, &none);
+            let (text, status) = h.status();
+            assert!(text.starts_with(hint), "{text}");
+            assert_eq!(status, toolkits::AppStatus::Plain);
+        }
+        // Samples of four values as rows, the way a table has them.
+        for (mode, code, wanted) in [
+            (
+                Mode::Fitting,
+                "x=ones(150,4); t=ones(150,1);",
+                "not 4 and 1. Are the samples in rows?",
+            ),
+            (
+                Mode::Clustering,
+                "x=ones(300,4); t=1;",
+                "300 values per sample are too many (at most 256). Are the samples in rows?",
+            ),
+            (
+                Mode::TimeSeries,
+                "x=ones(150,4); t=ones(150,1);",
+                "150 values. Are the samples in rows?",
+            ),
+            (
+                Mode::PatternRecognition,
+                "x=ones(150,4); t={'a';'b'};",
+                "tick \"Targets are class labels\"",
+            ),
+        ] {
+            let rows = workspace(code);
+            let mut h = host(mode);
+            h.app.spec.example = false;
+            h.app.spec.predictors = "x".into();
+            h.app.spec.responses = "t".into();
+            h.app.start(&rows).unwrap();
+            settle(&mut h, &ctx, &rows);
+            let (text, status) = h.status();
+            assert_eq!(status, toolkits::AppStatus::Error);
+            assert!(text.contains(wanted), "{mode:?}: {text}");
+            assert!(!text.contains("app_nn_") && !text.contains("column "), "{text}");
+        }
+    }
+
+    /// Faults 171 and 172: OUTPUT moved with the length of its values, and the
+    /// note about an export stayed after the next training.
+    #[test]
+    fn neural_net_output_stays_in_place() {
+        let (ctx, _app) = redesign_app(session::DesktopTheme::Light);
+        let ws = Snapshot::default();
+        for mode in [
+            Mode::Fitting,
+            Mode::PatternRecognition,
+            Mode::Clustering,
+            Mode::TimeSeries,
+        ] {
+            let mut h = host(mode);
+            let place = |h: &mut Host<NeuralNet>| {
+                let texts = clear_panes_texts(&screen(h, &ctx, &ws));
+                let output = texts
+                    .iter()
+                    .filter(|t| t.rect.left() > 1536. - apps::COLUMN)
+                    .collect::<Vec<_>>();
+                let button = output
+                    .iter()
+                    .find(|t| t.text == "Export to workspace" && !t.marker)
+                    .expect("Export button");
+                let one_line = output[0].rect.height();
+                for t in output.iter().filter(|t| t.rect.top() < button.rect.top()) {
+                    assert!(t.rect.height() < 1.9 * one_line, "{mode:?}: {:?}", t.text);
+                }
+                button.rect.top()
+            };
+            let before = place(&mut h);
+            start(&mut h, &ctx, &ws);
+            assert_eq!(place(&mut h), before, "{mode:?} moved its output");
+            h.message = "Exported net, tr, y, e to the workspace".into();
+            h.app.spec.seed = 5;
+            neural_net_apps::start_training(&mut h, &ctx, &ws);
+            settle(&mut h, &ctx, &ws);
+            assert_eq!(h.message, "", "{mode:?}");
+            assert_eq!(place(&mut h), before, "{mode:?} moved its output");
+        }
+    }
+
+    /// Fault 174: two numbers, no name and the grid through the bars.
+    #[test]
+    fn neural_net_error_histogram_can_be_read() {
+        let (ctx, _app) = redesign_app(session::DesktopTheme::Light);
+        let ws = Snapshot::default();
+        for mode in [Mode::Fitting, Mode::PatternRecognition, Mode::TimeSeries] {
+            let mut h = host(mode);
+            start(&mut h, &ctx, &ws);
+            h.app.view = 2;
+            let out = screen(&mut h, &ctx, &ws);
+            let texts = plot_texts(&out);
+            for name in ["Errors = Targets - Outputs", "Instances"] {
+                assert!(shows(&texts, name), "{mode:?}: no axis {name}");
+            }
+            let plot = texts.iter().find(|t| t.text == "Errors = Targets - Outputs");
+            assert!(
+                plot.unwrap().clip.contains_rect(plot.unwrap().glyphs),
+                "{mode:?}: the page is higher than the window"
+            );
+            let axis = plot.unwrap().rect.top();
+            let numbers = texts
+                .iter()
+                .filter(|t| t.text.parse::<f64>().is_ok() || t.text.starts_with('−'))
+                .filter(|t| (axis - t.rect.bottom()).abs() < 12.)
+                .count();
+            assert!(numbers >= 3, "{mode:?}: {numbers} numbers");
+            let bars: Vec<_> = inks(&out)
+                .into_iter()
+                .filter(|(_, s)| {
+                    matches!(s, egui::Shape::Path(p)
+                        if p.points.len() == 4 && p.fill != egui::Color32::TRANSPARENT)
+                })
+                .collect();
+            assert!(bars.len() >= 5, "{mode:?}: {} bars", bars.len());
+            assert!(bars.iter().all(|(ink, _)| ink.a() == 255), "{mode:?}");
+        }
+    }
+
+    /// Fault 175: the matrix and the ROC plot numbered the classes.
+    #[test]
+    fn neural_net_classes_keep_their_names() {
+        let (ctx, _app) = redesign_app(session::DesktopTheme::Light);
+        for (labels, names) in [
+            (
+                "categorical({'setosa','setosa','setosa','virginica','virginica','virginica'})",
+                ["setosa", "virginica"],
+            ),
+            ("[\"no\" \"no\" \"no\" \"yes\" \"yes\" \"yes\"]", ["no", "yes"]),
+            ("{'b';'b';'b';'a';'a';'a'}", ["a", "b"]),
+            ("[8 8 8 10 10 10]", ["8", "10"]),
+        ] {
+            let ws = workspace(&format!("x=[-3 -2 -1 1 2 3;-2 -1 -3 3 1 2]; t={labels};"));
+            let mut h = host(Mode::PatternRecognition);
+            h.app.spec.example = false;
+            h.app.spec.predictors = "x".into();
+            h.app.spec.responses = "t".into();
+            h.app.spec.classes = true;
+            start(&mut h, &ctx, &ws);
+            h.app.view = 3;
+            let texts = plot_texts(&screen(&mut h, &ctx, &ws));
+            for name in names {
+                // Once under the matrix and once beside it.
+                let count = texts.iter().filter(|t| t.text == name).count();
+                assert!(count >= 2, "{labels}: {name} stands {count} times");
+            }
+            h.app.view = 4;
+            let texts = plot_texts(&screen(&mut h, &ctx, &ws));
+            for name in names.into_iter().chain(["Random guess"]) {
+                assert!(shows(&texts, name), "{labels}: no curve {name}");
+            }
+        }
+    }
+
+    /// Ten classes have a figure of their own in the script.
+    #[test]
+    fn neural_net_ten_named_classes() {
+        let (ctx, _app) = redesign_app(session::DesktopTheme::Light);
+        let ws = workspace(
+            "k=repmat(1:10,1,4); x=[cos(k);sin(k)]; t=categorical(k,1:10,compose('kind %d',1:10));",
+        );
+        let mut h = host(Mode::PatternRecognition);
+        h.app.spec.example = false;
+        h.app.spec.predictors = "x".into();
+        h.app.spec.responses = "t".into();
+        h.app.spec.classes = true;
+        start(&mut h, &ctx, &ws);
+        h.app.view = 3;
+        let texts = plot_texts(&screen(&mut h, &ctx, &ws));
+        for class in 1..=10 {
+            let name = format!("kind {class}");
+            assert_eq!(texts.iter().filter(|t| t.text == name).count(), 2, "{name}");
+        }
+        assert_eq!(figures(&h, &ws).len(), 5);
+    }
+
+    /// Fault 173: words about external inputs where there are none.
+    #[test]
+    fn neural_net_without_an_external_input_does_not_mention_one() {
+        let (ctx, _app) = redesign_app(session::DesktopTheme::Light);
+        let ws = Snapshot::default();
+        let mut h = host(Mode::TimeSeries);
+        h.app.spec.problem = Problem::Nar;
+        start(&mut h, &ctx, &ws);
+        for view in 0..6 {
+            h.app.view = view;
+            for t in clear_panes_texts(&screen(&mut h, &ctx, &ws)) {
+                assert!(
+                    !t.text.to_lowercase().contains("external") && !t.text.contains("Input"),
+                    "{}",
+                    t.text
+                );
+            }
+        }
+        // The open view stays open though its place among the tabs changes.
+        assert_eq!(h.app.view, 5);
+        h.app.spec.problem = Problem::Narx;
+        start(&mut h, &ctx, &ws);
+        assert!(shows(&plot_texts(&screen(&mut h, &ctx, &ws)), "Forecast") || h.app.view == 6);
+        assert_eq!(h.app.view, 6);
     }
 }

@@ -23,6 +23,7 @@ mod filter_extras;
 mod filtfilt;
 mod filtic;
 mod fir_design;
+pub mod hessenberg;
 pub mod iir;
 mod kaiser;
 mod param_windows;
@@ -210,22 +211,10 @@ impl Filter {
         y
     }
     pub fn process(&mut self, data: &mut [f64], cancel: &AtomicBool) -> Result<()> {
-        // Fixed-size recurrences keep coefficients and delays in registers.
-        // Samples remain ordered; only independent channels parallelize.
-        match (self.state.len(), self.feedback) {
-            (1, false) => return self.process_small::<1, false>(data, cancel),
-            (1, true) => return self.process_small::<1, true>(data, cancel),
-            (2, false) => return self.process_small::<2, false>(data, cancel),
-            (2, true) => return self.process_small::<2, true>(data, cancel),
-            _ => {}
-        }
-        for chunk in data.chunks_mut(1024) {
-            check_cancel(cancel)?;
-            for x in chunk {
-                *x = self.sample(*x);
-            }
-        }
-        Ok(())
+        // Fixed-size IIR recurrences keep coefficients and delays in registers,
+        // and FIR blocks avoid loop-carried state updates while matching
+        // `sample` bitwise. Independent channels parallelize at the caller.
+        self.process_dispatch_inplace(data, cancel)
     }
 }
 

@@ -812,3 +812,58 @@ fn step_review_edge_cases_error_or_answer_without_panicking() {
     assert!(ci[0].is_finite() && ci[1].is_finite(), "{ci:?}");
     assert!(ci[2].is_nan() && ci[3].is_nan(), "{ci:?}");
 }
+
+/// An estimate at its bound is regarded as fixed: held by both bounds or
+/// stopped by one of them, it gives its degree of freedom back.
+/// Reference: tool/refs/curve_fit/bounded_fit.py (SciPy).
+#[test]
+fn coefficients_at_a_bound_count_as_fixed() {
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "x = (0:7)'; y = [5.1;3.9;3.2;2.4;2.1;1.5;1.4;1.0]; \
+         m = fittype('a*exp(-b*x)+c'); s = [5 0.2 0];",
+    );
+    for limits in [
+        "'Lower',[-Inf -Inf 0],'Upper',[Inf Inf 0]",
+        "'Upper',[Inf Inf 0]",
+    ] {
+        run(
+            &mut e,
+            &format!(
+                "[f,g] = fit(x,y,m,'StartPoint',s,{limits},'TolFun',1e-12,'TolX',1e-12); \
+                 ci = confint(f); v = [f.a f.b f.c g.dfe g.rmse g.adjrsquare];"
+            ),
+        );
+        let v = numbers(&e, "v");
+        close(
+            limits,
+            &v,
+            &[
+                5.028187011925493,
+                0.23032635426451467,
+                0.,
+                6.,
+                0.1046414743686384,
+                0.9944437211231391,
+            ],
+            1e-7,
+        );
+        let ci = numbers(&e, "ci");
+        close(
+            limits,
+            &ci[..4],
+            &[
+                4.818667808134647,
+                5.23770621571634,
+                0.21205338426217307,
+                0.24859932426685627,
+            ],
+            1e-6,
+        );
+        assert!(ci[4].is_nan() && ci[5].is_nan(), "{limits}: {ci:?}");
+    }
+    // Without the limit all three coefficients count.
+    run(&mut e, "[f,g] = fit(x,y,m,'StartPoint',s); d = g.dfe;");
+    assert_eq!(numbers(&e, "d"), vec![5.]);
+}

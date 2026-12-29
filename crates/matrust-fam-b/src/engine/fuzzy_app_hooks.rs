@@ -139,16 +139,31 @@ pub fn open(e: &mut Engine, args: &[Value], count: usize, out: &mut Execution) -
     if args.len() > 1 || count != 0 {
         return Err("fuzzyLogicDesigner: expected zero or one input and no outputs".into());
     }
+    let given = match args.first() {
+        Some(v) if fuzzy::vtext(e, v).is_err() => {
+            if fuzzy::object(e, v).is_err() {
+                return Err(
+                    "fuzzyLogicDesigner: expected a mamfis or sugfis object or a file name".into(),
+                );
+            }
+            Some(system(e, v)?)
+        }
+        _ => None,
+    };
+    // A file is read only when a desktop can show it.
     if !OPEN.with(|s| s.borrow().is_some()) {
         return Err("fuzzyLogicDesigner requires the desktop".into());
     }
-    let value = match args.first() {
-        None => fuzzy::call(e, "mamfis", &[], 1, out)?.remove(0),
-        Some(v) if fuzzy::vtext(e, v).is_ok() => {
-            fuzzy::call(e, "readfis", std::slice::from_ref(v), 1, out)?.remove(0)
+    let system = match (given, args.first()) {
+        (Some(system), _) => system,
+        (None, Some(file)) => {
+            let value = fuzzy::call(e, "readfis", std::slice::from_ref(file), 1, out)?.remove(0);
+            system(e, &value)?
         }
-        Some(v) => v.clone(),
+        (None, None) => {
+            let value = fuzzy::call(e, "mamfis", &[], 1, out)?.remove(0);
+            system(e, &value)?
+        }
     };
-    let system = system(e, &value)?;
     OPEN.with(|s| s.borrow_mut().as_mut().unwrap()(system))
 }

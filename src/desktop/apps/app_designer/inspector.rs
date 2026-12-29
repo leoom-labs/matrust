@@ -3,8 +3,107 @@ use super::{AppDesigner, DesignerView, Selection, format_span_input, parse_span_
 use crate::tokens;
 use eframe::egui::{self, RichText};
 use matrust::engine::app_designer_model::{
-    AppPropertyValue, AppValue, AppValueKind, is_valid_identifier,
+    AppComponentKind, AppPropertyValue, AppValue, AppValueKind, is_valid_identifier,
+    placement::parse_track_list,
 };
+
+/// Most rows or columns of the grid, the same as with the + buttons.
+const MAX_TRACKS: usize = 12;
+
+/// Items and limits change with every letter, and the value has to fit each time.
+/// The value from before comes back as soon as it fits again; a number outside the limits is
+/// the nearest limit.
+fn set_domain(designer: &mut AppDesigner, name: &str, property: &str, domain: AppPropertyValue) {
+    if let Err(err) = designer.model.set_property(name, property, domain) {
+        designer.set_error(err);
+        return;
+    }
+    let props = designer
+        .model
+        .component(name)
+        .map(|part| part.props.clone())
+        .unwrap_or_default();
+    let wanted = match (
+        designer.drafts.wanted_value.clone(),
+        props.items,
+        props.limits,
+    ) {
+        (Some(AppPropertyValue::Text(text)), Some(items), _) if items.contains(&text) => {
+            Some(AppPropertyValue::Text(text))
+        }
+        (Some(AppPropertyValue::Number(x)), _, Some([low, high])) => {
+            Some(AppPropertyValue::Number(x.clamp(low, high)))
+        }
+        _ => None,
+    };
+    if let Some(wanted) = wanted
+        && let Err(err) = designer.model.set_property(name, "Value", wanted)
+    {
+        designer.set_error(err);
+        return;
+    }
+    match designer.model.get_property(name, "Value") {
+        Some(AppPropertyValue::Text(text)) => designer.drafts.value_text = text,
+        Some(AppPropertyValue::Number(x)) => designer.drafts.value_num = x.to_string(),
+        _ => {}
+    }
+    designer.mark_dirty();
+    designer.clear_status();
+}
+
+/// From here on the value of the model counts as the wanted one.
+fn accept_value(designer: &mut AppDesigner, name: &str) {
+    designer.drafts.wanted_value = designer.model.get_property(name, "Value");
+}
+
+/// One size for each row or column: `1x, 40, fit`.
+fn show_grid_sizes(designer: &mut AppDesigner, ui: &mut egui::Ui, rows: bool) {
+    let field_w = ui.available_width().max(60.0);
+    ui.add_space(tokens::XS);
+    let (label, id, draft) = if rows {
+        (
+            "Row Heights",
+            "app_designer_row_heights",
+            &mut designer.drafts.row_height,
+        )
+    } else {
+        (
+            "Column Widths",
+            "app_designer_column_widths",
+            &mut designer.drafts.column_width,
+        )
+    };
+    ui.label(label);
+    let resp = ui
+        .add_sized(
+            [field_w, tokens::CONTROL],
+            tokens::input(egui::TextEdit::singleline(draft)).id(egui::Id::new(id)),
+        )
+        .on_hover_text("1x and 2x share the space, 40 is pixels, fit is as large as the content");
+    if !resp.changed() {
+        return;
+    }
+    let tracks = parse_track_list(draft).and_then(|tracks| {
+        if tracks.len() > MAX_TRACKS {
+            Err(format!("At most {MAX_TRACKS} sizes."))
+        } else {
+            Ok(tracks)
+        }
+    });
+    match (tracks, &mut designer.model.grid) {
+        (Ok(tracks), Some(grid)) => {
+            if rows {
+                grid.row_height = tracks;
+            } else {
+                grid.column_width = tracks;
+            }
+            designer.mark_dirty();
+            designer.clear_status();
+        }
+        (Err(err), _) => designer.set_error(err),
+        (Ok(_), None) => {}
+    }
+}
 
 pub(super) fn show(designer: &mut AppDesigner, ui: &mut egui::Ui) {
     let p = tokens::palette(ui.ctx());
@@ -90,6 +189,11 @@ fn show_figure_inspector(designer: &mut AppDesigner, ui: &mut egui::Ui) {
             }
         }
     });
+
+    if designer.model.grid.is_some() {
+        show_grid_sizes(designer, ui, true);
+        show_grid_sizes(designer, ui, false);
+    }
 }
 
 fn show_component_inspector(designer: &mut AppDesigner, ui: &mut egui::Ui, name: &str) {
@@ -212,6 +316,37 @@ fn show_component_inspector(designer: &mut AppDesigner, ui: &mut egui::Ui, name:
         });
     }
 
+    // Place in a container; a tab is as large as its group.
+    if !designer.model.is_in_root_grid(&comp) && comp.kind != AppComponentKind::Tab {
+        ui.add_space(tokens::XS);
+        ui.label("Position (left, bottom, width, height)");
+        let resp = ui.add_sized(
+            [full_w, tokens::CONTROL],
+            tokens::input(egui::TextEdit::singleline(&mut designer.drafts.position))
+                .id(egui::Id::new("app_designer_position")),
+        );
+        if resp.changed() {
+            let numbers: Vec<f64> = designer
+                .drafts
+                .position
+                .split([',', ' ', '[', ']'])
+                .filter(|word| !word.is_empty())
+                .map_while(|word| word.parse().ok())
+                .collect();
+            let moved = match <[f64; 4]>::try_from(numbers) {
+                Ok(position) => designer.model.move_component_position(name, position),
+                Err(_) => Err("Position must be four numbers: left, bottom, width, height.".into()),
+            };
+            match moved {
+                Ok(()) => {
+                    designer.mark_dirty();
+                    designer.clear_status();
+                }
+                Err(err) => designer.set_error(err),
+            }
+        }
+    }
+
     // Common properties
     if comp.kind.supports_text() {
         ui.add_space(tokens::XS);
@@ -267,7 +402,7 @@ fn show_component_inspector(designer: &mut AppDesigner, ui: &mut egui::Ui, name:
             tokens::input(egui::TextEdit::singleline(&mut designer.drafts.items))
                 .id(egui::Id::new("app_designer_prop_items")),
         );
-        if resp.lost_focus() || resp.changed() {
+        if resp.changed() {
             let items: Vec<String> = designer
                 .drafts
                 .items
@@ -276,17 +411,11 @@ fn show_component_inspector(designer: &mut AppDesigner, ui: &mut egui::Ui, name:
                 .filter(|s| !s.is_empty())
                 .collect();
             if !items.is_empty() {
-                match designer
-                    .model
-                    .set_property(name, "Items", AppPropertyValue::Lines(items))
-                {
-                    Ok(()) => {
-                        designer.mark_dirty();
-                        designer.clear_status();
-                    }
-                    Err(err) => designer.set_error(err),
-                }
+                set_domain(designer, name, "Items", AppPropertyValue::Lines(items));
             }
+        }
+        if resp.lost_focus() {
+            accept_value(designer, name);
         }
     }
 
@@ -311,20 +440,13 @@ fn show_component_inspector(designer: &mut AppDesigner, ui: &mut egui::Ui, name:
                     designer.drafts.limits_min.trim().parse::<f64>(),
                     designer.drafts.limits_max.trim().parse::<f64>(),
                 ) {
-                    match designer.model.set_property(
-                        name,
-                        "Limits",
-                        AppPropertyValue::Limits([lo, hi]),
-                    ) {
-                        Ok(()) => {
-                            designer.mark_dirty();
-                            designer.clear_status();
-                        }
-                        Err(err) => designer.set_error(err),
-                    }
+                    set_domain(designer, name, "Limits", AppPropertyValue::Limits([lo, hi]));
                 } else {
                     designer.set_error("Limits must be numeric [min, max].");
                 }
+            }
+            if r1.lost_focus() || r2.lost_focus() {
+                accept_value(designer, name);
             }
         });
     }
@@ -377,6 +499,7 @@ fn show_component_inspector(designer: &mut AppDesigner, ui: &mut egui::Ui, name:
                                 AppPropertyValue::Number(v),
                             ) {
                                 Ok(()) => {
+                                    accept_value(designer, name);
                                     designer.mark_dirty();
                                     designer.clear_status();
                                 }
@@ -402,6 +525,7 @@ fn show_component_inspector(designer: &mut AppDesigner, ui: &mut egui::Ui, name:
                         AppPropertyValue::Text(designer.drafts.value_text.clone()),
                     ) {
                         Ok(()) => {
+                            accept_value(designer, name);
                             designer.mark_dirty();
                             designer.clear_status();
                         }

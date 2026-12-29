@@ -592,6 +592,110 @@ mod solve_ode_app_tests {
     }
 
     #[test]
+    fn solve_ode_app_phase_plane_keeps_its_axes_while_an_equation_is_typed() {
+        let ws = Snapshot::default();
+        let mut host = typed("", &[("k", "1"), ("c", "0.2"), ("m", "1")], "[1 0]", "[0 10]");
+        host.app.plot = Plot::Phase;
+        // Letter by letter, as somebody types: "x" alone is one component.
+        let equation = "x'' = -(k*x + c*x')/m";
+        for end in 1..=equation.len() {
+            host.app.spec.equations = equation[..end].into();
+            host.app.prepare(&ws);
+        }
+        solve(&mut host, &ws).unwrap();
+        let script = host.app.script(&ws).unwrap();
+        assert!(
+            script.ends_with("plot(y(:, 1), y(:, 2))\nxlabel('x')\nylabel('x''')\n"),
+            "{script}"
+        );
+        // Three components, the third on the y axis, then two: the plot takes
+        // one that is there, and the pick is back with the third component.
+        let three = "y2\n-y1\n-y3";
+        let mut host = typed(three, &[], "[1 0 1]", "[0 1]");
+        host.app.plot = Plot::Phase;
+        host.app.components = [1, 2, 0];
+        solve(&mut host, &ws).unwrap();
+        assert!(host.app.script(&ws).unwrap().contains("plot(y(:, 2), y(:, 3))"));
+        host.app.spec.equations = "y2\n-y1".into();
+        host.app.spec.y0 = "[1 0]".into();
+        solve(&mut host, &ws).unwrap();
+        assert!(host.app.script(&ws).unwrap().contains("plot(y(:, 2), y(:, 1))"));
+        host.app.spec.equations = three.into();
+        host.app.spec.y0 = "[1 0 1]".into();
+        solve(&mut host, &ws).unwrap();
+        assert!(host.app.script(&ws).unwrap().contains("plot(y(:, 2), y(:, 3))"));
+    }
+
+    #[test]
+    fn solve_ode_app_keeps_a_solution_too_large_for_one_plot() {
+        // Two decays at 600001 times are 1200002 values; one plot holds a
+        // million.
+        const POINTS: usize = 600_001;
+        const { assert!(2 * POINTS > matrust::plot::MAX_POINTS) };
+        let ws = Snapshot::default();
+        let mut host = typed("-y1\n-2*y2", &[], "[1 1]", "0:1e-6:0.6");
+        solve(&mut host, &ws).unwrap();
+        let r = solution(&host);
+        assert_eq!(r.points(), POINTS);
+        for (y, exact) in r.last().iter().zip([(-0.6f64).exp(), (-1.2f64).exp()]) {
+            assert!((y - exact).abs() < 1e-4, "{y} vs {exact}");
+        }
+        // The script draws every 31st point (600001 / 20000) and leaves the
+        // variables whole.
+        host.app.prepare(&ws);
+        let script = host.app.script(&ws).unwrap();
+        assert!(script.contains("% One point in 31: "), "{script}");
+        assert_eq!(run_script("", &script, "numel(t)"), [POINTS as f64]);
+        for (structure, view, line) in [
+            (false, Plot::Time, "plot(t(1:31:end), y(1:31:end, :))"),
+            (false, Plot::Phase, "plot(y(1:31:end, 1), y(1:31:end, 2))"),
+            (true, Plot::Time, "plot(sol.x(1:31:end), sol.y(:, 1:31:end))"),
+            (true, Plot::Phase, "plot(sol.y(1, 1:31:end), sol.y(2, 1:31:end))"),
+        ] {
+            host.app.structure = structure;
+            host.app.plot = view;
+            let script = host.app.script(&ws).unwrap();
+            assert!(script.contains(line), "{script}");
+        }
+        // An ordinary solution is drawn whole.
+        let mut host = typed("-y1", &[], "1", "[0 1]");
+        solve(&mut host, &ws).unwrap();
+        host.app.prepare(&ws);
+        assert!(!host.app.script(&ws).unwrap().contains(":end"));
+    }
+
+    #[test]
+    fn solve_ode_app_parameter_fields_show_their_text() {
+        let size = egui::vec2(1536., 787.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.toolkits.apps.ode.app.spec.parameters = vec![
+            ("vmax".into(), "3000".into()),
+            ("mu".into(), "1".into()),
+            (String::new(), String::new()),
+        ];
+        app.toolkits.apps.ode.app.spec.equations = "y2\nmu*(1 - y1^2)*y2 - y1".into();
+        app.toolkits.open_tool(Tool::App(AppKind::SolveOde));
+        // Several frames: the fields shrank from one frame to the next.
+        for _ in 0..4 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        let texts = clear_panes_texts(&frame_at(&mut app, &ctx, size, vec![]));
+        for label in ["vmax", "3000", "name", "value"] {
+            let text = texts
+                .iter()
+                .find(|t| t.text == label)
+                .unwrap_or_else(|| panic!("no {label}"));
+            assert!(
+                text.clip.contains_rect(text.rect),
+                "{label} {:?} is cut to {:?}",
+                text.rect,
+                text.clip
+            );
+        }
+    }
+
+    #[test]
     fn solve_ode_app_run_stop_and_auto_run() {
         let ws = Snapshot::default();
         let mut host = Host::new(SolveOde::default());

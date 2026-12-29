@@ -13,7 +13,7 @@ use super::bd_params::{BdParamsDialog, ParamsAction};
 use super::bd_run::{BdRun, RunAction};
 use super::bd_scope::{self, BdScopes};
 use super::tokens;
-use eframe::egui::{self, Pos2, Rect, RichText};
+use crate::egui::{self, Pos2, Rect, RichText};
 use matrust::blocksim::Diagram;
 use matrust::blocksim::diagram::PortRef;
 use matrust::blocksim::library::LIBRARY;
@@ -299,7 +299,7 @@ pub enum BdSaveOutcome {
     Saved {
         /// Model name before the save (may differ from `snapshot.diagram.name` after Save As).
         model: String,
-        snapshot: Snapshot,
+        snapshot: Box<Snapshot>,
     },
     Conflict(BdSaveConflict),
     /// The model has no backing file on disk; caller should prompt Save As.
@@ -386,6 +386,9 @@ pub struct BdView {
     /// the most recent one still loaded is shown (R9).
     recent: Vec<String>,
     pub diagram: Option<Diagram>,
+    /// The model shown was saved here. The status line says so until the
+    /// model is changed or another one is shown.
+    saved: bool,
     /// Registry revision of `models` and `diagram`.
     pub revision: u64,
     /// Newest revision a finished job reported.
@@ -581,7 +584,7 @@ pub(super) fn pick_save_as_outcome(
         return PickerOutcome::Unavailable(reason);
     }
     let (filters, default_ext) = save_as_filters_for(current);
-    let mut dialog = rfd::FileDialog::new()
+    let mut dialog = crate::file_dialogs::FileDialog::new()
         .set_title("Save Block Diagram As")
         .set_file_name(format!("{model}.{default_ext}"));
     for &(name, extensions) in filters {
@@ -596,6 +599,8 @@ pub(super) fn pick_save_as_outcome(
     }
 }
 
+/// The kinds of file for Save As. The ending of the name decides the format,
+/// so the first kind holds both.
 pub(super) fn save_as_filters_for(
     current: Option<&std::path::Path>,
 ) -> (
@@ -609,6 +614,7 @@ pub(super) fn save_as_filters_for(
     if is_slx {
         (
             &[
+                ("Models (.slx, .mrsim)", &["slx", "mrsim"]),
                 ("Simulink Model (.slx)", &["slx"]),
                 ("MatRust Model (.mrsim)", &["mrsim"]),
             ],
@@ -617,6 +623,7 @@ pub(super) fn save_as_filters_for(
     } else {
         (
             &[
+                ("Models (.mrsim, .slx)", &["mrsim", "slx"]),
                 ("MatRust Model (.mrsim)", &["mrsim"]),
                 ("Simulink Model (.slx)", &["slx"]),
             ],
@@ -861,6 +868,7 @@ impl BdView {
     pub fn receive_open(&mut self, s: Snapshot, model: &str, warnings: Vec<String>) {
         self.asking = false;
         self.models = s.models;
+        self.logs.keep_models(&self.models);
         if let Some((_, count)) = s.opened {
             self.opens_seen = self.opens_seen.max(count);
         }
@@ -873,7 +881,7 @@ impl BdView {
             self.run.reset();
             self.restore_active_run_for(model);
             self.scopes.close_all();
-            self.logs.reset();
+            self.logs.show_model(model);
             self.undo_stack.clear();
             self.redo_stack.clear();
             self.fit_pending = true;
@@ -1354,11 +1362,23 @@ impl BdView {
         false
     }
 
-    fn paste_into(&mut self, d: &Diagram, parent: &str) -> bool {
+    fn paste_into(&mut self, d: &Diagram, parent: &str, view: egui::Rect) -> bool {
         let Some(clip) = &mut self.clipboard else {
             return false;
         };
-        let offset = bd_edit::paste_offset(clip, clip.paste_count);
+        let mut offset = bd_edit::paste_offset(clip, clip.paste_count);
+        // Another system, or a view that has moved on since the copy: the new
+        // blocks appear in the middle of what is shown.
+        let [l, t, r, b] = bd_edit::pasted_bounds(clip, offset);
+        let shown = |p| view.contains(self.camera.to_screen(view.min, p));
+        if !(shown([l, t]) && shown([r, b])) {
+            let mut to = self.camera.to_model(view.min, view.center());
+            // Not on top of the blocks of the paste before.
+            to = to.map(|v| v + 2. * bd_edit::GRID * clip.paste_count as f64);
+            for (axis, (from, to)) in [(l + r, to[0]), (t + b, to[1])].into_iter().enumerate() {
+                offset[axis] += bd_edit::snap(to - from / 2.);
+            }
+        }
         let Some((plan, names)) = bd_edit::plan_paste(d, parent, clip, offset) else {
             return false;
         };
@@ -1424,6 +1444,7 @@ impl BdView {
                 .as_ref()
                 .is_some_and(|d| self.model.as_deref() == Some(d.name.as_str()));
         if matches_shown && let Some(d) = s.diagram {
+            self.saved = true;
             let renamed = self.model.as_deref() != Some(d.name.as_str());
             if renamed {
                 if let Some(old_name) = self.model.take()
@@ -1431,12 +1452,22 @@ impl BdView {
                 {
                     self.warnings.insert(d.name.clone(), w);
                 }
-                self.model = Some(d.name.clone());
-                self.undo_stack.clear();
-                self.redo_stack.clear();
+                // The model is the same one under a new name: its curves and its
+                // undo list stay.
+                let new = d.name.as_str();
+                for plan in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+                    bd_edit::rename_model_in_plan(plan, saved_model, new);
+                }
+                self.run.rename_model(saved_model, new);
+                self.logs.rename_model(saved_model, new);
+                for shown in self.recent.iter_mut().filter(|m| *m == saved_model) {
+                    *shown = new.to_string();
+                }
+                self.model = Some(new.to_string());
             }
             self.diagram = Some(d);
         }
+        self.logs.keep_models(&self.models);
         self.revision = s.revision;
         self.engine_revision = self.engine_revision.max(revision).max(s.revision);
         self.prune_selection();
@@ -1489,10 +1520,11 @@ impl BdView {
                     if let Some(d) = s.diagram {
                         let renamed = self.model.as_deref() != Some(d.name.as_str());
                         if renamed {
-                            if let Some(old_name) = self.model.take()
-                                && let Some(w) = self.warnings.remove(&old_name)
-                            {
-                                self.warnings.insert(d.name.clone(), w);
+                            if let Some(old_name) = self.model.take() {
+                                self.logs.rename_model(&old_name, &d.name);
+                                if let Some(w) = self.warnings.remove(&old_name) {
+                                    self.warnings.insert(d.name.clone(), w);
+                                }
                             }
                             self.model = Some(d.name.clone());
                             self.undo_stack.clear();
@@ -1621,6 +1653,7 @@ impl BdView {
                     self.logs.reset();
                     self.interactive.close_all();
                 }
+                self.logs.keep_models(&self.models);
             }
             Err(err) => {
                 if edited_shown {
@@ -1655,7 +1688,7 @@ impl BdView {
             self.run.reset();
             self.restore_active_run_for(name);
             self.scopes.close_all();
-            self.logs.reset();
+            self.logs.show_model(name);
             self.interactive.close_all();
             self.undo_stack.clear();
             self.redo_stack.clear();
@@ -1668,6 +1701,7 @@ impl BdView {
     }
 
     fn clear_interaction_state(&mut self) {
+        self.saved = false;
         self.selected_blocks.clear();
         self.selected_lines.clear();
         self.rename = None;
@@ -1735,6 +1769,7 @@ impl BdView {
     pub fn receive(&mut self, s: Snapshot) -> bool {
         self.asking = false;
         self.models = s.models;
+        self.logs.keep_models(&self.models);
         let mut opened = false;
         if let Some((name, count)) = s.opened
             && count != self.opens_seen
@@ -1914,9 +1949,18 @@ impl BdView {
             (Some(_), Some(d)) => {
                 let parent = self.parent();
                 let n = bd_canvas::system_blocks(d, &parent).len();
+                // The file with its ending: a model can lie beside its own
+                // copy in the other format.
+                let file = d.file.as_ref().and_then(|f| f.file_name());
+                let mut path = self.crumbs();
+                if let (Some(file), Some(top)) = (file, path.first_mut()) {
+                    *top = file.to_string_lossy().into_owned();
+                }
+                let saved = self.saved && !d.dirty;
                 let mut text = format!(
-                    "{} \u{b7} {n} block{}",
-                    self.crumbs().join(" > "),
+                    "{}{} \u{b7} {n} block{}",
+                    if saved { "Saved " } else { "" },
+                    path.join(" > "),
                     if n == 1 { "" } else { "s" }
                 );
                 if !self.run_warnings.is_empty() {
@@ -1929,6 +1973,11 @@ impl BdView {
                     } else {
                         text.push_str(" \u{b7} warning");
                     }
+                }
+                if self.error.is_none() && self.run.has_finished() && !shows_results(d) {
+                    text.push_str(
+                        " \u{b7} the results are in the Workspace; add a Scope to see a curve",
+                    );
                 }
                 text
             }
@@ -2758,6 +2807,8 @@ impl BdView {
             self.painted = Default::default();
             return;
         };
+        // Save and Save As read `self.diagram`, so their keys wait until it is back.
+        let (mut save, mut save_as) = (false, false);
         let queued_moves = self.preview_queued_moves(&mut d);
         let parent = self.parent();
         let blocks = bd_canvas::system_blocks(&d, &parent);
@@ -3034,6 +3085,7 @@ impl BdView {
                                 Some((idx, pos))
                             })
                             .collect();
+                        let moves = bd_canvas::moves_with_places(&d, &blocks, moves);
                         if let Some(plan) = bd_edit::plan_move(&d, &moves) {
                             self.queue_move(&d, plan, &moves);
                         }
@@ -3263,7 +3315,7 @@ impl BdView {
                     }
                 }
                 3 => {
-                    self.paste_into(&d, &parent);
+                    self.paste_into(&d, &parent, view);
                 }
                 4 => {
                     if let Some(plan) = bd_edit::plan_delete(&d, &targets, &[]) {
@@ -3281,7 +3333,7 @@ impl BdView {
             let menu_shown = response
                 .context_menu(|ui| {
                     let mut checked = currently_logged;
-                    if ui.checkbox(&mut checked, "Log Signal").changed() {
+                    if crate::tokens::menu_checkbox(ui, &mut checked, "Log Signal").changed() {
                         toggle_log = Some(checked);
                         self.context_line_src = None;
                         ui.close();
@@ -3330,7 +3382,7 @@ impl BdView {
                 }
             });
             if paste_ctx {
-                self.paste_into(&d, &parent);
+                self.paste_into(&d, &parent, view);
             }
         }
 
@@ -3364,7 +3416,7 @@ impl BdView {
             } else if ui.input_mut(|i| {
                 consume_clip(i, egui::Key::V, |e| matches!(e, egui::Event::Paste(_)))
             }) {
-                self.paste_into(&d, &parent);
+                self.paste_into(&d, &parent, view);
             } else if ui.input_mut(|i| {
                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)
                     || i.consume_key(egui::Modifiers::CTRL, egui::Key::A)
@@ -3394,9 +3446,9 @@ impl BdView {
                     egui::Key::S,
                 )
             }) {
-                self.request_save_as(None);
+                save_as = true;
             } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
-                self.request_save();
+                save = true;
             } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2)) {
                 let sel = self.selected_block_indices(&d, &parent);
                 if sel.len() == 1 {
@@ -3442,6 +3494,7 @@ impl BdView {
                         (idx, bd_edit::snapped_moved_position(start, delta))
                     })
                     .collect();
+                let moves = bd_canvas::moves_with_places(&d, &blocks, moves);
                 if let Some(plan) = bd_edit::plan_move(&d, &moves) {
                     self.queue_move(&d, plan, &moves);
                 }
@@ -3652,6 +3705,11 @@ impl BdView {
 
         Self::restore_positions(&mut d, queued_moves);
         self.diagram = Some(d);
+        if save_as {
+            self.request_save_as(None);
+        } else if save {
+            self.request_save();
+        }
         if let Some(i) = enter {
             self.enter(i);
         }
@@ -3768,6 +3826,7 @@ impl BdView {
             && self.gesture == Gesture::None
             && !self.renaming()
             && enter.is_none()
+            && !egui::Popup::is_any_open(ui.ctx())
             && let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos())
             && interact_rect.contains(hover_pos)
             && !self.floating_window_contains(hover_pos)
@@ -3907,7 +3966,8 @@ impl BdView {
                         for item in warnings.iter().take(4) {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(format!("Warning: {item}")).color(p.warning),
+                                    RichText::new(format!("Warning: {}", item.replace('\n', " ")))
+                                        .color(p.warning),
                                 )
                                 .wrap(),
                             );
@@ -4202,6 +4262,15 @@ fn block_hover_tooltip(
     Some(format!("{} ({kind})\n{detail}", b.name))
 }
 
+/// Whether a run of `d` shows its results in this window: a block that draws
+/// or shows a signal, or a logged signal.
+fn shows_results(d: &Diagram) -> bool {
+    d.blocks.iter().any(|b| {
+        super::bd_scope::sink_kind(b).is_some()
+            || b.ports.signals.iter().any(|(_, signal)| signal.logged)
+    })
+}
+
 /// Removes the `"Line 1, column 1:"` script-position prefix added by
 /// `Engine::execute` when internal toolbar runs or edits fail.
 pub fn clean_tool_error(msg: &str) -> String {
@@ -4239,7 +4308,7 @@ mod tests {
     use matrust::BlocksimExt;
     use matrust::Engine;
 
-    fn engine(script: &str) -> Engine {
+    pub(super) fn engine(script: &str) -> Engine {
         let mut e = Engine::default();
         e.execute(script)
             .unwrap_or_else(|err| panic!("{script}: {err}"));
@@ -4247,7 +4316,7 @@ mod tests {
     }
 
     /// The view after the engine ran `script`, showing model `m`.
-    fn view_of(e: &mut Engine, m: &str) -> BdView {
+    pub(super) fn view_of(e: &mut Engine, m: &str) -> BdView {
         let mut v = BdView {
             open: true,
             ..Default::default()
@@ -4258,7 +4327,7 @@ mod tests {
         v
     }
 
-    fn frame(ctx: &egui::Context, v: &mut BdView, events: Vec<egui::Event>, size: Vec2) {
+    pub(super) fn frame(ctx: &egui::Context, v: &mut BdView, events: Vec<egui::Event>, size: Vec2) {
         crate::headless::run(
             ctx,
             egui::RawInput {
@@ -4272,7 +4341,7 @@ mod tests {
         );
     }
 
-    fn texts(ctx: &egui::Context, v: &mut BdView, size: Vec2) -> Vec<String> {
+    pub(super) fn texts(ctx: &egui::Context, v: &mut BdView, size: Vec2) -> Vec<String> {
         let out = crate::headless::run(
             ctx,
             egui::RawInput {
@@ -4930,31 +4999,11 @@ mod tests {
 
     /// Runs every pending edit in `v` through `e` and feeds the result back
     /// into `v.receive_edit`, mirroring the worker's `Job::BlockDiagramEdit`.
-    fn drain_edits(e: &mut Engine, v: &mut BdView) -> usize {
+    pub(super) fn drain_edits(e: &mut Engine, v: &mut BdView) -> usize {
         let mut ran = 0;
         while let Some((model, stmts)) = v.take_pending_edit() {
-            let before = e.blocksim_snapshot(None, 0).models;
-            let mut err = None;
-            for s in &stmts {
-                if let Err(msg) = e.execute(s) {
-                    err = Some(msg);
-                    break;
-                }
-            }
+            let res = crate::worker::run_block_diagram_edit(e, &model, &stmts);
             let rev = e.blocksim_snapshot(None, 0).revision;
-            let res = match err {
-                Some(msg) => Err(msg),
-                None => {
-                    let mut snap = e.blocksim_snapshot(Some(&model), 0);
-                    if snap.diagram.is_none()
-                        && let Some(renamed) =
-                            snap.models.iter().find(|n| !before.contains(n)).cloned()
-                    {
-                        snap = e.blocksim_snapshot(Some(&renamed), 0);
-                    }
-                    Ok(snap)
-                }
-            };
             v.receive_edit(res, rev);
             ran += 1;
         }
@@ -4980,7 +5029,7 @@ mod tests {
         }
     }
 
-    fn drag(
+    pub(super) fn drag(
         ctx: &egui::Context,
         v: &mut BdView,
         size: Vec2,
@@ -4994,7 +5043,7 @@ mod tests {
         frame(ctx, v, vec![pointer_btn(to, false, modifiers)], size);
     }
 
-    fn block_center(v: &BdView, name: &str) -> Pos2 {
+    pub(super) fn block_center(v: &BdView, name: &str) -> Pos2 {
         let d = v.diagram.as_ref().unwrap();
         let rect = v.canvas_rect.unwrap();
         let blocks = bd_canvas::system_blocks(d, &v.parent());
@@ -5003,7 +5052,12 @@ mod tests {
         v.camera.to_screen(rect.min, [c.x as f64, c.y as f64])
     }
 
-    fn port_screen(v: &BdView, name: &str, kind: matrust::blocksim::PortKind, port: usize) -> Pos2 {
+    pub(super) fn port_screen(
+        v: &BdView,
+        name: &str,
+        kind: matrust::blocksim::PortKind,
+        port: usize,
+    ) -> Pos2 {
         let d = v.diagram.as_ref().unwrap();
         let rect = v.canvas_rect.unwrap();
         let blocks = bd_canvas::system_blocks(d, &v.parent());
@@ -6177,7 +6231,7 @@ mod tests {
         assert!(!v.request_undo());
     }
 
-    fn find_label_pos(
+    pub(super) fn find_label_pos(
         ctx: &egui::Context,
         v: &mut BdView,
         size: Vec2,
@@ -6216,7 +6270,7 @@ mod tests {
         assert!(labels.iter().any(|t| t == "Chart objects"), "{labels:?}");
     }
 
-    fn click_pos(ctx: &egui::Context, v: &mut BdView, size: Vec2, pos: Pos2) {
+    pub(super) fn click_pos(ctx: &egui::Context, v: &mut BdView, size: Vec2, pos: Pos2) {
         let ev = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -8760,3 +8814,6 @@ mod tests {
         );
     }
 }
+#[cfg(test)]
+#[path = "bd_view_course_tests.rs"]
+mod course_tests;

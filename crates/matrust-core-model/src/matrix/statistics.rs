@@ -32,13 +32,13 @@ fn check(cancel: &AtomicBool) -> Result<()> {
     }
 }
 
-#[derive(Default)]
-struct Sum {
-    value: f64,
-    correction: f64,
+#[derive(Clone, Copy, Default)]
+struct Sum<T> {
+    value: T,
+    correction: T,
 }
-impl Sum {
-    fn add(&mut self, x: f64) {
+impl<T: Copy + std::ops::Add<Output = T> + std::ops::Sub<Output = T>> Sum<T> {
+    fn add(&mut self, x: T) {
         let adjusted = x - self.correction;
         let next = self.value + adjusted;
         self.correction = (next - self.value) - adjusted;
@@ -112,21 +112,120 @@ pub fn dispersion_lane(
             residual.add(deviation);
         }
     })?;
+    Ok(finish(
+        squares.value,
+        residual.value,
+        count,
+        population,
+        exponent,
+        kind,
+    ))
+}
+
+fn finish(
+    squares: f64,
+    residual: f64,
+    count: usize,
+    population: bool,
+    exponent: i32,
+    kind: Dispersion,
+) -> f64 {
     // Correct the small error of the estimated mean, never subtract raw E[x]^2.
     // The nonnegative clamp handles rounding at the mathematical zero boundary.
-    let corrected = libm::fma(
-        -residual.value / count as f64,
-        residual.value,
-        squares.value,
-    )
-    .max(0.);
+    let corrected = libm::fma(-residual / count as f64, residual, squares).max(0.);
     let denominator = if population { count } else { count - 1 } as f64;
     let normalized = corrected / denominator;
-    Ok(match kind {
+    match kind {
         Dispersion::Variance => libm::scalbn(normalized, 2 * exponent),
         // Rescale AFTER sqrt: variance may overflow while std is representable.
         Dispersion::StandardDeviation => libm::scalbn(normalized.sqrt(), exponent),
-    })
+    }
+}
+
+/// Process independent columns in lockstep. The order of the compensated
+/// sums within each column stays identical to dispersion_lane. Fall back for
+/// missing values and scales without a finite, exact reciprocal.
+// The outer index selects one row across N independent column slices.
+// Iterating cols here would change the traversal and the reduction order.
+#[allow(clippy::needless_range_loop)]
+#[inline(always)]
+fn column_batch<const N: usize>(
+    columns: &[f64],
+    out: &mut [f64; N],
+    population: bool,
+    kind: Dispersion,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    let len = columns.len() / N;
+    let mut exponents = [0; N];
+    for (col, exponent) in columns.chunks_exact(len).zip(&mut exponents) {
+        let mut peak = 0i64;
+        for chunk in col.chunks(CHECK_EVERY) {
+            check(cancel)?;
+            // Nonnegative IEEE bits have numeric order, with NaNs above infinity.
+            for &x in chunk {
+                peak = peak.max(x.abs().to_bits() as i64);
+            }
+        }
+        let max = f64::from_bits(peak as u64);
+        if !max.is_finite() || max.is_subnormal() {
+            return Ok(false);
+        }
+        if max != 0. {
+            *exponent = libm::frexp(max).1 - 1;
+        }
+    }
+    // Fixed-size scalar arrays let LLVM pack adjacent accumulators into
+    // native vectors, including two independent four-wide chains on AVX2.
+    let scale = exponents.map(|e| libm::scalbn(1., -e));
+    let cols: [&[f64]; N] = std::array::from_fn(|j| &columns[j * len..(j + 1) * len]);
+    let anchor: [f64; N] = std::array::from_fn(|j| cols[j][0] * scale[j]);
+    let rows_per_check = CHECK_EVERY / N;
+    let mut shifted = [Sum::default(); N];
+    for first in (0..len).step_by(rows_per_check) {
+        check(cancel)?;
+        for i in first..(first + rows_per_check).min(len) {
+            for j in 0..N {
+                shifted[j].add(cols[j][i] * scale[j] - anchor[j]);
+            }
+        }
+    }
+    let center = shifted.map(|s| s.value / len as f64);
+    let mut squares = [Sum::default(); N];
+    let mut residual = [Sum::default(); N];
+    for first in (0..len).step_by(rows_per_check) {
+        check(cancel)?;
+        for i in first..(first + rows_per_check).min(len) {
+            for j in 0..N {
+                let delta = (cols[j][i] * scale[j] - anchor[j]) - center[j];
+                squares[j].add(delta * delta);
+                residual[j].add(delta);
+            }
+        }
+    }
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = finish(
+            squares[i].value,
+            residual[i].value,
+            len,
+            population,
+            exponents[i],
+            kind,
+        );
+    }
+    Ok(true)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn eight_columns_avx2(
+    columns: &[f64],
+    out: &mut [f64; 8],
+    population: bool,
+    kind: Dispersion,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    column_batch(columns, out, population, kind, cancel)
 }
 
 impl Matrix {
@@ -170,24 +269,73 @@ impl Matrix {
             check(cancel)?;
             output.resize((first + CHECK_EVERY).min(output_len), 0.);
         }
-        let calculate = |(index, out): (usize, &mut f64)| -> Result<()> {
-            let start = if stride == 1 { index * length } else { index };
-            *out = dispersion_lane(
-                |i| self.data()[start + i * stride],
-                length,
-                population,
-                omit_nan,
-                kind,
-                cancel,
-            )?;
+        // Preserve available parallelism for tall, narrow matrices.
+        let workers = if self.len() >= PAR_STATISTICS && output_len > 1 {
+            rayon::current_num_threads()
+        } else {
+            1
+        };
+        let batch = if stride == 1 && length >= 32 && output_len / 4 >= workers {
+            #[cfg(target_arch = "x86_64")]
+            let wide = output_len / 8 >= workers && is_x86_feature_detected!("avx2");
+            #[cfg(not(target_arch = "x86_64"))]
+            let wide = false;
+            if wide { 8 } else { 4 }
+        } else {
+            1
+        };
+        let calculate = |(group, out): (usize, &mut [f64])| -> Result<()> {
+            let first = group * batch;
+            #[cfg(target_arch = "x86_64")]
+            if let Ok(eight) = <&mut [f64; 8]>::try_from(&mut *out) {
+                let start = first * length;
+                let columns = &self.data()[start..start + 8 * length];
+                // SAFETY: only the AVX2 feature check above enables batches of eight.
+                if unsafe { eight_columns_avx2(columns, eight, population, kind, cancel) }? {
+                    return Ok(());
+                }
+            }
+            // A missing value in one half need not force both halves to scalar.
+            for (part, out) in out.chunks_mut(4).enumerate() {
+                let first = first + part * 4;
+                if let Ok(four) = <&mut [f64; 4]>::try_from(&mut *out) {
+                    let start = first * length;
+                    if column_batch(
+                        &self.data()[start..start + 4 * length],
+                        four,
+                        population,
+                        kind,
+                        cancel,
+                    )? {
+                        continue;
+                    }
+                }
+                for (offset, slot) in out.iter_mut().enumerate() {
+                    let index = first + offset;
+                    let start = if stride == 1 { index * length } else { index };
+                    *slot = dispersion_lane(
+                        |i| self.data()[start + i * stride],
+                        length,
+                        population,
+                        omit_nan,
+                        kind,
+                        cancel,
+                    )?;
+                }
+            }
             Ok(())
         };
-        // Independent complete lanes retain identical arithmetic at every worker
-        // count. A single vector/all reduction remains serial in this first batch.
-        if self.len() >= PAR_STATISTICS && output.len() > 1 && rayon::current_num_threads() > 1 {
-            output.par_iter_mut().enumerate().try_for_each(calculate)?;
+        // Only independent lanes are scheduled on the existing pool.
+        if workers > 1 {
+            output
+                .par_chunks_mut(batch)
+                .enumerate()
+                .try_for_each(calculate)?;
         } else {
-            output.iter_mut().enumerate().try_for_each(calculate)?;
+            output
+                .chunks_mut(batch)
+                .enumerate()
+                .try_for_each(calculate)?;
         }
         check(cancel)?;
         Self::from_column_vec(rows, cols, output)
@@ -216,6 +364,47 @@ mod cancellation_probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn batched_dispersion_matches_ordered_scalar_sums() {
+        let cancel = AtomicBool::new(false);
+        // A finite batch, a mixed batch, a four-column group and a short tail.
+        let cols = 23;
+        for rows in [32, 131, 1000, CHECK_EVERY + 1] {
+            let mut data = Vec::new();
+            for column in 0..cols {
+                for row in 0..rows {
+                    let v = (row % 17) as f64 - 8.;
+                    data.push(match column {
+                        0 => 0.,
+                        1 => f64::MAX * (v / 8.),
+                        2 => v * f64::MIN_POSITIVE,
+                        3 => 1e16 + v,
+                        12 if row == 2 => f64::NAN,
+                        13 if row == 4 => f64::INFINITY,
+                        16 => v * f64::from_bits(1),
+                        _ => v / (column + 1) as f64,
+                    });
+                }
+            }
+            let m = Matrix::from_column_vec(rows, cols, data).unwrap();
+            for kind in [Dispersion::Variance, Dispersion::StandardDeviation] {
+                for population in [true, false] {
+                    for omit in [true, false] {
+                        let actual = m
+                            .dispersion(kind, population, StatisticsAxis::Default, omit, &cancel)
+                            .unwrap();
+                        for (col, &value) in m.data().chunks_exact(rows).zip(actual.data()) {
+                            let expected =
+                                dispersion_lane(|i| col[i], rows, population, omit, kind, &cancel)
+                                    .unwrap();
+                            assert_eq!(value.to_bits(), expected.to_bits());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn active_cancellation_between_reduction_passes_preserves_input_and_retry() {
         let input = Matrix::from_column_vec(

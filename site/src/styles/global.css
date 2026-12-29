@@ -22,6 +22,35 @@
   font-display:swap
 }
 
+/* Later faces take precedence for common text. Load the full fonts above
+   only for additional scripts and symbols. See scripts/subset-fonts.py. */
+@font-face {
+  font-family:Inter;
+  src:url('/fonts/Inter-Regular.woff2') format('woff2');
+  font-style:normal;
+  font-weight:400;
+  font-display:swap;
+  unicode-range:U+0020-00FF,U+0300-036F,U+03BB,U+03C0,U+2000-206F,U+2190-2199,U+2212,U+2318
+}
+
+@font-face {
+  font-family:Inter;
+  src:url('/fonts/Inter-SemiBold.woff2') format('woff2');
+  font-style:normal;
+  font-weight:600;
+  font-display:swap;
+  unicode-range:U+0020-00FF,U+0300-036F,U+03BB,U+03C0,U+2000-206F,U+2190-2199,U+2212,U+2318
+}
+
+@font-face {
+  font-family:'JetBrains Mono';
+  src:url('/fonts/JetBrainsMono-Regular.woff2') format('woff2');
+  font-style:normal;
+  font-weight:400;
+  font-display:swap;
+  unicode-range:U+0020-00FF,U+0300-036F,U+03BB,U+03C0,U+2000-206F,U+2190-2199,U+2212,U+2318
+}
+
 :root {
   color-scheme:light;
   --canvas:#F7F5F2;
@@ -47,7 +76,7 @@
     --text:#E6E8EB;
     --muted:#A0A7B2;
     --accent:#EA6A2C;
-    --accent-hover:#EA6A2C;
+    --accent-hover:#FF965D;
     --accent-fill:#C2410C;
     --accent-soft:#3A2117;
     --error:#EA6A2C
@@ -62,7 +91,7 @@
   --text:#E6E8EB;
   --muted:#A0A7B2;
   --accent:#EA6A2C;
-  --accent-hover:#EA6A2C;
+  --accent-hover:#FF965D;
   --accent-fill:#C2410C;
   --accent-soft:#3A2117;
   --error:#EA6A2C
@@ -76,7 +105,8 @@ body {
   margin:0;
   background:var(--canvas);
   color:var(--text);
-  font:400 16px/1.5 Inter,sans-serif
+  overflow-wrap:anywhere;
+  font:400 1rem/1.5 Inter,sans-serif
 }
 
 h1,h2,h3,p,pre,figure {
@@ -90,17 +120,17 @@ h1,h2,h3 {
 }
 
 h1 {
-  font-size:48px;
+  font-size:3rem;
   letter-spacing:-.04em
 }
 
 h2 {
-  font-size:32px;
+  font-size:2rem;
   letter-spacing:-.025em
 }
 
 h3 {
-  font-size:18px
+  font-size:1.125rem
 }
 
 p {
@@ -125,6 +155,11 @@ button,input,select,textarea {
   color:inherit
 }
 
+input::placeholder {
+  color:var(--muted);
+  opacity:1
+}
+
 button,a.button {
   cursor:pointer
 }
@@ -140,7 +175,8 @@ button:hover {
   background:var(--accent-soft)
 }
 
-button:disabled {
+button:disabled,
+button[aria-disabled="true"] {
   cursor:default;
   opacity:.65
 }
@@ -185,7 +221,7 @@ img {
 
 code,pre,textarea {
   font-family:var(--mono);
-  font-size:14px
+  font-size:0.875rem
 }
 
 pre {
@@ -207,7 +243,7 @@ strong,b {
 }
 
 small,.small {
-  font-size:14px
+  font-size:0.875rem
 }
 
 .muted {
@@ -236,7 +272,7 @@ small,.small {
 }
 
 .eyebrow {
-  font-size:14px;
+  font-size:0.875rem;
   font-weight:600;
   letter-spacing:.08em;
   color:var(--muted)
@@ -244,6 +280,7 @@ small,.small {
 
 .button {
   display:inline-flex;
+  text-align:center;
   align-items:center;
   justify-content:center;
   gap:8px;
@@ -252,7 +289,7 @@ small,.small {
   color:var(--text);
   padding:12px 24px;
   border-radius:var(--radius);
-  font-size:14px;
+  font-size:0.875rem;
   font-weight:600;
   text-decoration:none;
   min-height:48px
@@ -321,6 +358,7 @@ small,.small {
 
 .header-inner {
   display:flex;
+  flex-wrap:wrap;
   align-items:center;
   gap:24px;
   min-height:80px
@@ -328,9 +366,10 @@ small,.small {
 
 .brand {
   display:inline-flex;
+  min-height:44px;
   align-items:center;
   gap:12px;
-  font-size:18px;
+  font-size:1.125rem;
   font-weight:600;
   text-decoration:none;
   color:var(--text);
@@ -345,20 +384,27 @@ small,.small {
 
 .header-nav {
   display:flex;
+  flex-wrap:wrap;
   align-items:center;
   gap:24px;
   margin-left:auto
 }
 
 .header-nav a {
+  padding-block:12px;
   color:var(--muted);
-  font-size:14px;
+  font-size:0.875rem;
   text-decoration:none;
   white-space:nowrap
 }
 
-.header-nav a:hover,.header-nav a[aria-current=page] {
+.header-nav a:hover,.header-nav a[aria-current] {
   color:var(--accent)
+}
+
+.header-nav a[aria-current],.mobile-menu a[aria-current] {
+  text-decoration:underline;
+  text-decoration-thickness:2px
 }
 
 .github-link {
@@ -374,7 +420,7 @@ small,.small {
 
 .theme-toggle {
   padding:8px 12px;
-  font-size:14px;
+  font-size:0.875rem;
   white-space:nowrap
 }
 
@@ -401,7 +447,7 @@ small,.small {
 }
 
 .hero-copy>p:not(.eyebrow):not(.small) {
-  font-size:18px;
+  font-size:1.125rem;
   color:var(--muted)
 }
 
@@ -420,12 +466,15 @@ small,.small {
 .demo-shot video {
   display:block;
   width:100%;
-  height:auto
+  max-height:calc(100svh - 16px);
+  height:auto;
+  object-fit:contain;
+  background:#000
 }
 
 .hero-shot figcaption {
   padding:12px 16px;
-  font-size:14px;
+  font-size:0.875rem;
   color:var(--muted);
   border-top:1px solid var(--border)
 }
@@ -441,13 +490,13 @@ small,.small {
 }
 
 .feature-number {
-  font:14px var(--mono);
+  font:0.875rem var(--mono);
   color:var(--accent)
 }
 
 .section-note {
   margin-top:24px;
-  font-size:14px;
+  font-size:0.875rem;
   color:var(--muted)
 }
 
@@ -461,7 +510,7 @@ small,.small {
 .panel-heading {
   padding:12px 16px;
   border-bottom:1px solid var(--border);
-  font-size:14px;
+  font-size:0.875rem;
   font-weight:600;
   display:flex;
   justify-content:space-between;
@@ -490,7 +539,7 @@ small,.small {
   padding:16px 24px;
   color:var(--muted);
   font-family:var(--mono);
-  font-size:14px
+  font-size:0.875rem
 }
 
 .code-figure svg {
@@ -499,7 +548,8 @@ small,.small {
   height:auto;
   margin-top:12px;
   fill:var(--muted);
-  font:14px var(--mono)
+  /* The SVG viewBox scales its coordinates, including text. */
+  font:16px var(--mono)
 }
 
 .plot-box,.plot-grid {
@@ -542,7 +592,7 @@ small,.small {
 }
 
 .footer-links h2 {
-  font-size:14px;
+  font-size:0.875rem;
   letter-spacing:0;
   margin-bottom:16px
 }
@@ -552,8 +602,8 @@ small,.small {
   color:var(--muted);
   text-decoration:none;
   width:fit-content;
-  margin-top:8px;
-  font-size:14px
+  padding-block:8px;
+  font-size:0.875rem
 }
 
 .footer-links a:hover {
@@ -568,17 +618,19 @@ small,.small {
   border-top:1px solid var(--border);
   padding-top:24px;
   color:var(--muted);
-  font-size:14px
+  font-size:0.875rem
 }
 
 .page-heading {
+  grid-template-columns:minmax(0,1fr);
+  overflow-wrap:anywhere;
   padding-block:64px 48px;
   display:grid;
   gap:24px
 }
 
 .page-heading p:not(.eyebrow) {
-  font-size:18px;
+  font-size:1.125rem;
   color:var(--muted)
 }
 
@@ -607,13 +659,24 @@ small,.small {
   gap:8px
 }
 
+.release-title h2 {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:baseline;
+  column-gap:6px
+}
+
+.release-title h2 .small {
+  letter-spacing:normal
+}
+
 .release-card.recommended {
   border-color:var(--accent)
 }
 
 .release-card .filename {
   margin-top:0;
-  font:14px var(--mono);
+  font:0.875rem var(--mono);
   overflow-wrap:anywhere;
   color:var(--text)
 }
@@ -627,32 +690,32 @@ small,.small {
   padding:4px 8px;
   border-radius:var(--radius);
   background:var(--accent-soft);
-  font-size:14px;
+  font-size:0.875rem;
   color:var(--accent)
 }
 
 .checksum {
-  font:14px/1.5 var(--mono);
+  font:0.875rem/1.5 var(--mono);
   overflow-wrap:anywhere
 }
 
 .checksum-label {
   display:block;
   margin-bottom:8px;
-  font:14px Inter,sans-serif;
+  font:0.875rem Inter,sans-serif;
   color:var(--muted)
 }
 
 .copy-checksum {
   display:block;
   margin-top:12px;
-  font-size:14px
+  font-size:0.875rem
 }
 
 .install-note {
   border-top:1px solid var(--border);
   padding-top:16px;
-  font-size:14px
+  font-size:0.875rem
 }
 
 .install-note code {
@@ -665,17 +728,19 @@ small,.small {
 }
 
 .verify-box h2 {
-  font-size:24px;
+  font-size:1.5rem;
   margin-bottom:24px
 }
 
 .verify-box h3 {
-  font-size:16px;
+  font-size:1rem;
   margin-bottom:8px
 }
 
-.verify-box>div {
+.verify-commands {
+  margin-top:24px;
   display:grid;
+  grid-template-columns:minmax(0,1fr);
   gap:24px
 }
 
@@ -687,10 +752,12 @@ small,.small {
   background:var(--surface);
   border:1px solid var(--border);
   border-radius:var(--radius);
-  padding:12px 24px;
+  padding:10px clamp(12px,4vw,24px);
   z-index:30;
+  width:max-content;
+  pointer-events:none;
   max-width:calc(100% - 32px);
-  font-size:14px
+  font-size:0.875rem
 }
 
 .toast:empty {
@@ -712,8 +779,17 @@ small,.small {
   margin:24px 0 0;
   padding:0;
   display:grid;
-  grid-template-columns:repeat(2,minmax(0,1fr));
-  gap:0 32px
+  /* Fixed equal tracks avoid sizing thousands of rows from their contents. */
+  grid-template-columns:repeat(2,calc(50% - 16px));
+  gap:0 32px;
+  font-feature-settings:"kern" 0,"liga" 0,"calt" 0
+}
+
+.function-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 24px;
 }
 
 .functions-list li {
@@ -723,6 +799,7 @@ small,.small {
 
 .functions-list a {
   display:block;
+  overflow-wrap:break-word;
   padding:16px 0;
   text-decoration:none
 }
@@ -730,13 +807,13 @@ small,.small {
 .function-name {
   display:block;
   font-family:var(--mono);
-  font-size:14px;
+  font-size:0.875rem;
   color:var(--accent)
 }
 
 .function-summary {
   color:var(--muted);
-  font-size:14px;
+  font-size:0.875rem;
   display:block;
   margin-top:4px
 }
@@ -751,16 +828,21 @@ small,.small {
 }
 
 .prose h2 {
-  font-size:24px;
+  font-size:1.5rem;
   margin:32px 0 16px
 }
 
-.prose pre {
+.prose pre,.verify-commands pre {
   padding:16px;
   margin-block:16px;
   background:var(--surface);
   border:1px solid var(--border);
   border-radius:var(--radius)
+}
+
+.verify-commands pre {
+  background:var(--canvas);
+  margin:0
 }
 
 .function-help {
@@ -772,7 +854,22 @@ small,.small {
 }
 
 .breadcrumbs {
-  font-size:14px
+  display:flex;
+  align-items:center;
+  gap:12px;
+  font-size:0.875rem;
+  color:var(--muted)
+}
+
+.breadcrumbs a,.actions>a:not(.button) {
+  display:inline-flex;
+  align-items:center;
+  min-height:44px
+}
+
+.page-heading.reference-heading {
+  gap:16px;
+  padding-block:24px
 }
 
 .preview-banner {
@@ -780,7 +877,7 @@ small,.small {
   background:var(--accent-soft);
   padding:12px 16px;
   border-radius:var(--radius);
-  font-size:14px
+  font-size:0.875rem
 }
 
 .console-app {
@@ -797,13 +894,19 @@ small,.small {
 }
 
 .console-title h1 {
-  font-size:24px;
+  font-size:1.5rem;
   letter-spacing:-.025em
 }
 
 .console-title p {
-  font-size:14px;
+  font-size:0.875rem;
   color:var(--muted)
+}
+
+#editor-keys {
+  display:flex;
+  flex-wrap:wrap;
+  column-gap:16px
 }
 
 .console-grid {
@@ -830,62 +933,124 @@ small,.small {
 .example-picker {
   flex:1;
   min-width:160px;
-  font-size:14px
+  font-size:0.875rem
 }
 
 .editor-toolbar button {
   padding:8px 12px;
-  font-size:14px
+  font-size:0.875rem
 }
 
 .editor-shell {
+  container-type:inline-size;
   background:var(--surface);
   border:1px solid var(--border);
   border-radius:var(--radius);
   overflow:hidden
 }
 
+/* The editor can be narrow on either side of the two-column breakpoint. */
+@container (max-width:540px) {
+  .editor-toolbar {
+    display:grid;
+    grid-template-columns:repeat(4,minmax(0,1fr))
+  }
+  .example-picker {
+    grid-column:1/-1;
+    min-width:0
+  }
+  .editor-toolbar button {
+    padding-inline:4px
+  }
+}
+
 .editor-area {
   display:flex;
   height:384px;
+  max-height:max(120px,calc(100svh - 140px));
   overflow:hidden
 }
 
 .line-numbers {
   flex:none;
-  min-width:48px;
+  min-width:max(48px,calc(var(--digits,0ch) + 17px));
+  overflow-anchor:none;
   white-space:pre;
-  padding:16px 8px;
+  /* Extra room keeps rows aligned when the editor shows a horizontal scrollbar. */
+  padding:16px 8px 48px;
   text-align:right;
-  line-height:24px;
+  line-height:1.5rem;
   color:var(--muted);
   user-select:none;
   overflow:hidden;
   border-right:1px solid var(--border)
 }
 
+.line-numbers::before,.line-numbers::after {
+  content:"";
+  display:block;
+  height:var(--before-lines,0px)
+}
+
+.line-numbers::after {
+  height:var(--after-lines,0px)
+}
+
 #editor {
+  font-variant-ligatures:none;
   resize:none;
   flex:1;
   min-width:0;
   border:0;
   border-radius:0;
   background:transparent;
-  line-height:24px;
+  line-height:1.5rem;
   tab-size:4;
   padding:16px;
   white-space:pre;
   overflow:auto
 }
 
-#editor:focus-visible {
+#editor:focus-visible,.command-output:focus-visible,.table-scroll:focus-visible,.figure-open:focus-visible,.figure-card figcaption a:focus-visible,.demo-shot video:focus-visible {
   outline-offset:-4px
 }
 
+.editor-actions {
+  display:flex;
+  flex-wrap:wrap;
+  column-gap:12px
+}
+
+#restore-script,#view-results {
+  min-height:44px;
+  margin-top:8px
+}
+
+#back-to-editor {
+  min-height:44px;
+  margin:0 12px 12px
+}
+
 .editor-note {
-  font-size:14px;
+  font-size:0.875rem;
   color:var(--muted);
   margin-top:12px
+}
+
+.report-options summary {
+  cursor:pointer;
+  color:var(--accent);
+  padding-block:12px
+}
+
+.report-options>*+* {
+  display:block;
+  margin-top:12px
+}
+
+.report-options>a {
+  margin-top:0;
+  padding-block:12px
 }
 
 .output-panel {
@@ -895,11 +1060,26 @@ small,.small {
   overflow:hidden
 }
 
+.output-panel .panel-heading h2 {
+  font-size:inherit
+}
+
+.output-panel .panel-heading {
+  flex-wrap:wrap;
+  row-gap:4px
+}
+
 .command-output {
   padding:16px;
   min-height:240px;
   max-height:480px;
   overflow:auto
+}
+
+/* Wrapped matrix rows lose their columns. Scroll them, but wrap diagnostics. */
+.command-output pre:not(.error) {
+  white-space:pre;
+  overflow-wrap:normal
 }
 
 .error {
@@ -914,8 +1094,8 @@ small,.small {
   margin-top:16px
 }
 
-.figures-section>h2,.workspace-panel>h2 {
-  font-size:14px;
+.figures-section>h2,.workspace-heading {
+  font-size:0.875rem;
   font-weight:600;
   padding:12px 16px;
   border-bottom:1px solid var(--border)
@@ -923,7 +1103,7 @@ small,.small {
 
 .figure-grid {
   display:grid;
-  grid-template-columns:repeat(2,minmax(0,1fr));
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,208px),1fr));
   gap:12px;
   padding:16px
 }
@@ -933,6 +1113,10 @@ small,.small {
   border:1px solid var(--border);
   border-radius:var(--radius);
   overflow:hidden
+}
+
+.figure-card:only-child {
+  grid-column:1/-1
 }
 
 .figure-open {
@@ -952,10 +1136,16 @@ small,.small {
 .figure-card figcaption {
   display:flex;
   flex-wrap:wrap;
+  align-items:center;
   justify-content:space-between;
-  gap:8px;
-  font-size:14px;
-  padding:8px 12px
+  column-gap:8px;
+  font-size:0.875rem;
+  padding:0 12px
+}
+
+.figure-card figcaption a {
+  margin-inline:-8px;
+  padding:12px 8px
 }
 
 .workspace-panel {
@@ -966,15 +1156,65 @@ small,.small {
   overflow:hidden
 }
 
+.workspace-heading {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:8px 14px
+}
+
+.workspace-heading h2 {
+  font-size:inherit
+}
+
+#workspace-count {
+  margin-right:auto;
+  font-weight:400;
+  font-variant-numeric:tabular-nums
+}
+
+#workspace-filter {
+  width:15rem;
+  font-size:1rem;
+  font-weight:400
+}
+
+#workspace-pages {
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px
+}
+
+#workspace-pages button {
+  white-space:nowrap;
+  padding-inline:12px
+}
+
+@media (max-width:620px) {
+  #workspace-filter {width:100%}
+  #workspace-pages {width:100%}
+  #workspace-pages button {flex:1}
+}
+
 .table-scroll {
   overflow:auto;
-  max-height:384px
+  max-height:min(384px,100dvh);
+  /* Reserve the sticky header (one line, padding and border) for Page Down. */
+  scroll-padding-top:calc(1.3125rem + 25px)
+}
+
+.table-scroll th {
+  position:sticky;
+  top:0;
+  white-space:nowrap;
+  box-shadow:inset 0 -1px var(--border);
+  background:var(--surface)
 }
 
 table {
   border-collapse:collapse;
   width:100%;
-  font-size:14px;
+  font-size:0.875rem;
   text-align:left
 }
 
@@ -994,6 +1234,20 @@ td {
   overflow-wrap:anywhere
 }
 
+/* Keep names and classes readable on phones; the table region scrolls. */
+#workspace td:not(.workspace-empty):first-child {
+  min-width:112px
+}
+
+#workspace td:nth-child(2),#workspace td:nth-child(3) {
+  white-space:nowrap
+}
+
+#workspace td:nth-child(4) {
+  white-space:pre-wrap;
+  min-width:192px
+}
+
 td.workspace-empty {
   font-family:Inter,sans-serif;
   color:var(--muted)
@@ -1003,11 +1257,24 @@ tbody tr:last-child td {
   border-bottom:0
 }
 
+#editor-status {
+  display:none
+}
+
+@media (width<=50em) or (height<=30em) {
+  #engine-loading[hidden]+#editor-status:not(:empty) {
+    display:block;
+    padding:4px 12px;
+    color:var(--muted);
+    font-size:0.875rem
+  }
+}
+
 .loading {
-  padding:16px;
+  padding:8px 12px;
   display:grid;
   gap:8px;
-  font-size:14px
+  font-size:0.875rem
 }
 
 .loading progress {
@@ -1035,16 +1302,68 @@ dialog::backdrop {
   margin-bottom:16px
 }
 
+:root:has(.figure-dialog[open]) {
+  overflow:hidden
+}
+
 .figure-dialog {
-  width:960px
+  width:996px;
+  max-height:calc(100% - 16px);
+  max-height:calc(100dvh - 16px);
+  padding:12px 16px 16px
+}
+
+.figure-dialog[open] {
+  display:flex;
+  flex-direction:column;
+  gap:10px
+}
+
+.figure-tools {
+  display:flex;
+  flex:none;
+  align-items:center;
+  justify-content:flex-end;
+  flex-wrap:wrap;
+  gap:8px;
+  line-height:1.2;
+  font-size:0.875rem
+}
+
+#figure-name {
+  flex:1;
+  overflow-wrap:anywhere
+}
+
+/* Keep a multi-figure title from collapsing into a vertical strip at large text sizes. */
+@media (width < 30em) {
+  .figure-tools:has(#figure-next:not([hidden])) #figure-name {
+    flex-basis:100%
+  }
+}
+
+.figure-tools button,.figure-tools a {
+  display:grid;
+  place-items:center;
+  min-width:44px;
+  min-height:44px;
+  padding:0;
+  white-space:nowrap
+}
+
+.figure-tools button {
+  font-size:1.25rem
 }
 
 .figure-dialog img {
   width:100%;
+  min-height:0;
+  object-fit:contain;
   background:#FFF
 }
 
 .mobile-menu {
+  scroll-padding-block:8px;
   margin:16px 16px auto auto;
   width:320px
 }
@@ -1055,9 +1374,42 @@ dialog::backdrop {
 }
 
 .mobile-menu nav a {
+  border-radius:var(--radius);
   padding:12px;
   color:var(--text);
   text-decoration:none
+}
+
+.mobile-menu nav a:hover,.mobile-menu nav a:focus-visible,.mobile-menu nav a[aria-current] {
+  color:var(--accent-hover);
+  background:var(--accent-soft)
+}
+
+.mobile-menu nav a:focus-visible {
+  outline-offset:-3px
+}
+
+@media(max-height:440px) {
+  .mobile-menu {
+    margin:8px 8px auto auto;
+    max-width:calc(100% - 16px);
+    max-height:calc(100dvh - 16px);
+    width:28rem;
+    padding:8px 12px
+  }
+  .mobile-menu nav {
+    grid-template-columns:repeat(auto-fit,minmax(min(100%,max(8em,40%)),1fr));
+    gap:4px
+  }
+  .mobile-menu nav a {
+    display:flex;
+    align-items:center;
+    min-height:44px;
+    padding:6px
+  }
+  .dialog-close {
+    margin-bottom:6px
+  }
 }
 
 .not-found {
@@ -1089,11 +1441,16 @@ dialog::backdrop {
     gap:24px
   }
   h1 {
-    font-size:48px
+    font-size:3rem
   }
 }
 
-@media(max-width:800px) {
+@media(max-width:50em) {
+  /* Keep the enlarged plot wider than its single-column preview. */
+  .figure-dialog {
+    max-width:calc(100% - 16px);
+    padding:12px 6px 6px
+  }
   .header-nav,.header-download {
     display:none
   }
@@ -1117,11 +1474,12 @@ dialog::backdrop {
   .grid-3 {
     grid-template-columns:repeat(2,minmax(0,1fr))
   }
-  .console-grid {
-    grid-template-columns:1fr
+  .release-grid,.grid-2,.console-grid {
+    grid-template-columns:minmax(0,1fr)
   }
   .command-output {
-    min-height:120px
+    min-height:120px;
+    max-height:clamp(120px,calc(100svh - 160px),480px)
   }
   .closing {
     align-items:flex-start;
@@ -1129,7 +1487,7 @@ dialog::backdrop {
   }
 }
 
-@media(max-width:639px) {
+@media(width < 40em) {
   .container {
     padding-inline:16px
   }
@@ -1147,25 +1505,31 @@ dialog::backdrop {
     padding-block:48px
   }
   h1 {
-    font-size:32px
+    font-size:2rem
   }
   .section {
     padding-block:48px
   }
   h2 {
-    font-size:24px
+    font-size:1.5rem
   }
-  .grid-3,.grid-2 {
+  .grid-3 {
     grid-template-columns:1fr
   }
   .hero-copy>p:not(.eyebrow):not(.small) {
-    font-size:16px
+    font-size:1rem
   }
   .actions {
     gap:12px
   }
   .button {
     padding:12px 16px
+  }
+  .code-output {
+    padding-inline:16px
+  }
+  .code-figure svg {
+    font-size:20px
   }
   .footer-links {
     gap:16px
@@ -1174,28 +1538,114 @@ dialog::backdrop {
     padding-block:48px 32px
   }
   .functions-list {
-    grid-template-columns:1fr
+    grid-template-columns:minmax(0,1fr)
   }
   .console-app {
     padding-block:24px
+  }
+  .table-scroll th,.table-scroll td {
+    padding-inline:8px
+  }
+  .table-scroll th:first-child,.table-scroll td:first-child {
+    padding-left:16px
+  }
+  #workspace td:not(.workspace-empty):first-child {
+    min-width:96px
+  }
+  #workspace td:nth-child(4) {
+    min-width:160px
   }
   .figure-grid {
     grid-template-columns:1fr
   }
   .editor-area {
-    height:336px
+    height:max(8.5rem,clamp(192px,28svh,280px))
+  }
+  #editor,.line-numbers,.example-picker {
+    font-size:1rem
+  }
+  #editor {
+    padding-inline:8px
   }
   .console-title {
-    align-items:flex-start
+    align-items:flex-start;
+    gap:8px;
+    margin-bottom:16px
   }
   .hero-shot figcaption {
-    font-size:14px
+    font-size:0.875rem
   }
   .card {
     padding:24px
   }
   .footer-fine {
     display:grid
+  }
+}
+
+@media(width < 30em) {
+  .footer-links {
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    row-gap:24px
+  }
+  .footer-links a {
+    padding-block:12px
+  }
+  .footer-links>div:last-child {
+    grid-column:1/-1;
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    column-gap:16px
+  }
+  .footer-links>div:last-child h2 {
+    grid-column:1/-1
+  }
+}
+
+@container (max-width:17rem) {
+  .editor-toolbar {
+    grid-template-columns:repeat(2,minmax(0,1fr))
+  }
+}
+
+/* The theme bootstrap runs before the header. Without it, expose
+   the ordinary links and leave out the script-only controls. */
+:root:not([data-theme]) :is(.menu-toggle,.theme-toggle,.copy-checksum,.console-app) {
+  display:none
+}
+
+:root:not([data-theme]) .header-inner {
+  padding-block:12px;
+  gap:8px 16px
+}
+
+:root:not([data-theme]) .header-nav {
+  display:flex;
+  gap:4px 16px
+}
+
+:root:not([data-theme]) .header-download {
+  display:inline-flex
+}
+
+@media(width < 30em) {
+  :root:not([data-theme]) .header-nav {
+    display:grid;
+    width:100%;
+    grid-template-columns:repeat(auto-fit,minmax(min(100%,max(7rem,40%)),1fr))
+  }
+}
+
+@media(max-width:17em) {
+  .header-inner {
+    padding-block:8px
+  }
+  .brand {
+    width:100%
+  }
+  .theme-toggle {
+    margin-left:0;
+    margin-right:auto
   }
 }
 
@@ -1218,6 +1668,6 @@ dialog::backdrop {
   border:0
 }
 
-.figure-placeholder {
+.figure-placeholder,#figure-note {
   padding:16px
 }

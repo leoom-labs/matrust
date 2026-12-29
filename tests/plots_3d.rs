@@ -423,7 +423,7 @@ fn svg_of_a_3d_plot_draws_projected_box_ticks_and_no_2d_frame() {
     // Tick labels on all three axes and the axis labels as text.
     // sin(t) spans about [-0.98 1], cos(t) [-0.99 1] and t [0 10].
     for label in [
-        "-0.5", "0.5", "1.0", "0", "4", "10", "X axis", "Y axis", "Z axis", "Helix",
+        "-0.5", "0.5", "1", "0", "4", "10", "X axis", "Y axis", "Z axis", "Helix",
     ] {
         assert!(svg.contains(&format!(">{label}</text>")), "missing {label}");
     }
@@ -461,7 +461,7 @@ fn tick_label_edges_follow_the_lowest_and_leftmost_rule() {
     let y_edge = view3d::project(&t, [0., 0.4, 0.]);
     assert!(y_ticks[1].position[1] < y_edge[1] && y_ticks[1].position[0] < y_edge[0]);
     // Exactly three tick labels for each tick value 0 and 1 (x, y, z).
-    assert_eq!(texts.iter().filter(|t| t.string == "1.0").count(), 3);
+    assert_eq!(texts.iter().filter(|t| t.string == "1").count(), 3);
     // z labels sit left of every vertical edge.
     let leftmost = [[0., 0.], [1., 0.], [0., 1.], [1., 1.]]
         .map(|[x, y]| view3d::project(&t, [x, y, 0.5])[0])

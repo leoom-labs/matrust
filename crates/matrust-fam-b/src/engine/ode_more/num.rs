@@ -66,7 +66,7 @@ pub fn matvec(a: &[f64], n: usize, v: &[f64]) -> Vec<f64> {
     (matrix * vector).as_slice().to_vec()
 }
 
-/// Reusable partial-pivoting LU factors, formed by nalgebra's dense kernel.
+/// Reusable partial-pivoting LU factors in column-major order.
 pub struct Lu {
     n: usize,
     /// Column-major combined factors: unit lower L below the diagonal, U on and above.
@@ -75,6 +75,36 @@ pub struct Lu {
 }
 
 impl Lu {
+    /// Large constant-mass systems change the step coefficient frequently.
+    /// Factor the owned iteration matrix in place with faer's blocked LU.
+    /// Its forward permutation and packed factors use the same layout as
+    /// the small kernel, so repeated corrections share the same solve.
+    pub(super) fn iteration(mut lu: Vec<f64>, n: usize) -> Lu {
+        use faer::dyn_stack::{MemBuffer, MemStack};
+        use faer::linalg::lu::partial_pivoting::factor;
+        if n < 256 || !lu.iter().all(|x| x.is_finite()) {
+            return Self::new(&lu, n);
+        }
+        let mut perm = vec![0usize; n];
+        let mut inverse_perm = vec![0usize; n];
+        let par = faer::Par::Seq;
+        let mut scratch = MemBuffer::new(factor::lu_in_place_scratch::<usize, f64>(
+            n,
+            n,
+            par,
+            Default::default(),
+        ));
+        factor::lu_in_place(
+            faer::MatMut::from_column_major_slice_mut(&mut lu, n, n),
+            &mut perm,
+            &mut inverse_perm,
+            par,
+            MemStack::new(&mut scratch),
+            Default::default(),
+        );
+        Lu { n, lu, perm }
+    }
+
     pub fn new(a: &[f64], n: usize) -> Lu {
         let factor = nalgebra::DMatrix::from_column_slice(n, n, a).lu();
         let mut permutation = nalgebra::DVector::from_iterator(n, 0..n);
@@ -477,6 +507,37 @@ fn trim_zeros(s: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iteration_lu_reuses_permuted_factors_and_rejects_singular_corrections() {
+        for n in [255, 256, 513] {
+            // Cyclically permuted rows force a non-self-inverse permutation.
+            // Construct an exact right hand side for two known solutions.
+            let mut a = vec![0.; n * n];
+            for j in 0..n {
+                a[(j + 1) % n + j * n] = 4.;
+                a[(j + 2) % n + j * n] = -1.;
+            }
+            let lu = Lu::iteration(a.clone(), n);
+            for scale in [1., -0.5] {
+                let x: Vec<_> = (0..n).map(|j| (j % 11) as f64 * scale).collect();
+                let mut b = vec![0.; n];
+                for j in 0..n {
+                    b[(j + 1) % n] = 4. * x[j] - x[(j + n - 1) % n];
+                }
+                for (got, expected) in lu.solve(&b).iter().zip(x) {
+                    assert!((got - expected).abs() < 1e-12);
+                }
+            }
+            a[..n].fill(0.);
+            assert!(
+                Lu::iteration(a, n)
+                    .solve(&vec![1.; n])
+                    .iter()
+                    .all(|x| x.is_nan())
+            );
+        }
+    }
 
     #[test]
     fn spacing_and_scaled_norm_cover_binary64_extremes() {

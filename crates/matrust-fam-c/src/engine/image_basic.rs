@@ -313,8 +313,7 @@ fn class_of(engine: &Engine, value: &Value) -> String {
         .unwrap_or_else(|_| "unknown".into())
 }
 
-/// Reads a 2-D or H-by-W-by-C numeric or logical image.
-pub fn image(engine: &Engine, name: &str, value: &Value) -> Result<Img> {
+fn image_shape(engine: &Engine, name: &str, value: &Value) -> Result<(usize, usize, usize)> {
     let dims = value.dims().into_owned();
     if dims.len() > 3 {
         return Err(format!(
@@ -331,6 +330,13 @@ pub fn image(engine: &Engine, name: &str, value: &Value) -> Result<Img> {
             &engine.limits,
         ));
     }
+    Ok((h, w, c))
+}
+
+/// Reads a 2-D or H-by-W-by-C numeric or logical image.
+pub fn image(engine: &Engine, name: &str, value: &Value) -> Result<Img> {
+    let (h, w, c) = image_shape(engine, name, value)?;
+    let max = super::limits::memory_units(&engine.limits);
     let (kind, data) = match value {
         Value::Matrix(m) | Value::Container(Array::Numeric(m)) => (Kind::Double, m.data().to_vec()),
         Value::Logical(l) | Value::Container(Array::Logical(l)) => (

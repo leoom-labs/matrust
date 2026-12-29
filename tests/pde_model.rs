@@ -220,6 +220,95 @@ fn pdegplot_r1_minus_c1_lines_labels_and_face_point_inside_not_in_hole() {
     );
 }
 
+/// The box a name covers in the units of the axes: about 20 by 16 px in a
+/// drawing 500 px wide, placed by the alignment of the text.
+fn name_box(text: &matrust::plot::TextObject, size: f64) -> [f64; 4] {
+    use matrust::plot::{TextAlign, VerticalAlign};
+    let (w, h) = (0.04 * size, 0.032 * size);
+    let [x, y] = [text.position[0], text.position[1]];
+    let x0 = match text.horizontal {
+        TextAlign::Left => x,
+        TextAlign::Center => x - w / 2.,
+        TextAlign::Right => x - w,
+    };
+    let y0 = match text.vertical {
+        VerticalAlign::Bottom => y,
+        VerticalAlign::Middle => y - h / 2.,
+        VerticalAlign::Top => y - h,
+        other => panic!("{} is aligned {other:?}", text.string),
+    };
+    [x0, x0 + w, y0, y0 + h]
+}
+
+#[test]
+fn pdegplot_names_stand_beside_the_edges() {
+    // A square with a round hole, a plate with a slanted side and two faces
+    // that share edges.
+    let slanted = "g=[2;3;0;4;1;0;0;3]; dl=decsg(g);";
+    for (geometry, size) in [(SQUARE_MINUS_DISK, 2.), (slanted, 4.), (TWO_RECTANGLES, 3.)] {
+        let e = run(&format!(
+            "{geometry} pdegplot(dl, 'EdgeLabels', 'on', 'VertexLabels', 'on');"
+        ));
+        let axes = &e.figure.as_ref().unwrap().axes;
+        assert!(axes.extras.texts.len() > axes.series.len());
+        for text in &axes.extras.texts {
+            let [x0, x1, y0, y1] = name_box(text, size);
+            let mut nearest = f64::INFINITY;
+            for series in &axes.series {
+                let points: Vec<_> = series.points.iter().collect();
+                for pair in points.windows(2) {
+                    for k in 0..=400 {
+                        let s = f64::from(k) / 400.;
+                        let x = pair[0][0] + s * (pair[1][0] - pair[0][0]);
+                        let y = pair[0][1] + s * (pair[1][1] - pair[0][1]);
+                        let dx = (x0 - x).max(x - x1).max(0.);
+                        let dy = (y0 - y).max(y - y1).max(0.);
+                        nearest = nearest.min(dx.hypot(dy));
+                    }
+                }
+            }
+            assert!(
+                nearest > 0.004 * size && nearest < 0.02 * size,
+                "{} is {nearest} away from the nearest edge",
+                text.string
+            );
+        }
+    }
+}
+
+#[test]
+fn pdegplot_names_of_faces_keep_clear_of_the_names_of_edges() {
+    // A motor of 4 by 4 with a shaft hole on a plate of 20 by 20: eight edge
+    // names stand in the narrow face around the hole.
+    let plate = "g=[3 3 1; 4 4 7; 0 5 8; 20 9 1; 20 9 0; 0 5 0; 0 6 0; 0 6 0; 20 10 0; 20 10 0];\n\
+                 dl=decsg(g,'(R1+R2)-C1',char('R1','R2','C1')');";
+    let e = run(&format!(
+        "{plate} pdegplot(dl, 'EdgeLabels', 'on', 'FaceLabels', 'on');"
+    ));
+    let texts = &e.figure.as_ref().unwrap().axes.extras.texts;
+    // The boxes of `name_box` without their margin: 17 by 12 px of 500.
+    let tight = |t| {
+        let [x0, x1, y0, y1] = name_box(t, 20.);
+        [x0 + 0.06, x1 - 0.06, y0 + 0.08, y1 - 0.08]
+    };
+    let faces: Vec<_> = texts.iter().filter(|t| t.string.starts_with('F')).collect();
+    assert_eq!(faces.len(), 2);
+    for face in faces {
+        let a = tight(face);
+        for edge in texts.iter().filter(|t| t.string.starts_with('E')) {
+            let b = tight(edge);
+            assert!(
+                a[1] <= b[0] || b[1] <= a[0] || a[3] <= b[2] || b[3] <= a[2],
+                "{} at {:?} covers {} at {:?}",
+                face.string,
+                face.position,
+                edge.string,
+                edge.position
+            );
+        }
+    }
+}
+
 #[test]
 fn pdegplot_accepts_g_and_dl_case_insensitive_options_and_defaults_off() {
     // Default options: no labels, works with g and dl, case-insensitive names/values.
@@ -389,4 +478,58 @@ fn pdegplot_hold_on_respects_free_series_slots_and_reports_full_axes() {
         "expected pdegplot error naming limit 64, got: {err}"
     );
     assert_eq!(e_full.figure.as_ref().unwrap().axes.series.len(), 64);
+}
+
+#[test]
+fn geometry_functions_attach_like_decomposed_matrices() {
+    let e = run(
+        "n = squareg; d = squareg(1:4); [x,y] = squareg(1:4, [0.5 0.5 0.5 0.5]);\n\
+         m = createpde(); g = geometryFromEdges(m, @squareg); edges = g.NumEdges; faces = g.NumFaces;\n\
+         mesh = generateMesh(m, 'Hmax', 0.5); nodes = mesh.Nodes; low = min(nodes(:)); high = max(nodes(:));\n\
+         c = createpde(); gc = geometryFromEdges(c, @circleg); arcs = gc.NumEdges;\n\
+         mc = generateMesh(c, 'Hmax', 0.25); r = max(sqrt(sum(mc.Nodes.^2, 1)));\n\
+         p = initmesh('squareg'); points = size(p, 1); h = pdegplot(@circleg); lines = numel(h);",
+    );
+    assert_eq!(scalar(&e, "n"), 4.);
+    // Public documentation of the wave equation example: edge 1 is the top,
+    // 2 the right, 3 the bottom and 4 the left side.
+    assert_eq!(e.variables["x"].data(), &[0., 1., 0., -1.]);
+    assert_eq!(e.variables["y"].data(), &[1., 0., -1., 0.]);
+    assert_eq!((e.variables["d"].rows(), e.variables["d"].cols()), (4, 4));
+    for (name, want) in [
+        ("edges", 4.),
+        ("faces", 1.),
+        ("low", -1.),
+        ("high", 1.),
+        ("arcs", 4.),
+        ("points", 2.),
+        ("lines", 4.),
+    ] {
+        assert_eq!(scalar(&e, name), want, "{name}");
+    }
+    assert!((scalar(&e, "r") - 1.).abs() < 1e-12);
+}
+
+#[test]
+fn own_geometry_functions_are_read_or_refused_with_the_reason() {
+    // A half disc: the diameter and one arc, both with region 1 on their left.
+    let half = "function [x,y] = half(bs,s)\n\
+        if nargin == 0, x = 2; return, end\n\
+        if nargin == 1, d = [-1 0; 1 1; 1 1; 0 0]; x = d(:,bs); return, end\n\
+        if bs == 1, x = s; y = 0*s; else, x = cos(pi*s); y = sin(pi*s); end\n\
+        end\n";
+    let e = run(&format!(
+        "m = createpde(); g = geometryFromEdges(m, @half); n = g.NumEdges;\n\
+         mesh = generateMesh(m, 'Hmax', 0.2); low = min(mesh.Nodes(2,:)); high = max(mesh.Nodes(2,:));\n{half}"
+    ));
+    assert_eq!(scalar(&e, "n"), 2.);
+    assert!(scalar(&e, "low").abs() < 1e-12 && (scalar(&e, "high") - 1.).abs() < 1e-3);
+    let wave = half.replace("y = 0*s", "y = 0.1*sin(pi*s)");
+    let message = error(&format!(
+        "m = createpde(); g = geometryFromEdges(m, @half);\n{wave}"
+    ));
+    assert!(
+        message.contains("edge 1") && message.contains("decsg"),
+        "{message}"
+    );
 }

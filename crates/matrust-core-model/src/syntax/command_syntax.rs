@@ -132,8 +132,10 @@ impl<'a> Scope<'a> {
         self.enabled
             && !self.in_declaration_block()
             && !keyword(name)
-            && !self.is_variable(name)
+            // Ask about workspace names only when command syntax is possible.
+            // A script with no such queries can be parsed independently.
             && starts_command(source, after_name)
+            && !self.is_variable(name)
     }
     fn insert(&mut self, name: &str) {
         if !keyword(name) && !self.variables.contains(name) {

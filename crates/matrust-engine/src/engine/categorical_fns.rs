@@ -220,6 +220,7 @@ fn construct(e: &Engine, args: &[Value]) -> Result<Value> {
                 c.categories().clone(),
                 ordinal,
             )?
+            .with_protected(c.is_protected() && !c.is_ordinal())
             .with_dims(&dims)?,
         ));
     }
@@ -491,14 +492,26 @@ pub(super) fn concatenate(e: &Engine, grid: Vec<Vec<Value>>) -> Result<Value> {
         }
         blocks.push(stripe);
     }
+    let mut inputs = grid
+        .iter()
+        .flatten()
+        .filter_map(of)
+        .filter(|c| c.dims() != [0, 0]);
+    if inputs
+        .clone()
+        .any(|c| c.is_protected() && c.categories().len() != cats.len())
+    {
+        return Err(
+            "categorical: concatenation cannot add categories to an array with protected categories"
+                .into(),
+        );
+    }
+    let protected = inputs.any(CategoricalArray::is_protected);
     let (r, c, codes) = super::datetime_fns::join_grid(blocks, &e.cancel)?;
-    Ok(value(CategoricalArray::new(
-        r,
-        c,
-        codes,
-        Arc::new(cats),
-        base.is_ordinal(),
-    )?))
+    Ok(value(
+        CategoricalArray::new(r, c, codes, Arc::new(cats), base.is_ordinal())?
+            .with_protected(protected),
+    ))
 }
 
 pub(super) fn assign(
@@ -558,6 +571,11 @@ pub(super) fn assign(
                 if base.is_ordinal() {
                     return Err("categorical: cannot add a new category to an ordinal array".into());
                 }
+                if base.is_protected() {
+                    return Err(format!(
+                        "categorical: cannot add the new category '{s}' to an array with protected categories"
+                    ));
+                }
                 cats.push(s.clone());
                 let code = cats.len() as u32;
                 map.insert(s, code);
@@ -603,13 +621,16 @@ pub(super) fn assign(
     })?;
     e.assign_workspace_array(
         name,
-        Array::Categorical(CategoricalArray::new(
-            mapped.rows(),
-            mapped.cols(),
-            codes,
-            Arc::new(cats),
-            base.is_ordinal(),
-        )?),
+        Array::Categorical(
+            CategoricalArray::new(
+                mapped.rows(),
+                mapped.cols(),
+                codes,
+                Arc::new(cats),
+                base.is_ordinal(),
+            )?
+            .with_protected(base.is_protected()),
+        ),
         quiet,
         out,
     )?;
@@ -768,6 +789,7 @@ pub fn outputs(
             | "rmmissing"
             | "fillmissing"
             | "standardizeMissing"
+            | "crosstab"
             | "findgroups"
             | "splitapply"
             | "groupsummary"
@@ -812,6 +834,8 @@ pub fn outputs(
             | "dice"
             | "jaccard"
             | "bfscore"
+            | "maxk"
+            | "mink"
     ) {
         return Ok(None);
     }

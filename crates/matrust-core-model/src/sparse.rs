@@ -4,7 +4,8 @@
 //! increasing inside each column and explicit zeros are never stored. Values
 //! are `f64` for double sparse arrays and `bool` for logical ones. The storage
 //! sits behind an `Arc`: assignment and workspace inspection share it, and
-//! every write builds a new storage (copy-on-write).
+//! shared writes build new storage. Small value-only changes may reuse a
+//! uniquely owned allocation without changing the CSC structure.
 use crate::{Complex64, ComplexMatrix, LogicalMatrix, Matrix, Result};
 use std::sync::{
     Arc,
@@ -1155,6 +1156,48 @@ impl SparseMatrix {
         }
         Ok(b.finish())
     }
+    /// Try a bounded, value-only commit. On false, the caller must use the
+    /// usual merge for aliases, structural changes or larger batches.
+    pub fn write_unique_nonzeros(
+        &mut self,
+        writes: &[(usize, usize, f64)],
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        if writes.is_empty() || writes.len() > CHUNK {
+            return Ok(false);
+        }
+        let Some(data) = Arc::get_mut(&mut self.data) else {
+            return Ok(false);
+        };
+        cancelled(cancel)?;
+        let position = |r: usize, c: usize| {
+            if c >= data.cols {
+                return None;
+            }
+            let start = data.colptr[c];
+            data.rowidx[start..data.colptr[c + 1]]
+                .binary_search(&r)
+                .ok()
+                .map(|k| start + k)
+        };
+        // Validate the entire batch first. Searching again in the bounded
+        // commit keeps scratch space constant and preserves last-write order.
+        let logical = matches!(data.values, SparseValues::Logical(_));
+        for &(r, c, v) in writes {
+            if v == 0. || (logical && v.is_nan()) || position(r, c).is_none() {
+                return Ok(false);
+            }
+        }
+        cancelled(cancel)?;
+        if let SparseValues::Double(values) = &mut data.values {
+            for &(r, c, v) in writes {
+                values[position(r, c).expect("validated CSC entry")] = v;
+            }
+        }
+        // Stored logical entries are already true.
+        Ok(true)
+    }
+
     /// Apply writes `(row, col, value)` (last wins; zero deletes) to a matrix
     /// of the (possibly grown) shape `rows x cols`.
     pub fn with_writes(
@@ -1575,6 +1618,32 @@ pub const NAN_TO_LOGICAL: &str = "NaN cannot be converted to logical";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unique_overwrite_prevalidates_sparse_batches_and_respects_aliases() {
+        let mut s = SparseMatrix::identity(3, 3).unwrap();
+        let cancel = AtomicBool::new(false);
+        let alias = s.clone();
+        assert!(!s.write_unique_nonzeros(&[(0, 0, 2.)], &cancel).unwrap());
+        assert_eq!(alias.get(0, 0), 1.);
+        drop(alias);
+        for invalid in [(0, 1, 3.), (1, 1, 0.), (3, 3, 4.)] {
+            assert!(
+                !s.write_unique_nonzeros(&[(0, 0, 2.), invalid], &cancel)
+                    .unwrap()
+            );
+            assert_eq!(s.get(0, 0), 1.);
+        }
+        cancel.store(true, Ordering::Relaxed);
+        assert!(s.write_unique_nonzeros(&[(0, 0, 2.)], &cancel).is_err());
+        assert_eq!(s.get(0, 0), 1.);
+        cancel.store(false, Ordering::Relaxed);
+        assert!(
+            s.write_unique_nonzeros(&[(0, 0, 2.), (0, 0, 3.)], &cancel)
+                .unwrap()
+        );
+        assert_eq!(s.get(0, 0), 3.);
+    }
 
     #[test]
     fn dense_accumulator_budget_counts_the_touched_rows() {

@@ -6,8 +6,8 @@
 //! did (rows removed, values filled, outlier thresholds) and the before and
 //! after statistics. Every number shown comes from engine builtins.
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, short, unused_name};
+use crate::egui;
 use crate::theme::ThemedScrollArea;
-use eframe::egui;
 use matrust::Array;
 use std::collections::BTreeMap;
 
@@ -331,6 +331,50 @@ impl TimeUnit {
             Self::Days => "days",
         }
     }
+    fn seconds(self) -> f64 {
+        match self {
+            Self::Seconds => 1.,
+            Self::Minutes => 60.,
+            Self::Hours => 3_600.,
+            Self::Days => 86_400.,
+        }
+    }
+}
+
+/// The usual time between two rows of a timetable in seconds: the median, so
+/// a pause in the recording does not count.
+pub fn time_step(array: &Array) -> Option<f64> {
+    let Array::Table(table) = array else {
+        return None;
+    };
+    let mut steps: Vec<f64> = match table.row_times()? {
+        Array::Duration(d) => d.data().windows(2).map(|w| (w[1] - w[0]) * 1e-3).collect(),
+        Array::Datetime(d) => d
+            .data()
+            .windows(2)
+            .filter_map(|w| Some((w[1].total_nanos()? - w[0].total_nanos()?) as f64 * 1e-9))
+            .collect(),
+        _ => return None,
+    };
+    steps.retain_mut(|s| {
+        *s = s.abs();
+        s.is_finite() && *s > 0.
+    });
+    let middle = steps.len().checked_sub(1)? / 2;
+    Some(*steps.select_nth_unstable_by(middle, f64::total_cmp).1)
+}
+
+/// So many samples as a time, in the largest unit that gives at least one.
+fn sample_time(samples: f64, step: f64) -> (f64, TimeUnit) {
+    let seconds = samples * step;
+    let unit = TimeUnit::ALL
+        .into_iter()
+        .rev()
+        .find(|unit| seconds >= unit.seconds())
+        .unwrap_or(TimeUnit::Seconds);
+    // Six digits: 0.1 s apart is 0.5 s for five, not 0.49999999999.
+    let time = format!("{:.5e}", seconds / unit.seconds());
+    (time.parse().unwrap_or(1.), unit)
 }
 
 /// New row times of a Retime step.
@@ -376,6 +420,20 @@ impl TimeStep {
             Self::Yearly => "Every year",
             Self::Custom => "Custom step",
         }
+    }
+    /// The shortest named step that is no shorter than the data's own.
+    fn at_least(step: f64) -> Self {
+        [
+            (Self::Secondly, 1.),
+            (Self::Minutely, 60.),
+            (Self::Hourly, 3_600.),
+            (Self::Daily, 86_400.),
+            (Self::Monthly, 31. * 86_400.),
+        ]
+        .into_iter()
+        // A clock that runs a little slow still ticks once a second.
+        .find(|(_, seconds)| step <= seconds * 1.01)
+        .map_or(Self::Yearly, |(named, _)| named)
     }
 }
 
@@ -461,12 +519,51 @@ pub struct MissingStep {
 pub struct OutlierStep {
     pub find: FindMethod,
     pub threshold: f64,
-    /// Window of the moving methods: samples, or `unit` for a timetable.
+    /// Window of the moving methods: samples, or `unit` when `timed`.
     pub window: f64,
     pub unit: TimeUnit,
+    /// The window is a time, as the row times of a timetable need it.
+    pub timed: bool,
     /// Remove the rows rather than fill.
     pub remove: bool,
     pub fill: OutlierFill,
+}
+/// Samples in the first window of a moving method.
+const FIRST_WINDOW: f64 = 5.;
+impl OutlierStep {
+    /// The samples the window spans in data with a row every `step` seconds.
+    fn samples(&self, step: f64) -> f64 {
+        if self.timed {
+            (self.window * self.unit.seconds() / step).round().max(1.)
+        } else {
+            self.window
+        }
+    }
+    fn span(&mut self, samples: f64, step: f64) {
+        (self.window, self.unit) = sample_time(samples, step);
+        self.timed = true;
+    }
+    /// The same window for data with (`timed`) or without row times; `step`
+    /// is the time between two rows, before and now.
+    fn fit(&mut self, timed: bool, before: Option<f64>, now: Option<f64>) {
+        match (self.timed, timed) {
+            (false, true) => self.span(self.window, now.unwrap_or(1.)),
+            (true, false) => {
+                self.window = self.samples(before.unwrap_or(1.));
+                self.timed = false;
+            }
+            // A window nobody touched follows the data to its new time step.
+            (true, true) => {
+                if let (Some(before), Some(now)) = (before, now)
+                    && before != now
+                    && (self.window, self.unit) == sample_time(FIRST_WINDOW, before)
+                {
+                    self.span(FIRST_WINDOW, now);
+                }
+            }
+            (false, false) => {}
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct SmoothStep {
@@ -559,8 +656,9 @@ impl StepKind {
             Self::Outliers => Op::Outliers(OutlierStep {
                 find: FindMethod::Median,
                 threshold: FindMethod::Median.default_threshold(),
-                window: 5.,
-                unit: TimeUnit::Hours,
+                window: FIRST_WINDOW,
+                unit: TimeUnit::Seconds,
+                timed: false,
                 remove: false,
                 fill: OutlierFill::Linear,
             }),
@@ -815,6 +913,10 @@ pub enum Mark {
     Removed,
 }
 
+/// The unbroken parts of a line: a missing value ends one, so it shows as a
+/// gap and not as a straight line over the missing time.
+pub type Runs = Vec<Vec<[f64; 2]>>;
+
 /// The cleaned data and what each step did, as the private run computed it.
 #[derive(Clone, Debug)]
 pub struct Cleaned {
@@ -838,8 +940,8 @@ pub struct Cleaned {
     pub steps: Vec<usize>,
     /// Plotted variable before and after, (x, y) points.
     pub plot: Option<String>,
-    pub original: Vec<[f64; 2]>,
-    pub cleaned: Vec<[f64; 2]>,
+    pub original: Runs,
+    pub cleaned: Runs,
     pub marks: Vec<(usize, Mark, [f64; 2])>,
     /// Outlier thresholds per outlier step: (step index, x, L, U, C).
     pub thresholds: Vec<(usize, [f64; 4])>,
@@ -946,17 +1048,31 @@ fn number_column(array: &Array) -> Option<Vec<f64>> {
         _ => None,
     }
 }
-/// (x, y) pairs with both finite, thinned to MAX_POINTS.
-fn points(x: &[f64], y: &[f64]) -> Vec<[f64; 2]> {
-    let step = x.len().div_ceil(MAX_POINTS).max(1);
-    let mut out: Vec<[f64; 2]> = x
+/// The line through the (x, y) pairs in the order of x, broken where y is
+/// missing. Past MAX_POINTS every step-th value is drawn; a gap is then one
+/// that leaves a whole step without a value, a shorter one is thinner than
+/// the line.
+pub fn runs(x: &[f64], y: &[f64]) -> Runs {
+    let mut pairs: Vec<[f64; 2]> = x
         .iter()
         .zip(y)
-        .step_by(step)
         .map(|(x, y)| [*x, *y])
-        .filter(|p| p[0].is_finite() && p[1].is_finite())
+        .filter(|p| p[0].is_finite())
         .collect();
-    out.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    pairs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let step = pairs.len().div_ceil(MAX_POINTS).max(1);
+    let mut out = Runs::new();
+    let mut broken = true;
+    for part in pairs.chunks(step) {
+        let Some(point) = part.iter().find(|p| p[1].is_finite()) else {
+            broken = true;
+            continue;
+        };
+        if std::mem::take(&mut broken) {
+            out.push(Vec::new());
+        }
+        out.last_mut().unwrap().push(*point);
+    }
     out
 }
 
@@ -997,7 +1113,13 @@ pub struct DataCleaner {
     pub masks: bool,
     /// Last good result; errors keep it on screen.
     pub result: Option<Cleaned>,
+    /// Plotted series the user switched off in the legend.
+    hidden: Vec<Series>,
     identity: Option<String>,
+    /// The data (name, version) `time_step` was measured on.
+    measured: Option<(String, Option<u64>)>,
+    /// Seconds between two rows of the last timetable.
+    time_step: Option<f64>,
 }
 impl Default for DataCleaner {
     fn default() -> Self {
@@ -1012,7 +1134,10 @@ impl Default for DataCleaner {
             output_edited: false,
             masks: false,
             result: None,
+            hidden: Vec::new(),
             identity: None,
+            measured: None,
+            time_step: None,
         }
     }
 }
@@ -1109,7 +1234,11 @@ impl DataCleaner {
             return;
         }
         let at = self.selected.map_or(self.steps.len(), |k| k + 1);
-        self.steps.insert(at, Step::new(kind, self.ticks.clone()));
+        let mut step = Step::new(kind, self.ticks.clone());
+        if let (Op::Retime(retime), Some(seconds)) = (&mut step.op, self.time_step) {
+            retime.step = TimeStep::at_least(seconds);
+        }
+        self.steps.insert(at, step);
         self.selected = Some(at);
     }
     pub fn move_up(&mut self, k: usize) {
@@ -1132,6 +1261,15 @@ impl DataCleaner {
             } else {
                 Some(k.min(self.steps.len() - 1))
             };
+        }
+    }
+
+    /// Gives every moving window the kind of length the data needs.
+    fn fit_windows(&mut self, timed: bool, before: Option<f64>) {
+        for step in &mut self.steps {
+            if let Op::Outliers(o) = &mut step.op {
+                o.fit(timed, before, self.time_step);
+            }
         }
     }
 
@@ -1286,7 +1424,7 @@ impl DataCleaner {
 
     /// Step `k`'s function call on `table`: the statement's right side and,
     /// for numeric-only steps, the braces it reads and writes.
-    fn call(&self, step: &Step, table: &str, names: &[(String, String)], timetable: bool) -> Call {
+    fn call(&self, step: &Step, table: &str, names: &[(String, String)]) -> Call {
         let all =
             names.len() == step.vars.len() && names.iter().all(|(n, _)| step.vars.contains(n));
         // Ticked variables in table order.
@@ -1321,7 +1459,7 @@ impl DataCleaner {
                 }
                 args.push_str(&format!(", {}", quote(o.find.name())));
                 if o.find.moving() {
-                    if timetable {
+                    if o.timed {
                         args.push_str(&format!(", {}({})", o.unit.name(), number(o.window)));
                     } else {
                         args.push_str(&format!(", {}", number(o.window)));
@@ -1425,10 +1563,9 @@ impl DataCleaner {
             ),
             _ => format!("{out} = {};\n", source.name),
         });
-        let timetable = source.kind == SourceKind::Timetable;
         for (i, &k) in plan.enabled.iter().enumerate() {
             let step = &self.steps[k];
-            let call = self.call(step, out, &plan.names[i], timetable);
+            let call = self.call(step, out, &plan.names[i]);
             let line = match (&call.braces, plan.masks.get(&k)) {
                 (Some(braces), _) => format!("{braces} = {}({});\n", call.func, call.args),
                 (None, Some(mask)) => {
@@ -1488,7 +1625,7 @@ impl DataCleaner {
         for (i, &k) in plan.enabled.iter().enumerate() {
             let step = &self.steps[k];
             let names = &plan.names[i];
-            let call = self.call(step, "app_T", names, timetable);
+            let call = self.call(step, "app_T", names);
             let p = tracked.as_deref().map(quote);
             let n = k + 1;
             match (&step.op, &p) {
@@ -1643,7 +1780,7 @@ impl DataCleaner {
             .enabled
             .iter()
             .find_map(|k| match &self.steps[*k].op {
-                Op::Outliers(o) => Some(self.find_arguments(o, timetable)),
+                Op::Outliers(o) => Some(self.find_arguments(o)),
                 _ => None,
             })
             .unwrap_or_default();
@@ -1701,10 +1838,10 @@ impl DataCleaner {
         code
     }
     /// isoutlier's method arguments of an outlier step (with the window).
-    fn find_arguments(&self, o: &OutlierStep, timetable: bool) -> String {
+    fn find_arguments(&self, o: &OutlierStep) -> String {
         let mut args = format!(", {}", quote(o.find.name()));
         if o.find.moving() {
-            if timetable {
+            if o.timed {
                 args.push_str(&format!(", {}({})", o.unit.name(), number(o.window)));
             } else {
                 args.push_str(&format!(", {}", number(o.window)));
@@ -1908,8 +2045,8 @@ impl DataCleaner {
             changed,
             heights,
             steps,
-            original: points(&values(outputs, "app_x0")?, &values(outputs, "app_y0")?),
-            cleaned: points(&values(outputs, "app_x1")?, &values(outputs, "app_y1")?),
+            original: runs(&values(outputs, "app_x0")?, &values(outputs, "app_y0")?),
+            cleaned: runs(&values(outputs, "app_x1")?, &values(outputs, "app_y1")?),
             plot,
             marks,
             thresholds,
@@ -1967,6 +2104,17 @@ impl App for DataCleaner {
             }
             self.identity = identity;
         }
+        if let Some(source) = &source {
+            let before = self.time_step;
+            let measured = Some((self.data.clone(), ws.version(&self.data)));
+            if self.measured != measured {
+                if let Some(step) = ws.get(&self.data).and_then(time_step) {
+                    self.time_step = Some(step);
+                }
+                self.measured = measured;
+            }
+            self.fit_windows(source.kind == SourceKind::Timetable, before);
+        }
         if self.selected.is_some_and(|k| k >= self.steps.len()) {
             self.selected = self.steps.len().checked_sub(1);
         }
@@ -2016,17 +2164,20 @@ impl App for DataCleaner {
         self.variables_ui(ui, source.as_ref());
         section(ui);
         self.steps_ui(ui, source.as_ref());
+        // A step added in this frame shows its window at once.
+        if let Some(source) = &source {
+            self.fit_windows(source.kind == SourceKind::Timetable, self.time_step);
+        }
         if let Some(k) = self.selected.filter(|k| *k < self.steps.len()) {
             section(ui);
-            self.editor_ui(ui, k, source.as_ref());
+            self.editor_ui(ui, k);
         }
     }
     fn main_caption(&self) -> &'static str {
         "CLEANED DATA"
     }
     fn main_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(crate::tokens::XS, crate::tokens::XS);
+        super::tab_row(ui, |ui| {
             for view in View::ALL {
                 let tab = crate::tokens::tab(ui, self.view == view, view.label());
                 if view == View::Data {
@@ -2054,7 +2205,7 @@ impl App for DataCleaner {
             View::Data => data_view(ui, result),
             View::Plot => {
                 let mut plot = self.plot.clone();
-                plot_view(ui, result, &mut plot);
+                plot_view(ui, result, &mut plot, &mut self.hidden);
                 self.plot = plot;
             }
             View::Summary => summary_view(ui, result),
@@ -2146,11 +2297,11 @@ impl App for DataCleaner {
         let r = self.result.as_ref()?;
         let rows0 = r.heights.first().copied().unwrap_or(r.rows);
         Some(format!(
-            "{}: {} rows · {} enabled steps · {} cells changed",
+            "{}: {} rows · {} · {} changed",
             self.data,
             arrow(rows0, r.rows),
-            r.steps.len(),
-            r.changed_count()
+            super::count(r.steps.len(), "enabled step"),
+            super::count(r.changed_count(), "cell")
         ))
     }
 }
@@ -2198,6 +2349,9 @@ fn number_input(ui: &mut egui::Ui, value: &mut f64, range: std::ops::RangeInclus
             .max_decimals(6),
     );
 }
+
+/// Room a long variable name leaves for the counts beside it.
+const DETAIL_WIDTH: f32 = 96.;
 
 impl DataCleaner {
     /// The variable list: the ticks are the selected step's variables (else
@@ -2247,8 +2401,20 @@ impl DataCleaner {
                     for (name, original) in &names {
                         let info = source.info(original);
                         let mut on = ticks.contains(name);
+                        let class = info.map_or("", |i| i.class);
                         ui.horizontal(|ui| {
-                            if ui.checkbox(&mut on, name.as_str()).changed() {
+                            // Cut with "…" what is too long: a row wider than
+                            // the column would widen every field under it.
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                            let room = ui.available_width() - DETAIL_WIDTH;
+                            let tick = ui
+                                .scope(|ui| {
+                                    ui.set_max_width(room);
+                                    ui.checkbox(&mut on, name.as_str())
+                                })
+                                .inner
+                                .on_hover_text(class);
+                            if tick.changed() {
                                 changed = true;
                                 if on {
                                     ticks.push(name.clone());
@@ -2256,18 +2422,22 @@ impl DataCleaner {
                                     ticks.retain(|t| t != name);
                                 }
                             }
-                            let mut detail = info.map_or("", |i| i.class).to_owned();
+                            // Most variables are double: only another class is news.
+                            let mut detail = Vec::new();
+                            if class != "double" {
+                                detail.push(class.to_owned());
+                            }
                             if let Some(r) = &self.result {
                                 if let Some(m) = r.missing.get(original).filter(|m| m.is_finite()) {
-                                    detail.push_str(&format!(" · {} missing", short(*m)));
+                                    detail.push(format!("{} missing", *m as usize));
                                 }
                                 if let Some(s) = r.before.get(original).filter(|s| s[2].is_finite())
                                 {
-                                    detail.push_str(&format!(" · {} outliers", short(s[2])));
+                                    detail.push(super::count(s[2] as usize, "outlier"));
                                 }
                             }
                             ui.label(
-                                egui::RichText::new(detail)
+                                egui::RichText::new(detail.join(" · "))
                                     .size(crate::tokens::CAPTION)
                                     .color(p.text_muted),
                             );
@@ -2300,6 +2470,8 @@ impl DataCleaner {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut step.enabled, "")
                     .on_hover_text("Run this step");
+                // A long step takes a second line, not a wider column.
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                 let text = format!("{}. {}", k + 1, step.summary());
                 if ui
                     .selectable_label(self.selected == Some(k), text)
@@ -2362,14 +2534,14 @@ impl DataCleaner {
     }
 
     /// The selected step's parameters.
-    fn editor_ui(&mut self, ui: &mut egui::Ui, k: usize, source: Option<&Source>) {
-        let timetable = source.is_some_and(|s| s.kind == SourceKind::Timetable);
+    fn editor_ui(&mut self, ui: &mut egui::Ui, k: usize) {
         let kind = self.steps[k].kind();
         ui.label(
             egui::RichText::new(format!("Step {} · {}", k + 1, kind.label()))
                 .font(crate::tokens::semibold(crate::tokens::BODY)),
         );
         ui.add_space(crate::tokens::XS);
+        let time_step = self.time_step;
         let step = &mut self.steps[k];
         let id = |part: &str| format!("data_cleaner_{part}");
         match &mut step.op {
@@ -2433,7 +2605,7 @@ impl DataCleaner {
                 if o.find.moving() {
                     field(
                         ui,
-                        if timetable {
+                        if o.timed {
                             "Window (time)"
                         } else {
                             "Window (samples)"
@@ -2441,7 +2613,7 @@ impl DataCleaner {
                         |ui| {
                             ui.horizontal(|ui| {
                                 number_input(ui, &mut o.window, 1e-6..=1e9);
-                                if timetable {
+                                if o.timed {
                                     egui::ComboBox::from_id_salt(id("window_unit"))
                                         .selected_text(o.unit.name())
                                         .show_ui(ui, |ui| {
@@ -2451,6 +2623,13 @@ impl DataCleaner {
                                         });
                                 }
                             });
+                            if let Some(step) = time_step.filter(|_| o.timed) {
+                                let samples = o.samples(step) as usize;
+                                crate::tokens::helper(
+                                    ui,
+                                    format!("About {}", super::count(samples, "sample")),
+                                );
+                            }
                         },
                     );
                 }
@@ -2606,9 +2785,9 @@ fn data_view(ui: &mut egui::Ui, r: &Cleaned) {
     let p = crate::tokens::palette(ui.ctx());
     let shown = r.rows.min(GRID_ROWS);
     let mut note = format!(
-        "{} rows × {} variables. Highlighted: cells a step changed.",
-        r.rows,
-        r.width()
+        "{} × {}. Highlighted: cells a step changed.",
+        super::count(r.rows, "row"),
+        super::count(r.width(), "variable")
     );
     if shown < r.rows {
         note.push_str(&format!(" Showing the first {shown} rows."));
@@ -2729,9 +2908,148 @@ fn data_view(ui: &mut egui::Ui, r: &Cleaned) {
         });
 }
 
-fn trace() -> egui::Color32 {
-    let [r, g, b] = matrust::plot::COLORS[0];
+/// What the plot draws, in the order of its legend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Series {
+    Original,
+    Cleaned,
+    Thresholds,
+    Center,
+    Outliers,
+    Filled,
+    Removed,
+}
+impl Series {
+    const ALL: [Self; 7] = [
+        Self::Original,
+        Self::Cleaned,
+        Self::Thresholds,
+        Self::Center,
+        Self::Outliers,
+        Self::Filled,
+        Self::Removed,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Original => "Original",
+            Self::Cleaned => "Cleaned",
+            Self::Thresholds => "Outlier thresholds",
+            Self::Center => "Center",
+            Self::Outliers => "Outliers found",
+            Self::Filled => "Filled values",
+            Self::Removed => "Removed rows",
+        }
+    }
+    fn mark(self) -> Option<Mark> {
+        match self {
+            Self::Outliers => Some(Mark::Outlier),
+            Self::Filled => Some(Mark::Filled),
+            Self::Removed => Some(Mark::Removed),
+            _ => None,
+        }
+    }
+    /// Whether the result has anything of it to draw.
+    fn present(self, r: &Cleaned) -> bool {
+        match self {
+            Self::Original => !r.original.is_empty(),
+            Self::Cleaned => !r.cleaned.is_empty(),
+            Self::Thresholds | Self::Center => !r.thresholds.is_empty(),
+            Self::Outliers | Self::Filled | Self::Removed => {
+                r.marks.iter().any(|m| Some(m.1) == self.mark())
+            }
+        }
+    }
+    fn color(self, p: &crate::tokens::Palette) -> egui::Color32 {
+        match self {
+            Self::Cleaned => trace(0),
+            // Not the colour of the line it lies on.
+            Self::Filled => trace(1),
+            Self::Outliers => p.error,
+            _ => p.text_muted,
+        }
+    }
+    /// The legend's picture of the series, as the plot draws it.
+    fn sample(self, painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+        let line = [rect.left_center(), rect.right_center()];
+        let center = rect.center();
+        match self {
+            Self::Original => {
+                painter.line_segment(line, egui::Stroke::new(1., color));
+            }
+            Self::Cleaned => {
+                painter.line_segment(line, egui::Stroke::new(1.5, color));
+            }
+            Self::Thresholds => {
+                let stroke = egui::Stroke::new(1., color);
+                painter.extend(egui::Shape::dashed_line(&line, stroke, 5., 3.));
+            }
+            Self::Center => {
+                painter.extend(egui::Shape::dotted_line(&line, color, 4., 1.));
+            }
+            Self::Outliers => {
+                painter.circle_stroke(center, 5., egui::Stroke::new(1., color));
+            }
+            Self::Filled => {
+                painter.circle_filled(center, 3., color);
+            }
+            Self::Removed => {
+                let stroke = egui::Stroke::new(1., color);
+                let (a, b) = (egui::vec2(3., 3.), egui::vec2(3., -3.));
+                painter.line_segment([center - a, center + a], stroke);
+                painter.line_segment([center - b, center + b], stroke);
+            }
+        }
+    }
+}
+
+fn trace(k: usize) -> egui::Color32 {
+    let [r, g, b] = matrust::plot::COLORS[k];
     egui::Color32::from_rgb(r, g, b)
+}
+
+/// The legend, above the plot: inside it no corner is free of data as soon as
+/// outliers are marked. A click on an entry hides or shows the series.
+fn legend_ui(ui: &mut egui::Ui, r: &Cleaned, hidden: &mut Vec<Series>) {
+    let p = crate::tokens::palette(ui.ctx());
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(crate::tokens::L, 0.);
+        for series in Series::ALL.into_iter().filter(|s| s.present(r)) {
+            let on = !hidden.contains(&series);
+            let ink = if on { p.text } else { p.text_muted };
+            let text = ui.painter().layout_no_wrap(
+                series.label().to_owned(),
+                egui::FontId::proportional(crate::tokens::BODY),
+                ink,
+            );
+            let picture = egui::vec2(20., crate::tokens::ROW);
+            let size = egui::vec2(picture.x + crate::tokens::XS + text.size().x, picture.y);
+            let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+            let color = series.color(p).gamma_multiply(if on { 1. } else { 0.3 });
+            series.sample(
+                ui.painter(),
+                egui::Rect::from_min_size(rect.min, picture),
+                color,
+            );
+            let at = egui::pos2(
+                rect.right() - text.size().x,
+                rect.center().y - text.size().y / 2.,
+            );
+            ui.painter().galley(at, text, ink);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, series.label())
+            });
+            if response
+                .on_hover_text(if on { "Click to hide" } else { "Click to show" })
+                .clicked()
+            {
+                if on {
+                    hidden.push(series);
+                } else {
+                    hidden.retain(|s| *s != series);
+                }
+            }
+        }
+    });
 }
 
 /// x unit of a time axis in seconds: the divisor and its name.
@@ -2747,9 +3065,9 @@ fn time_unit(span: f64) -> (f64, &'static str) {
     }
 }
 
-/// One variable before (muted) and after (accent) with the marks and the
-/// outlier thresholds; the variable picker above.
-fn plot_view(ui: &mut egui::Ui, r: &Cleaned, plot: &mut String) {
+/// One variable before (muted) and after (trace colour) with the marks and
+/// the outlier thresholds; the variable picker and the legend above.
+fn plot_view(ui: &mut egui::Ui, r: &Cleaned, plot: &mut String, hidden: &mut Vec<Series>) {
     let p = crate::tokens::palette(ui.ctx());
     let numeric: Vec<&String> = r.before.keys().collect();
     if numeric.is_empty() {
@@ -2766,15 +3084,13 @@ fn plot_view(ui: &mut egui::Ui, r: &Cleaned, plot: &mut String) {
                 }
             });
     });
-    crate::tokens::helper(
-        ui,
-        "Grey: original. Line: cleaned. Circles: outliers found; dots: filled values; \
-         crosses: removed rows; dashed: outlier thresholds.",
-    );
     if r.cleaned.is_empty() && r.original.is_empty() {
+        crate::tokens::helper(ui, "The variable has no values to plot.");
         return;
     }
-    let all_x = r.original.iter().chain(&r.cleaned).map(|p| p[0]);
+    legend_ui(ui, r, hidden);
+    let shown = |series: Series| series.present(r) && !hidden.contains(&series);
+    let all_x = r.original.iter().chain(&r.cleaned).flatten().map(|p| p[0]);
     let (lo, hi) = all_x.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
         (a.min(x), b.max(x))
     });
@@ -2784,11 +3100,9 @@ fn plot_view(ui: &mut egui::Ui, r: &Cleaned, plot: &mut String) {
     } else {
         (1., "Row of the original data".to_owned())
     };
-    let scaled =
-        |pts: &[[f64; 2]]| -> Vec<[f64; 2]> { pts.iter().map(|q| [q[0] / scale, q[1]]).collect() };
     let height = (ui.available_height() - crate::tokens::S).max(160.);
     let y_label = r.plot.clone().unwrap_or_default();
-    egui_plot::Plot::new("data_cleaner_plot")
+    crate::response_plot::new_plot("data_cleaner_plot")
         .height(height)
         .allow_scroll(false)
         .allow_drag(false)
@@ -2799,14 +3113,22 @@ fn plot_view(ui: &mut egui::Ui, r: &Cleaned, plot: &mut String) {
         .auto_bounds(egui::Vec2b::TRUE)
         .x_axis_label(x_label)
         .y_axis_label(y_label)
+        .x_axis_formatter(|mark, _| super::tick(mark))
+        .y_axis_formatter(|mark, _| super::tick(mark))
         .show_background(false)
-        .legend(egui_plot::Legend::default())
         .show(ui, |plot_ui| {
-            plot_ui.line(
-                egui_plot::Line::new("Original", scaled(&r.original))
-                    .color(p.text_muted)
-                    .width(1.),
-            );
+            // One line per unbroken part, so a gap stays empty.
+            let line = |plot_ui: &mut egui_plot::PlotUi<'_>, series: Series, runs: &Runs, width| {
+                for run in runs.iter().filter(|_| shown(series)) {
+                    let points: Vec<[f64; 2]> = run.iter().map(|q| [q[0] / scale, q[1]]).collect();
+                    plot_ui.line(
+                        egui_plot::Line::new(series.label(), points)
+                            .color(series.color(p))
+                            .width(width),
+                    );
+                }
+            };
+            line(plot_ui, Series::Original, &r.original, 1.);
             let mut outlier_steps: Vec<usize> = r.thresholds.iter().map(|t| t.0).collect();
             outlier_steps.dedup();
             for k in outlier_steps {
@@ -2817,60 +3139,54 @@ fn plot_view(ui: &mut egui::Ui, r: &Cleaned, plot: &mut String) {
                     .map(|t| t.1)
                     .collect();
                 rows.sort_by(|a, b| a[0].total_cmp(&b[0]));
-                let label = format!("step {}", k + 1);
-                for (column, name, style) in [
-                    (1, "Lower threshold", egui_plot::LineStyle::dashed_dense()),
-                    (2, "Upper threshold", egui_plot::LineStyle::dashed_dense()),
-                    (3, "Center", egui_plot::LineStyle::dotted_dense()),
+                for (column, name, series) in [
+                    (1, "Lower threshold", Series::Thresholds),
+                    (2, "Upper threshold", Series::Thresholds),
+                    (3, "Center", Series::Center),
                 ] {
+                    if !shown(series) {
+                        continue;
+                    }
                     let line: Vec<[f64; 2]> = rows
                         .iter()
                         .filter(|t| t[0].is_finite() && t[column].is_finite())
                         .map(|t| [t[0] / scale, t[column]])
                         .collect();
+                    let style = if series == Series::Center {
+                        egui_plot::LineStyle::dotted_dense()
+                    } else {
+                        egui_plot::LineStyle::dashed_dense()
+                    };
                     plot_ui.line(
-                        egui_plot::Line::new(format!("{name} ({label})"), line)
-                            .color(p.text_muted)
+                        egui_plot::Line::new(format!("{name} (step {})", k + 1), line)
+                            .color(series.color(p))
                             .style(style)
                             .width(1.),
                     );
                 }
             }
-            plot_ui.line(
-                egui_plot::Line::new("Cleaned", scaled(&r.cleaned))
-                    .color(trace())
-                    .width(1.5),
-            );
-            for (mark, name) in [
-                (Mark::Outlier, "Outliers found"),
-                (Mark::Filled, "Filled values"),
-                (Mark::Removed, "Removed rows"),
-            ] {
+            line(plot_ui, Series::Cleaned, &r.cleaned, 1.5);
+            for series in [Series::Outliers, Series::Filled, Series::Removed] {
+                if !shown(series) {
+                    continue;
+                }
                 let points: Vec<[f64; 2]> = r
                     .marks
                     .iter()
-                    .filter(|m| m.1 == mark)
+                    .filter(|m| Some(m.1) == series.mark())
                     .map(|m| [m.2[0] / scale, m.2[1]])
                     .collect();
-                if points.is_empty() {
-                    continue;
-                }
-                let shown = egui_plot::Points::new(name, points);
-                plot_ui.points(match mark {
-                    Mark::Outlier => shown
+                let marks = egui_plot::Points::new(series.label(), points).color(series.color(p));
+                plot_ui.points(match series {
+                    Series::Outliers => marks
                         .shape(egui_plot::MarkerShape::Circle)
                         .filled(false)
-                        .radius(5.)
-                        .color(p.error),
-                    Mark::Filled => shown
+                        .radius(5.),
+                    Series::Filled => marks
                         .shape(egui_plot::MarkerShape::Circle)
                         .filled(true)
-                        .radius(3.)
-                        .color(trace()),
-                    Mark::Removed => shown
-                        .shape(egui_plot::MarkerShape::Cross)
-                        .radius(4.)
-                        .color(p.text_muted),
+                        .radius(3.),
+                    _ => marks.shape(egui_plot::MarkerShape::Cross).radius(4.),
                 });
             }
         });

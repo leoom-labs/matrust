@@ -134,8 +134,20 @@ fn descendant(root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 struct Text {
-    raw_digest: blake3::Hash,
+    unchanged: bool,
+    raw_digest: Option<blake3::Hash>,
     text: String,
+}
+impl Text {
+    fn digests(&self) -> (blake3::Hash, blake3::Hash) {
+        if self.unchanged
+            && let Some(raw) = self.raw_digest
+        {
+            return (raw, raw);
+        }
+        let decoded = blake3::hash(self.text.as_bytes());
+        (self.raw_digest.unwrap_or(decoded), decoded)
+    }
 }
 fn read_text(root: &Path, path: &Path, cancel: &AtomicBool, budget: &mut usize) -> Result<Text> {
     check(cancel)?;
@@ -145,24 +157,23 @@ fn read_text(root: &Path, path: &Path, cancel: &AtomicBool, budget: &mut usize) 
     if !before.is_file() || before.len() > MAX_FILE as u64 {
         return Err("File exceeds 1 MB or is not regular".into());
     }
-    let mut data = Vec::with_capacity((before.len() as usize).min(MAX_FILE));
-    let mut hash = blake3::Hasher::new();
-    let mut chunk = [0u8; 65536];
-    loop {
-        check(cancel)?;
-        if *budget == 0 {
-            return Err("Cumulative search read limit reached".into());
-        }
-        let take = chunk.len().min(*budget).min(MAX_FILE + 1 - data.len());
-        let n = file.read(&mut chunk[..take]).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        *budget -= n;
-        hash.update(&chunk[..n]);
-        data.extend_from_slice(&chunk[..n]);
-        if data.len() > MAX_FILE {
-            return Err("File grew beyond 1 MB".into());
+    // Read the measured length directly into the decoder's buffer. The
+    // metadata check below rejects growth, so an exact fit needs no EOF probe.
+    let len = before.len() as usize;
+    if len > *budget {
+        return Err("Cumulative search read limit reached".into());
+    }
+    let mut data = vec![0; len];
+    for chunk in data.chunks_mut(65536) {
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            check(cancel)?;
+            let n = file.read(rest).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("File changed during search".into());
+            }
+            *budget -= n;
+            rest = &mut rest[n..];
         }
     }
     check(cancel)?;
@@ -171,19 +182,25 @@ fn read_text(root: &Path, path: &Path, cancel: &AtomicBool, budget: &mut usize) 
     if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
         return Err("File changed during search".into());
     }
-    let mut text = String::from_utf8(data).map_err(|_| "Not UTF-8 text".to_owned())?;
-    if text
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
-    {
-        return Err("Binary control bytes in text file".into());
+    // Decode exactly as Open does (`files::read_script`), so every script the
+    // editor can show is searched and hit offsets index the opened text.
+    // ASCII never changes in the decoder. For other files, retain the
+    // original digest before BOM removal or Windows-1252 conversion.
+    let raw_digest = (!data.is_ascii()).then(|| blake3::hash(&data));
+    let mut text = matrust::files::decode_script_source(path, data)
+        .map_err(|_| "Not script text".to_owned())?;
+    if text.len() > MAX_FILE {
+        return Err("Decoded text exceeds 1 MB".into());
     }
     let bom = text.len() - text.trim_start_matches('\u{feff}').len();
     if bom != 0 {
         text.drain(..bom);
     }
+    // Windows-1252 fallback always expands invalid UTF-8 and cannot
+    // produce a BOM. Only unchanged UTF-8 can retain its original length.
     Ok(Text {
-        raw_digest: hash.finalize(),
+        unchanged: bom == 0 && text.len() == len,
+        raw_digest,
         text,
     })
 }
@@ -214,7 +231,12 @@ fn context(line: &str, at: usize) -> String {
     }
     let mut chars = line[start..].chars();
     for ch in chars.by_ref().take(160) {
-        output.push(ch);
+        // Page breaks and other controls have no glyph in the result row.
+        output.push(if ch.is_control() && ch != '\t' {
+            ' '
+        } else {
+            ch
+        });
     }
     if chars.next().is_some() {
         output.push('…');
@@ -235,6 +257,13 @@ pub fn scan(query: &Query, cancel: &AtomicBool) -> Result<Results> {
 fn scan_limited(query: &Query, cancel: &AtomicBool, limits: Limits) -> Result<Results> {
     check(cancel)?;
     let matcher = matcher(query)?;
+    let folded_query =
+        (!query.match_case && query.text.is_ascii()).then(|| query.text.to_ascii_lowercase());
+    let finder = folded_query.as_deref().map(memchr::memmem::Finder::new);
+    let check_unicode = folded_query
+        .as_deref()
+        .is_some_and(|q| q.contains(['k', 's']));
+    let mut folded = Vec::new();
     let root = Arc::new(fs::canonicalize(&query.folder).map_err(|e| e.to_string())?);
     if !root.is_dir() {
         return Err("Current Folder is not a directory".into());
@@ -271,21 +300,36 @@ fn scan_limited(query: &Query, cancel: &AtomicBool, limits: Limits) -> Result<Re
                 continue;
             }
         };
+        // Read directory order is platform-dependent. Visit files in a
+        // stable order before applying result, file and read limits. Buffer
+        // names only, bounded independently of the hit and directory stacks.
+        let mut names = Vec::new();
+        let mut name_bytes = 0;
+        let mut incomplete = None;
         for entry in entries {
             check(cancel)?;
             if result.counts.visited == limits.entries {
-                result.truncated = Some("directory-entry limit");
-                break 'directories;
+                incomplete = Some("directory-entry limit");
+                break;
             }
             result.counts.visited += 1;
-            let entry = match entry {
-                Ok(e) => e,
-                Err(_) => {
-                    result.counts.unreadable += 1;
-                    continue;
-                }
+            let Ok(entry) = entry else {
+                result.counts.unreadable += 1;
+                continue;
             };
-            let path = entry.path();
+            let name = entry.file_name();
+            name_bytes += name.len();
+            if name_bytes > MAX_OUTPUT {
+                incomplete = Some("directory name memory limit");
+                break;
+            }
+            names.push(name);
+        }
+        names.sort_unstable();
+        let children = stack.len();
+        for name in names {
+            check(cancel)?;
+            let path = folder.join(name);
             let cost = path.as_os_str().as_encoded_bytes().len();
             if cost > MAX_PATH {
                 result.counts.unreadable += 1;
@@ -329,7 +373,7 @@ fn scan_limited(query: &Query, cancel: &AtomicBool, limits: Limits) -> Result<Re
                 result.truncated = Some("file limit");
                 break 'directories;
             }
-            if metadata.len() as usize >= budget {
+            if metadata.len() as usize > budget {
                 result.truncated = Some("cumulative read limit");
                 break 'directories;
             }
@@ -338,11 +382,11 @@ fn scan_limited(query: &Query, cancel: &AtomicBool, limits: Limits) -> Result<Re
                 Ok(file) => file,
                 Err(error) => {
                     check(cancel)?;
-                    if budget == 0 {
+                    if error == "Cumulative search read limit reached" {
                         result.truncated = Some("cumulative read limit");
                         break 'directories;
                     }
-                    if error == "Not UTF-8 text" || error == "Binary control bytes in text file" {
+                    if error == "Not script text" {
                         result.counts.binary += 1;
                     } else {
                         result.counts.unreadable += 1;
@@ -350,50 +394,103 @@ fn scan_limited(query: &Query, cancel: &AtomicBool, limits: Limits) -> Result<Re
                     continue;
                 }
             };
-            let text_digest = blake3::hash(file.text.as_bytes());
+            let text = file.text.as_str();
+            let bytes = text.as_bytes();
             let path = Arc::new(path);
+            let mut digests = None;
             let mut start = 0;
+            let mut scanned = 0;
             let mut line_number = 1;
-            while start < file.text.len() {
-                check(cancel)?;
-                let end = file.text[start..]
-                    .find(['\r', '\n'])
-                    .map_or(file.text.len(), |n| start + n);
-                let line = &file.text[start..end];
-                for found in matcher.find_iter(line) {
+            let mut line_end = None;
+            // Queries hold no line breaks, so a match never spans lines: scan
+            // the whole text and locate lines only up to each match.
+            // Only Kelvin sign and long s fold to ASCII under Unicode simple
+            // folding. Other UTF-8 bytes can stay in place during ASCII folding.
+            let mut ascii;
+            let mut unicode;
+            let matches: &mut dyn Iterator<Item = Range<usize>> = if let Some(finder) = &finder
+                && (!check_unicode
+                    || text.is_ascii()
+                    || (memchr::memmem::find(bytes, "K".as_bytes()).is_none()
+                        && memchr::memmem::find(bytes, "ſ".as_bytes()).is_none()))
+            {
+                folded.clear();
+                // Reuse one bounded buffer across files. Hits, digests and
+                // previews always use the original decoded text.
+                folded
+                    .try_reserve_exact(bytes.len())
+                    .map_err(|_| "Cannot allocate text search buffer")?;
+                for chunk in bytes.chunks(65536) {
                     check(cancel)?;
-                    let context = context(line, found.start());
-                    let cost = std::mem::size_of::<Hit>()
-                        + context.len()
-                        + path.as_os_str().as_encoded_bytes().len();
-                    if result.hits.len() == limits.results || output_bytes + cost > limits.output {
-                        result.truncated = Some("result limit");
-                        break 'directories;
+                    folded.extend(chunk.iter().map(u8::to_ascii_lowercase));
+                }
+                ascii = finder
+                    .find_iter(&folded)
+                    .map(|at| at..at + query.text.len());
+                &mut ascii
+            } else {
+                unicode = matcher.find_iter(text).map(|m| m.range());
+                &mut unicode
+            };
+            for found in matches {
+                check(cancel)?;
+                let gap = &bytes[scanned..found.start];
+                // Count line feeds in bulk. Only bare CRs add another
+                // line, including the last byte of a gap before a match.
+                if gap.len() >= 1024 {
+                    if let Some(last) = memchr::memrchr2(b'\r', b'\n', gap) {
+                        start = scanned + last + 1;
+                        line_number += memchr::memchr_iter(b'\n', gap).count();
+                        line_number += memchr::memchr_iter(b'\r', gap)
+                            .filter(|&pos| gap.get(pos + 1) != Some(&b'\n'))
+                            .count();
+                        line_end = None;
                     }
-                    output_bytes += cost;
-                    result.hits.push(Hit {
-                        path: path.clone(),
-                        root: root.clone(),
-                        raw_digest: file.raw_digest,
-                        text_digest,
-                        text_len: file.text.len(),
-                        bytes: start + found.start()..start + found.end(),
-                        line: line_number,
-                        context,
-                    });
+                } else {
+                    for n in memchr::memchr2_iter(b'\r', b'\n', gap) {
+                        let end = scanned + n;
+                        start = end + 1;
+                        if bytes[end] == b'\n' && end > 0 && bytes[end - 1] == b'\r' {
+                            continue;
+                        }
+                        line_number += 1;
+                        line_end = None;
+                    }
                 }
-                if end == file.text.len() {
-                    break;
+                // Kept across hits: one long line must not be rescanned per hit.
+                scanned = found.end;
+                let end = *line_end.get_or_insert_with(|| {
+                    memchr::memchr2(b'\r', b'\n', &bytes[found.end..])
+                        .map_or(text.len(), |n| found.end + n)
+                });
+                let context = context(&text[start..end], found.start - start);
+                let cost = std::mem::size_of::<Hit>()
+                    + context.len()
+                    + path.as_os_str().as_encoded_bytes().len();
+                if result.hits.len() == limits.results || output_bytes + cost > limits.output {
+                    result.truncated = Some("result limit");
+                    break 'directories;
                 }
-                start = end + 1;
-                if file.text.as_bytes()[end] == b'\r'
-                    && file.text.as_bytes().get(start) == Some(&b'\n')
-                {
-                    start += 1;
-                }
-                line_number += 1;
+                output_bytes += cost;
+                let (raw_digest, text_digest) = *digests.get_or_insert_with(|| file.digests());
+                result.hits.push(Hit {
+                    path: path.clone(),
+                    root: root.clone(),
+                    raw_digest,
+                    text_digest,
+                    text_len: text.len(),
+                    bytes: found,
+                    line: line_number,
+                    context,
+                });
             }
         }
+        if incomplete.is_some() {
+            result.truncated = incomplete;
+            break;
+        }
+        // Pop the first child first, preserving the order of older siblings.
+        stack[children..].reverse();
     }
     check(cancel)?;
     result.counts.read_bytes = limits.read - budget;
@@ -404,10 +501,10 @@ fn scan_limited(query: &Query, cancel: &AtomicBool, limits: Limits) -> Result<Re
 }
 /// Revalidate on the worker immediately before the existing asynchronous Open.
 pub fn verify(hit: &Hit, cancel: &AtomicBool) -> Result<()> {
-    let text = read_text(&hit.root, &hit.path, cancel, &mut (MAX_FILE + 1))?;
+    let mut budget = MAX_FILE;
+    let text = read_text(&hit.root, &hit.path, cancel, &mut budget)?;
     if text.text.len() != hit.text_len
-        || text.raw_digest != hit.raw_digest
-        || blake3::hash(text.text.as_bytes()) != hit.text_digest
+        || text.digests() != (hit.raw_digest, hit.text_digest)
         || hit.bytes.start >= hit.bytes.end
         || text.text.get(hit.bytes.clone()).is_none()
     {

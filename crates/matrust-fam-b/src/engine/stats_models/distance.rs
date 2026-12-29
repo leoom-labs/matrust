@@ -194,30 +194,47 @@ impl Metric {
         start: usize,
     ) -> Result<Vec<f64>> {
         let mut d = vec![0.; xj.rows() - start];
-        let compute = |(chunk, output): (usize, &mut [f64])| -> Result<()> {
-            crate::dsp::check_cancel(cancel)?;
-            let mut point = vec![0.; xj.cols()];
-            for (i, result) in output.iter_mut().enumerate() {
-                let r = start + chunk * 256 + i;
-                for (c, v) in point.iter_mut().enumerate() {
-                    *v = xj.data()[r + c * xj.rows()];
-                }
-                *result = self.pair(xi, &point);
-            }
-            Ok(())
-        };
+        self.numeric_batch_into(cancel, xi, xj, start, &mut d)?;
+        Ok(d)
+    }
+    fn numeric_batch_into(
+        &self,
+        cancel: &std::sync::atomic::AtomicBool,
+        xi: &[f64],
+        xj: &Matrix,
+        start: usize,
+        d: &mut [f64],
+    ) -> Result<()> {
+        debug_assert_eq!(d.len(), xj.rows() - start);
         // Use only a caller-configured pool, and never spawn a nested pool.
         // The work threshold is benchmarked by examples/stats_models_probe.rs.
         if d.len().saturating_mul(xj.cols()) >= 262_144
             && crate::parallel::current_worker_count() > 1
         {
-            d.par_chunks_mut(256).enumerate().try_for_each(compute)?;
+            d.par_chunks_mut(256)
+                .enumerate()
+                .try_for_each(|(chunk, output)| -> Result<()> {
+                    crate::dsp::check_cancel(cancel)?;
+                    let mut point = vec![0.; xj.cols()];
+                    for (i, result) in output.iter_mut().enumerate() {
+                        let r = start + chunk * 256 + i;
+                        fill_row(xj, r, &mut point);
+                        *result = self.pair(xi, &point);
+                    }
+                    Ok(())
+                })?;
         } else {
-            for chunk in d.chunks_mut(256).enumerate() {
-                compute(chunk)?;
+            let mut point = vec![0.; xj.cols()];
+            for (chunk, output) in d.chunks_mut(256).enumerate() {
+                crate::dsp::check_cancel(cancel)?;
+                for (i, result) in output.iter_mut().enumerate() {
+                    let r = start + chunk * 256 + i;
+                    fill_row(xj, r, &mut point);
+                    *result = self.pair(xi, &point);
+                }
             }
         }
-        Ok(d)
+        Ok(())
     }
     pub(super) fn pair(&self, x: &[f64], y: &[f64]) -> f64 {
         if x.iter().chain(y).any(|v| v.is_nan()) {
@@ -471,22 +488,56 @@ pub(super) fn call(
     } else {
         vec![]
     };
+    if matches!(selection, Some((_, false)))
+        && metric.name == "euclidean"
+        && planar_neighbors(e, &x, &y, rows, false, &mut indices, &mut ds)?
+    {
+        return Ok(vec![
+            value(rows, y.rows(), ds)?,
+            value(rows, y.rows(), indices)?,
+        ]);
+    }
+    let mut query_row = if metric.handle.is_none() && y.rows() > 0 {
+        vec![0.; y.cols()]
+    } else {
+        Vec::new()
+    };
+    let mut distances_buf = if metric.handle.is_none() && selection.is_some() && y.rows() > 0 {
+        vec![0.; x.rows()]
+    } else {
+        Vec::new()
+    };
+    let mut scratch = SelectionScratch::default();
     for j in 0..y.rows() {
         e.check_cancel()?;
-        let distances = if let Some(full) = &custom {
-            full[j * x.rows()..(j + 1) * x.rows()].to_vec()
-        } else {
-            metric.batch(e, name, &row(&y, j), &x, out)?
-        };
         if let Some((k, largest)) = selection {
-            let mut order: Vec<_> = (0..x.rows()).collect();
-            sort_distances(&mut order, &distances, largest);
-            for i in 0..k {
-                ds[i + j * rows] = distances[order[i]];
-                indices[i + j * rows] = (order[i] + 1) as f64;
-            }
+            let distances: &[f64] = if let Some(full) = &custom {
+                &full[j * x.rows()..(j + 1) * x.rows()]
+            } else {
+                fill_row(&y, j, &mut query_row);
+                metric.numeric_batch_into(&e.cancel, &query_row, &x, 0, &mut distances_buf)?;
+                &distances_buf
+            };
+            let col_offset = j * rows;
+            select_top_k_range(
+                distances,
+                k,
+                largest,
+                &mut scratch,
+                &mut ds[col_offset..col_offset + k],
+                &mut indices[col_offset..col_offset + k],
+            );
+        } else if let Some(full) = &custom {
+            ds[j * rows..(j + 1) * rows].copy_from_slice(&full[j * x.rows()..(j + 1) * x.rows()]);
         } else {
-            ds[j * rows..(j + 1) * rows].copy_from_slice(&distances);
+            fill_row(&y, j, &mut query_row);
+            metric.numeric_batch_into(
+                &e.cancel,
+                &query_row,
+                &x,
+                0,
+                &mut ds[j * rows..(j + 1) * rows],
+            )?;
         }
     }
     let mut result = vec![value(rows, y.rows(), ds)?];
@@ -565,21 +616,393 @@ fn squareform(e: &Engine, a: &[Value]) -> Result<Vec<Value>> {
     }
     Ok(vec![value(1, n, data)?])
 }
+const LOW_K_HEAP_LIMIT: usize = 64;
+
+#[derive(Default)]
+struct SelectionScratch {
+    heap: Vec<(usize, f64)>,
+    order: Vec<usize>,
+    ties: Vec<usize>,
+}
+
+#[inline]
+fn fill_row(m: &Matrix, r: usize, buf: &mut [f64]) {
+    let rows = m.rows();
+    let data = m.data();
+    for (c, v) in buf.iter_mut().enumerate() {
+        *v = data[r + c * rows];
+    }
+}
+
+#[inline]
+fn cmp_distance_entry(i: usize, di: f64, j: usize, dj: f64, largest: bool) -> std::cmp::Ordering {
+    let cmp = match (di.is_nan(), dj.is_nan()) {
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        _ => {
+            if largest {
+                dj.total_cmp(&di)
+            } else {
+                di.total_cmp(&dj)
+            }
+        }
+    };
+    cmp.then_with(|| i.cmp(&j))
+}
+
 fn sort_distances(order: &mut [usize], d: &[f64], largest: bool) {
-    order.sort_by(|&i, &j| {
-        let cmp = match (d[i].is_nan(), d[j].is_nan()) {
-            (true, false) => std::cmp::Ordering::Greater,
-            (false, true) => std::cmp::Ordering::Less,
-            _ => {
-                if largest {
-                    d[j].total_cmp(&d[i])
-                } else {
-                    d[i].total_cmp(&d[j])
+    order.sort_by(|&i, &j| cmp_distance_entry(i, d[i], j, d[j], largest));
+}
+
+#[inline]
+fn sift_down_worst(heap: &mut [(usize, f64)], mut pos: usize, largest: bool) {
+    let len = heap.len();
+    loop {
+        let left = 2 * pos + 1;
+        if left >= len {
+            break;
+        }
+        let right = left + 1;
+        let worst = if right < len
+            && cmp_distance_entry(
+                heap[right].0,
+                heap[right].1,
+                heap[left].0,
+                heap[left].1,
+                largest,
+            )
+            .is_gt()
+        {
+            right
+        } else {
+            left
+        };
+        if cmp_distance_entry(
+            heap[worst].0,
+            heap[worst].1,
+            heap[pos].0,
+            heap[pos].1,
+            largest,
+        )
+        .is_gt()
+        {
+            heap.swap(pos, worst);
+            pos = worst;
+        } else {
+            break;
+        }
+    }
+}
+
+/// Balanced 2-D Euclidean search. The tree is a permutation of the source
+/// rows, with each internal node at its slice's midpoint. A split plane
+/// gives a lower bound in the original units, even for very large values.
+struct PlanarNeighbors<'a> {
+    x: &'a Matrix,
+    k: usize,
+    heap: Vec<(usize, f64)>,
+    visited: usize,
+}
+
+impl PlanarNeighbors<'_> {
+    fn partition(e: &Engine, x: &Matrix, ids: &mut [usize], axis: usize) -> Result<()> {
+        if ids.len() <= 8 {
+            return Ok(());
+        }
+        e.check_cancel()?;
+        let col = &x.data()[axis * x.rows()..];
+        let (left, _, right) = ids.select_nth_unstable_by(ids.len() / 2, |&a, &b| {
+            col[a].total_cmp(&col[b]).then(a.cmp(&b))
+        });
+        Self::partition(e, x, left, 1 - axis)?;
+        Self::partition(e, x, right, 1 - axis)
+    }
+
+    fn consider(&mut self, i: usize, q: [f64; 2]) {
+        let dx = q[0] - self.x.data()[i];
+        let dy = q[1] - self.x.data()[i + self.x.rows()];
+        // The first hypot(0, dx) in Metric::pair is exactly abs(dx).
+        let d = dx.abs().hypot(dy);
+        if self.heap.len() < self.k {
+            self.heap.push((i, d));
+            if self.heap.len() == self.k {
+                for j in (0..self.k / 2).rev() {
+                    sift_down_worst(&mut self.heap, j, false);
                 }
             }
+        } else if cmp_distance_entry(i, d, self.heap[0].0, self.heap[0].1, false).is_lt() {
+            self.heap[0] = (i, d);
+            sift_down_worst(&mut self.heap, 0, false);
+        }
+    }
+
+    fn visit(&mut self, e: &Engine, ids: &[usize], q: [f64; 2], axis: usize) -> Result<()> {
+        self.visited += 1;
+        if self.visited.is_multiple_of(128) {
+            e.check_cancel()?;
+        }
+        if ids.len() <= 8 {
+            for &i in ids {
+                self.consider(i, q);
+            }
+            return Ok(());
+        }
+        let (left, rest) = ids.split_at(ids.len() / 2);
+        let (i, right) = rest.split_first().unwrap();
+        let delta = q[axis] - self.x.data()[i + axis * self.x.rows()];
+        let (near, far) = if delta < 0. {
+            (left, right)
+        } else {
+            (right, left)
         };
-        cmp.then(i.cmp(&j))
-    });
+        self.visit(e, near, q, 1 - axis)?;
+        // Equality must be searched too: a smaller original row can win.
+        if self.heap.len() < self.k || delta.abs() <= self.heap[0].1 {
+            self.consider(*i, q);
+            self.visit(e, far, q, 1 - axis)?;
+        }
+        Ok(())
+    }
+}
+
+/// Fill either K-by-query (pdist2) or query-by-K (knnsearch) outputs.
+/// The permutation replaces the ordinary full distance scratch vector.
+fn planar_neighbors(
+    e: &Engine,
+    x: &Matrix,
+    y: &Matrix,
+    k: usize,
+    query_rows: bool,
+    idx: &mut [f64],
+    dist: &mut [f64],
+) -> Result<bool> {
+    if x.cols() != 2
+        || !(1..=16).contains(&k)
+        || !(256..=32768).contains(&x.rows())
+        || y.rows() < 64
+        || x.rows().saturating_mul(y.rows()) < 131072
+        || e.preflight_elements(x.rows() + 2 * k).is_err()
+    {
+        return Ok(false);
+    }
+    for chunk in x.data().chunks(4096).chain(y.data().chunks(4096)) {
+        e.check_cancel()?;
+        if !chunk.iter().all(|v| v.is_finite()) {
+            return Ok(false);
+        }
+    }
+    let mut ids: Vec<_> = (0..x.rows()).collect();
+    PlanarNeighbors::partition(e, x, &mut ids, 0)?;
+    let mut search = PlanarNeighbors {
+        x,
+        k,
+        heap: Vec::with_capacity(k),
+        visited: 0,
+    };
+    for j in 0..y.rows() {
+        e.check_cancel()?;
+        search.heap.clear();
+        search.visit(e, &ids, [y.data()[j], y.data()[j + y.rows()]], 0)?;
+        search
+            .heap
+            .sort_unstable_by(|&(a, da), &(b, db)| cmp_distance_entry(a, da, b, db, false));
+        for (r, &(i, d)) in search.heap.iter().enumerate() {
+            let at = if query_rows {
+                j + r * y.rows()
+            } else {
+                r + j * k
+            };
+            idx[at] = (i + 1) as f64;
+            dist[at] = d;
+        }
+    }
+    Ok(true)
+}
+
+fn select_top_k_range(
+    d: &[f64],
+    k: usize,
+    largest: bool,
+    scratch: &mut SelectionScratch,
+    out_d: &mut [f64],
+    out_i: &mut [f64],
+) {
+    let m = d.len();
+    debug_assert!(k >= 1 && k <= m);
+    if k == 1 {
+        let mut best_i = 0;
+        let mut best_d = d[0];
+        for (i, &di) in d.iter().enumerate().skip(1) {
+            if cmp_distance_entry(i, di, best_i, best_d, largest).is_lt() {
+                best_i = i;
+                best_d = di;
+            }
+        }
+        out_d[0] = best_d;
+        out_i[0] = (best_i + 1) as f64;
+        return;
+    }
+    if k <= LOW_K_HEAP_LIMIT && k.saturating_mul(4) < m {
+        scratch.heap.clear();
+        scratch.heap.extend((0..k).map(|i| (i, d[i])));
+        for pos in (0..k / 2).rev() {
+            sift_down_worst(&mut scratch.heap, pos, largest);
+        }
+        for (i, &di) in d.iter().enumerate().skip(k) {
+            let (worst_i, worst_d) = scratch.heap[0];
+            if cmp_distance_entry(i, di, worst_i, worst_d, largest).is_lt() {
+                scratch.heap[0] = (i, di);
+                sift_down_worst(&mut scratch.heap, 0, largest);
+            }
+        }
+        scratch
+            .heap
+            .sort_unstable_by(|&(i, di), &(j, dj)| cmp_distance_entry(i, di, j, dj, largest));
+        for (slot, &(i, di)) in scratch.heap.iter().enumerate() {
+            out_d[slot] = di;
+            out_i[slot] = (i + 1) as f64;
+        }
+        return;
+    }
+    scratch.order.clear();
+    scratch.order.extend(0..m);
+    if k < m {
+        scratch.order.select_nth_unstable_by(k - 1, |&i, &j| {
+            cmp_distance_entry(i, d[i], j, d[j], largest)
+        });
+        scratch.order[..k].sort_unstable_by(|&i, &j| cmp_distance_entry(i, d[i], j, d[j], largest));
+    } else {
+        sort_distances(&mut scratch.order, d, largest);
+    }
+    for (slot, &i) in scratch.order[..k].iter().enumerate() {
+        out_d[slot] = d[i];
+        out_i[slot] = (i + 1) as f64;
+    }
+}
+
+fn select_knn_indices<'a>(
+    keep: &[usize],
+    d: &[f64],
+    k: usize,
+    ties: bool,
+    scratch: &'a mut SelectionScratch,
+) -> &'a [usize] {
+    let m = keep.len();
+    debug_assert!(k >= 1 && k <= m);
+    if k == 1 {
+        let mut best_i = keep[0];
+        let mut best_d = d[best_i];
+        let mut has_tie = false;
+        for &i in &keep[1..] {
+            let di = d[i];
+            if cmp_distance_entry(i, di, best_i, best_d, false).is_lt() {
+                has_tie = di == best_d;
+                best_i = i;
+                best_d = di;
+            } else if ties && di == best_d {
+                has_tie = true;
+            }
+        }
+        scratch.ties.clear();
+        if ties && has_tie {
+            for &i in keep {
+                if d[i] == best_d {
+                    scratch.ties.push(i);
+                }
+            }
+            if best_d == 0. && scratch.ties.len() > 1 {
+                sort_distances(&mut scratch.ties, d, false);
+            }
+        } else {
+            scratch.ties.push(best_i);
+        }
+        return &scratch.ties;
+    }
+    if k <= LOW_K_HEAP_LIMIT && k.saturating_mul(4) < m {
+        scratch.heap.clear();
+        scratch.heap.extend(keep[..k].iter().map(|&i| (i, d[i])));
+        for pos in (0..k / 2).rev() {
+            sift_down_worst(&mut scratch.heap, pos, false);
+        }
+        let mut min_rejected: Option<f64> = None;
+        for &i in &keep[k..] {
+            let di = d[i];
+            let (worst_i, worst_d) = scratch.heap[0];
+            if cmp_distance_entry(i, di, worst_i, worst_d, false).is_lt() {
+                if ties && !worst_d.is_nan() {
+                    min_rejected = Some(match min_rejected {
+                        Some(cur) if cur <= worst_d => cur,
+                        _ => worst_d,
+                    });
+                }
+                scratch.heap[0] = (i, di);
+                sift_down_worst(&mut scratch.heap, 0, false);
+            } else if ties && !di.is_nan() {
+                min_rejected = Some(match min_rejected {
+                    Some(cur) if cur <= di => cur,
+                    _ => di,
+                });
+            }
+        }
+        scratch
+            .heap
+            .sort_unstable_by(|&(i, di), &(j, dj)| cmp_distance_entry(i, di, j, dj, false));
+        scratch.ties.clear();
+        scratch.ties.extend(scratch.heap.iter().map(|&(i, _)| i));
+        if ties {
+            let (cutoff_i, cutoff_d) = scratch.heap[k - 1];
+            if !cutoff_d.is_nan() && min_rejected == Some(cutoff_d) {
+                let extra_start = scratch.ties.len();
+                if cutoff_d == 0. {
+                    for &i in keep {
+                        let di = d[i];
+                        if di == 0. && cmp_distance_entry(i, di, cutoff_i, cutoff_d, false).is_gt()
+                        {
+                            scratch.ties.push(i);
+                        }
+                    }
+                    if scratch.ties.len() > extra_start + 1 {
+                        sort_distances(&mut scratch.ties[extra_start..], d, false);
+                    }
+                } else {
+                    let start = keep.partition_point(|&i| i <= cutoff_i);
+                    for &i in &keep[start..] {
+                        if d[i] == cutoff_d {
+                            scratch.ties.push(i);
+                        }
+                    }
+                }
+            }
+        }
+        return &scratch.ties;
+    }
+    scratch.order.clear();
+    scratch.order.extend_from_slice(keep);
+    if k < m {
+        scratch
+            .order
+            .select_nth_unstable_by(k - 1, |&i, &j| cmp_distance_entry(i, d[i], j, d[j], false));
+        scratch.order[..k].sort_unstable_by(|&i, &j| cmp_distance_entry(i, d[i], j, d[j], false));
+        if ties {
+            let cutoff_d = d[scratch.order[k - 1]];
+            let mut count = k;
+            if !cutoff_d.is_nan() {
+                for pos in k..m {
+                    if d[scratch.order[pos]] == cutoff_d {
+                        scratch.order.swap(count, pos);
+                        count += 1;
+                    }
+                }
+                if count > k + 1 {
+                    sort_distances(&mut scratch.order[k..count], d, false);
+                }
+            }
+            return &scratch.order[..count];
+        }
+        return &scratch.order[..k];
+    }
+    sort_distances(&mut scratch.order, d, false);
+    &scratch.order
 }
 fn knn(e: &mut Engine, a: &[Value], out: &mut Execution) -> Result<Vec<Value>> {
     if a.len() < 2 {
@@ -627,37 +1050,86 @@ fn knn(e: &mut Engine, a: &[Value], out: &mut Execution) -> Result<Vec<Value>> {
     if ties && y.rows() > crate::script_containers::MAX_CELL_SLOTS {
         return Err("knnsearch: cell output too large".into());
     }
-    let mut idx = vec![f64::NAN; k * y.rows()];
-    let mut dist = idx.clone();
-    let mut icell = Vec::new();
-    let mut dcell = Vec::new();
+    let mut idx = if ties {
+        Vec::new()
+    } else {
+        vec![f64::NAN; k * y.rows()]
+    };
+    let mut dist = if ties { Vec::new() } else { idx.clone() };
+    if !ties
+        && metric.name == "euclidean"
+        && planar_neighbors(e, &x, &y, k, true, &mut idx, &mut dist)?
+    {
+        return Ok(vec![value(y.rows(), k, idx)?, value(y.rows(), k, dist)?]);
+    }
+    let mut icell = if ties {
+        Vec::with_capacity(y.rows())
+    } else {
+        Vec::new()
+    };
+    let mut dcell = if ties {
+        Vec::with_capacity(y.rows())
+    } else {
+        Vec::new()
+    };
+    let mut query_row = if y.rows() > 0 {
+        vec![0.; y.cols()]
+    } else {
+        Vec::new()
+    };
+    let mut distances_buf = if metric.handle.is_none() && y.rows() > 0 {
+        vec![0.; x.rows()]
+    } else {
+        Vec::new()
+    };
+    let mut scratch = SelectionScratch::default();
     for j in 0..y.rows() {
         e.check_cancel()?;
-        let d = metric.batch(e, "knnsearch", &row(&y, j), &x, out)?;
-        let mut order = keep.clone();
-        sort_distances(&mut order, &d, false);
+        fill_row(&y, j, &mut query_row);
+        let query_has_nan = query_row.iter().any(|v| v.is_nan());
+        let custom_d = if metric.handle.is_some() {
+            Some(metric.batch(e, "knnsearch", &query_row, &x, out)?)
+        } else {
+            None
+        };
+        if query_has_nan {
+            if ties {
+                icell.push(Arc::new(Array::Numeric(Matrix::from_column_vec(
+                    1,
+                    0,
+                    Vec::new(),
+                )?)));
+                dcell.push(Arc::new(Array::Numeric(Matrix::from_column_vec(
+                    1,
+                    0,
+                    Vec::new(),
+                )?)));
+            }
+            continue;
+        }
+        let d: &[f64] = if let Some(custom_d) = &custom_d {
+            custom_d
+        } else {
+            metric.numeric_batch_into(&e.cancel, &query_row, &x, 0, &mut distances_buf)?;
+            &distances_buf
+        };
+        let selected = select_knn_indices(&keep, d, k, ties, &mut scratch);
         if ties {
-            let mut count = k;
-            while count < order.len() && d[order[count]] == d[order[k - 1]] {
-                count += 1;
-            }
-            if row(&y, j).iter().any(|v| v.is_nan()) {
-                count = 0;
-            }
+            let count = selected.len();
             icell.push(Arc::new(Array::Numeric(Matrix::from_column_vec(
                 1,
                 count,
-                order[..count].iter().map(|i| (i + 1) as f64).collect(),
+                selected.iter().map(|i| (i + 1) as f64).collect(),
             )?)));
             dcell.push(Arc::new(Array::Numeric(Matrix::from_column_vec(
                 1,
                 count,
-                order[..count].iter().map(|&i| d[i]).collect(),
+                selected.iter().map(|&i| d[i]).collect(),
             )?)));
-        } else if !row(&y, j).iter().any(|v| v.is_nan()) {
-            for i in 0..k {
-                idx[j + i * y.rows()] = (order[i] + 1) as f64;
-                dist[j + i * y.rows()] = d[order[i]];
+        } else {
+            for (i, &row_idx) in selected.iter().enumerate() {
+                idx[j + i * y.rows()] = (row_idx + 1) as f64;
+                dist[j + i * y.rows()] = d[row_idx];
             }
         }
     }

@@ -85,6 +85,9 @@ fn control_lti_older_value_decodes_with_default_properties() {
         "InputDelay",
         "OutputDelay",
         "IODelay",
+        "InputUnit",
+        "OutputUnit",
+        "TimeUnit",
     ] {
         g = g.without_field(property, &cancel).unwrap();
     }
@@ -503,4 +506,64 @@ fn control_lti_case_insensitive_and_prefix_property_resolution() {
             );
         }
     }
+}
+
+/// Signal units are labels: they follow their port through every operation and
+/// never change a number.
+#[test]
+fn control_lti_units_follow_the_signals() {
+    let e = run(concat!(
+        "g=tf(1,[1 1],'InputUnit','V','OutputUnit',\"rad/s\",'TimeUnit','minutes'); ",
+        "h=ss(-2,1,1,0,'InputUnit','rad/s','OutputUnit','A','TimeUnit','minutes'); ",
+        "assert(isequal(g.InputUnit,{'V'}) && isequal(g.OutputUnit,{'rad/s'}) && strcmp(g.TimeUnit,'minutes')); ",
+        "p=tf(1,[1 1]); assert(isequal(p.InputUnit,{''}) && isequal(p.OutputUnit,{''}) && strcmp(p.TimeUnit,'seconds')); ",
+        "s=series(g,h); assert(isequal(s.InputUnit,{'V'}) && isequal(s.OutputUnit,{'A'}) && strcmp(s.TimeUnit,'minutes')); ",
+        "f=feedback(h,1); assert(isequal(f.InputUnit,{'rad/s'}) && isequal(f.OutputUnit,{'A'}) && strcmp(f.TimeUnit,'minutes')); ",
+        "i=inv(tf([1 1],[1 2],'InputUnit','V','OutputUnit','A')); assert(isequal(i.InputUnit,{'A'}) && isequal(i.OutputUnit,{'V'})); ",
+        "k=0.5*g; assert(isequal(k.InputUnit,{'V'}) && strcmp(k.TimeUnit,'minutes')); ",
+        "for m={ss(g),zpk(g),c2d(g,0.5),tf(ss(g))}, assert(isequal(m{1}.InputUnit,{'V'}) && isequal(m{1}.OutputUnit,{'rad/s'}) && strcmp(m{1}.TimeUnit,'minutes')); end; ",
+        "w=[g h]; assert(isequal(w.InputUnit,{'V';'rad/s'}) && isequal(w.OutputUnit,{''}) && strcmp(w.TimeUnit,'minutes')); ",
+        "M=ss(-eye(2),eye(2),eye(2),zeros(2),'OutputUnit',{'m','K'}); assert(isequal(M.OutputUnit,{'m';'K'}) && isequal(M.InputUnit,{'';''})); ",
+        "r=M(2,:); assert(isequal(r.OutputUnit,{'K'})); M.InputUnit={'N','W'}; c=M(:,2); assert(isequal(c.InputUnit,{'W'})); ",
+        "y=step(g,0:0.5:1); q=step(p,0:0.5:1); same=isequal(y,q); ",
+    ));
+    close(&e, "same", &[1.], 0.);
+}
+
+#[test]
+fn control_lti_time_unit_is_checked_and_shown() {
+    let mut e = run("g=tf(1,[1 1]); g.TimeUnit='Hours'; d=c2d(g,0.5);");
+    let display = e.execute("disp(d)").unwrap().output.join("\n");
+    assert!(display.contains("Sample time: 0.5 hours"), "{display}");
+    let table = e.execute("damp(g)").unwrap().output.join("\n");
+    assert!(
+        table.contains("(rad/hours)") && !table.contains("seconds"),
+        "{table}"
+    );
+    for (code, needle) in [
+        (
+            "g.TimeUnit='fortnights';",
+            "TimeUnit must be one of: nanoseconds",
+        ),
+        ("g.TimeUnit=60;", "TimeUnit must be one of"),
+        (
+            "g.InputUnit={'V','A'};",
+            "InputUnit must have one unit per channel",
+        ),
+        (
+            "g.OutputUnit=3;",
+            "OutputUnit must have one unit per channel",
+        ),
+        (
+            "x=g+tf(1,[1 2]);",
+            "time units must agree: hours and seconds",
+        ),
+        ("x=feedback(g,tf(1,[1 2]));", "time units must agree"),
+        ("x=[g tf(1,[1 2])];", "time units must agree"),
+    ] {
+        let err = e.execute(code).unwrap_err();
+        assert!(err.contains(needle), "{code}: {err}");
+    }
+    e.execute("x=2*g+1; assert(strcmp(x.TimeUnit,'hours'));")
+        .unwrap();
 }

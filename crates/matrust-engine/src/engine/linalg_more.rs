@@ -3,6 +3,7 @@
 use super::{Engine, Execution, Value};
 use crate::{Array, CharacterRow, Complex64 as C64, ComplexMatrix, Matrix, Result, StructArray};
 use nalgebra::{DMatrix, linalg::Schur};
+use std::sync::{Arc, Weak};
 
 const NAMES: &[&str] = &[
     "rref",
@@ -2535,16 +2536,63 @@ fn lax_strict_lower_zero(data: &[f64], n: usize) -> bool {
     true
 }
 
-fn lax_col_norm1(data: &[f64], n: usize) -> f64 {
-    let mut max = 0.0;
-    for j in 0..n {
-        let mut sum = 0.0;
-        for v in &data[j * n..(j + 1) * n] {
-            sum += v.abs();
-        }
-        max = f64::max(max, sum);
+/// Check finiteness and column dominance while computing the matrix 1-norm.
+/// Four independent accumulators preserve the order of each column sum.
+/// Dispatching this short pass to the worker pool hurt end-to-end solve times.
+fn lax_column_metrics(data: &[f64], n: usize) -> Option<(f64, bool)> {
+    if n == 0 {
+        return Some((0., false));
     }
-    max
+    let mut norm = 0.0_f64;
+    let mut margin = f64::INFINITY;
+    let mut local = 0;
+    while local + 4 <= n {
+        let c0 = &data[local * n..(local + 1) * n];
+        let c1 = &data[(local + 1) * n..(local + 2) * n];
+        let c2 = &data[(local + 2) * n..(local + 3) * n];
+        let c3 = &data[(local + 3) * n..(local + 4) * n];
+        let (mut s0, mut s1, mut s2, mut s3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+        for i in 0..n {
+            s0 += c0[i].abs();
+            s1 += c1[i].abs();
+            s2 += c2[i].abs();
+            s3 += c3[i].abs();
+        }
+        if !(s0.is_finite() && s1.is_finite() && s2.is_finite() && s3.is_finite()) {
+            return None;
+        }
+        norm = norm.max(s0).max(s1).max(s2).max(s3);
+        let j = local;
+        let d0 = c0[j].abs();
+        let d1 = c1[j + 1].abs();
+        let d2 = c2[j + 2].abs();
+        let d3 = c3[j + 3].abs();
+        margin = margin
+            .min(d0 - (s0 - d0))
+            .min(d1 - (s1 - d1))
+            .min(d2 - (s2 - d2))
+            .min(d3 - (s3 - d3));
+        local += 4;
+    }
+    while local < n {
+        let col = &data[local * n..(local + 1) * n];
+        let sum = col.iter().map(|v| v.abs()).sum::<f64>();
+        if !sum.is_finite() {
+            return None;
+        }
+        norm = norm.max(sum);
+        let diag = col[local].abs();
+        margin = margin.min(diag - (sum - diag));
+        local += 1;
+    }
+    // Varah's diagonal dominance bound on A^T gives ||inv(A)||_1 <=
+    // 1 / min_j (|a_jj| - sum_{i != j} |a_ij|). Only skip estimation
+    // far from the EPSILON warning threshold and at moderate scale.
+    // 1e-6 exceeds column summation error by orders of magnitude even
+    // for the largest square matrix permitted by MAX_ELEMENTS.
+    let dominant =
+        (TRI_BOUND_MIN_SCALE..=TRI_BOUND_MAX_SCALE).contains(&norm) && margin > 1e-6 * norm;
+    Some((norm, dominant))
 }
 
 const TRI_BOUND_MIN_SCALE: f64 = 1e-100;
@@ -2646,49 +2694,79 @@ fn lax_faer_triangular_apply(
     DMatrix::from_column_slice(n, k, &x)
 }
 
-fn lax_faer_lu_apply(
-    lu: &[f64],
-    perm_fwd: &[usize],
-    perm_bwd: &[usize],
-    rhs: &DMatrix<f64>,
-    transpose: bool,
-    par: faer::Par,
-) -> DMatrix<f64> {
-    use faer::dyn_stack::{MemBuffer, MemStack};
-    let n = rhs.nrows();
-    let k = rhs.ncols();
-    let mut x = rhs.as_slice().to_vec();
-    let req = if transpose {
-        faer::linalg::lu::partial_pivoting::solve::solve_transpose_in_place_scratch::<usize, f64>(
-            n, k, par,
-        )
-    } else {
-        faer::linalg::lu::partial_pivoting::solve::solve_in_place_scratch::<usize, f64>(n, k, par)
-    };
-    let mut mem = MemBuffer::new(req);
-    let perm = faer::perm::PermRef::new_checked(perm_fwd, perm_bwd, n);
-    let lu_ref = faer::MatRef::from_column_major_slice(lu, n, n);
-    let xm = faer::MatMut::from_column_major_slice_mut(&mut x, n, k);
-    if transpose {
-        faer::linalg::lu::partial_pivoting::solve::solve_transpose_in_place(
-            lu_ref,
-            lu_ref,
-            perm,
-            xm,
-            par,
-            MemStack::new(&mut mem),
-        );
-    } else {
-        faer::linalg::lu::partial_pivoting::solve::solve_in_place(
-            lu_ref,
-            lu_ref,
-            perm,
-            xm,
-            par,
-            MemStack::new(&mut mem),
-        );
+/// One validated factorization per engine. Cloning an engine shares the factors.
+/// A weak key neither retains the coefficients nor permits an in-place edit
+/// behind our back. A copy-on-write edit gets a different allocation. Keeping
+/// the weak reference alive prevents pointer reuse after the source is dropped.
+pub(super) struct DenseLu {
+    source: Weak<DMatrix<f64>>,
+    lu: Vec<f64>,
+    perm_fwd: Vec<usize>,
+    perm_bwd: Vec<usize>,
+}
+
+// Helpers and closures borrow caller-owned arrays. A scope change only
+// invalidates a cached factor when the last owner of its storage went away.
+pub(super) fn prune_lu(ext: &mut super::hooks::ExtStateMap) {
+    if ext
+        .get::<Arc<DenseLu>>()
+        .is_some_and(|f| f.source.strong_count() == 0)
+    {
+        ext.remove::<Arc<DenseLu>>();
     }
-    DMatrix::from_column_slice(n, k, &x)
+}
+
+// A weak key alone would block Matrix::write_unique and force a full copy
+// on the first edit after a solve. Drop it when editing the sole owner.
+// For shared coefficients keep the factors valid for the unmodified alias.
+pub(super) fn release_lu_for_write(ext: &mut super::hooks::ExtStateMap, a: &Matrix) {
+    // Reshape can preserve the same storage with different dimensions.
+    if a.len() >= LAX_FAER_SOLVE_MIN * LAX_FAER_SOLVE_MIN
+        && Arc::weak_count(&a.storage) != 0
+        && Arc::strong_count(&a.storage) == 1
+        && ext
+            .get::<Arc<DenseLu>>()
+            .is_some_and(|f| f.source.as_ptr() == Arc::as_ptr(&a.storage))
+    {
+        ext.remove::<Arc<DenseLu>>();
+    }
+}
+
+impl DenseLu {
+    fn eligible(a: &Matrix, limits: &super::Limits) -> bool {
+        // Bound the retained payload including both permutations. Do not keep
+        // a factor for transposes or other temporaries with no surviving owner.
+        let bytes = std::mem::size_of_val(a.data()) + 2 * a.rows() * size_of::<usize>();
+        bytes <= (8 << 20).min(limits.memory_bytes / 32) && Arc::strong_count(&a.storage) > 1
+    }
+
+    fn matches(&self, a: &Matrix) -> bool {
+        self.perm_fwd.len() == a.rows() && self.source.as_ptr() == Arc::as_ptr(&a.storage)
+    }
+
+    fn solve(&self, rhs: &[f64], transpose: bool) -> Vec<f64> {
+        use faer::dyn_stack::{MemBuffer, MemStack};
+        use faer::linalg::lu::partial_pivoting::solve;
+        let n = self.perm_fwd.len();
+        let k = rhs.len() / n;
+        let par = lax_faer_par();
+        let mut x = rhs.to_vec();
+        let req = if transpose {
+            solve::solve_transpose_in_place_scratch::<usize, f64>(n, k, par)
+        } else {
+            solve::solve_in_place_scratch::<usize, f64>(n, k, par)
+        };
+        let mut mem = MemBuffer::new(req);
+        let perm = faer::perm::PermRef::new_checked(&self.perm_fwd, &self.perm_bwd, n);
+        let lu = faer::MatRef::from_column_major_slice(&self.lu, n, n);
+        let xm = faer::MatMut::from_column_major_slice_mut(&mut x, n, k);
+        if transpose {
+            solve::solve_transpose_in_place(lu, lu, perm, xm, par, MemStack::new(&mut mem));
+        } else {
+            solve::solve_in_place(lu, lu, perm, xm, par, MemStack::new(&mut mem));
+        }
+        x
+    }
 }
 
 impl Engine {
@@ -2794,12 +2872,22 @@ impl Engine {
         if inverse && n == 1 && a.data()[0].is_finite() && a.data()[0] != 0. {
             return Ok(Matrix::scalar(1. / a.data()[0]));
         }
-        if n < LAX_FAER_SOLVE_MIN
-            || b.cols() == 0
-            || !lax_all_finite(a.data())
-            || !lax_all_finite(b.data())
-        {
+        if n < LAX_FAER_SOLVE_MIN || b.cols() == 0 || !lax_all_finite(b.data()) {
             return self.real_square_solve_nalgebra(a, b, inverse, out);
+        }
+        // Only non-triangular, warning-free solves populate the cache. A
+        // different right-hand side always gets a new solve and output charge.
+        if !inverse && let Some(factors) = self.ext.get::<Arc<DenseLu>>() {
+            if factors.matches(a) && DenseLu::eligible(a, &self.limits) {
+                let x = factors.solve(b.data(), false);
+                self.check_cancel()?;
+                return Matrix::from_column_vec(n, b.cols(), x);
+            }
+            // A triangular, temporary or warned solve may never install a
+            // replacement. Preserve live factors across those calls.
+            if factors.source.strong_count() == 0 {
+                self.ext.remove::<Arc<DenseLu>>();
+            }
         }
         self.real_square_solve_faer(a, b, inverse, out)
     }
@@ -2956,15 +3044,19 @@ impl Engine {
     ) -> Result<Matrix> {
         let n = a.rows();
         let data = a.data();
+        let Some((norm, dominant)) = lax_column_metrics(data, n) else {
+            return self.real_square_solve_nalgebra(a, b, inverse, out);
+        };
+        self.check_cancel()?;
         let lower = lax_strict_upper_zero(data, n);
         let upper = lax_strict_lower_zero(data, n);
         if !inverse && (lower || upper) {
             if (0..n).any(|i| data[i * n + i] == 0.0) {
                 return self.real_square_solve_nalgebra(a, b, inverse, out);
             }
-            return self.real_square_solve_faer_triangular(a, b, lower, out);
+            return self.real_square_solve_faer_triangular(a, b, lower, norm, out);
         }
-        self.real_square_solve_faer_lu(a, b, inverse, out)
+        self.real_square_solve_faer_lu(a, b, inverse, norm, dominant, out)
     }
 
     fn real_square_solve_faer_triangular(
@@ -2972,6 +3064,7 @@ impl Engine {
         a: &Matrix,
         b: &Matrix,
         lower: bool,
+        norm: f64,
         out: &mut Execution,
     ) -> Result<Matrix> {
         let n = a.rows();
@@ -2989,7 +3082,6 @@ impl Engine {
         }
         self.check_cancel()?;
         let data = a.data();
-        let norm = lax_col_norm1(data, n);
         let skip_hager = lax_triangular_inv_norm1_bound(data, n, lower, norm)
             .is_some_and(|bound| !lax_rcond_warns(norm, Some(bound)));
         if !skip_hager {
@@ -3009,6 +3101,8 @@ impl Engine {
         a: &Matrix,
         b: &Matrix,
         inverse: bool,
+        norm: f64,
+        dominant: bool,
         out: &mut Execution,
     ) -> Result<Matrix> {
         use faer::dyn_stack::{MemBuffer, MemStack};
@@ -3022,15 +3116,7 @@ impl Engine {
             usize,
             f64,
         >(n, n, par, Default::default());
-        let solve_req = faer::linalg::lu::partial_pivoting::solve::solve_in_place_scratch::<
-            usize,
-            f64,
-        >(n, nrhs, par);
-        let trans_req = faer::linalg::lu::partial_pivoting::solve::solve_transpose_in_place_scratch::<
-            usize,
-            f64,
-        >(n, 1, par);
-        let mut mem = MemBuffer::new(factor_req.or(solve_req).or(trans_req));
+        let mut mem = MemBuffer::new(factor_req);
         faer::linalg::lu::partial_pivoting::factor::lu_in_place(
             faer::MatMut::from_column_major_slice_mut(&mut lu, n, n),
             &mut perm_fwd,
@@ -3043,29 +3129,31 @@ impl Engine {
         if (0..n).any(|i| lu[i * n + i] == 0.0 || !lu[i * n + i].is_finite()) {
             return self.real_square_solve_nalgebra(a, b, inverse, out);
         }
-        let mut x = b.data().to_vec();
-        {
-            let perm = faer::perm::PermRef::new_checked(&perm_fwd, &perm_bwd, n);
-            let lu_ref = faer::MatRef::from_column_major_slice(&lu, n, n);
-            faer::linalg::lu::partial_pivoting::solve::solve_in_place(
-                lu_ref,
-                lu_ref,
-                perm,
-                faer::MatMut::from_column_major_slice_mut(&mut x, n, nrhs),
-                par,
-                MemStack::new(&mut mem),
-            );
-        }
+        drop(mem);
+        let factors = DenseLu {
+            source: Arc::downgrade(&a.storage),
+            lu,
+            perm_fwd,
+            perm_bwd,
+        };
+        let x = factors.solve(b.data(), false);
         self.check_cancel()?;
-        let estimate = self.lax_inverse_norm1(n, |v, transpose| {
-            Some(lax_faer_lu_apply(
-                &lu, &perm_fwd, &perm_bwd, v, transpose, par,
-            ))
-        })?;
-        let norm = lax_col_norm1(a.data(), n);
-        if lax_rcond_warns(norm, estimate) {
-            drop(x);
-            return self.real_square_solve_nalgebra(a, b, inverse, out);
+        if !dominant {
+            let estimate = self.lax_inverse_norm1(n, |v, transpose| {
+                Some(DMatrix::from_vec(
+                    n,
+                    v.ncols(),
+                    factors.solve(v.as_slice(), transpose),
+                ))
+            })?;
+            if lax_rcond_warns(norm, estimate) {
+                drop(x);
+                drop(factors);
+                return self.real_square_solve_nalgebra(a, b, inverse, out);
+            }
+        }
+        if !inverse && DenseLu::eligible(a, &self.limits) {
+            self.ext.insert(Arc::new(factors));
         }
         Matrix::from_column_vec(n, nrhs, x)
     }
@@ -3204,4 +3292,151 @@ pub fn eval_outputs_branch(
         return Ok(Some(outputs));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod column_metric_tests {
+    use super::lax_column_metrics;
+
+    #[test]
+    fn skip_condition_estimation_only_for_clear_column_dominance() {
+        // Column-major, including negative diagonals. The first matrix is
+        // column dominant but not row dominant. Its transpose must fail.
+        assert_eq!(
+            lax_column_metrics(&[-2., 1., 4., -8.], 2),
+            Some((12., true))
+        );
+        assert_eq!(
+            lax_column_metrics(&[-2., 4., 1., -8.], 2),
+            Some((9., false))
+        );
+        for matrix in [
+            [1., 1., 1., 1.],
+            [1., 1. - f64::EPSILON, 0., 1.],
+            [1., 0., 0., 1e-20],
+            [1e-200, 0., 0., 1e-200],
+            [1e200, 0., 0., 1e200],
+            [0.; 4],
+        ] {
+            assert!(!lax_column_metrics(&matrix, 2).unwrap().1);
+        }
+        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+            assert_eq!(lax_column_metrics(&[1., 0., x, x], 2), None);
+        }
+    }
+
+    #[test]
+    fn column_quartets_and_tails_match_ordered_scalar_sums() {
+        for n in [1usize, 3, 4, 5, 7, 65, 256, 300, 500] {
+            let mut data = vec![0.0; n * n];
+            for j in 0..n {
+                for i in 0..n {
+                    let mut v = ((i + 1) as f64 * 0.01 + (j + 1) as f64 * 0.02).sin();
+                    if i == j {
+                        v += n as f64;
+                    }
+                    data[j * n + i] = v;
+                }
+            }
+            let expected = data
+                .chunks_exact(n)
+                .map(|col| col.iter().map(|v| v.abs()).sum::<f64>())
+                .fold(0.0_f64, f64::max);
+            assert_eq!(
+                lax_column_metrics(&data, n),
+                Some((expected, true)),
+                "n={n}"
+            );
+            data[(n - 1) * n + (n / 2)] = f64::NAN;
+            assert_eq!(lax_column_metrics(&data, n), None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod dense_lu_tests {
+    use super::{Arc, DenseLu, Engine, Execution, Matrix};
+
+    #[test]
+    fn factors_survive_helpers_and_uncached_solves_but_follow_workspace_lifetime() {
+        let mut engine = Engine::default();
+        let setup = r"A=eye(96); A(1,2)=2; A(2,1)=1; b=ones(96,1); x=A\b;";
+        engine.execute(setup).unwrap();
+        let first = engine.ext_ref::<Arc<DenseLu>>().clone();
+        for script in [
+            r"f=@(v) A\v; x=f(2*b); clear f;",
+            r"x=solveit(A,2*b);
+function y=solveit(M,v)
+y=M\v;
+end",
+            r"T=eye(96); t=T\b; x=A\(2*b);",
+            r"t=A'\b; x=A\(2*b);",
+            r"t=zeros(96)\b; x=A\(2*b);",
+            r"C=A; clear A; A=C; clear C; x=A\(2*b);",
+        ] {
+            engine.execute(script).unwrap();
+            assert_eq!(&engine.variables["x"].data()[..2], &[2., 0.]);
+            assert!(
+                Arc::ptr_eq(&first, engine.ext_ref::<Arc<DenseLu>>()),
+                "{script}"
+            );
+        }
+        engine.remove_array("A");
+        assert!(engine.ext.get::<Arc<DenseLu>>().is_none());
+        for script in ["clear A", "clearvars", "A=0;", "A='abc';"] {
+            engine.execute(setup).unwrap();
+            assert!(engine.ext.get::<Arc<DenseLu>>().is_some());
+            engine.execute(script).unwrap();
+            assert!(engine.ext.get::<Arc<DenseLu>>().is_none(), "{script}");
+        }
+    }
+
+    #[test]
+    fn factors_follow_shared_storage_and_never_own_the_coefficients() {
+        let mut engine = Engine::default();
+        let mut out = Execution::default();
+        let n = 96;
+        let mut values = Matrix::identity(n, n).unwrap().data().to_vec();
+        // A permutation that requires a row swap and a condition check.
+        values.swap(0, 1);
+        values.swap(n, n + 1);
+        let mut a = Matrix::from_column_vec(n, n, values).unwrap();
+        let alias = a.clone();
+        let b = Matrix::filled(n, 1, 1.).unwrap();
+        engine.real_square_solve(&a, &b, false, &mut out).unwrap();
+        let first = engine.ext_ref::<Arc<DenseLu>>().clone();
+        assert_eq!(Arc::strong_count(&a.storage), 2);
+        let rhs = Matrix::from_column_vec(n, 2, (0..2 * n).map(|i| i as f64).collect()).unwrap();
+        let x = engine
+            .real_square_solve(&alias, &rhs, false, &mut out)
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, engine.ext_ref::<Arc<DenseLu>>()));
+        assert_eq!(x.data()[0], 1.);
+        assert_eq!(x.data()[n], (n + 1) as f64);
+        assert_eq!(x.data()[n + 1], n as f64);
+        assert!(out.output.is_empty());
+
+        drop(alias);
+        Arc::make_mut(&mut a.storage)[(0, 1)] = 2.;
+        assert!(first.source.upgrade().is_none());
+        let alias = a.clone();
+        let x = engine.real_square_solve(&a, &b, false, &mut out).unwrap();
+        assert_eq!(x.data()[1], 0.5);
+        assert!(!Arc::ptr_eq(&first, engine.ext_ref::<Arc<DenseLu>>()));
+
+        let mut limits = engine.limits_active();
+        limits.memory_bytes = 1 << 20;
+        engine.limits_set(limits);
+        engine
+            .real_square_solve(&alias, &b, false, &mut out)
+            .unwrap();
+        assert!(engine.ext.get::<Arc<DenseLu>>().is_none());
+        engine.limits_set(super::super::Limits::browser());
+        engine
+            .real_square_solve(&alias, &b, false, &mut out)
+            .unwrap();
+        assert!(engine.ext.get::<Arc<DenseLu>>().is_some());
+        engine.clear_arrays();
+        assert!(engine.ext.get::<Arc<DenseLu>>().is_none());
+    }
 }

@@ -455,6 +455,47 @@ impl Engine {
         if matches!(column, Array::Sparse(_)) {
             return Err("table: sparse variables are not supported yet".into());
         }
+        // Give noncontiguous selectors directly to the ordinary 2-D indexer.
+        // Constructing an expression per row used to box every index as a scalar.
+        if let [first, ..] = rows
+            && !column.is_nd()
+            && matches!(
+                column,
+                Array::Numeric(_) | Array::Logical(_) | Array::Complex(_)
+            )
+            && !rows.iter().enumerate().all(|(i, &r)| r == first + i)
+        {
+            use super::indexing::{SubscriptArg, index_array_args};
+            self.preflight_elements(rows.len())?;
+            self.charge(rows.len())?;
+            let mut indices = Vec::with_capacity(rows.len());
+            for (i, &r) in rows.iter().enumerate() {
+                if i % CANCEL_STRIDE == 0 {
+                    self.check_cancel()?;
+                }
+                indices.push((r + 1) as f64);
+            }
+            let args = [
+                SubscriptArg::Value(Value::Matrix(Matrix::from_column_vec(
+                    1,
+                    rows.len(),
+                    indices,
+                )?)),
+                SubscriptArg::Expr(&Expr::All),
+            ];
+            return match column {
+                Array::Numeric(m) => {
+                    Ok(Array::Numeric(index_array_args(self, m, &args, out, true)?))
+                }
+                Array::Logical(m) => {
+                    Ok(Array::Logical(index_array_args(self, m, &args, out, true)?))
+                }
+                Array::Complex(m) => {
+                    Ok(Array::Complex(index_array_args(self, m, &args, out, true)?))
+                }
+                _ => unreachable!(),
+            };
+        }
         let value = self.index_value(
             Value::from(column.clone()),
             &[row_expr(rows), Expr::All],

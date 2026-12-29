@@ -1,6 +1,7 @@
 //! Clean-room NITF: public MathWorks function descriptions and MIL-STD-2500C
 //! (1 May 2006), Appendix A tables A-1, A-3 and A-3(A). NITF 2.0 uses
 //! MIL-STD-2500A's legacy security fields. No compressed image decoder.
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -8,11 +9,18 @@ use std::{
     sync::Arc,
 };
 
-use super::{Engine, Execution, Value, image_basic as basic};
-use crate::{Array, CharacterRow, LogicalMatrix, Matrix, NumericClass, Result, StructArray};
+#[cfg(not(target_arch = "wasm32"))]
+use super::image_basic as basic;
+use super::{Engine, Execution, Value};
+use crate::Result;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{Array, CharacterRow, LogicalMatrix, Matrix, NumericClass, StructArray};
 
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_METADATA: usize = 16 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_SUBHEADER: usize = 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_FILE: u64 = 4 * 1024 * 1024 * 1024;
 
 pub fn handles(name: &str) -> bool {
@@ -73,6 +81,7 @@ pub fn call(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn open(e: &Engine, f: &str, v: &Value) -> Result<(File, PathBuf, u64)> {
     let name = basic::text(e, v).filter(|x| !x.is_empty()).ok_or_else(|| {
         format!("{f}: filename must be a nonempty character vector or string scalar")
@@ -90,10 +99,12 @@ fn open(e: &Engine, f: &str, v: &Value) -> Result<(File, PathBuf, u64)> {
     Ok((file, path, stat.len()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn budget(e: &Engine) -> usize {
     super::limits::memory_bytes(&e.limits).saturating_sub(e.workspace_bytes())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read_at(e: &Engine, f: &mut File, at: u64, n: usize, size: u64) -> Result<Vec<u8>> {
     e.check_cancel()?;
     if at.checked_add(n as u64).is_none_or(|end| end > size) {
@@ -116,6 +127,7 @@ fn read_at(e: &Engine, f: &mut File, at: u64, n: usize, size: u64) -> Result<Vec
     Ok(b)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn version(b: &[u8]) -> Option<&'static str> {
     match b.get(..9)? {
         b"NITF02.00" => Some("2.0"),
@@ -125,19 +137,23 @@ fn version(b: &[u8]) -> Option<&'static str> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 enum Meta {
     Text(String),
     Number(usize),
     Bytes(Vec<u8>),
 }
+#[cfg(not(target_arch = "wasm32"))]
 type Fields = Vec<(String, Meta)>;
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Cursor<'a> {
     b: &'a [u8],
     pos: usize,
     fields: Fields,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl<'a> Cursor<'a> {
     fn new(b: &'a [u8]) -> Self {
         Self {
@@ -200,6 +216,7 @@ impl<'a> Cursor<'a> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn security(p: &mut Cursor<'_>, prefix: &str, old: bool) -> Result<()> {
     let table: &[(&str, usize)] = if old {
         &[
@@ -242,6 +259,7 @@ fn security(p: &mut Cursor<'_>, prefix: &str, old: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn prefix(p: &mut Cursor<'_>) -> Result<(bool, usize, usize)> {
     if version(p.b).is_none() {
         return Err("NITF: unsupported FHDR/FVER (expected NITF 2.0/2.1 or NSIF 1.0)".into());
@@ -274,6 +292,7 @@ fn prefix(p: &mut Cursor<'_>) -> Result<(bool, usize, usize)> {
     Ok((old, fl, hl))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 struct Segment {
     kind: usize,
@@ -281,6 +300,7 @@ struct Segment {
     len: usize,
     offset: u64,
 }
+#[cfg(not(target_arch = "wasm32"))]
 struct Header {
     old: bool,
     length: usize,
@@ -288,6 +308,7 @@ struct Header {
     segments: Vec<Segment>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn header(e: &Engine, file: &mut File, size: u64) -> Result<Header> {
     let b = read_at(e, file, 0, size.min(400) as usize, size)?;
     let (_, _, hl) = prefix(&mut Cursor::new(&b))?;
@@ -363,6 +384,7 @@ fn header(e: &Engine, file: &mut File, size: u64) -> Result<Header> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Image {
     fields: Fields,
     bands: Vec<Fields>,
@@ -381,6 +403,7 @@ struct Image {
     bh: usize,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn image(e: &Engine, file: &mut File, size: u64, s: &Segment, old: bool) -> Result<Image> {
     if s.sub.saturating_mul(32) > budget(e) {
         return Err("NITF: image metadata exceeds workspace limit".into());
@@ -510,12 +533,15 @@ fn image(e: &Engine, file: &mut File, size: u64, s: &Segment, old: bool) -> Resu
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn chars(e: &Engine, s: &str) -> Result<Array> {
     Ok(Array::Character(CharacterRow::from_text(s, &e.cancel)?))
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn number(n: usize) -> Array {
     Array::Numeric(Matrix::scalar(n as f64))
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn structure(e: &Engine, records: Vec<Vec<(String, Array)>>) -> Result<Array> {
     let mut names = vec![];
     for r in &records {
@@ -546,6 +572,7 @@ fn structure(e: &Engine, records: Vec<Vec<(String, Array)>>) -> Result<Array> {
         &e.cancel,
     )?))
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn project(e: &Engine, fields: &Fields) -> Result<Vec<(String, Array)>> {
     fields
         .iter()
@@ -566,6 +593,7 @@ fn project(e: &Engine, fields: &Fields) -> Result<Vec<(String, Array)>> {
         })
         .collect()
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn segment_fields(s: &Segment) -> Vec<(String, Array)> {
     vec![
         ("SubheaderLength".into(), number(s.sub)),
@@ -575,6 +603,7 @@ fn segment_fields(s: &Segment) -> Vec<(String, Array)> {
     ]
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn info(e: &Engine, file: &mut File, path: &Path, size: u64, h: &Header) -> Result<Value> {
     // Projection can expand ASCII fields into UTF-16 + struct slots. Charge a
     // conservative factor before retaining any segment metadata.
@@ -665,6 +694,7 @@ fn info(e: &Engine, file: &mut File, path: &Path, size: u64, h: &Header) -> Resu
     Ok(Value::Container(structure(e, vec![top])?))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn reals(v: &Value) -> Result<Vec<f64>> {
     match v {
         Value::Matrix(m) | Value::Container(Array::Numeric(m)) => Ok(m.data().to_vec()),
@@ -672,6 +702,7 @@ fn reals(v: &Value) -> Result<Vec<f64>> {
         _ => Err("nitfread: index and PixelRegion coordinates must be numeric".into()),
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn index(v: &Value) -> Result<usize> {
     if v.dims().iter().product::<usize>() != 1 {
         return Err("nitfread: idx must be a positive integer image index".into());
@@ -682,12 +713,14 @@ fn index(v: &Value) -> Result<usize> {
     }
     Ok(x[0] as usize - 1)
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 struct Region {
     start: usize,
     step: usize,
     len: usize,
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn region(v: &Array, end: usize) -> Result<Region> {
     if !matches!(v.len(), 2 | 3) || v.dims().iter().filter(|&&n| n > 1).count() > 1 {
         return Err("nitfread: PixelRegion requires [start stop] or [start increment stop] vectors of positive integers".into());
@@ -717,6 +750,7 @@ fn region(v: &Array, end: usize) -> Result<Region> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn read(e: &Engine, file: &mut File, size: u64, h: &Header, args: &[Value]) -> Result<Value> {
     let mut a = args;
     let mut idx = 0;
@@ -900,6 +934,7 @@ fn read(e: &Engine, file: &mut File, size: u64, h: &Header, args: &[Value]) -> R
 }
 
 // Half-open output-index range whose selected coordinates fall in this block.
+#[cfg(not(target_arch = "wasm32"))]
 fn selected(r: Region, start: usize, width: usize) -> (usize, usize) {
     let lo = start.saturating_sub(r.start).div_ceil(r.step).min(r.len);
     let hi = (start + width)
@@ -909,6 +944,7 @@ fn selected(r: Region, start: usize, width: usize) -> (usize, usize) {
     (lo, hi)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn pixel(b: &[u8], sample: usize, im: &Image) -> f64 {
     let mut x = match im.bits {
         1 => ((b[sample / 8] >> (7 - sample % 8)) & 1) as u32,
@@ -932,6 +968,7 @@ fn pixel(b: &[u8], sample: usize, im: &Image) -> f64 {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn mask(
     e: &Engine,
     file: &mut File,

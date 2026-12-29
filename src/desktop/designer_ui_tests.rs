@@ -325,3 +325,134 @@ fn a_long_fir_keeps_its_views_without_pole_zero_roots() {
     assert_eq!(p.impulse.len(), 257);
     assert!(crate::designer_output::block(&p.coefficients).is_ok());
 }
+
+// SciPy: butter(13, 90 Hz) from its sections, at grid points k * 500/1024 Hz
+// (tool/refs/filter_designer/limits_and_delays.py): phase in degrees, delay.
+const BUTTER_13: [(usize, f64, f64); 7] = [
+    (128, -346.9164, 18.324406),
+    (256, -813.1918, 10.311244),
+    (512, -1030.5368, 2.483326),
+    (768, -1112.7033, 1.418922),
+    (960, -1156.3972, 1.217168),
+    (1000, -1164.9135, 1.206821),
+    (1020, -1169.1526, 1.205185),
+];
+
+#[test]
+fn direct_form_phase_and_delay_have_no_rounding_noise() {
+    for structure in [Structure::Sos, Structure::Direct] {
+        let mut s = spec(Response::Lowpass, Method::Butterworth, 13);
+        s.fc = [90., 0.];
+        s.structure = structure;
+        let p = run(&s);
+        for (at, phase, delay) in BUTTER_13 {
+            let (f, got) = (p.freq[at], (p.phase[at], p.group_delay[at]));
+            assert!(
+                (got.0 - phase).abs() < 1e-3,
+                "{structure:?} {f} Hz: {got:?}"
+            );
+            assert!(
+                (got.1 - delay).abs() < 1e-5,
+                "{structure:?} {f} Hz: {got:?}"
+            );
+            let expected = -phase.to_radians() / (std::f64::consts::PI * f / 500.);
+            assert!((p.phase_delay[at] - expected).abs() < 1e-4, "{f} Hz");
+        }
+        let ends = |v: &[f64]| {
+            v.iter()
+                .fold((0f64, 0f64), |r, v| (r.0.min(*v), r.1.max(*v)))
+        };
+        assert!(p.group_delay.iter().all(|v| v.is_finite()));
+        assert!(
+            ends(&p.phase).0 > -1171.,
+            "{structure:?} {:?}",
+            ends(&p.phase)
+        );
+        assert!(
+            (ends(&p.group_delay).1 - 31.6472).abs() < 1e-3,
+            "{structure:?}"
+        );
+    }
+}
+
+#[test]
+fn a_direct_form_lost_to_rounding_shows_no_invented_phase() {
+    // Order 18 (9 pole pairs) between 176 and 184 Hz: b, a are another filter.
+    let mut s = spec(Response::Bandpass, Method::Butterworth, 9);
+    s.fc = [176., 184.];
+    s.structure = Structure::Direct;
+    let p = run(&s);
+    assert_eq!(p.phase.len(), POINTS);
+    // What is left is the phase of these coefficients; the rest is undefined.
+    assert!(p.phase.iter().any(|v| v.is_nan()));
+    assert!(p.group_delay.iter().any(|v| v.is_nan()));
+}
+
+/// Names of the limits picture must be readable: inside the picture, not on
+/// each other and not across a band.
+fn check_names(s: &Spec) {
+    use super::designer_ui::MaskShape;
+    let picture = egui::Rect::from_min_size(egui::pos2(40., 30.), egui::vec2(272., 96.));
+    let shape = MaskShape::new(picture);
+    let mask = s.mask();
+    let names = shape.names(s, &mask, |_| egui::vec2(31., 14.));
+    let what = format!("{:?} {:?} {:?}", s.response, s.fpass, s.fstop);
+    let edges = mask.iter().filter(|b| b.f0 > 0. || b.f1 < 1.).count();
+    assert_eq!(names.len(), edges + 2, "{what}: {names:?}");
+    for (k, (name, place)) in names.iter().enumerate() {
+        assert!(picture.contains_rect(*place), "{what}: {name} {place:?}");
+        let ink = place.shrink(1.);
+        for (other, taken) in &names[..k] {
+            assert!(!ink.intersects(*taken), "{what}: {name} on {other}");
+        }
+        for band in &mask {
+            assert!(!ink.intersects(shape.band(band)), "{what}: {name} crossed");
+        }
+    }
+}
+
+#[test]
+fn names_of_the_limits_picture_never_overlap() {
+    let edges = [
+        0.001, 0.0017, 0.003, 0.02, 0.1, 0.12, 0.16, 0.24, 0.5, 0.8, 0.97, 0.99, 0.998,
+    ];
+    let start = |response| {
+        let mut s = spec(response, Method::Equiripple, 20);
+        s.set_units(Units::Normalized);
+        s.minimum = true;
+        s
+    };
+    for (i, &a) in edges.iter().enumerate() {
+        for (j, &b) in edges.iter().enumerate().skip(i + 1) {
+            let mut s = start(Response::Lowpass);
+            (s.fpass[0], s.fstop[0]) = (a, b);
+            check_names(&s);
+            let mut s = start(Response::Highpass);
+            (s.fpass[0], s.fstop[0]) = (b, a);
+            check_names(&s);
+            for (k, &c) in edges.iter().enumerate().skip(j + 1) {
+                for &d in &edges[k + 1..] {
+                    let mut s = start(Response::Bandpass);
+                    (s.fstop, s.fpass) = ([a, d], [b, c]);
+                    check_names(&s);
+                    let mut s = start(Response::Bandstop);
+                    (s.fpass, s.fstop) = ([a, d], [b, c]);
+                    check_names(&s);
+                }
+            }
+        }
+    }
+    // With room for them the names keep their places: 80 and 120 of 500 Hz.
+    let mut s = spec(Response::Lowpass, Method::Butterworth, 13);
+    s.minimum = true;
+    (s.fpass[0], s.fstop[0]) = (80., 120.);
+    let picture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(272., 96.));
+    let shape = super::designer_ui::MaskShape::new(picture);
+    let names = shape.names(&s, &s.mask(), |_| egui::vec2(31., 14.));
+    let place = |name: &str| names.iter().find(|n| n.0 == name).unwrap().1;
+    // 8 points of margin and 256 of width: the edges are at 48.96 and 69.44.
+    assert!((place("Fpass").right() - 48.96).abs() < 1e-3);
+    assert!((place("Fstop").left() - 69.44).abs() < 1e-3);
+    assert_eq!(place("Apass").min, egui::pos2(10., 34.));
+    assert!((place("Astop").min - egui::pos2(71.44, 26.)).length() < 1e-3);
+}

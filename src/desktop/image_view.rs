@@ -326,14 +326,8 @@ impl Workspace {
         }
         let shown = window.show(ctx, |ui| {
             let content_size = ui.max_rect().size();
-            ui.label(
-                viewer
-                    .path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy(),
-            )
-            .on_hover_text(crate::path_label::display(&viewer.path).to_string());
+            ui.add(egui::Label::new(image_load::filename(&viewer.path)).truncate())
+                .on_hover_text(crate::path_label::display(&viewer.path).to_string());
             let is_eps = eps_preview::is_eps(&viewer.path);
             let mut row1 = vec![
                 tokens::ToolbarItem::button("Fit image"),
@@ -417,15 +411,17 @@ impl Workspace {
                     }
                 });
             });
-            ui.weak(format!(
+            let preview_info = format!(
                 "{} x {} | 8-bit preview · PNG/TIFF preserve transparency; JPEG/BMP and clipboard use white.",
                 viewer.preview_size[0], viewer.preview_size[1]
-            ));
+            );
+            ui.add(egui::Label::new(egui::RichText::new(preview_info).weak()).truncate());
             if let Some(error) = &viewer.error {
-                ui.colored_label(tokens::palette(ui.ctx()).error, error);
+                let message = egui::RichText::new(error).color(tokens::palette(ui.ctx()).error);
+                ui.add(egui::Label::new(message).truncate());
             }
             if let Some(notice) = &viewer.notice {
-                ui.label(notice);
+                ui.add(egui::Label::new(notice).truncate());
             }
             if let Some(page) = &viewer.page {
                 ui.add_enabled_ui(!self.busy, |ui| {
@@ -564,7 +560,7 @@ fn pick_preview_copy(
     }) {
         return choice;
     }
-    rfd::FileDialog::new()
+    crate::file_dialogs::FileDialog::new()
         .set_directory(source.parent().unwrap_or(std::path::Path::new(".")))
         .add_filter(format.label(), format.extensions())
         .set_file_name(format!("{stem}{page}_preview.{}", format.extensions()[0]))

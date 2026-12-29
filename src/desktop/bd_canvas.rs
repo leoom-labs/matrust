@@ -576,6 +576,31 @@ pub fn layout_rects(d: &Diagram, blocks: &[usize]) -> Vec<Rect> {
     rects
 }
 
+/// `moves`, and the places of the blocks that [`layout_rects`] shows elsewhere
+/// than stored. With one of them moved the others would be laid out anew, so
+/// all of them get the place where they are seen.
+pub fn moves_with_places(
+    d: &Diagram,
+    blocks: &[usize],
+    mut moves: Vec<(usize, [f64; 4])>,
+) -> Vec<(usize, [f64; 4])> {
+    let laid_out: Vec<(usize, Rect)> = blocks
+        .iter()
+        .copied()
+        .zip(layout_rects(d, blocks))
+        .filter(|&(i, shown)| shown != block_rect(&d.blocks[i]))
+        .collect();
+    let moved = |i: usize, moves: &[(usize, [f64; 4])]| moves.iter().any(|m| m.0 == i);
+    if laid_out.iter().any(|&(i, _)| moved(i, &moves)) {
+        for (i, r) in laid_out {
+            if !moved(i, &moves) {
+                moves.push((i, [r.left(), r.top(), r.right(), r.bottom()].map(f64::from)));
+            }
+        }
+    }
+    moves
+}
+
 /// Normalised rectangle for a raw `[left top right bottom]` position, at least
 /// [`MIN_SIDE`] wide and high.
 pub fn rect_of(position: [f64; 4]) -> Rect {
@@ -607,15 +632,17 @@ pub fn shown_rect(d: &Diagram, blocks: &[usize], i: usize) -> Rect {
 }
 
 /// (inputs, outputs, state ports) of a block: from the library rule and the
-/// dialog values, else (subsystems, unknown types) from its port handles.
+/// dialog values, else (subsystems, charts, Model blocks, S-functions,
+/// unknown types) from its port handles.
 pub fn port_counts(b: &BlockRec) -> (usize, usize, usize) {
     let handles = (
         b.ports.inport.len(),
         b.ports.outport.len(),
         b.ports.state.len(),
     );
-    // A subsystem's ports are its Inport and Outport blocks.
-    if b.block_type == "SubSystem" {
+    // A subsystem's ports are its Inport and Outport blocks; those of a Model
+    // block or an S-function come from the file it names.
+    if b.block_type == "SubSystem" || library::ports_kept_on_block(b.rule()) {
         return handles;
     }
     match library::port_counts(b.rule(), &b.params) {
@@ -1014,6 +1041,25 @@ impl OccupiedNets {
             .any(|w| self.segment_conflicts(w[0], w[1], my_net))
     }
 
+    /// How often `pts` runs across a line of another net.
+    fn crossings(&self, pts: &[Pos2], my_net: usize) -> usize {
+        let across = |segs: &[(f32, f32, f32, usize)], at: f32, from: f32, to: f32, own: f32| {
+            segs.iter()
+                .filter(|&&(o, lo, hi, net)| {
+                    net != my_net && lo < at && at < hi && from.min(to) < o && o < from.max(to)
+                })
+                .count()
+                * usize::from(own.abs() <= 1e-3)
+        };
+        pts.windows(2)
+            .map(|w| {
+                let (a, b) = (w[0], w[1]);
+                across(&self.h_segs, a.x, a.y, b.y, a.x - b.x)
+                    + across(&self.v_segs, a.y, a.x, b.x, a.y - b.y)
+            })
+            .sum()
+    }
+
     fn point_conflicts(&self, p: Pos2, my_net: usize) -> bool {
         for &(dot, net) in &self.dots {
             if net != my_net && (dot - p).length() < DOT_CLEARANCE + 2.0 {
@@ -1380,7 +1426,11 @@ fn route_orthogonal_between(
         PortDir::Left => -LANE_STEP,
         _ => 0.0,
     };
-    let mut best_u: Option<(f32, Vec<Pos2>)> = None;
+    // A reader takes a crossing for a connection, so a detour of this length is
+    // better than one. The usual feedback line runs below its row, not above it
+    // and down through the line of the wanted value.
+    const CROSSING: f32 = 200.;
+    let mut best_u: Option<(f32, usize, Vec<Pos2>)> = None;
     for check_labels in [true, false] {
         for lane in 0..14 {
             let offset = lane as f32 * LANE_STEP;
@@ -1399,8 +1449,10 @@ fn route_orthogonal_between(
                         ];
                         if is_clean(&cand, check_labels) {
                             let len: f32 = cand.windows(2).map(|w| (w[1] - w[0]).length()).sum();
-                            if best_u.as_ref().is_none_or(|(best_len, _)| len < *best_len) {
-                                best_u = Some((len, cand));
+                            let crossed = occ.crossings(&cand, my_net);
+                            let cost = len + CROSSING * crossed as f32;
+                            if best_u.as_ref().is_none_or(|(best, ..)| cost < *best) {
+                                best_u = Some((cost, crossed, cand));
                             }
                         }
                         if dst_step == 0.0 {
@@ -1412,11 +1464,11 @@ fn route_orthogonal_between(
                     }
                 }
             }
-            if best_u.is_some() {
+            if best_u.as_ref().is_some_and(|&(_, crossed, _)| crossed == 0) {
                 break;
             }
         }
-        if let Some((_, path)) = best_u {
+        if let Some((_, _, path)) = best_u {
             return simplify_orthogonal(path);
         }
     }
@@ -2474,6 +2526,145 @@ pub fn body_label(b: &BlockRec) -> Cow<'_, str> {
     }
 }
 
+/// A polynomial as a block shows it, from the text of a coefficient vector:
+/// `[0.197 1]` gives "0.197s+1" and `[tau 1]` gives "tau.s+1"; a vector that
+/// is a variable, `num`, gives "num(s)". None for anything longer.
+fn polynomial_text(value: &str, var: char) -> Option<String> {
+    let value = value.trim();
+    let is_name = |t: &str| {
+        t.starts_with(|c: char| c.is_ascii_alphabetic())
+            && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    if is_name(value) {
+        return Some(format!("{value}({var})"));
+    }
+    let inner = match value.strip_prefix('[') {
+        Some(rest) => rest.strip_suffix(']')?,
+        None => value,
+    };
+    let terms: Vec<&str> = inner
+        .split([' ', ',', '\t'])
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut text = String::new();
+    for (i, term) in terms.iter().enumerate() {
+        let number = term.parse::<f64>().ok().filter(|v| v.is_finite());
+        if number.is_none() && !is_name(term) {
+            return None;
+        }
+        if number == Some(0.) && terms.len() > 1 {
+            continue;
+        }
+        let power = terms.len() - 1 - i;
+        let (negative, size) = match term.strip_prefix(['-', '+']) {
+            Some(size) => (term.starts_with('-'), size),
+            None => (false, *term),
+        };
+        if negative {
+            text.push('-');
+        } else if !text.is_empty() {
+            text.push('+');
+        }
+        if power == 0 {
+            text.push_str(size);
+            continue;
+        }
+        if number.is_none() {
+            text.push_str(size);
+            text.push('.');
+        } else if number.map(f64::abs) != Some(1.) {
+            text.push_str(size);
+        }
+        text.push(var);
+        if power > 1 {
+            for digit in power.to_string().chars() {
+                text.push(match digit {
+                    '0' => '\u{2070}',
+                    '1' => '\u{b9}',
+                    '2' => '\u{b2}',
+                    '3' => '\u{b3}',
+                    // U+2074 to U+2079 stand for 4 to 9.
+                    d => char::from_u32(0x2070 + d as u32 - '0' as u32)?,
+                });
+            }
+        }
+    }
+    if text.is_empty() {
+        text.push('0');
+    }
+    Some(text)
+}
+
+/// Numerator and denominator that a transfer function block shows.
+pub fn fraction_label(b: &BlockRec) -> Option<[String; 2]> {
+    let var = match type_label(b) {
+        "TransferFcn" => 's',
+        "DiscreteTransferFcn" => 'z',
+        _ => return None,
+    };
+    Some([
+        polynomial_text(b.param("Numerator")?, var)?,
+        polynomial_text(b.param("Denominator")?, var)?,
+    ])
+}
+
+/// Draws `parts` as a fraction in the middle of `inner`; false, and nothing
+/// drawn, when it does not fit at a readable size.
+fn paint_fraction(
+    painter: &egui::Painter,
+    parts: &[String; 2],
+    inner: Rect,
+    zoom: f32,
+    color: Color32,
+) -> bool {
+    let min_size = body_font_min(zoom);
+    let gap = (1.5 * zoom).clamp(1., 3.);
+    let layout = |size: f32| {
+        parts
+            .each_ref()
+            .map(|t| painter.layout_no_wrap(t.clone(), egui::FontId::proportional(size), color))
+    };
+    let extent = |g: &[std::sync::Arc<egui::Galley>; 2]| {
+        Vec2::new(
+            g[0].size().x.max(g[1].size().x),
+            g[0].size().y + g[1].size().y + 2. * gap,
+        )
+    };
+    let mut size = (tokens::BODY * 0.9 * zoom).clamp(min_size, 20.);
+    let mut galleys = layout(size);
+    let full = extent(&galleys);
+    let scale = (inner.width() / full.x).min(inner.height() / full.y);
+    if scale < 1. {
+        size = (size * scale).max(min_size);
+        galleys = layout(size);
+    }
+    let used = extent(&galleys);
+    if used.x > inner.width() + 0.5 || used.y > inner.height() + 0.5 {
+        return false;
+    }
+    let centre = inner.center();
+    let bar = centre.y - used.y * 0.5 + galleys[0].size().y + gap;
+    let [top, bottom] = galleys;
+    painter.line_segment(
+        [
+            Pos2::new(centre.x - used.x * 0.5, bar),
+            Pos2::new(centre.x + used.x * 0.5, bar),
+        ],
+        Stroke::new(1., color),
+    );
+    painter.galley(
+        Pos2::new(centre.x - top.size().x * 0.5, bar - gap - top.size().y),
+        top,
+        color,
+    );
+    painter.galley(
+        Pos2::new(centre.x - bottom.size().x * 0.5, bar + gap),
+        bottom,
+        color,
+    );
+    true
+}
+
 /// Diagram-aware body label: resolves Variant Subsystem active choice names in
 /// addition to [`body_label`].
 pub fn body_label_in<'a>(
@@ -2742,15 +2933,19 @@ pub fn paint_with_overlay(
             if !drew_glyph {
                 let inner = body_inner_rect(rect, zoom);
                 if inner.width() >= 6.0 && inner.height() >= 6.0 {
-                    let body = body_label_in(d, i, overlay.base_vars);
-                    let galley =
-                        layout_body_galley(&painter, body.as_ref(), inner, zoom, body_color);
-                    let pos = Pos2::new(
-                        inner.center().x - galley.size().x * 0.5,
-                        inner.center().y - galley.size().y * 0.5,
-                    );
                     let clipped = painter.with_clip_rect(inner.intersect(view));
-                    clipped.galley(pos, galley, body_color);
+                    let fraction = fraction_label(b)
+                        .is_some_and(|f| paint_fraction(&clipped, &f, inner, zoom, body_color));
+                    if !fraction {
+                        let body = body_label_in(d, i, overlay.base_vars);
+                        let galley =
+                            layout_body_galley(&painter, body.as_ref(), inner, zoom, body_color);
+                        let pos = Pos2::new(
+                            inner.center().x - galley.size().x * 0.5,
+                            inner.center().y - galley.size().y * 0.5,
+                        );
+                        clipped.galley(pos, galley, body_color);
+                    }
                 }
             }
             if shows_name(b) && overlay.renaming != Some(i) {

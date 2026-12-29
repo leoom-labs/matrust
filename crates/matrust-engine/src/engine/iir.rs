@@ -48,6 +48,7 @@ pub fn handles(n: &str) -> bool {
             | "ellipord"
             | "zp2tf"
             | "tf2zp"
+            | "tf2zpk"
             | "zp2sos"
             | "sos2zp"
             | "tf2sos"
@@ -346,7 +347,7 @@ fn call_inner(name: &str, a: &[Value], e: &Engine, count: usize) -> Result<Vec<V
         return order_output(name, a, count, e);
     }
     let max_outputs = match name {
-        "tf2zp" | "sos2zp" | "ss2zp" => 3,
+        "tf2zp" | "tf2zpk" | "sos2zp" | "ss2zp" => 3,
         "zp2ss" | "tf2ss" => 4,
         _ => 2,
     };
@@ -365,6 +366,18 @@ fn call_inner(name: &str, a: &[Value], e: &Engine, count: usize) -> Result<Vec<V
             }
             results_zpk(
                 &iir::tf2zpk(
+                    &vec_real(&a[0], "Numerator")?,
+                    &vec_real(&a[1], "Denominator")?,
+                )?,
+                e,
+            )
+        }
+        "tf2zpk" => {
+            if a.len() != 2 {
+                return Err("tf2zpk requires b,a and up to three outputs".into());
+            }
+            results_zpk(
+                &iir::digital_tf2zpk(
                     &vec_real(&a[0], "Numerator")?,
                     &vec_real(&a[1], "Denominator")?,
                 )?,

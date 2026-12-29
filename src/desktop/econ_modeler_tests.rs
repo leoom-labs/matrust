@@ -1164,4 +1164,255 @@ mod econ_modeler_tests {
             12
         );
     }
+
+    const SCREEN: egui::Vec2 = egui::vec2(1536., 760.);
+    fn screen(
+        h: &mut Host<EconometricModeler>,
+        ctx: &egui::Context,
+        ws: &Snapshot,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        frame(h, ctx, ws, events, SCREEN);
+        // The wheel moves a page over several frames.
+        for _ in 0..30 {
+            frame(h, ctx, ws, vec![], SCREEN);
+        }
+        frame(h, ctx, ws, vec![], SCREEN).0
+    }
+    fn find(out: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
+        clear_panes_texts(out)
+            .into_iter()
+            .find(|t| t.text == text && !t.marker && t.clip.contains_rect(t.glyphs))
+            .map(|t| t.rect)
+    }
+    fn wheel(lines: f32) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0., lines),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+    /// The numbers beside and under the plots of a page, as they are read.
+    fn axis_numbers(out: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        clear_panes_texts(out)
+            .into_iter()
+            .filter(|t| {
+                t.rect.left() > apps::COLUMN
+                    && t.rect.right() < SCREEN.x - apps::COLUMN
+                    && t.clip.contains_rect(t.glyphs)
+                    && t.text.replace('−', "-").parse::<f64>().is_ok()
+            })
+            .map(|t| (t.text, t.rect))
+            .collect()
+    }
+
+    /// Fault 177: the correlations of the lags were joined to a zigzag line.
+    #[test]
+    fn econ_modeler_correlations_are_separate_stems_with_bounds() {
+        let (ctx, _app) = redesign_app(session::DesktopTheme::Light);
+        let ws = workspace(MODEL_DATA);
+        let mut h = loaded(&ctx, &ws, "y");
+        run(&mut h, &ctx, &ws, Command::Diagnostics);
+        run(&mut h, &ctx, &ws, Command::Estimate);
+        let accent = tokens::palette(&ctx).accent;
+        // ACF and PACF on one page, lags 0 to 20 each; Residual ACF, 0 to 10,
+        // on the other.
+        for (view, stems, label) in [
+            (econ::View::Diagnostics, 42, "PACF"),
+            (econ::View::Models, 11, "Residual ACF"),
+        ] {
+            h.app.view = view;
+            let mut out = screen(&mut h, &ctx, &ws, vec![]);
+            for _ in 0..40 {
+                if find(&out, label).is_some_and(|l| l.bottom() + 160. < SCREEN.y - 40.) {
+                    break;
+                }
+                let at = egui::pos2(SCREEN.x / 2., SCREEN.y / 2.);
+                out = screen(&mut h, &ctx, &ws, vec![egui::Event::PointerMoved(at), wheel(-1.)]);
+            }
+            let top = find(&out, label).expect(label).bottom();
+            let mut lags = vec![];
+            for s in &out.shapes {
+                crate::figure_view::title_artwork_tests::visit_shapes(&s.shape, s.clip_rect, &mut |shape, _| {
+                    let inside = |y: f32| (top..top + 160.).contains(&y);
+                    if let egui::Shape::Path(p) = shape
+                        && p.stroke.color == egui::epaint::ColorMode::Solid(accent)
+                        && p.points.iter().all(|p| inside(p.y))
+                    {
+                        let [a, b] = p.points[..] else {
+                            panic!("{label}: {} lags joined", p.points.len())
+                        };
+                        assert!((a.x - b.x).abs() < 0.1, "a line between two lags");
+                        assert!(p.stroke.width > 1., "a faint stem");
+                        lags.push(a.x);
+                    }
+                });
+            }
+            assert_eq!(lags.len(), stems, "{label}");
+        }
+    }
+
+    /// Fault 178: the wheel moved the plot under the pointer with the page,
+    /// and a moved plot stayed moved for the next series, model and session.
+    #[test]
+    fn econ_modeler_plots_keep_their_view_until_there_is_something_new() {
+        let (ctx, _app) = redesign_app(session::DesktopTheme::Light);
+        let ws = workspace(MODEL_DATA);
+        let drag = |h: &mut Host<EconometricModeler>, from: egui::Pos2| {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let to = from + egui::vec2(80., 20.);
+            frame(h, &ctx, &ws, vec![egui::Event::PointerMoved(from)], SCREEN);
+            frame(h, &ctx, &ws, vec![button(from, true)], SCREEN);
+            frame(h, &ctx, &ws, vec![egui::Event::PointerMoved(to)], SCREEN);
+            frame(h, &ctx, &ws, vec![button(to, false)], SCREEN);
+            screen(h, &ctx, &ws, vec![])
+        };
+        // The axis numbers of the plot under a title, with their places, once
+        // all of it is on the screen.
+        let numbers = |out: &egui::FullOutput, title: egui::Rect| -> Option<Vec<_>> {
+            (title.bottom() + 180. < SCREEN.y - 40.).then(|| {
+                axis_numbers(out)
+                    .into_iter()
+                    .map(|(text, at)| (text, (at.center() - title.min).round()))
+                    .filter(|(_, at)| (0.0..180.).contains(&at.y))
+                    .map(|(text, at)| (text, at.x as i32, at.y as i32))
+                    .collect()
+            })
+        };
+        let mut h = loaded(&ctx, &ws, "y");
+        for (view, label) in [
+            (econ::View::Diagnostics, "ACF"),
+            (econ::View::Models, "Residual ACF"),
+        ] {
+            let command = match view {
+                econ::View::Diagnostics => Command::Diagnostics,
+                econ::View::Models => Command::Estimate,
+            };
+            run(&mut h, &ctx, &ws, command);
+            h.app.view = view;
+            let mut out = screen(&mut h, &ctx, &ws, vec![]);
+            // The wheel over each plot that passes scrolls the page to its end
+            // and changes no plot.
+            let mut before = f32::INFINITY;
+            let mut axes = find(&out, label).and_then(|title| numbers(&out, title));
+            for _ in 0..12 {
+                let at = egui::pos2(600., 400.);
+                out = screen(&mut h, &ctx, &ws, vec![egui::Event::PointerMoved(at), wheel(-2.)]);
+                assert_eq!(find(&out, "Reset view"), None, "{label}: the wheel moved a plot");
+                if let Some(at) = find(&out, label) {
+                    assert!(at.top() <= before + 0.5);
+                    before = at.top();
+                    let now = numbers(&out, at);
+                    if let (Some(axes), Some(now)) = (&axes, &now) {
+                        assert!(axes.len() >= 6 && axes == now, "{label}: {axes:?} {now:?}");
+                    }
+                    axes = axes.or(now);
+                    if at.top() < 300. {
+                        break;
+                    }
+                }
+            }
+            assert!(before < 700., "{label} never came on the screen");
+            let plot = egui::pos2(500., find(&out, label).unwrap().bottom() + 70.);
+            let out = drag(&mut h, plot);
+            assert!(find(&out, "Reset view").is_some(), "{label}: a drag moves it");
+            // Something new: the plot starts whole.
+            match view {
+                econ::View::Diagnostics => h.app.num_lags = "12".into(),
+                econ::View::Models => h.app.controls.p = "2".into(),
+            }
+            let command = match view {
+                econ::View::Diagnostics => Command::Diagnostics,
+                econ::View::Models => Command::Estimate,
+            };
+            run(&mut h, &ctx, &ws, command);
+            let out = screen(&mut h, &ctx, &ws, vec![]);
+            assert_eq!(find(&out, "Reset view"), None, "{label}: an old view");
+            // The same data in a new session starts whole too.
+            let out = drag(&mut h, plot);
+            assert!(find(&out, "Reset view").is_some(), "{label}: a drag moves it");
+            click(&mut h, &ctx, &ws, "Clear session");
+            assert!(h.app.current.is_none());
+            run(
+                &mut h,
+                &ctx,
+                &ws,
+                Command::Import(Source::parse("y", &ws).unwrap()),
+            );
+            match view {
+                econ::View::Diagnostics => {
+                    h.app.num_lags = "12".into();
+                    run(&mut h, &ctx, &ws, Command::Diagnostics);
+                }
+                econ::View::Models => {
+                    h.app.controls.p = "2".into();
+                    run(&mut h, &ctx, &ws, Command::Estimate);
+                }
+            }
+            h.app.view = view;
+            let out = screen(&mut h, &ctx, &ws, vec![]);
+            assert_eq!(find(&out, "Reset view"), None, "{label}: the view of a cleared session");
+        }
+    }
+
+    /// Fault 179: one or two numbers beside a plot of 160 or 180 points.
+    #[test]
+    fn econ_modeler_plots_have_enough_axis_numbers() {
+        let (ctx, _app) = redesign_app(session::DesktopTheme::Light);
+        let ws = workspace(MODEL_DATA);
+        let mut h = loaded(&ctx, &ws, "y");
+        run(&mut h, &ctx, &ws, Command::Diagnostics);
+        run(&mut h, &ctx, &ws, Command::Estimate);
+        run(&mut h, &ctx, &ws, Command::Forecast);
+        let paper = tokens::palette(&ctx).surface;
+        // Series, ACF and PACF; residuals, their ACF, density and quantiles,
+        // and the forecast.
+        for (view, plots) in [(econ::View::Diagnostics, 3), (econ::View::Models, 5)] {
+            h.app.view = view;
+            // High enough for the whole page.
+            let size = egui::vec2(1536., 2600.);
+            for _ in 0..3 {
+                frame(&mut h, &ctx, &ws, vec![], size);
+            }
+            let (out, _) = frame(&mut h, &ctx, &ws, vec![], size);
+            let numbers = axis_numbers(&out);
+            let mut frames: Vec<egui::Rect> = vec![];
+            for s in &out.shapes {
+                crate::figure_view::title_artwork_tests::visit_shapes(
+                    &s.shape,
+                    s.clip_rect,
+                    &mut |shape, _| {
+                        if let egui::Shape::Rect(r) = shape
+                            && r.fill == paper
+                            && r.rect.width() > 300.
+                            && (100.0..=220.).contains(&r.rect.height())
+                        {
+                            frames.push(r.rect);
+                        }
+                    },
+                );
+            }
+            assert_eq!(frames.len(), plots, "{frames:?}");
+            for plot in frames {
+                let beside = numbers.iter().filter(|(_, n)| {
+                    n.right() <= plot.left()
+                        && plot.left() - n.right() < 40.
+                        && plot.y_range().contains(n.center().y)
+                });
+                let under = numbers.iter().filter(|(_, n)| {
+                    n.top() >= plot.bottom()
+                        && n.top() - plot.bottom() < 20.
+                        && plot.x_range().contains(n.center().x)
+                });
+                let count = [beside.count(), under.count()];
+                assert!(count[0] >= 3 && count[1] >= 3, "{count:?} at {plot:?}");
+            }
+        }
+    }
 }

@@ -1909,7 +1909,12 @@ pub fn ode15s(m: &mut dyn Model, s: Setup, o: &Opts) -> R<Out> {
                         rows = row_scale(&matrix, n);
                         scale_rows(&mut matrix, n, &rows);
                     }
-                    factor = Some(Lu::new(&matrix, n));
+                    factor = Some(if !dae && mass.mtype == 1 && jconst.is_some() {
+                        Lu::iteration(matrix, n)
+                    } else {
+                        Lu::new(&matrix, n)
+                    });
+                    m.check_cancel()?;
                     factor_c = c;
                     out.stats[4] += 1;
                 }

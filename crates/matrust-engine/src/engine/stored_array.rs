@@ -96,7 +96,9 @@ impl StoredArray for Matrix {
         e.variables.get(n)
     }
     fn lookup_mut<'a>(e: &'a mut Engine, n: &str) -> Option<&'a mut Self> {
-        e.variables.get_mut(n)
+        let matrix = e.variables.get_mut(n)?;
+        super::linalg_more::release_lu_for_write(&mut e.ext, matrix);
+        Some(matrix)
     }
     fn value(self) -> Value {
         Value::Matrix(self)

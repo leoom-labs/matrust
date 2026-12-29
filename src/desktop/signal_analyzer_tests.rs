@@ -642,6 +642,170 @@ mod signal_analyzer_tests {
         assert!(app.toolkits.apps.signal.app.derived("x_lp").is_some());
     }
 
+    /// Every text of a frame with the place and the clip it is painted in.
+    fn placed(output: &egui::FullOutput) -> Vec<(egui::epaint::TextShape, egui::Rect)> {
+        fn walk(
+            shape: &egui::epaint::Shape,
+            clip: egui::Rect,
+            found: &mut Vec<(egui::epaint::TextShape, egui::Rect)>,
+        ) {
+            match shape {
+                egui::epaint::Shape::Text(t) => found.push((t.clone(), clip)),
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for s in &output.shapes {
+            walk(&s.shape, s.clip_rect, &mut found);
+        }
+        found
+    }
+
+    /// Faults 181, 182, 183 and 196 on 10000 samples.
+    #[test]
+    fn signal_analyzer_shows_the_whole_signal_whole_notes_and_only_curves_in_legends() {
+        let size = egui::vec2(1536., 787.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        let long_name = "vibration_of_the_left_arm";
+        app.run(format!(
+            "n = (0:9999)'; m_ref = sin(n/50); shake = sin(n/31) + n/9999; {long_name} = m_ref; clear n"
+        ));
+        finish(&mut app);
+        let _ = open_signal_analyzer(&mut app, &ctx, size);
+        // The curve ends where the signal ends, in the first picture on.
+        let whole = |app: &Workspace| {
+            let signal = &app.toolkits.apps.signal.app;
+            let [from, to] = signal.view_range.unwrap();
+            assert!(from <= 0. && to >= 9999., "shown {from} to {to}");
+            assert_eq!(signal.region(), None);
+        };
+        whole(&app);
+        {
+            let ws = &app.toolkits.apps.workspace;
+            let host = &mut app.toolkits.apps.signal;
+            host.app.select("shake");
+            assert_eq!(add(host, ws, StepKind::Detrend).unwrap(), "shake_dt");
+            host.app.edge = "0.1".into();
+            assert_eq!(add(host, ws, StepKind::Lowpass).unwrap(), "shake_dt_lp");
+            host.app.new_rate = "0.25".into();
+            assert_eq!(add(host, ws, StepKind::Resample).unwrap(), "shake_dt_lp_rs");
+            host.app.ticked.insert("m_ref".into());
+        }
+        let mut output = settle(&mut app, &ctx, size);
+        for _ in 0..3 {
+            output = frame_at(&mut app, &ctx, size, vec![]);
+        }
+        whole(&app);
+        let texts = placed(&output);
+        let [left, right] = ["INPUTS", "OUTPUT"].map(|title| {
+            let found = texts.iter().find(|(t, _)| t.galley.text() == title);
+            found.unwrap().0.pos.x
+        });
+        let row = |name: &str| {
+            let (t, _) = texts
+                .iter()
+                .find(|(t, _)| t.galley.text() == name && t.pos.x < left + 200.)
+                .unwrap_or_else(|| panic!("no row {name}"));
+            t.visual_bounding_rect()
+        };
+        // Every note is read whole: beside the names of the usual steps, under
+        // a name that leaves no room for it.
+        let note = |name: &str, wanted: &str| {
+            let row = row(name);
+            let (note, clip) = texts
+                .iter()
+                .filter(|(t, _)| t.galley.text() == wanted)
+                .min_by(|a, b| {
+                    let far = |t: &egui::epaint::TextShape| (t.pos.y - row.top()).abs();
+                    far(&a.0).total_cmp(&far(&b.0))
+                })
+                .unwrap_or_else(|| panic!("no note {wanted}"));
+            let rect = note.visual_bounding_rect();
+            assert!(!note.galley.elided, "{wanted} cut off beside {name}");
+            assert!(clip.contains_rect(rect), "{wanted} beside {name}");
+            (row, rect)
+        };
+        for (name, wanted) in [
+            ("shake", "10000 samples"),
+            ("shake_dt", "detrended"),
+            ("shake_dt_lp", "lowpass 0.1 Hz"),
+            ("shake_dt_lp_rs", "at 0.25 Hz"),
+        ] {
+            let (row, note) = note(name, wanted);
+            assert!(note.left() > row.right(), "{name}: {row:?} {note:?}");
+            assert!((note.center().y - row.center().y).abs() < 6., "{name}");
+        }
+        let (row, note) = note(long_name, "10000 samples");
+        assert!(note.top() > row.bottom(), "{row:?} {note:?}");
+        assert!((note.left() - row.left()).abs() < 8., "{row:?} {note:?}");
+        // The legend: the signals in the order of the list, nothing else.
+        let legend = |texts: &[(egui::epaint::TextShape, egui::Rect)]| {
+            let mut found: Vec<_> = texts
+                .iter()
+                .filter(|(t, _)| t.pos.x > left + 300. && t.pos.x < right - 40.)
+                .filter(|(t, _)| {
+                    let text = t.galley.text();
+                    ["m_ref", "Peak", "Peak label", "t1", "t2", ""].contains(&text)
+                        || text.starts_with("shake")
+                })
+                .map(|(t, _)| (t.pos.y, t.galley.text().to_owned()))
+                .collect();
+            found.sort_by(|a, b| a.0.total_cmp(&b.0));
+            found.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
+        };
+        let order = {
+            let ws = &app.toolkits.apps.workspace;
+            app.toolkits.apps.signal.app.order(ws)
+        };
+        let signals: Vec<String> = order
+            .into_iter()
+            .filter(|n| app.toolkits.apps.signal.app.ticked.contains(n))
+            .collect();
+        assert!(signals.len() >= 3, "{signals:?}");
+        let shown = legend(&texts);
+        assert!(
+            shown.windows(signals.len()).any(|w| w == signals),
+            "{shown:?} instead of {signals:?}"
+        );
+        for other in ["t1", "t2", ""] {
+            assert!(!shown.iter().any(|n| n == other), "{shown:?}");
+        }
+        click_label_at(&mut app, &ctx, size, "Spectrum");
+        let mut output = settle(&mut app, &ctx, size);
+        for _ in 0..3 {
+            output = frame_at(&mut app, &ctx, size, vec![]);
+        }
+        let shown = legend(&placed(&output));
+        assert!(!shown.iter().any(|n| n == "Peak label" || n.is_empty()), "{shown:?}");
+        assert_eq!(shown.iter().filter(|n| *n == "Peak").count(), 1, "{shown:?}");
+        // No grid lines over the picture of the spectrogram.
+        click_label_at(&mut app, &ctx, size, "Spectrogram");
+        settle(&mut app, &ctx, size);
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        let picture = output
+            .shapes
+            .iter()
+            .position(|s| match &s.shape {
+                egui::Shape::Mesh(m) => m.calc_bounds().width() > 400.,
+                egui::Shape::Rect(r) => {
+                    r.fill_texture_id() != egui::TextureId::default() && r.rect.width() > 400.
+                }
+                _ => false,
+            })
+            .expect("the picture");
+        let lines = output.shapes[picture..]
+            .iter()
+            .filter(|s| matches!(s.shape, egui::Shape::LineSegment { .. }))
+            .filter(|s| {
+                let r = s.shape.visual_bounding_rect();
+                r.width().max(r.height()) > 300. && s.clip_rect.left() > left + 200.
+            })
+            .count();
+        assert_eq!(lines, 0, "lines over the picture");
+    }
+
     #[test]
     fn signal_analyzer_export_creates_names_without_clobbering_and_saves_the_script() {
         let size = egui::vec2(1440., 900.);
@@ -715,16 +879,31 @@ mod signal_analyzer_tests {
             message.contains("x_lp1") && message.contains("pxx1") && message.contains("f1"),
             "{message}"
         );
-        // Taken now: the next defaults move on; x_lp1 shows once, as derived.
+        // Its own results are no new signals (fault 184): the list stays as it
+        // was, x_lp1 shows once, as derived, and the names of the next export
+        // stay too.
         {
             let ws = &app.toolkits.apps.workspace;
             let signal = &app.toolkits.apps.signal.app;
             assert_eq!(
                 signal.spectrum_names(ws).unwrap(),
-                ("pxx2".to_owned(), "f2".to_owned())
+                ("pxx1".to_owned(), "f1".to_owned())
             );
-            assert_eq!(signal.order(ws).iter().filter(|n| *n == "x_lp1").count(), 1);
+            assert_eq!(signal.order(ws), ["x", "x_lp1"]);
         }
+        // A result that somebody changed is a signal like any other.
+        app.run("f1 = [3 1 2];".into());
+        finish(&mut app);
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        {
+            let ws = &app.toolkits.apps.workspace;
+            assert_eq!(app.toolkits.apps.signal.app.order(ws), ["f1", "x", "x_lp1"]);
+        }
+        app.run("clear f1".into());
+        finish(&mut app);
+        app.select_tool_tab(Tool::App(AppKind::SignalAnalyzer));
         // The app tab renders again after the exported script's figure.
         let output = settle(&mut app, &ctx, size);
         assert!(
@@ -737,5 +916,28 @@ mod signal_analyzer_tests {
         ));
         let rerun = data(&fresh, "pxx1");
         assert_eq!(rerun, shown);
+    }
+
+    #[test]
+    fn signal_analyzer_quick_pull_moves_the_cursor_at_which_it_began() {
+        let size = egui::vec2(1440., 900.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run(SETUP.into());
+        finish(&mut app);
+        set_rate(&mut app.toolkits.apps.signal.app, "x", "1000");
+        open_signal_analyzer(&mut app, &ctx, size);
+        let [t1, t2] = app.toolkits.apps.signal.app.cursors.unwrap();
+        let plot = egui::Id::new(("signal_analyzer_time", 0_usize));
+        let plot = egui_plot::PlotMemory::load(&ctx, plot).unwrap();
+        let at = |t: f64| plot.transform().position_from_point(&[t, 0.].into());
+        // From the first cursor to a place near the second one.
+        let target = t1 + 0.8 * (t2 - t1);
+        for events in crate::headless::quick_pull(at(t1), at(target)) {
+            frame_at(&mut app, &ctx, size, events);
+        }
+        let [a, b] = app.toolkits.apps.signal.app.cursors.unwrap();
+        assert!((a - target).abs() < 0.02 * (t2 - t1), "{a} for {target}");
+        assert_eq!(b, t2);
     }
 }

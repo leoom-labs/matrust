@@ -176,7 +176,8 @@ mod data_statistics_tests {
             }
         }
         assert!(f.series[1].identity.same_object(&user));
-        e.execute("owned_tag = matrust_data_statistics.tag;")
+        assert!(!e.contains_array("matrust_data_statistics"));
+        e.execute("owned = getappdata(0, 'matrust_data_statistics'); owned_tag = owned.tag;")
             .unwrap();
         assert!(matches!(
             e.array("owned_tag"),

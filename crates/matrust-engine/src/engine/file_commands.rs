@@ -37,6 +37,46 @@ pub(super) fn resolve_read_path(engine: &Engine, name: &Path, local: PathBuf) ->
         .unwrap_or(local)
 }
 
+/// `~` and `~/name` stand for the home folder and what is in it, as MATLAB
+/// reads them on Linux and macOS. On Windows `~` is an ordinary name.
+pub(super) fn home_path(name: &str) -> Option<PathBuf> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let rest = name.strip_prefix('~')?;
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return None;
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
+    let rest = rest.trim_start_matches('/');
+    Some(if rest.is_empty() {
+        home
+    } else {
+        home.join(rest)
+    })
+}
+
+/// Start of the error for a file `load` does not find; errors.rs gives it
+/// its identifier.
+pub(super) const LOAD_MISSING: &str = "Unable to read file '";
+
+/// The file a `load` names, after the search path; an error when there is none.
+fn load_path(engine: &Engine, filename: &str) -> Result<PathBuf> {
+    let path = engine.files_read_path(filename, ".mat")?;
+    let missing = path.metadata().is_err_and(|e| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        )
+    });
+    if missing {
+        return Err(format!(
+            "{LOAD_MISSING}{filename}'. No such file or directory."
+        ));
+    }
+    Ok(path)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Version {
     V6,
@@ -67,13 +107,18 @@ impl Engine {
     }
 
     fn files_path(&self, filename: &str, default_extension: &str, read: bool) -> Result<PathBuf> {
+        // Some dispatch paths resolve filenames before the file-command check.
+        #[cfg(target_arch = "wasm32")]
+        if self.file_directory.is_none() {
+            return Err(super::browser::NO_FILES.into());
+        }
         if filename.is_empty() || filename.len() > 32768 || filename.contains('\0') {
             return Err("Filename is empty, oversized or contains NUL".into());
         }
         if filename.contains("://") {
             return Err("Remote file URLs are not supported".into());
         }
-        let mut path = PathBuf::from(filename);
+        let mut path = home_path(filename).unwrap_or_else(|| PathBuf::from(filename));
         files::read_fallback::reject_drive_relative(&path)?;
         if !default_extension.is_empty()
             && path.extension().is_none_or(|s| s.is_empty())
@@ -129,6 +174,7 @@ impl Engine {
         let mut ascii = false;
         let mut double = false;
         let mut tabs = false;
+        let mut append = false;
         let mut struct_source = None;
         let mut options = options.iter();
         while let Some(text) = options.next() {
@@ -161,6 +207,7 @@ impl Engine {
                 ("load" | "save", "-ascii") => ascii = true,
                 ("save", "-double") => double = true,
                 ("save", "-tabs") => tabs = true,
+                ("save", "-append") => append = true,
                 _ if text.starts_with('-') => {
                     return Err(format!("Unsupported {name} option: {text}"));
                 }
@@ -186,10 +233,38 @@ impl Engine {
             if ascii && (version.is_some() || uncompressed || struct_source.is_some()) {
                 return Err("ASCII save cannot be combined with MAT options".into());
             }
+            if ascii && append {
+                return Err("save: -append works with MAT files only, not with -ascii".into());
+            }
+            let catalog = if append {
+                if !path.is_file() {
+                    return Err(format!(
+                        "save: -append needs an existing file, and {} was not found; leave out -append to make it",
+                        path.display()
+                    ));
+                }
+                let catalog = files::inspect_workspace(&path, &self.cancel)?;
+                // The file keeps its format; the default may only become v7.3.
+                if catalog.is_v73() {
+                    if version.is_some_and(|given| given != Version::V73) {
+                        return Err(
+                            "save: -append keeps the version of the file, which is -v7.3".into(),
+                        );
+                    }
+                    version = Some(Version::V73);
+                } else if version == Some(Version::V73) {
+                    return Err(
+                        "save: -append keeps the version of the file, which is not -v7.3".into(),
+                    );
+                }
+                Some(catalog)
+            } else {
+                None
+            };
             if uncompressed && version != Some(Version::V7) {
                 return Err("-nocompression currently requires explicit -v7; uncompressed v7.3 is not implemented".into());
             }
-            let variables = if let Some(source) = struct_source {
+            let mut variables = if let Some(source) = struct_source {
                 let value = self
                     .array(&source)
                     .ok_or_else(|| format!("Unknown workspace variable: {source}"))?;
@@ -241,6 +316,36 @@ impl Engine {
             for (name, value) in &variables {
                 check_save_objects(self, value, name)?;
             }
+            if let Some(catalog) = catalog {
+                // The other variables of the file go into the new one. One that
+                // cannot be read would be lost, so the file then stays as it is.
+                let mut others = BTreeSet::new();
+                for info in catalog
+                    .variables()
+                    .filter(|v| !variables.contains_key(&v.name))
+                {
+                    if info.class.ends_with("sparse") && info.complex {
+                        return Err(format!(
+                            "save: -append cannot keep '{}' of the file: complex sparse arrays are not supported yet",
+                            info.name
+                        ));
+                    }
+                    if let Some(reason) = &info.unavailable {
+                        return Err(format!(
+                            "save: -append cannot keep '{}' of the file: {reason}",
+                            info.name
+                        ));
+                    }
+                    others.insert(info.name.clone());
+                }
+                if !others.is_empty() {
+                    variables.extend(files::load_selected_arrays(
+                        &catalog,
+                        &others,
+                        &self.cancel,
+                    )?);
+                }
+            }
             self.check_cancel()?;
             match version.unwrap_or(Version::V7) {
                 Version::V73 => files::save_array_workspace_v73(&path, &variables, &self.cancel),
@@ -253,7 +358,7 @@ impl Engine {
                 Version::V7 => files::save_array_workspace(&path, &variables, &self.cancel),
             }
         } else {
-            let path = self.files_read_path(filename, default_extension)?;
+            let path = load_path(self, filename)?;
             if ascii || (!force_mat && !is_mat(&path)) {
                 if !selected.is_empty() {
                     return Err("load: variable selection requires a MAT file".into());
@@ -343,6 +448,24 @@ impl Engine {
     }
 }
 
+/// A way to keep the contents of a value that MAT files cannot hold yet.
+fn save_way_around(class: &str) -> Option<&'static str> {
+    Some(match class {
+        "string" => "use cellstr(...)",
+        "categorical" => "save cellstr(...)",
+        "table" => "use writetable, or save table2struct(...,'ToScalar',true)",
+        "timetable" => "use writetimetable",
+        "datetime" => "save posixtime(...)",
+        "duration" => "save seconds(...)",
+        "function_handle" => "save func2str(...)",
+        "tf" | "zpk" | "ss" => "save the results of tfdata, zpkdata or ssdata",
+        "timeseries" => "save its Time and Data",
+        "digitalFilter" => "save its Coefficients",
+        "cfit" | "sfit" => "save coeffvalues(...)",
+        "containers.Map" => "save keys(...) and values(...)",
+        _ => return None,
+    })
+}
 // Classdef objects use private struct storage but are not plain MAT structs.
 fn check_save_objects(engine: &Engine, value: &crate::Array, path: &str) -> Result<()> {
     engine.check_cancel()?;
@@ -356,15 +479,20 @@ fn check_save_objects(engine: &Engine, value: &crate::Array, path: &str) -> Resu
             "save: objects of class '{class}' cannot be saved yet{suffix}"
         ));
     }
+    let stored_class = super::lang_more::lng_class(value);
+    let object_class = super::objects::save_object_class(engine, value);
+    let is_object = matches!(value, crate::Array::Struct(_))
+        && (stored_class != "struct" || object_class.is_some());
+    let class = object_class.unwrap_or(&stored_class);
+    let way_around = save_way_around(class);
+    if is_object || way_around.is_some() {
+        return Err(format!(
+            "save: '{path}' has the class {class}, which MAT files cannot hold yet{}",
+            way_around.map_or(String::new(), |way| format!("; {way}"))
+        ));
+    }
     match value {
         crate::Array::Struct(st) => {
-            if super::lang_more::lng_class(value) != "struct"
-                || super::objects::save_object_class(engine, value).is_some()
-            {
-                return Err(format!(
-                    "save: variable '{path}' holds a struct; saving structs is not supported yet"
-                ));
-            }
             for e in 0..st.len() {
                 for (f, name) in st.field_names().iter().enumerate() {
                     check_save_objects(engine, st.get(f, e)?, &format!("{path}.{name}"))?;
@@ -392,7 +520,7 @@ pub(super) fn load_output(engine: &Engine, args: &[super::Value]) -> Result<supe
     } else {
         ("matlab.mat", text.as_slice())
     };
-    let path = engine.files_read_path(filename, ".mat")?;
+    let path = load_path(engine, filename)?;
     let mut names = BTreeSet::new();
     let mut force_mat = false;
     let mut ascii = false;
@@ -447,7 +575,6 @@ pub(super) fn whos_file(
     args: &[super::Value],
     out: &mut Execution,
 ) -> Result<()> {
-    use std::fmt::Write;
     let text = args
         .iter()
         .map(|v| engine.text_value(v.clone()))
@@ -456,38 +583,33 @@ pub(super) fn whos_file(
         return Err("whos with arguments requires '-file' and a MAT filename".into());
     }
     let catalog = files::inspect_workspace(&engine.file_path(&text[1], ".mat")?, &engine.cancel)?;
-    let mut display = String::new();
+    let mut table = super::whos_table::WhosTable::default();
     for info in catalog
         .variables()
         .filter(|v| text.len() == 2 || text[2..].contains(&v.name))
     {
         engine.check_cancel()?;
-        let size = info
-            .dimensions
-            .iter()
-            .map(usize::to_string)
-            .collect::<Vec<_>>()
-            .join("x");
-        let bytes = info
-            .storage_bytes()
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "?".into());
-        let class = if info.complex {
-            format!("{} (complex)", info.class)
-        } else {
-            info.class.clone()
+        let (class, sparse) = match info.class.as_str() {
+            "sparse" => ("double", true),
+            "logical sparse" => ("logical", true),
+            class => (class, false),
         };
-        writeln!(
-            display,
-            "{:<18} {size:>18} {bytes:>10} bytes  {class}",
-            info.name
-        )
-        .map_err(|e| e.to_string())?;
-        if display.len() > 2 * 1024 * 1024 {
-            return Err("Workspace display exceeds 2 MiB".into());
+        let mut attributes = Vec::new();
+        if info.complex {
+            attributes.push("complex");
         }
+        if sparse {
+            attributes.push("sparse");
+        }
+        table.push(
+            &info.name,
+            &info.dimensions,
+            info.storage_bytes(),
+            class,
+            &attributes,
+        )?;
     }
-    engine.emit(out, display)
+    engine.emit(out, table.text())
 }
 
 fn is_mat(path: &Path) -> bool {

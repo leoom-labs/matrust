@@ -1,7 +1,7 @@
 //! Colour ranges are MATLAB code; the engine owns conversion, masks and histograms.
 use super::{App, AppKind, Host, Outputs, Snapshot, field, name_field, number};
+use crate::egui;
 use crate::theme::ThemedScrollArea;
-use eframe::egui;
 use matrust::Array;
 use std::hash::{Hash, Hasher};
 
@@ -481,7 +481,7 @@ impl App for ColorThresholder {
                 )));
             });
             if ui.button("Choose image…").clicked()
-                && let Some(path) = rfd::FileDialog::new()
+                && let Some(path) = crate::file_dialogs::FileDialog::new()
                     .add_filter("Images", &["png", "jpg", "jpeg", "tif", "tiff", "bmp"])
                     .pick_file()
             {
@@ -645,7 +645,7 @@ impl App for ColorThresholder {
 
 // Both handles share the histogram's coordinate system; exact literals remain
 // independently editable, including crossed handles for circular Hue.
-fn range_histogram(
+pub(crate) fn range_histogram(
     ui: &mut egui::Ui,
     channel: usize,
     bins: &[f64],
@@ -687,9 +687,12 @@ fn range_histogram(
             );
         }
         let handle_id = ui.id().with(("ct_handle", channel));
-        if (response.drag_started() || response.clicked())
-            && let Some(pos) = response.interact_pointer_pos()
-        {
+        let clicked = || {
+            response
+                .interact_pointer_pos()
+                .filter(|_| response.clicked())
+        };
+        if let Some(pos) = super::drag_origin(&response).or_else(clicked) {
             let chosen = usize::from((pos.x - x(values[1])).abs() < (pos.x - x(values[0])).abs());
             ui.ctx()
                 .data_mut(|data| data.insert_temp(handle_id, chosen));

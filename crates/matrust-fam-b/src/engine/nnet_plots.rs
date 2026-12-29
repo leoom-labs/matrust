@@ -131,7 +131,8 @@ fn classes(e: &Engine, t: &Value, y: &Value, categorical: bool, name: &str) -> R
                 labels.push(label.clone());
             }
         }
-        if !t.is_ordinal() {
+        // The order that both agree on stays: a list of names has one.
+        if !t.is_ordinal() && t.categories() != y.categories() {
             labels.sort();
         }
         if labels.len() > 256 {
@@ -669,7 +670,17 @@ fn plotroc(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Value>
             names.push(name);
             e.call("hold", vec![text("on")], out)?;
         }
-        line(e, out, vec![0., 1.], vec![0., 1.], "k--", "", false)?;
+        // Not in the figure's legend, but an app that lists the curves needs a
+        // name: a classifier that guesses runs along the diagonal.
+        line(
+            e,
+            out,
+            vec![0., 1.],
+            vec![0., 1.],
+            "k--",
+            "Random guess",
+            false,
+        )?;
         legend(e, out, hs, &names)?;
         labels(
             e,
@@ -686,6 +697,10 @@ fn plotroc(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Value>
         e.call("hold", vec![text("off")], out)?;
     }
     Ok(fig)
+}
+/// A value in a title: five significant digits, like `sprintf('%.5g', v)`.
+fn title_number(value: f64) -> String {
+    crate::display_format::text_format::shortest_g(value, 5)
 }
 fn fit_label(value: f64) -> String {
     if value != 0. && !(1e-4..1e6).contains(&value.abs()) {
@@ -883,14 +898,19 @@ fn ploterrhist(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Va
         )?);
     }
     let top = bottom.into_iter().fold(1., f64::max);
-    handles.push(line(
-        e,
+    // Orange: yellow cannot be seen on white paper.
+    handles.push(e.call(
+        "plot",
+        vec![
+            row(vec![0., 0.]),
+            row(vec![0., top]),
+            text("-"),
+            text("Color"),
+            row(vec![1., 0.5, 0.]),
+            text("DisplayName"),
+            text("Zero Error"),
+        ],
         out,
-        vec![0., 0.],
-        vec![0., top],
-        "y-",
-        "Zero Error",
-        false,
     )?);
     names.push("Zero Error".into());
     legend(e, out, handles, &names)?;
@@ -1039,12 +1059,13 @@ fn plotperform(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Va
         e,
         out,
         &format!(
-            "Best {}Performance is {best} at epoch {best_epoch}",
+            "Best {}Performance is {} at epoch {best_epoch}",
             if validation.is_some() {
                 "Validation "
             } else {
                 "Training "
-            }
+            },
+            title_number(best)
         ),
         &format!("{} Epochs", epoch.data().last().unwrap()),
         "Mean Squared Error (mse)",
@@ -1090,7 +1111,7 @@ fn plottrainstate(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result
             out,
             &format!(
                 "{title} = {}, at epoch {}",
-                m.data().last().unwrap(),
+                title_number(*m.data().last().unwrap()),
                 epoch.data().last().unwrap()
             ),
             &if k + 1 == data.len() {

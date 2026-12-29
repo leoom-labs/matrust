@@ -2,12 +2,8 @@
 //! Kohonen batch centroids; reference: tool/refs/nnet/dynamic.py.
 use super::train::EpochReport;
 use crate::{Matrix, Result};
-use std::{
-    collections::BTreeMap,
-    ops::ControlFlow,
-    sync::atomic::AtomicBool,
-    time::{Duration, Instant},
-};
+use matrust_core_model::clock::Instant;
+use std::{collections::BTreeMap, ops::ControlFlow, sync::atomic::AtomicBool, time::Duration};
 
 pub struct SomOptions<'a> {
     pub epochs: usize,

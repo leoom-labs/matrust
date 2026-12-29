@@ -84,11 +84,15 @@ fn complex_inspector_real_cell_click_and_copy_keep_full_precision_and_aliases() 
         assert!(original.same_snapshot(&app.variables["Z"]));
         assert!(alias.same_snapshot(&app.variables["Alias"]));
         assert!(original.same_snapshot(&alias));assert!(!app.busy);
-        // Apply the automatically populated bounded literal through the actual
-        // worker action, rather than merely testing its parser in isolation.
+        // An unchanged submission must avoid a full snapshot copy. Also exercise
+        // the worker with a distinct spelling of the same full-precision value.
         let mut apply=None;
         for _ in 0..3 {apply=frame_at(&mut app,&ctx,size,vec![]).shapes.iter().rev().find_map(|s|text_position(&s.shape,"Apply cell"));}
         let apply=apply.expect("Apply cell action visible");
+        for pressed in [true,false] {pointer_frame(&mut app,&ctx,size,apply,pressed);}
+        assert!(!app.busy);
+        assert!(original.same_snapshot(&app.variables["Z"]));
+        app.edit_value = format!(" {copied}");
         for pressed in [true,false] {pointer_frame(&mut app,&ctx,size,apply,pressed);}
         assert!(app.busy,"Actual Apply cell action did not submit its worker job");
         finish(&mut app);
@@ -128,7 +132,7 @@ fn complex_display_attribute_is_visible_for_empty_zero_imaginary_and_nonempty_va
             let output=output.unwrap();
             let value=&app.variables[name];
             assert_eq!(value.class(),"double","MATLAB class remains double");
-            let header=format!("{} rows \u{00d7} {} columns \u{00b7} complex double",value.rows(),value.cols());
+            let header=format!("{} \u{00d7} {} \u{00b7} complex double",apps::count(value.rows(),"row"),apps::count(value.cols(),"column"));
             assert!(output.shapes.iter().any(|s|text_position(&s.shape,&header).is_some()),"{name} at {size:?}");
             if value.is_empty() {
                 assert!(output.shapes.iter().any(|s|text_position(&s.shape,"0\u{00d7}3 empty double matrix").is_some()));

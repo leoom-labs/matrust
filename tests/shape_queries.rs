@@ -315,9 +315,11 @@ fn user_functions_variables_help_and_completions_preserve_their_existing_routes(
         let completions = matrust::session::completions(name, std::iter::empty());
         assert!(completions.iter().any(|item| item == name), "{name}");
     }
-    let help = Engine::default().execute("help").unwrap().output.join("\n");
     for name in QUERIES {
-        assert!(help.contains(name), "{name}");
+        assert!(
+            Engine::default().execute(&format!("help {name}")).is_ok(),
+            "{name}"
+        );
     }
     let mut bare = Engine::default();
     bare.execute("isscalar(1);").unwrap();

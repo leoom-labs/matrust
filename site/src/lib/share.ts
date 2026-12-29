@@ -19,7 +19,7 @@ async function boundedBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Ar
       const { value, done } = await reader.read();
       if (done) break;
       length += value.length;
-      if (length > MAX_CODE_BYTES) throw new Error('Shared code exceeds the 64 KB limit.');
+      if (length > MAX_CODE_BYTES) throw new Error('Shared code exceeds the 64 KiB limit.');
       chunks.push(value);
     }
   } catch (error) { await reader.cancel(); throw error; }
@@ -30,7 +30,7 @@ async function boundedBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Ar
 }
 export async function encodeCode(code: string): Promise<string> {
   const bytes = encoder.encode(code);
-  if (bytes.length > MAX_CODE_BYTES) throw new Error('Code exceeds the 64 KB sharing limit.');
+  if (bytes.length > MAX_CODE_BYTES) throw new Error('Code exceeds the 64 KiB sharing limit.');
   if (typeof CompressionStream !== 'undefined') {
     const compressed = await boundedBytes(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate')));
     if (compressed.length < bytes.length) return `v1z.${base64url(compressed)}`;
@@ -43,7 +43,7 @@ export async function decodeCode(value: string): Promise<string> {
   if (extra !== undefined || !payload && payload !== '') throw new Error('Invalid share link.');
   const bytes = unbase64url(payload);
   if (version === 'v1') {
-    if (bytes.length > MAX_CODE_BYTES) throw new Error('Shared code exceeds the 64 KB limit.');
+    if (bytes.length > MAX_CODE_BYTES) throw new Error('Shared code exceeds the 64 KiB limit.');
     return decoder.decode(bytes);
   }
   if (version === 'v1z') {

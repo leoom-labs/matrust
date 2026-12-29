@@ -2,10 +2,11 @@
 mod wavelet_denoiser_tests {
     use super::*;
     use apps::wavelet_denoiser::{
-        Family, MAX_VERSIONS, Method, Noise, PLOT_BUCKETS, Rule, WaveletDenoiser,
+        Family, MAX_VERSIONS, Method, Noise, Rule, WaveletDenoiser,
     };
     use apps::{App, AppKind, Host, Snapshot};
     use toolkits::Tool;
+    use wave_plots_frames as drawn;
 
     fn workspace(code: &str) -> Snapshot {
         let mut engine = matrust::Engine::default();
@@ -113,9 +114,9 @@ mod wavelet_denoiser_tests {
             let view = host.app.current.as_ref().unwrap();
             assert_eq!(view.level, thresholds.len());
             for level in &view.levels {
-                for (o, d) in level.original.iter().zip(&level.denoised) {
-                    let shrunk = (o[1].abs() - level.threshold).max(0.).copysign(o[1]);
-                    assert!((d[1] - shrunk).abs() <= 1e-12 * o[1].abs().max(1.));
+                for (o, d) in level.original.values().iter().zip(level.denoised.values()) {
+                    let shrunk = (o.abs() - level.threshold).max(0.).copysign(*o);
+                    assert!((d - shrunk).abs() <= 1e-12 * o.abs().max(1.));
                 }
             }
             let stats = &view.stats[0].1;
@@ -327,11 +328,11 @@ mod wavelet_denoiser_tests {
         let outputs = compute(&mut host, &ws).unwrap();
         assert_eq!(data(&outputs["wsd_probe_x"]).len(), 512);
         let view = host.app.current.as_ref().unwrap();
-        assert!(view.hz && (view.original[1][0] - 1. / 200.).abs() < 1e-15);
+        assert!(view.hz && (view.original.end() - 511. / 200.).abs() < 1e-12);
         for level in &view.levels {
-            for (o, d) in level.original.iter().zip(&level.denoised) {
-                if d[1] == 0. {
-                    assert!(o[1].abs() <= level.threshold);
+            for (o, d) in level.original.values().iter().zip(level.denoised.values()) {
+                if *d == 0. {
+                    assert!(o.abs() <= level.threshold);
                 }
             }
         }
@@ -402,12 +403,7 @@ mod wavelet_denoiser_tests {
                     start.elapsed()
                 );
                 let view = host.app.current.as_ref().unwrap();
-                assert!(view.original.len() <= 2 * PLOT_BUCKETS);
-                assert!(
-                    view.levels
-                        .iter()
-                        .all(|l| l.original.len() <= 2 * PLOT_BUCKETS)
-                );
+                assert_eq!(view.original.len(), count);
             }
             for width in [820., 1600.] {
                 let start = Instant::now();
@@ -501,29 +497,143 @@ mod wavelet_denoiser_tests {
         host.app.source = "x".into();
         host.app.settings().level = "6".into();
         compute(&mut host, &workspace("x=sin((1:512)/7);")).unwrap();
-        let output = crate::headless::run(
-            &ctx,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1008., 860.),
-                )),
-                ..Default::default()
-            },
-            |ui| host.app.main_ui(ui),
-        );
-        let captions: Vec<_> = clear_panes_texts(&output)
-            .into_iter()
-            .filter(|t| t.text.ends_with(" coefficients)"))
-            .collect();
-        assert_eq!(captions.len(), 6);
-        for (k, t) in captions.iter().enumerate() {
-            assert!(t.text.starts_with(&format!("d{} ", k + 1)));
-            assert!(t.clip.contains_rect(t.glyphs));
-            assert!(t.glyphs.width() > t.glyphs.height());
-            if k > 0 {
-                assert!(captions[k - 1].glyphs.bottom() < t.glyphs.top());
+        // As many whole rows as fit are in view; scrolling reaches the others.
+        let mut seen = std::collections::BTreeSet::new();
+        for step in 0..60 {
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -40.),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let pointer = egui::Event::PointerMoved(egui::pos2(500., 700.));
+            let events = if step < 3 { vec![pointer] } else { vec![pointer, wheel] };
+            let output = drawn::frame(&ctx, [1008., 860.], events, |ui| host.app.main_ui(ui));
+            let captions: Vec<_> = clear_panes_texts(&output)
+                .into_iter()
+                .filter(|t| t.text.ends_with(" coefficients)"))
+                .collect();
+            if step == 2 {
+                let whole = captions.iter().filter(|t| t.clip.contains_rect(t.glyphs));
+                assert!(whole.count() >= 3);
+            }
+            for (k, t) in captions.iter().enumerate() {
+                assert!(t.glyphs.width() > t.glyphs.height());
+                if k > 0 {
+                    assert!(captions[k - 1].glyphs.bottom() < t.glyphs.top());
+                }
+                if t.clip.contains_rect(t.glyphs) {
+                    seen.insert(t.text[..2].to_owned());
+                }
             }
         }
+        assert_eq!(
+            seen.into_iter().collect::<Vec<_>>(),
+            ["d1", "d2", "d3", "d4", "d5", "d6"]
+        );
+    }
+
+    /// Faults 199, 201, 202 and 203: the levels stand under the signal
+    /// at the same time, every plot in view is whole and has numbers, the names
+    /// cover no curve, and a zoomed view shows every sample.
+    #[test]
+    fn wavelet_denoiser_plots_share_one_time_axis_and_keep_every_sample() {
+        let ws = workspace(
+            "t = (0:15999)'/16000; x = 0.002*cos(2*pi*50*t) + exp(-200*abs(t-0.5)).*sin(2*pi*3000*t);",
+        );
+        let mut host = Host::new(WaveletDenoiser::default());
+        host.app.source = "x".into();
+        host.app.samples = false;
+        host.app.rate = "16000".into();
+        host.app.settings().level = "6".into();
+        compute(&mut host, &ws).unwrap();
+        let ctx = egui::Context::default();
+        let mut paint = |events| drawn::frame(&ctx, [1008., 860.], events, |ui| host.app.main_ui(ui));
+        let mut output = paint(vec![]);
+        for _ in 0..3 {
+            output = paint(vec![]);
+        }
+        let check = |output: &egui::FullOutput| {
+            let signal = drawn::plot(&ctx, "wsd_signal");
+            drawn::assert_names_above(output, ["Original", "Denoised"], *signal.frame());
+            assert!(drawn::numbers(output, *signal.frame()).len() >= 3);
+            let rows = clear_panes_texts(output)
+                .into_iter()
+                .find(|t| t.text.starts_with("d1 ("))
+                .unwrap()
+                .clip;
+            let mut whole = 0;
+            for k in 0..6 {
+                let level = drawn::plot(&ctx, ("wsd_level", k));
+                drawn::assert_over_each_other(&signal, &level);
+                if rows.intersects(*level.frame()) {
+                    assert!(rows.expand(0.5).contains_rect(*level.frame()), "d{} is cut", k + 1);
+                    let caption = format!("d{} (", k + 1);
+                    drawn::assert_caption(output, &caption, *level.frame());
+                    let numbers = drawn::numbers(output, *level.frame());
+                    assert!(numbers.len() >= 3 && numbers.contains(&0.), "{numbers:?}");
+                    whole += 1;
+                }
+            }
+            assert!((2..=6).contains(&whole));
+            signal
+        };
+        let signal = check(&output);
+        // A box over 0.02 s, as high as the plot.
+        let at = |t: f64| signal.position_from_point_x(t);
+        let (from, to) = (
+            egui::pos2(at(0.49), signal.frame().top() + 1.),
+            egui::pos2(at(0.51), signal.frame().bottom() - 1.),
+        );
+        let second = egui::PointerButton::Secondary;
+        paint(vec![egui::Event::PointerMoved(from)]);
+        paint(vec![drawn::button(from, second, true)]);
+        paint(vec![egui::Event::PointerMoved(from + (to - from) / 2.)]);
+        paint(vec![egui::Event::PointerMoved(to)]);
+        paint(vec![drawn::button(to, second, false)]);
+        for _ in 0..3 {
+            output = paint(vec![egui::Event::PointerGone]);
+        }
+        let zoomed = check(&output);
+        assert!(zoomed.bounds().width() < 0.03, "{:?}", zoomed.bounds());
+        let corners = drawn::corners(&output);
+        let samples = host.app.current.as_ref().unwrap().original.values();
+        let (first, last) = (zoomed.bounds().min()[0], zoomed.bounds().max()[0]);
+        let shown = (first * 16000.).ceil() as usize..=(last * 16000.).floor() as usize;
+        assert!(shown.clone().count() > 100);
+        for k in shown {
+            let point = egui_plot::PlotPoint::new(k as f64 / 16000., samples[k]);
+            let place = zoomed.position_from_point(&point);
+            let drawn = corners.iter().any(|c| c.distance(place) < 0.1);
+            assert!(drawn, "sample {k} is not drawn");
+        }
+    }
+
+    /// Fault 204: only the two named outputs arrive in the Workspace.
+    /// Fault 208: the result row says what the ratio compares.
+    #[test]
+    fn wavelet_denoiser_leaves_no_helper_variables() {
+        let code = "x = sin((1:512)'/7) + 0.1*cos((1:512)'.^2); wsd_signal = 5;";
+        let ws = workspace(code);
+        let mut host = Host::new(WaveletDenoiser::default());
+        host.app.source = "x".into();
+        compute(&mut host, &ws).unwrap();
+        let export = match host.export(&ws).unwrap() {
+            toolkits::Action::ExportScript(s) => s,
+            _ => panic!("wrong export"),
+        };
+        for script in [export, host.app.script(&ws).unwrap()] {
+            let mut engine = matrust::Engine::default();
+            engine.execute(code).unwrap();
+            engine.execute(&script).unwrap();
+            assert_eq!(drawn::variables(&engine), ["denoiseSettings", "wsd_signal", "x", "xden"]);
+            assert_eq!(values(&engine, "wsd_signal"), [5.]);
+        }
+        let results = host.app.results();
+        assert!(
+            results
+                .iter()
+                .any(|(name, _)| *name == "SNR: signal to removed part (dB)")
+        );
     }
 }

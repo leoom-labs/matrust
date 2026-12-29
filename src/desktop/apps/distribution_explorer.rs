@@ -2,8 +2,8 @@
 //! Parameter defaults follow the public makedist function reference. No numerical
 //! distribution kernels live here: the private Engine computes every plotted value.
 use super::{App, AppKind, Host, Outputs, Snapshot, field, name_field, number, short};
+use crate::egui;
 use crate::toolkits::Action;
-use eframe::egui;
 
 const MAX_POINTS: usize = 4096;
 pub const MAX_SAMPLES: usize = 1_000_000;
@@ -185,6 +185,17 @@ pub struct Control {
     pub value: String,
     pub lower: f64,
     pub upper: f64,
+    /// A value was typed and the slider's limits have not followed yet.
+    pub typed: bool,
+}
+impl Control {
+    /// Moves a limit out to a typed value beyond it: the slider then stands
+    /// at the value instead of throwing it away when it is touched.
+    fn follow(&mut self, value: f64) {
+        self.typed = false;
+        self.lower = self.lower.min(value);
+        self.upper = self.upper.max(value);
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Shown {
@@ -300,6 +311,7 @@ impl DistributionExplorer {
                     value: number(p.default),
                     lower,
                     upper,
+                    typed: false,
                 }
             })
             .collect();
@@ -507,19 +519,28 @@ impl App for DistributionExplorer {
         {
             ui.push_id(i, |ui| {
                 field(ui, p.name, |ui| {
-                    text(ui, &mut c.value, "number");
-                    if let Ok(mut v) = valid_parameter(*p, &c.value) {
+                    let typing = text(ui, &mut c.value, "number");
+                    c.typed |= typing.changed();
+                    let parsed = valid_parameter(*p, &c.value).ok();
+                    if let Some(v) = parsed
+                        && c.typed
+                        && !typing.has_focus()
+                    {
+                        c.follow(v);
+                    }
+                    if c.lower.is_finite() && c.upper.is_finite() && c.lower < c.upper {
+                        // A half-typed number greys the slider out; the fields
+                        // under it stay where they are.
+                        let mut v = parsed.unwrap_or(c.lower);
                         ui.spacing_mut().slider_width = ui.available_width();
-                        if c.lower.is_finite() && c.upper.is_finite() && c.lower < c.upper {
-                            let mut slider = egui::Slider::new(&mut v, c.lower..=c.upper)
-                                .show_value(false)
-                                .clamping(egui::SliderClamping::Never);
-                            if matches!(p.domain, Domain::Integer) {
-                                slider = slider.integer();
-                            }
-                            if ui.add(slider).changed() {
-                                c.value = number(v);
-                            }
+                        let mut slider = egui::Slider::new(&mut v, c.lower..=c.upper)
+                            .show_value(false)
+                            .clamping(egui::SliderClamping::Never);
+                        if matches!(p.domain, Domain::Integer) {
+                            slider = slider.integer();
+                        }
+                        if ui.add_enabled(parsed.is_some(), slider).changed() {
+                            c.value = number(v);
                         }
                     }
                     ui.horizontal(|ui| {
@@ -532,8 +553,6 @@ impl App for DistributionExplorer {
                 })
             });
         }
-        crate::tokens::helper(ui, "Truncation is unavailable in this engine.");
-        ui.add_space(crate::tokens::S);
         field(ui, "Mode", |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.mode, Mode::Explore, "Explore");
@@ -548,16 +567,18 @@ impl App for DistributionExplorer {
                         ui.selectable_value(&mut self.function, Function::Cdf, "cdf");
                     });
                 });
-                field(ui, "Probe x", |ui| text(ui, &mut self.probe_x, "number"));
+                field(ui, "Probe x", |ui| {
+                    text(ui, &mut self.probe_x, "number");
+                });
                 if self.function == Function::Cdf {
                     field(ui, "Inverse probability p", |ui| {
-                        text(ui, &mut self.probe_p, "0 to 1")
+                        text(ui, &mut self.probe_p, "0 to 1");
                     });
                 }
             }
             Mode::Samples => {
                 field(ui, "Sample size n (1 to 1,000,000)", |ui| {
-                    text(ui, &mut self.n, "integer")
+                    text(ui, &mut self.n, "integer");
                 });
                 field(ui, "Seed", |ui| {
                     text(ui, &mut self.seed, "integer");
@@ -567,7 +588,7 @@ impl App for DistributionExplorer {
                     }
                 });
                 field(ui, "Histogram bins", |ui| {
-                    text(ui, &mut self.bins, "automatic")
+                    text(ui, &mut self.bins, "automatic");
                 });
             }
         }
@@ -621,7 +642,8 @@ impl App for DistributionExplorer {
                 ),
             );
         }
-        let response = egui_plot::Plot::new("distribution_explorer_plot")
+        let legend = super::ChartLegend::new(ui, "distribution_explorer");
+        let response = crate::response_plot::new_plot("distribution_explorer_plot")
             .height(ui.available_height().max(160.))
             .allow_drag(false)
             .allow_scroll(false)
@@ -631,7 +653,7 @@ impl App for DistributionExplorer {
             .allow_double_click_reset(false)
             .auto_bounds(egui::Vec2b::TRUE)
             .show_background(false)
-            .legend(egui_plot::Legend::default())
+            .legend(legend.place())
             .x_axis_label("x")
             .y_axis_label(
                 if shown.mode == Mode::Explore && shown.function == Function::Cdf {
@@ -672,9 +694,16 @@ impl App for DistributionExplorer {
                     );
                 }
                 if shown.mode == Mode::Explore {
-                    plot_ui.vline(egui_plot::VLine::new("Probe", shown.probe).color(p.text_muted));
+                    // Dark and dashed: the grid lines are thin and solid.
+                    plot_ui.vline(
+                        egui_plot::VLine::new("Probe", shown.probe)
+                            .color(p.text)
+                            .style(egui_plot::LineStyle::dashed_loose())
+                            .width(2.),
+                    );
                 }
             });
+        legend.settle(ui, &response.transform);
         #[cfg(test)]
         {
             let mut point = response
@@ -756,12 +785,12 @@ impl App for DistributionExplorer {
             .map(|s| format!("{}: {} plotted values", s.family.name(), s.curve.len()))
     }
 }
-fn text(ui: &mut egui::Ui, text: &mut String, hint: &str) {
+fn text(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
     ui.add(
         crate::tokens::input(egui::TextEdit::singleline(text).char_limit(64))
             .hint_text(hint)
             .desired_width(ui.available_width()),
-    );
+    )
 }
 pub(super) fn show(
     host: &mut Host<DistributionExplorer>,

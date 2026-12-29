@@ -14,6 +14,9 @@ pub struct FigureStatus {
     pub source_version: Option<Version>,
     pub dirty: bool,
     pub revision: u64,
+    /// The user has changed this figure with the mouse or in Properties, so a
+    /// script alone cannot draw it again.
+    pub by_hand: bool,
 }
 
 #[cfg(test)]
@@ -636,6 +639,7 @@ impl Documents {
                         source_version: doc.source_version,
                         dirty: doc.dirty,
                         revision: self.1,
+                        by_hand: doc.dirty,
                     },
                     latest: doc.figure,
                 },
@@ -658,6 +662,7 @@ impl Documents {
                 Job::ScriptInFolder(..)
                     | Job::UnsavedDocumentInFolder(..)
                     | Job::ExportAppScript(..)
+                    | Job::ApplyAppScript(..)
                     | Job::ExportVolumeSettings(..)
                     | Job::DocumentInFolder(..)
                     | Job::SelectionInFolder(..)
@@ -809,6 +814,7 @@ impl Documents {
                             entry.history.amend_view();
                         }
                         entry.history.record(&previous, self.1);
+                        entry.status.by_hand = true;
                     } else if result.is_ok() && view_id == Some(id) {
                         entry.history.amend_view();
                     } else if !(result.is_ok() && navigation.is_some_and(|(n, _, _)| n == id)) {
@@ -831,6 +837,7 @@ impl Documents {
                                 source_version: None,
                                 dirty: !figure.same_snapshot(&Figure::default()),
                                 revision: self.1,
+                                by_hand: false,
                             },
                             latest: figure.clone(),
                         },
@@ -876,6 +883,17 @@ impl Documents {
         // Successful file statements remain real even if a later statement fails.
         for event in engine.take_figure_file_events() {
             if let Some(entry) = self.0.get_mut(&event.id) {
+                // A script that saves a copy under another name leaves the figure
+                // with its own file.
+                if !event.opened
+                    && entry
+                        .status
+                        .path
+                        .as_ref()
+                        .is_some_and(|own| *own != event.path)
+                {
+                    continue;
+                }
                 let clean = event.matches(&entry.latest);
                 entry.status.path = Some(event.path);
                 entry.status.source_version = Some(event.version);

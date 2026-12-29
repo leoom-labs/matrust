@@ -129,7 +129,7 @@ fn selector(
 }
 fn plot_type_label(data: &Array) -> &'static str {
     if data.is_complex() {
-        "complex double"
+        workspace_type_label(data)
     } else {
         data.class()
     }

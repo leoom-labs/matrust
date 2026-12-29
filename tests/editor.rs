@@ -211,3 +211,40 @@ fn display_mapping_preserves_all_source_indices_and_comment_boundaries() {
         std::borrow::Cow::Borrowed(_)
     ));
 }
+
+// Keyword list: `iskeyword` (break ... classdef ... global ... persistent) and
+// "Components of a Class": properties, methods, events and enumeration are
+// block words inside classdef only.
+#[test]
+fn class_and_scope_words_are_keywords_where_they_are_statements() {
+    use matrust::editor::{Style, highlights};
+    let keyword = |source: &str, word: &str, nth: usize| {
+        let at = source.match_indices(word).nth(nth).unwrap().0;
+        highlights(source)
+            .into_iter()
+            .find(|(range, _)| range.contains(&at))
+            .is_some_and(|(_, style)| style == Style::Keyword)
+    };
+    let class = "classdef Tank < handle\n  properties (Access = private)\n    level = 0;\n  end\n\
+                 \x20 methods % public\n    function fill(obj)\n      global total\n      persistent n\n\
+                 \x20     m = methods(obj);\n    end\n  end\n  events\n  end\n  enumeration\n  end\nend\n";
+    for word in [
+        "classdef",
+        "properties",
+        "methods",
+        "global",
+        "persistent",
+        "events",
+        "enumeration",
+    ] {
+        assert!(keyword(class, word, 0), "{word}");
+    }
+    assert!(!keyword(class, "methods", 1), "a call of methods");
+    assert!(!keyword(class, "level", 0));
+    let script = "methods('Tank')\nproperties = 3;\nevents\n";
+    for word in ["methods", "properties", "events"] {
+        assert!(!keyword(script, word, 0), "{word} outside a class");
+    }
+    let function = "function y = f(x)\narguments\n  x double\nend\ny = x;\nend\n";
+    assert!(keyword(function, "arguments", 0));
+}

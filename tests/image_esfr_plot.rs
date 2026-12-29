@@ -114,7 +114,10 @@ fn plot_sfr_per_roi_aggregate_and_grayscale() {
     ];
     for (_, ax) in e.figure.as_ref().unwrap().all_axes() {
         assert!(ax.legend, "expected legend when displayLegend is true");
-        let entries: Vec<&str> = ax.legend_entries().map(|(_, s)| s.label.as_str()).collect();
+        let entries: Vec<String> = ax
+            .legend_entries()
+            .map(|(_, s)| s.label.to_string())
+            .collect();
         assert_eq!(entries, want_rgb_legend);
     }
 
@@ -248,7 +251,10 @@ fn plot_sfr_per_roi_aggregate_and_grayscale() {
             ax.legend,
             "expected legend by default for grayscale plotSFR"
         );
-        let entries: Vec<&str> = ax.legend_entries().map(|(_, s)| s.label.as_str()).collect();
+        let entries: Vec<String> = ax
+            .legend_entries()
+            .map(|(_, s)| s.label.to_string())
+            .collect();
         assert_eq!(
             entries,
             ["Intensity Channel", "Intensity Channel Beyond Nyquist"]

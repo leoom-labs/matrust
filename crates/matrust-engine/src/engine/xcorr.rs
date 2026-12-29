@@ -1,7 +1,7 @@
 //! Real vector correlation: direct sums for small work, zero-padded FFTs for
 //! long inputs. Independent direct lags share the caller's Rayon pool.
 use super::{Engine, Value};
-use crate::{Array, ComplexMatrix, Matrix, Result};
+use crate::{Array, Matrix, Result};
 use rayon::prelude::*;
 
 const MAX_WORK: usize = 256_000_000;
@@ -82,7 +82,7 @@ impl Engine {
         let fft_work = (if auto { 16 } else { 24 }) * nfft * nfft.ilog2() as usize;
         let mut data = if (work >= minimum_work && work >= fft_work || work > MAX_WORK)
             && self.xcorr_finite(&x)?
-            && self.xcorr_finite(&y)?
+            && (auto || self.xcorr_finite(&y)?)
         {
             match self.xcorr_fft(&x, &y, maxlag, auto, outputs) {
                 Ok(data) => data,
@@ -114,18 +114,20 @@ impl Engine {
         } else {
             1.
         };
-        for (block, chunk) in data.chunks_mut(CHUNK).enumerate() {
-            self.check_cancel()?;
-            for (offset, sum) in chunk.iter_mut().enumerate() {
-                let lag = (block * CHUNK + offset).abs_diff(maxlag);
-                *sum = match scale {
-                    Scale::None => *sum,
-                    Scale::Biased => *sum / n as f64,
-                    Scale::Unbiased if lag >= n => 0.,
-                    Scale::Unbiased => *sum / (n - lag) as f64,
-                    // A zero-energy input deliberately produces NaN at every lag.
-                    Scale::Coeff => *sum / denominator,
-                };
+        if scale != Scale::None {
+            for (block, chunk) in data.chunks_mut(CHUNK).enumerate() {
+                self.check_cancel()?;
+                for (offset, sum) in chunk.iter_mut().enumerate() {
+                    let lag = (block * CHUNK + offset).abs_diff(maxlag);
+                    *sum = match scale {
+                        Scale::None => *sum,
+                        Scale::Biased => *sum / n as f64,
+                        Scale::Unbiased if lag >= n => 0.,
+                        Scale::Unbiased => *sum / (n - lag) as f64,
+                        // A zero-energy input deliberately produces NaN at every lag.
+                        Scale::Coeff => *sum / denominator,
+                    };
+                }
             }
         }
         let (rows, cols) = if x.rows() == 1 { (1, len) } else { (len, 1) };
@@ -206,35 +208,13 @@ impl Engine {
         // two use the existing FFT's smaller planning allowance and fast kernels.
         let nfft = (x.len() + y.len() - 1).next_power_of_two();
         let len = 2 * maxlag + 1;
-        let retained = len * outputs;
-        let transform = |name: &str, input: Value, extra: usize| {
-            self.fourier_with_retained(
-                name,
-                &[input, Value::Matrix(Matrix::scalar(nfft as f64))],
-                retained + extra,
-            )
-        };
-        let Value::Complex(fx) = transform("fft", Value::Matrix(x.clone()), 0)? else {
-            unreachable!("forward FFT is complex")
-        };
-        let fy = if auto {
-            fx.clone()
-        } else {
-            let Value::Complex(fy) = transform("fft", Value::Matrix(y.clone()), 2 * nfft)? else {
-                unreachable!("forward FFT is complex")
-            };
-            fy
-        };
-        self.preflight_elements(retained + if auto { 4 * nfft } else { 6 * nfft })?;
-        let mut product = Vec::with_capacity(nfft);
-        for (a, b) in fx.data().chunks(CHUNK).zip(fy.data().chunks(CHUNK)) {
-            self.check_cancel()?;
-            product.extend(a.iter().zip(b).map(|(a, b)| *a * b.conj()));
+        if nfft < 4 {
+            return self.xcorr_direct(x, y, maxlag);
         }
-        drop(fx);
-        drop(fy);
-        let product = ComplexMatrix::from_column_vec(1, nfft, product, &self.cancel)?;
-        let inverse = transform("ifft", Value::Complex(product), 2 * nfft)?;
+        let rhs = (!auto).then_some(y.data());
+        let inverse =
+            super::real_fft_product::inverse::<true>(self, x.data(), rhs, nfft, len * outputs)?;
+        let scale = 1.0 / inverse.len() as f64;
         let mut data = Vec::with_capacity(len);
         for first in (0..len).step_by(CHUNK) {
             self.check_cancel()?;
@@ -250,11 +230,9 @@ impl Engine {
                     } else {
                         lag as usize
                     };
-                    match &inverse {
-                        Value::Matrix(m) => m.data()[i],
-                        Value::Complex(m) => m.data()[i].re,
-                        _ => unreachable!("inverse FFT is numeric"),
-                    }
+                    let pair = inverse[i / 2];
+                    let sample = if i % 2 == 0 { pair.re } else { -pair.im };
+                    sample * scale
                 };
                 data.push(value);
             }
@@ -393,6 +371,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn unequal_spectral_products_preserve_direction_support_and_limits() {
+        let mut e = Engine::default();
+        let x = Matrix::from_column_vec(1, 4, vec![1., -2., 3., 0.5]).unwrap();
+        let y = Matrix::from_column_vec(3, 1, vec![2., 4., -1.]).unwrap();
+        let cross = e.xcorr_fft(&x, &y, 7, false, 2).unwrap();
+        let direct = e.xcorr_direct(&x, &y, 7).unwrap();
+        assert_eq!(cross.len(), direct.len());
+        for (&got, expected) in cross.iter().zip(direct) {
+            assert!((got - expected).abs() < 1e-12);
+        }
+        assert_eq!(&cross[..5], &[0.; 5]);
+        assert_eq!(&cross[11..], &[0.; 4]);
+        e.limits.memory_bytes = 1024;
+        assert!(e.xcorr_fft(&x, &y, 7, false, 2).is_err());
+        e.cancel.store(true, Ordering::Relaxed);
+        assert!(
+            e.xcorr_fft(&x, &y, 7, false, 2)
+                .unwrap_err()
+                .contains("cancel")
+        );
     }
 
     #[test]

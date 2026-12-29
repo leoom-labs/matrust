@@ -57,6 +57,63 @@ fn files(folder: &str, names: &[&str], filter: usize) -> DialogReply {
 }
 
 #[test]
+fn shipped_dialog_demo_finishes_after_accept_or_cancel() {
+    use DialogRequest as Request;
+    // Keep the progress loop, without its two seconds of animation delay.
+    let demo = include_str!("fixtures/dialogs/gui_dialogs.mr").replace("pause(0.05)", "pause(0)");
+    for cancel in [false, true] {
+        let mut replies = if cancel {
+            vec![DialogReply::Cancelled; 5]
+        } else {
+            vec![
+                files("/data", &["example.m"], 0),
+                files("/data", &["out.txt"], 0),
+                DialogReply::Folder("/data".into()),
+                DialogReply::Answers(vec!["Ada".into(), "42".into()]),
+                DialogReply::Button("Yes".into()),
+            ]
+        };
+        replies.push(DialogReply::Done);
+        let (mut e, script) = engine(replies);
+        let output = e.execute(&demo).unwrap().output.join("\n");
+        assert!(output.contains("Demo complete."), "{output}");
+        assert!(script.replies.lock().unwrap().is_empty());
+        if cancel {
+            assert_eq!(output.matches("cancelled").count(), 4, "{output}");
+        } else {
+            for text in [
+                "example.m",
+                "out.txt",
+                "name Ada, number 42",
+                "answer \"Yes\"",
+            ] {
+                assert!(output.contains(text), "{text}: {output}");
+            }
+        }
+        let requests = script.requests.lock().unwrap();
+        assert!(matches!(
+            requests.as_slice(),
+            [Request::OpenFile { .. }, Request::SaveFile { .. }, Request::Folder { .. },
+             Request::Input { .. }, Request::Question { .. }, ..,
+             Request::Close { id: bar }, Request::Message { id, .. },
+             Request::WaitClosed { id: waited, .. }] if id == waited && id != bar
+        ));
+        let fractions: Vec<_> = requests
+            .iter()
+            .filter_map(|request| match request {
+                Request::Progress { fraction, .. } => Some(*fraction),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            fractions
+                .into_iter()
+                .eq((0..=40).map(|step| f64::from(step) / 40.))
+        );
+    }
+}
+
+#[test]
 fn review_1111_unmatched_filter_index_is_zero_with_the_file() {
     // MathWorks uigetfile: filter index 0 means no filter was selected
     // (https://www.mathworks.com/help/matlab/ref/uigetfile.html). Reference
@@ -703,4 +760,147 @@ fn round_3_headless_waitbar_stores_position_units_and_visible() {
         assert!(e.execute(bad).is_err(), "{bad}");
     }
     assert!(e.execute("get(h,'WindowStyle')").is_err());
+}
+
+#[test]
+fn waitfor_diagnostics_and_desktop_wait() {
+    let (mut e, script) = engine(vec![
+        DialogReply::Done,
+        DialogReply::Failed("window failed".into()),
+    ]);
+    e.execute("h = msgbox('x'); waitfor(h);").unwrap();
+    let failed = e.execute("waitfor(h);").unwrap_err();
+    assert!(failed.contains("waitfor: window failed"), "{failed}");
+    assert!(!failed.contains("uiwait"), "{failed}");
+
+    let requests = script.requests.lock().unwrap();
+    assert!(matches!(
+        requests.as_slice(),
+        [
+            DialogRequest::Message { id: msg_id, .. },
+            DialogRequest::WaitClosed { id: w1, timeout: None },
+            DialogRequest::WaitClosed { id: w2, timeout: None },
+        ] if msg_id == w1 && msg_id == w2
+    ));
+    drop(requests);
+
+    for code in [
+        "waitfor(5);",
+        "f = figure; waitfor(f);",
+        "u = uifigure; waitfor(u);",
+    ] {
+        let err = e.execute(code).unwrap_err();
+        assert!(
+            err.contains("waitfor needs a msgbox, errordlg, warndlg, helpdlg or waitbar handle."),
+            "{code}: {err}"
+        );
+        assert!(!err.contains("uiwait"), "{code}: {err}");
+    }
+
+    for code in ["waitfor(h, 'Name');", "waitfor(h, 'Name', 'Title');"] {
+        let err = e.execute(code).unwrap_err();
+        assert!(
+            err.contains("waitfor: waiting on a property change is not supported yet."),
+            "{code}: {err}"
+        );
+        assert!(!err.contains("timeout"), "{code}: {err}");
+    }
+
+    let missing = e.execute("waitfor;").unwrap_err();
+    assert!(missing.contains("Not enough input arguments."), "{missing}");
+    let too_many_in = e.execute("waitfor(h, 'Name', 'Title', 1);").unwrap_err();
+    assert!(
+        too_many_in.contains("Too many input arguments."),
+        "{too_many_in}"
+    );
+    let too_many_out = e.execute("x = waitfor(h);").unwrap_err();
+    assert!(
+        too_many_out.contains("Too many output arguments."),
+        "{too_many_out}"
+    );
+
+    // Headless (no dialog host): dialog handles return immediately; invalid/property forms fail cleanly.
+    let mut headless = Engine::default();
+    headless
+        .execute("w = waitbar(0); waitfor(w); waitfor(w,0.2); m = msgbox('x'); waitfor(m);")
+        .unwrap();
+    check(&mut headless, "isvalid(w) && isvalid(m)");
+    let prop_err = headless.execute("waitfor(w, 'Name');").unwrap_err();
+    assert!(
+        prop_err.contains("waitfor: waiting on a property change is not supported yet."),
+        "{prop_err}"
+    );
+    let fig_err = headless.execute("f = figure; waitfor(f);").unwrap_err();
+    assert!(
+        fig_err.contains("waitfor needs a msgbox, errordlg, warndlg, helpdlg or waitbar handle."),
+        "{fig_err}"
+    );
+}
+
+#[test]
+fn native_dialog_lifetime_follows_the_window() {
+    #[derive(Clone, Default)]
+    struct WindowHost(Arc<Mutex<Option<Arc<()>>>>);
+    impl HostIo for WindowHost {
+        fn read_line(&mut self, _: &str) -> Option<String> {
+            None
+        }
+        fn open_dialog(
+            &mut self,
+            request: DialogRequest,
+        ) -> (DialogReply, Option<std::sync::Weak<()>>) {
+            assert!(matches!(
+                request,
+                DialogRequest::Message { .. } | DialogRequest::Progress { .. }
+            ));
+            let window = Arc::new(());
+            let lifetime = Arc::downgrade(&window);
+            *self.0.lock().unwrap() = Some(window);
+            (DialogReply::Done, Some(lifetime))
+        }
+        fn dialog(&mut self, request: DialogRequest) -> DialogReply {
+            match request {
+                DialogRequest::Progress { .. }
+                | DialogRequest::WaitClosed {
+                    timeout: Some(_), ..
+                } => DialogReply::Done,
+                DialogRequest::WaitClosed { timeout: None, .. } | DialogRequest::Close { .. } => {
+                    self.0.lock().unwrap().take();
+                    DialogReply::Done
+                }
+                _ => panic!("unexpected request {request:?}"),
+            }
+        }
+    }
+    let host = WindowHost::default();
+    let mut e = Engine::default();
+    e.set_host_io(Some(Box::new(host.clone())));
+    e.execute(
+        "set(0,'ShowHiddenHandles','on'); h=msgbox('a'); kids=get(0,'Children'); kid=kids(1);",
+    )
+    .unwrap();
+    check(&mut e, "ishandle(h) && isvalid(kid)");
+    // The user can close the box between commands without an active waiter.
+    host.0.lock().unwrap().take();
+    check(
+        &mut e,
+        "~ishandle(h) && ~isvalid(kid) && isempty(get(0,'Children'))",
+    );
+    for waiter in ["uiwait", "waitfor"] {
+        e.execute(&format!("h=msgbox('b'); {waiter}(h,0.1);"))
+            .unwrap();
+        check(&mut e, "ishandle(h) && strcmp(get(h,'Visible'),'on')");
+        e.execute(&format!("{waiter}(h);")).unwrap();
+        check(&mut e, "~ishandle(h) && isempty(get(0,'Children'))");
+    }
+    e.execute("w=waitbar(0,'first'); waitbar(0.5,w,'second');")
+        .unwrap();
+    check(&mut e, "ishandle(w)");
+    host.0.lock().unwrap().take();
+    check(&mut e, "~ishandle(w)");
+    assert!(
+        e.execute("waitbar(1,w);")
+            .unwrap_err()
+            .contains("Invalid waitbar handle")
+    );
 }

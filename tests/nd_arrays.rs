@@ -58,6 +58,44 @@ fn n_subscript_linear_logical_and_end_reads_follow_column_major_order() {
 }
 
 #[test]
+fn nd_unique_overwrite_reuses_pages_until_a_binding_is_shared() {
+    let mut e = Engine::default();
+    e.execute("A=zeros(2,3,2);").unwrap();
+    let data = e.variables["A"].data().as_ptr();
+    e.execute("A(2,5)=3; A(1,3,2)=6; A([1 3 1])=[1 2 4];")
+        .unwrap();
+    assert_eq!(e.variables["A"].data().as_ptr(), data);
+    assert_eq!(e.variables["A"].dims().as_ref(), &[2, 3, 2]);
+    assert_eq!(
+        e.variables["A"].data(),
+        &[4., 0., 2., 0., 0., 0., 0., 0., 0., 3., 6., 0.]
+    );
+    e.execute("B=A; A(1)=8;").unwrap();
+    assert_eq!(e.variables["B"].data().as_ptr(), data);
+    assert_ne!(e.variables["A"].data().as_ptr(), data);
+    assert_eq!(e.variables["A"].data()[0], 8.);
+    assert_eq!(e.variables["B"].data()[0], 4.);
+}
+
+#[test]
+fn unique_overwrite_honors_lowered_workspace_limit() {
+    let mut e = Engine::default();
+    e.execute("A=zeros(4,4,4); S=speye(20);").unwrap();
+    let mut limits = e.limits_active();
+    limits.memory_bytes = 768;
+    e.limits_set(limits);
+    for op in ["A(1)=8;", "S(1,1)=8;"] {
+        let err = e.execute(op).unwrap_err();
+        assert!(err.contains("Workspace exceeds"), "{err}");
+    }
+    assert_eq!(e.variables["A"].data()[0], 0.);
+    let matrust::Array::Sparse(s) = e.array("S").unwrap() else {
+        panic!("expected sparse S")
+    };
+    assert_eq!(s.get(0, 0), 1.);
+}
+
+#[test]
 fn trailing_dimension_folding_read_write_and_bounds_error() {
     let mut e = Engine::default();
     e.execute(concat!(
@@ -269,6 +307,49 @@ fn unsupported_builtins_report_nd_size_and_two_dimensional_extra_one_subscripts_
     );
     e.execute("C=reshape(1:6,2,3); D=C(1,1,1);").unwrap();
     assert_eq!(e.variables["D"].data(), &[1.]);
+}
+
+#[test]
+fn container_and_text_predicates_accept_nd_arrays() {
+    let mut e = Engine::default();
+    for value in [
+        "zeros(2,2,2)",
+        "zeros(2,0,2)",
+        "true(2,2,2)",
+        "complex(ones(2,2,2),1)",
+        "single(ones(2,2,2))",
+        "int8(ones(2,2,2))",
+        "char(65*ones(2,2,2))",
+    ] {
+        for name in ["ischar", "iscell", "iscellstr", "isstruct"] {
+            e.execute(&format!(
+                "A={value}; f=@{name}; x={name}(A); y=f(A); z=cellfun(f,{{A,1}}); u=feval(f,A); v=feval('{name}',A);"
+            ))
+            .unwrap_or_else(|error| panic!("{name}({value}): {error}"));
+            let expected = u8::from(name == "ischar" && value.starts_with("char"));
+            for (result, data) in [
+                ("x", &[expected][..]),
+                ("y", &[expected][..]),
+                ("z", &[expected, 0][..]),
+                ("u", &[expected][..]),
+                ("v", &[expected][..]),
+            ] {
+                assert_eq!(
+                    e.logical_variables[result].data(),
+                    data,
+                    "{result}: {name}({value})"
+                );
+            }
+        }
+    }
+    // A wrong argument count reports that, not missing N-D support.
+    e.execute("A=zeros(2,2,2);").unwrap();
+    for name in ["ischar", "iscell", "iscellstr", "isstruct"] {
+        for args in ["A,1", "A,'a'", "1,A"] {
+            let error = e.execute(&format!("x={name}({args});")).unwrap_err();
+            assert!(!error.contains("N-D arrays"), "{name}({args}): {error}");
+        }
+    }
 }
 
 #[test]

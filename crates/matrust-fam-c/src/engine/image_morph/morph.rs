@@ -25,7 +25,7 @@ const PARALLEL_WORK: u64 = 1 << 22;
 /// Neighbourhood reads one call may do (pixels x reads per pixel, summed over
 /// its passes): 2^35 = 3.4e10, under a minute on a few cores at the measured
 /// 0.5-1.3e9 reads per second (docs/tasks/courses-track-image-proc-031925-2-notes.md).
-/// Large flat elements are not decomposed, so the work grows with their area.
+/// Budget large flat elements at their direct cost even when chords apply.
 const MAX_WORK: u64 = 1 << 35;
 /// Reads between two cancellation polls.
 const POLL_WORK: usize = 10_000_000;
@@ -67,6 +67,99 @@ fn check_work(cx: &Cx, pixels: usize, reads: usize, passes: usize) -> Result<()>
     Ok(())
 }
 
+/// The offsets of each column are consecutive in mask order. A run of k
+/// offsets gives a sliding k-sample extremum. Split it into the suffix of
+/// one block and prefix of the next (van Herk, 1992). Combining in mask
+/// order retains the original tie rule, including signed zeros and NaNs.
+fn chord_extremes(
+    cx: &Cx,
+    src: &[f64],
+    rows: usize,
+    cols: usize,
+    offsets: &[(isize, isize)],
+    max: bool,
+) -> Result<Option<Vec<f64>>> {
+    const BLOCK: usize = 512;
+    if rows < 32 || cols == 0 || offsets.len() < 81 {
+        return Ok(None);
+    }
+    let sign = if max { -1 } else { 1 };
+    let runs = || {
+        offsets
+            .chunk_by(|a, b| a.1 == b.1 && a.0 + sign == b.0)
+            .flat_map(|run| run.chunks(BLOCK))
+    };
+    let mut cost = 0usize;
+    for (i, run) in runs().enumerate() {
+        cx.poll(i)?;
+        cost += 6 + run.len() / rows;
+        if cost >= offsets.len() {
+            return Ok(None);
+        }
+    }
+    let pad = if max {
+        f64::NEG_INFINITY
+    } else {
+        f64::INFINITY
+    };
+    let pick = if max { pick_max } else { pick_min };
+    let mut out = vec![f64::NAN; src.len()];
+    let column = |c: usize, dst: &mut [f64]| -> Result<()> {
+        let mut suffix = [0.; BLOCK];
+        let mut work = 0usize;
+        cx.check()?;
+        for run in runs() {
+            let k = run.len();
+            let col = c as isize + run[0].1;
+            let sample = |p: usize| {
+                let r = if max {
+                    rows as isize - 1 - p as isize
+                } else {
+                    p as isize
+                } + run[0].0;
+                if (r as usize) < rows && (col as usize) < cols {
+                    src[col as usize * rows + r as usize]
+                } else {
+                    pad
+                }
+            };
+            for start in (0..rows).step_by(k) {
+                work += k;
+                if work >= 65536 {
+                    cx.check()?;
+                    work = 0;
+                }
+                let mut s = sample(start + k - 1);
+                suffix[k - 1] = s;
+                for i in (0..k - 1).rev() {
+                    s = pick(sample(start + i), s);
+                    suffix[i] = s;
+                }
+                let mut prefix = f64::NAN;
+                for (i, &tail) in suffix[..k.min(rows - start)].iter().enumerate() {
+                    if i != 0 {
+                        prefix = pick(prefix, sample(start + k + i - 1));
+                    }
+                    let r = if max { rows - 1 - start - i } else { start + i };
+                    let value = if i == 0 { tail } else { pick(tail, prefix) };
+                    dst[r] = pick(dst[r], value);
+                }
+            }
+        }
+        Ok(())
+    };
+    if (src.len() as u64).saturating_mul(cost as u64) >= PARALLEL_WORK && cols > 1 {
+        out.par_chunks_mut(rows)
+            .enumerate()
+            .try_for_each(|(j, dst)| column(j, dst))?;
+    } else {
+        for (j, dst) in out.chunks_mut(rows).enumerate() {
+            column(j, dst)?;
+        }
+    }
+    Ok(Some(out))
+}
+
 /// `max` = dilation (reads I(r - dr, c - dc)), otherwise erosion (reads
 /// I(r + dr, c + dc)). An out-of-image position reads the padding value
 /// (-Inf/+Inf); a window starts from NaN (nothing read yet), so it is NaN
@@ -88,6 +181,9 @@ fn extreme_plane(
         .into_iter()
         .map(|(dr, dc)| (sign * dr, sign * dc))
         .collect();
+    if let Some(out) = chord_extremes(cx, src, rows, cols, &offsets, max)? {
+        return Ok(out);
+    }
     let pad = if max {
         f64::NEG_INFINITY
     } else {
@@ -287,8 +383,91 @@ fn saturate(kind: Kind, data: &mut [f64]) {
     }
 }
 
+/// For an exact centred disk, a seed at horizontal distance x covers a
+/// vertical interval of half-width floor(sqrt(r² - x²)). Verify every bit:
+/// an arbitrary mask or an approximate strel can have the same dimensions.
+fn disk_reach(cx: &Cx, se: &Se) -> Result<Option<Vec<u16>>> {
+    if se.rows < 11 || se.rows != se.cols || se.rows.is_multiple_of(2) {
+        return Ok(None);
+    }
+    let radius = se.rows / 2;
+    // The largest supported strel side is 2001. Reserve a zero for no reach.
+    let mut reach = Vec::with_capacity(radius + 2);
+    for x in 0..=radius {
+        reach.push((radius * radius - x * x).isqrt() as u16 + 1);
+    }
+    reach.push(0);
+    for (c, column) in se.mask.chunks_exact(se.rows).enumerate() {
+        cx.check()?;
+        let extent = usize::from(reach[c.abs_diff(radius)]);
+        if column
+            .iter()
+            .enumerate()
+            .any(|(r, &member)| member != (r.abs_diff(radius) < extent))
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(reach))
+}
+
+/// Binary dilation is the union of the disks around foreground pixels.
+/// Erosion is the complement of that union around background pixels. Only
+/// seeds inside the image count, matching the infinite padding of extreme_plane.
+fn logical_disk(cx: &Cx, img: &Img, reach: &[u16], max: bool) -> Result<Img> {
+    let rows = img.rows();
+    let plane = rows * img.cols();
+    let mut data = Vec::with_capacity(img.len());
+    if plane == 0 {
+        return Ok(img.with(data, img.kind));
+    }
+    let outside = (reach.len() - 1) as u16;
+    let mut distance = vec![outside; plane];
+    for src in img.data.chunks_exact(plane) {
+        // The nearest seed in this row gives the largest interval. Bound
+        // distances by radius + 1 and never carry them across plane edges.
+        for (i, &pixel) in src.iter().enumerate() {
+            cx.poll(i)?;
+            distance[i] = if (pixel != 0.) == max {
+                0
+            } else if i < rows {
+                outside
+            } else {
+                (distance[i - rows] + 1).min(outside)
+            };
+        }
+        for i in (0..plane - rows).rev() {
+            cx.poll(i)?;
+            distance[i] = distance[i].min(distance[i + rows] + 1);
+        }
+
+        for column in distance.chunks_exact_mut(rows) {
+            // Merge the intervals in each direction, counting the centre
+            // in the remaining length. Reuse the distances for the first pass.
+            let mut remaining = 0u16;
+            for (i, d) in column.iter_mut().enumerate().rev() {
+                cx.poll(i)?;
+                remaining = remaining.saturating_sub(1).max(reach[usize::from(*d)]);
+                *d = remaining;
+            }
+            remaining = 0;
+            for (i, &length) in column.iter().enumerate() {
+                cx.poll(i)?;
+                remaining = remaining.saturating_sub(1).max(length);
+                data.push(f64::from((remaining != 0) == max));
+            }
+        }
+    }
+    Ok(img.with(data, img.kind))
+}
+
 /// Dilation or erosion of every 2-D plane, in the class of the image.
 fn extreme(cx: &Cx, img: &Img, se: &Se, max: bool) -> Result<Img> {
+    if img.kind == Kind::Logical
+        && let Some(reach) = disk_reach(cx, se)?
+    {
+        return logical_disk(cx, img, &reach, max);
+    }
     let (rows, cols) = (img.rows(), img.cols());
     let plane = rows * cols;
     let mut data = Vec::with_capacity(img.len());

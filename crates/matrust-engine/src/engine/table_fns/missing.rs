@@ -101,6 +101,11 @@ enum Method {
     Next,
     Nearest,
     Linear,
+    /// A piecewise cubic through the known values, by the function of that
+    /// name: spline, pchip or makima.
+    Cubic(&'static str),
+    /// The movmean or movmedian of the known values around each entry.
+    Moving(&'static str),
 }
 
 #[derive(Clone)]
@@ -177,13 +182,7 @@ impl Engine {
                     out,
                 )?
                 .array(&self.cancel)?,
-            Array::Categorical(c) => Array::Categorical(crate::CategoricalArray::new(
-                1,
-                1,
-                vec![0],
-                c.categories().clone(),
-                c.is_ordinal(),
-            )?),
+            Array::Categorical(c) => Array::Categorical(c.with_codes(1, 1, vec![0])?),
             _ => return Ok(None),
         }))
     }
@@ -379,22 +378,32 @@ impl Engine {
             "next" => Method::Next,
             "nearest" => Method::Nearest,
             "linear" => Method::Linear,
-            "spline" | "pchip" | "makima" | "movmean" | "movmedian" | "knn" => {
-                return Err(format!(
-                    "fillmissing: the '{name}' method is not supported yet"
-                ));
+            "spline" => Method::Cubic("spline"),
+            "pchip" => Method::Cubic("pchip"),
+            "makima" => Method::Cubic("makima"),
+            "movmean" => Method::Moving("movmean"),
+            "movmedian" => Method::Moving("movmedian"),
+            "knn" => {
+                return Err("fillmissing: the 'knn' method is not supported yet".into());
             }
             _ => return Err(format!("fillmissing: unknown fill method '{name}'")),
         };
         let mut rest = &rest[1..];
-        let constant = if method == Method::Constant {
-            let (v, r) = rest
-                .split_first()
-                .ok_or("fillmissing: 'constant' needs a fill value")?;
-            rest = r;
-            Some(v.clone())
-        } else {
-            None
+        // The fill value of 'constant' or the window of a moving method.
+        let wanted = match method {
+            Method::Constant => Some("'constant' needs a fill value".to_string()),
+            Method::Moving(f) => Some(format!("'{f}' needs a window length")),
+            _ => None,
+        };
+        let parameter = match wanted {
+            Some(wanted) => {
+                let (v, r) = rest
+                    .split_first()
+                    .ok_or_else(|| format!("fillmissing: {wanted}"))?;
+                rest = r;
+                Some(v.clone())
+            }
+            None => None,
         };
         let dim = match rest {
             [] => None,
@@ -431,7 +440,8 @@ impl Engine {
                 None => (0..t.width()).collect(),
             };
             // A constant may give one value per filled variable.
-            let per_var: Option<Vec<Value>> = match &constant {
+            let per_var: Option<Vec<Value>> = match &parameter {
+                _ if method != Method::Constant => None,
                 Some(Value::Container(Array::Cell(c)))
                     if c.len() == vars.len() && vars.len() > 1 =>
                 {
@@ -460,7 +470,7 @@ impl Engine {
                 };
                 let c = match &per_var {
                     Some(list) => Some(list[k].clone()),
-                    None => constant.clone(),
+                    None => parameter.clone(),
                 };
                 let name = &t.names()[v];
                 let (new, filled) = self
@@ -481,7 +491,7 @@ impl Engine {
         let a = input.clone().array(&self.cancel)?;
         two_d(&a, "fillmissing")?;
         let dim = dim.unwrap_or_else(|| default_dim(&a));
-        let (new, filled) = self.mis_fill_array(&a, method, constant, dim, &ends, out)?;
+        let (new, filled) = self.mis_fill_array(&a, method, parameter, dim, &ends, out)?;
         let mut values = vec![Value::from(new)];
         if count > 1 {
             values.push(logical(a.rows(), a.cols(), &filled, self)?);
@@ -489,12 +499,13 @@ impl Engine {
         Ok(values)
     }
 
-    /// Fill one array along `dim`; also the filled flags.
+    /// Fill one array along `dim`; also the filled flags. `parameter` is the
+    /// value of 'constant' or the window of a moving method.
     fn mis_fill_array(
         &mut self,
         a: &Array,
         method: Method,
-        constant: Option<Value>,
+        parameter: Option<Value>,
         dim: usize,
         ends: &Ends,
         out: &mut Execution,
@@ -524,7 +535,7 @@ impl Engine {
         let mut result = a.clone();
         match method {
             Method::Constant => {
-                let v = constant.expect("constant value");
+                let v = parameter.expect("constant value");
                 let idx: Vec<usize> = (0..a.len())
                     .filter(|&i| flags[i] && (inner[i] || matches!(ends, Ends::Extrap)))
                     .collect();
@@ -567,6 +578,49 @@ impl Engine {
                             }
                         } else {
                             data[i] = line(known[seg], known[seg + 1], k);
+                        }
+                    }
+                }
+                result = Array::Numeric(Matrix::from_column_vec(r, c, data)?);
+            }
+            Method::Cubic(name) | Method::Moving(name) => {
+                let Array::Numeric(m) = a else {
+                    return Err(format!(
+                        "fillmissing: the '{name}' method needs double data, not {}",
+                        a.class()
+                    ));
+                };
+                let mut data = m.data().to_vec();
+                let row = |v: Vec<f64>| -> Result<Value> {
+                    Ok(Value::Matrix(Matrix::from_column_vec(1, v.len(), v)?))
+                };
+                for s in slices(r, c, dim) {
+                    let known: Vec<usize> = (0..s.len()).filter(|&k| !flags[s[k]]).collect();
+                    let gaps: Vec<usize> = (0..s.len())
+                        .filter(|&k| flags[s[k]] && (inner[s[k]] || matches!(ends, Ends::Extrap)))
+                        .collect();
+                    if gaps.is_empty() {
+                        continue;
+                    }
+                    if matches!(method, Method::Moving(_)) {
+                        // The window counts missing entries but leaves them
+                        // out; one with nothing known in it fills nothing.
+                        let window = parameter.clone().expect("window length");
+                        let line = row(s.iter().map(|&i| m.data()[i]).collect())?;
+                        let means = self
+                            .call(name, vec![line, window, Value::Text("omitnan".into())], out)?
+                            .matrix(&self.cancel)?;
+                        for k in gaps {
+                            data[s[k]] = means.data()[k];
+                        }
+                    } else if known.len() >= 2 {
+                        let at = |ks: &[usize]| row(ks.iter().map(|&k| k as f64 + 1.).collect());
+                        let y = row(known.iter().map(|&k| m.data()[s[k]]).collect())?;
+                        let curve = self
+                            .call(name, vec![at(&known)?, y, at(&gaps)?], out)?
+                            .matrix(&self.cancel)?;
+                        for (&k, &v) in gaps.iter().zip(curve.data()) {
+                            data[s[k]] = v;
                         }
                     }
                 }

@@ -124,13 +124,6 @@ fn max_outputs(name: &str) -> usize {
 }
 
 impl Engine {
-    /// Character rows become text; double-quoted strings stay unsupported.
-    fn polyopt_text_arguments(&self, args: &[Value]) -> Result<Vec<Value>> {
-        if args.iter().any(|v| matches!(v, Value::QuotedString(_))) {
-            return Err("String array storage is not implemented; use char(...) explicitly".into());
-        }
-        self.text_arguments(args.to_vec())
-    }
     pub(super) fn polyopt_admit(&self, elements: usize) -> Result<()> {
         self.preflight_elements(elements)
     }
@@ -144,7 +137,7 @@ impl Engine {
         if !NAMES.contains(&name) {
             return Ok(None);
         }
-        let args = self.polyopt_text_arguments(args)?;
+        let args = self.text_arguments(args.to_vec())?;
         Ok(Some(self.polyopt_run(name, &args, 1, out)?.remove(0)))
     }
     /// Multiple-output entry for `eval_outputs`.
@@ -168,7 +161,7 @@ impl Engine {
             self.charge_function_outputs(&outputs)?;
             return Ok(Some(outputs));
         }
-        let values = self.polyopt_text_arguments(&values)?;
+        let values = self.text_arguments(values)?;
         if super::cplx_poly::routes(name, &values) {
             let outputs = self.cxp_call(name, &values, count, out)?;
             self.charge_function_outputs(&outputs)?;

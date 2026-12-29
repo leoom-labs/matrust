@@ -20,7 +20,13 @@ if [ "$(wasm-bindgen --version 2>/dev/null | cut -d' ' -f2)" != "$version" ]; th
 fi
 
 rm -rf "$web/pkg"
-wasm-bindgen --target web --out-dir "$web/pkg" "$wasm"
+# The name section contains Rust debug symbols and is unnecessary for execution.
+# Keep it on request when investigating a browser stack trace.
+bindgen_args=(--target web --out-dir "$web/pkg")
+if [ "${MATRUST_WASM_DEBUG_NAMES:-0}" != 1 ]; then
+    bindgen_args+=(--remove-name-section)
+fi
+wasm-bindgen "${bindgen_args[@]}" "$wasm"
 cp "$web/worker.js" "$web/pkg/worker.js"
 
 out="$web/pkg/matrust_web_bg.wasm"

@@ -42,6 +42,8 @@ impl Value {
         if cancel.load(Ordering::Relaxed) {
             return Err("Calculation cancelled".into());
         }
+        // A host response can be larger than the numeric element limit.
+        Matrix::checked_len(character.rows(), character.cols())?;
         let mut codes = Vec::new();
         codes
             .try_reserve_exact(character.len())
@@ -83,6 +85,23 @@ pub fn keeps_character_class(name: &str) -> bool {
             | "circshift"
     )
 }
+// Projecting several aliases of the same long host response allocates a
+// separate UTF-8 buffer for each argument. Match to_utf8's reservation.
+pub(super) fn preflight_text_arguments(engine: &Engine, args: &[Value]) -> Result<()> {
+    let mut bytes = 0usize;
+    for arg in args {
+        if let Value::Container(Array::Character(row)) = arg
+            && row.is_oversized()
+        {
+            bytes = bytes.saturating_add(row.len().saturating_mul(3));
+        }
+    }
+    if bytes > 0 {
+        engine.preflight_elements(bytes.div_ceil(8))?;
+    }
+    Ok(())
+}
+
 impl Engine {
     /// Legacy option consumers receive UTF-8 rows when representable. Keep the
     /// original arguments separately for numeric consumers and shape-aware disp.
@@ -98,6 +117,7 @@ impl Engine {
         }) {
             return Ok(std::borrow::Cow::Borrowed(args));
         }
+        preflight_text_arguments(self, args)?;
         args.iter()
             .map(|value| {
                 self.check_cancel()?;
@@ -270,8 +290,10 @@ impl Engine {
                 }
             } else {
                 let character = self.character_argument(value)?;
-                if !omit_empty || !character.is_empty() {
+                if !character.is_empty() {
                     push(character)?;
+                } else if !omit_empty {
+                    push(character.reshape(1, 0, &self.cancel)?)?;
                 }
             }
         }

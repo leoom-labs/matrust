@@ -111,15 +111,16 @@ fn figure_missing_corrupt_oversized_cancelled_and_failed_saves_preserve_disk() {
         SaveOutcome::Conflict(_)
     ));
     assert_eq!(fs::read(&path).unwrap(), b"corrupt");
+    let oversized = matrust::files::NATIVE_FILE_LIMIT as u64 + 1;
     fs::File::options()
         .write(true)
         .open(&path)
         .unwrap()
-        .set_len(17_000_001)
+        .set_len(oversized)
         .unwrap();
     assert!(tracked::inspect(&path, &cancel).is_err());
     assert!(tracked::save(&path, &f, Some(DiskVersion::Present(v)), &cancel).is_err());
-    assert_eq!(fs::metadata(&path).unwrap().len(), 17_000_001);
+    assert_eq!(fs::metadata(&path).unwrap().len(), oversized);
     assert!(tracked::save(&dir.path().join("missing/copy.mfig"), &f, None, &cancel).is_err());
     assert!(tracked::save(&dir.path().join("wrong.png"), &f, None, &cancel).is_err());
     assert!(!dir.path().join("wrong.png").exists());

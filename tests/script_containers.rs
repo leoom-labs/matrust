@@ -417,3 +417,58 @@ fn corpus_r3_bare_struct_and_cell_are_zero_argument_calls() {
     let error = e.execute("y = sin;").unwrap_err();
     assert!(error.contains("sin"), "{error}");
 }
+
+fn slot_storage(e: &Engine, name: &str) -> usize {
+    cell(e, name).weak_storage().as_ptr() as usize
+}
+
+#[test]
+fn unique_cell_writes_reuse_storage_and_aliases_keep_their_values() {
+    let mut e = Engine::default();
+    e.execute("y=cell(2,3);").unwrap();
+    let storage = slot_storage(&e, "y");
+    e.execute("for k=1:6; y{k}=k; end; y{2,3}=60; y(1,2)={30}; y{end-1}=50;")
+        .unwrap();
+    assert_eq!(slot_storage(&e, "y"), storage);
+    e.execute("assert(isequal(y,{1,30,50;2,4,60}));").unwrap();
+    // An alias, a containing cell and a self-insert each keep the old value.
+    e.execute("a=y; y{1}=-1; assert(a{1}==1 && y{1}==-1);")
+        .unwrap();
+    e.execute("p={y}; y{2}=-2; assert(p{1}{2}==2 && y{2}==-2);")
+        .unwrap();
+    e.execute("y{3}=y; assert(y{3}{3}==30 && y{3}{1}==-1);")
+        .unwrap();
+    // The changed value matches one built from scratch, including its totals.
+    e.execute("z=cell(1,2); z{1}={1,{2}}; z{2}='ab'; z{1}=5; w={5,'ab'};")
+        .unwrap();
+    let (z, w) = (cell(&e, "z"), cell(&e, "w"));
+    assert_eq!(
+        (z.bytes(), z.retained_bytes()),
+        (w.bytes(), w.retained_bytes())
+    );
+}
+
+#[test]
+fn unique_cell_writes_respect_functions_echo_limits_and_cancellation() {
+    let mut e = Engine::default();
+    e.execute("c={1,2}; d=set_first(c); assert(c{1}==1 && d{1}==9);\nfunction c=set_first(c)\nc{1}=9;\nend")
+        .unwrap();
+    let echoed = e.execute("c{2}=7").unwrap().output;
+    assert_eq!(echoed, e.execute("c").unwrap().output);
+
+    let storage = slot_storage(&e, "c");
+    let used = e.workspace_bytes();
+    e.limits.memory_bytes = used + 64;
+    let before = e.workspace();
+    assert!(e.execute("c{1}=[1 2 3 4 5 6 7 8 9 10 11 12];").is_err());
+    unchanged(&e, &before);
+    drop(before);
+    e.execute("c{1}=[1 2 3];").unwrap();
+    assert_eq!(slot_storage(&e, "c"), storage);
+    assert_eq!(e.workspace_bytes(), used + 16);
+
+    let before = e.workspace();
+    e.cancellation().store(true, Ordering::Relaxed);
+    assert!(e.execute("c{1}=4;").unwrap_err().contains("cancel"));
+    unchanged(&e, &before);
+}

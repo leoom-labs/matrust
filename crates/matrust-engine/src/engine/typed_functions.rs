@@ -374,7 +374,9 @@ fn fill_like(engine: &Engine, name: &str, sizes: &[Value], prototype: &Value) ->
 
 fn demote(value: Value) -> Result<Value> {
     match value {
-        Value::Container(Array::Typed(t)) => Ok(Value::Matrix(t.to_matrix()?)),
+        Value::Container(Array::Typed(t)) => {
+            Ok(Value::Matrix(t.to_matrix()?.with_dims(&t.dims())?))
+        }
         v => Ok(v),
     }
 }
@@ -1044,6 +1046,11 @@ impl Engine {
                         if let Value::Container(Array::Graphics(handles)) = v
                             && let Some(matched) =
                                 super::ui_components::graphics_isa_ui_class(self, handles, other)
+                                    .or_else(|| {
+                                        super::graphics_ticks::graphics_isa_ruler_class(
+                                            self, handles, other,
+                                        )
+                                    })
                         {
                             matched
                         } else {

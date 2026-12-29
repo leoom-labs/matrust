@@ -138,6 +138,35 @@ impl Fold for Sum {
     }
 }
 
+// A single lane has a serial dependency through every addition. Bring later
+// cache lines in early without splitting or reassociating that chain. On an
+// i7-12700KF, a 32 KiB lead helped million-element vectors under memory load.
+#[cfg(target_arch = "x86_64")]
+fn sum_vector(data: &[f64], cancel: &AtomicBool) -> Result<f64> {
+    use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+    const AHEAD: usize = 4096;
+    let mut sum = data[0];
+    let rest = &data[1..];
+    for (block, chunk) in rest.chunks(CHECK_EVERY).enumerate() {
+        check(cancel)?;
+        let (lines, tail) = chunk.as_chunks::<8>();
+        for (i, line) in lines.iter().enumerate() {
+            if let Some(next) = rest.get(block * CHECK_EVERY + i * 8 + AHEAD) {
+                // SAFETY: SSE is baseline on x86-64 and next is in the input.
+                unsafe { _mm_prefetch(std::ptr::from_ref(next).cast(), _MM_HINT_T0) };
+            }
+            for &x in line {
+                sum += x;
+            }
+        }
+        for &x in tail {
+            sum += x;
+        }
+    }
+    check(cancel)?;
+    Ok(sum)
+}
+
 /// NaN is skipped unless the whole lane is NaN; ties keep the first index.
 struct RealExtreme<const MAX: bool>;
 impl<const MAX: bool> Fold for RealExtreme<MAX> {
@@ -272,6 +301,11 @@ impl Matrix {
         };
         if n == 0 {
             return Self::filled(out_rows, out_cols, if mean { f64::NAN } else { 0. });
+        }
+        #[cfg(target_arch = "x86_64")]
+        if n >= 256 * 1024 && n == self.len() {
+            let sum = sum_vector(self.data(), cancel)?;
+            return Ok(Self::scalar(if mean { sum / n as f64 } else { sum }));
         }
         let mut sums = fold(&Sum, self.data(), (rows, cols), dim, cancel)?;
         if mean {

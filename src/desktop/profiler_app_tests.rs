@@ -760,6 +760,106 @@ mod profiler_app_tests {
         assert_eq!(host.app.selected, None);
     }
 
+    fn placed(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        fn visit(s: &egui::epaint::Shape, texts: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                egui::epaint::Shape::Text(t) => {
+                    texts.push((t.galley.text().to_owned(), t.visual_bounding_rect()));
+                }
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| visit(s, texts)),
+                _ => (),
+            }
+        }
+        let mut texts = Vec::new();
+        for s in &output.shapes {
+            visit(&s.shape, &mut texts);
+        }
+        texts
+    }
+
+    /// Headings stand above their columns: names start and numbers end together.
+    #[test]
+    fn profiler_app_headings_stand_above_their_columns() {
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        let mut host = Host::new(Profiler::default());
+        host.app.use_snapshot(synthetic(30)).unwrap();
+        settle(&mut host, &ctx, &ws);
+        good(&host);
+        let mut functions = host.app.current.take().unwrap();
+        for (i, f) in functions.functions.iter_mut().enumerate() {
+            f.calls = [1, 720, 123_456][i % 3];
+            f.total = [0.001, 1.25, 1234.5][i % 3];
+        }
+        functions.functions[4].name = "a_function_with_a_rather_long_name>helper".into();
+        host.app.current = Some(functions);
+        host.app.sort_by(Sort::Calls);
+        let size = egui::vec2(1440., 900.);
+        frame(&mut host, &ctx, &ws, size, vec![]);
+        let texts = placed(&frame(&mut host, &ctx, &ws, size, vec![]));
+        let head = |label: &str| {
+            let found = texts.iter().find(|(s, _)| s.trim_end_matches([' ', '↓', '↑']) == label);
+            found.unwrap_or_else(|| panic!("no heading {label}")).1
+        };
+        let names: Vec<_> = texts
+            .iter()
+            .filter(|(s, _)| {
+                (s.starts_with("function_") || s.starts_with("a_function")) && !s.contains('(')
+            })
+            .collect();
+        assert!(names.len() > 5);
+        for (name, rect) in names {
+            assert!((rect.left() - head("Function").left()).abs() < 8., "{name}");
+            assert!(rect.right() < head("Type").left(), "{name} runs into Type");
+        }
+        let calls: Vec<_> = texts
+            .iter()
+            .filter(|(s, r)| {
+                ["1", "720", "123456"].contains(&s.as_str()) && r.top() > head("Calls").bottom()
+            })
+            .collect();
+        assert!(calls.len() > 5);
+        for (text, rect) in calls {
+            let end = head("Calls").right();
+            assert!((rect.right() - end).abs() < 12., "{text}: {} and {end}", rect.right());
+        }
+    }
+
+    /// The listing of a function starts at the function and has aligned columns.
+    #[test]
+    fn profiler_app_listing_starts_at_the_function_in_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let filler = "% filler\n".repeat(300);
+        let source = format!("function y=main()\ny=sub(1);\nend\n{filler}{}", &SOURCE[SOURCE.find("function y=sub").unwrap()..]);
+        std::fs::write(dir.path().join("main.m"), source).unwrap();
+        let mut ws = Snapshot::default();
+        ws.set_folder(Some(dir.path().to_owned()));
+        let mut host = Host::new(Profiler::default());
+        host.set_folder(Some(dir.path()));
+        host.app.code = "answer = main();".into();
+        let ctx = egui::Context::default();
+        host.app.run();
+        settle(&mut host, &ctx, &ws);
+        good(&host);
+        let size = egui::vec2(1440., 900.);
+        host.app.navigate(row(&host, "main>sub"));
+        frame(&mut host, &ctx, &ws, size, vec![]);
+        let texts = placed(&frame(&mut host, &ctx, &ws, size, vec![]));
+        let find = |part: &str| texts.iter().find(|(s, _)| s.contains(part));
+        let start = find("function y=sub(x)").expect("the function is in view");
+        assert!(find("function y=main()").is_none(), "line 1 is not in view");
+        let head = find("Calls  ").expect("headings");
+        assert!(start.1.top() > head.1.top());
+        let column = |text: &str, part: &str| {
+            text[..text.find(part).unwrap()].chars().count()
+        };
+        let line = find("a=x+1;").unwrap();
+        assert_eq!(column(&head.0, "Code"), column(&line.0, "a=x+1;"));
+        assert_eq!(column(&head.0, "Code"), column(&start.0, "function"));
+        // The user can scroll away: later frames leave the listing alone.
+        assert!(find("1 call").is_some() && find("1 calls").is_none());
+    }
+
     #[test]
     fn profiler_app_headless_frames_empty_three_and_five_hundred_functions() {
         let ctx = egui::Context::default();

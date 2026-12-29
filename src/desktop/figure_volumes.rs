@@ -17,9 +17,13 @@ use std::sync::{
 const MAX_RASTER_SIDE: usize = 320;
 type VolumeTextures = Arc<Mutex<Vec<VolumeTexture>>>;
 
+#[derive(Clone)]
 struct RasterKey {
     data_revision: ObjectIdentity,
-    inputs: u64,
+    /// Everything but the direction of view and the size, which follow from
+    /// how the volume is turned.
+    content: u64,
+    view: ([u64; 2], (usize, usize)),
 }
 
 impl RasterKey {
@@ -30,8 +34,7 @@ impl RasterKey {
         overlay_revision: u64,
     ) -> Self {
         let mut hash = DefaultHasher::new();
-        (volume.data.as_ptr() as usize, volume.dims, size).hash(&mut hash);
-        view.map(f64::to_bits).hash(&mut hash);
+        (volume.data.as_ptr() as usize, volume.dims).hash(&mut hash);
         volume.rendering_style.hash(&mut hash);
         volume.transformation.map(f64::to_bits).hash(&mut hash);
         volume.data_limits.map(f64::to_bits).hash(&mut hash);
@@ -59,12 +62,17 @@ impl RasterKey {
         }
         Self {
             data_revision: volume.data_revision().clone(),
-            inputs: hash.finish(),
+            content: hash.finish(),
+            view: (view.map(f64::to_bits), size),
         }
     }
 
+    fn same_content(&self, other: &Self) -> bool {
+        self.content == other.content && self.data_revision.same_object(&other.data_revision)
+    }
+
     fn matches(&self, other: &Self) -> bool {
-        self.inputs == other.inputs && self.data_revision.same_object(&other.data_revision)
+        self.view == other.view && self.same_content(other)
     }
 }
 
@@ -124,20 +132,24 @@ impl VolumeTexture {
         size: (usize, usize),
     ) {
         let key = RasterKey::new(volume, view, size, self.update_overlay_revision(volume));
-        if let Some(pending) = &self.pending {
-            if !pending.key.matches(&key) {
+        if let Some(pending) = self.pending.take() {
+            // Another content makes the drawing in progress wrong. Another
+            // view of the same content waits until it is finished and shown:
+            // a volume that is being turned would stand still otherwise.
+            if !pending.key.same_content(&key) {
                 pending.cancel.store(true, Ordering::Relaxed);
             }
             match pending.result.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.pending = Some(pending);
+                    return;
+                }
                 Ok(Some(image)) if !pending.cancel.load(Ordering::Relaxed) => {
                     let texture =
                         ctx.load_texture("matrust-volume", image, egui::TextureOptions::LINEAR);
-                    self.finished = Some((key, texture));
-                    self.pending = None;
-                    return;
+                    self.finished = Some((pending.key.clone(), texture));
                 }
-                _ => self.pending = None,
+                _ => {}
             }
         }
         if self

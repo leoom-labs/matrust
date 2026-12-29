@@ -80,6 +80,8 @@ pub(crate) mod optimize_app;
 pub(crate) mod pde_modeler;
 #[path = "pid_tuner.rs"]
 pub(crate) mod pid_tuner;
+#[path = "point_names.rs"]
+mod point_names;
 #[path = "profiler_app.rs"]
 pub(crate) mod profiler_app;
 #[path = "registration_estimator.rs"]
@@ -97,6 +99,8 @@ pub(crate) mod system_identification;
 pub(crate) mod video_viewer;
 #[path = "volume_viewer.rs"]
 pub(crate) mod volume_viewer;
+#[path = "wave_plots.rs"]
+pub(crate) mod wave_plots;
 #[path = "waveform_generator.rs"]
 pub(crate) mod waveform_generator;
 #[path = "wavelet_denoiser.rs"]
@@ -637,6 +641,9 @@ pub struct Runner {
     /// Folder the run's Engine starts in (its function files are found);
     /// None keeps the process folder.
     folder: Option<PathBuf>,
+    /// How long the window may rest while a job runs; None is 50 ms. For an
+    /// app that draws at times of its own anyway.
+    pub(crate) rest: Option<std::time::Duration>,
 }
 impl Runner {
     /// The folder later runs start in.
@@ -706,7 +713,8 @@ impl Runner {
             });
         }
         if self.pending.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            let rest = std::time::Duration::from_millis(50);
+            ctx.request_repaint_after(self.rest.unwrap_or(rest));
         }
     }
     /// Cancels the running job and drops its result.
@@ -756,6 +764,8 @@ pub struct Snapshot {
     next: u64,
     /// The desktop's current folder, where function files are found.
     pub folder: Option<PathBuf>,
+    /// Whether the last command of the desktop ended with an error.
+    pub failed: bool,
 }
 impl Snapshot {
     pub fn sync(&mut self, vars: &BTreeMap<String, Array>) {
@@ -861,6 +871,28 @@ pub fn short(v: f64) -> String {
     }
 }
 
+/// "1 point", "3 points".
+pub fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A value and its interval as one text. Where the column is too narrow for
+/// both, the line breaks before the interval, never inside it.
+pub fn estimate(value: f64, interval: &str) -> String {
+    format!("{}  {}", short(value), interval.replace(' ', "\u{a0}"))
+}
+
+/// An axis number with the decimals the axis step needs. Large and tiny ones
+/// get an exponent ("2e19"), never twenty digits.
+pub fn tick(mark: egui_plot::GridMark) -> String {
+    let decimals = crate::response_plot::step_decimals(mark.step_size);
+    if decimals > 6 || mark.value.abs() >= 1e6 {
+        crate::bd_scope::format_axis_tick(mark)
+    } else {
+        format!("{:.*}", decimals, mark.value)
+    }
+}
+
 /// Header of a saved script: which app and when (UTC).
 pub fn script_header(kind: AppKind, unix_seconds: u64) -> String {
     let (year, month, day, hour, minute, _) = matrust::bench::utc_parts(unix_seconds);
@@ -907,6 +939,12 @@ pub(crate) trait App {
     fn export_code(&self, ws: &Snapshot) -> Result<String, String> {
         self.execution_script(ws)
     }
+    /// The message of `script` when the user only has to go on, as with a new
+    /// step that waits for a click. Like the request of the untouched app it is
+    /// no mistake.
+    fn asks(&self) -> Option<String> {
+        None
+    }
     /// Workspace variables the script reads.
     fn inputs(&self) -> Vec<String>;
     /// Arrays the private run reads that are not workspace variables (name,
@@ -928,6 +966,9 @@ pub(crate) trait App {
     fn submit(&self, runner: &mut Runner, ctx: &egui::Context, request: Request) {
         runner.submit(ctx, request);
     }
+    /// The workspace variables that still hold what this app exported, once
+    /// per frame before `prepare`.
+    fn own_exports(&mut self, _names: Vec<String>) {}
     /// Called once per frame before the script is built.
     fn prepare(&mut self, _ws: &Snapshot) {}
     /// Private lines before the script, never exported or saved (for
@@ -941,12 +982,19 @@ pub(crate) trait App {
     fn main_ui(&mut self, ui: &mut egui::Ui);
     /// Rows of the Output column's result block.
     fn results(&self) -> Vec<(&'static str, String)>;
+    /// The height of the Output column above `names_ui`, told before it.
+    fn above_names(&mut self, _height: f32) {}
     /// Editable output names, under the result block.
     fn names_ui(&mut self, ui: &mut egui::Ui, ws: &Snapshot);
     /// Output names the export creates (for its message).
     fn exported(&self, ws: &Snapshot) -> Vec<String>;
     /// Status bar text of a successful run.
     fn summary(&self) -> Option<String>;
+    /// False when the run ended without finding what it looked for: the
+    /// status line then keeps the plain colour.
+    fn reached(&self) -> bool {
+        true
+    }
     /// Caption of the Export button.
     fn export_label(&self) -> &'static str {
         "Export to workspace"
@@ -961,19 +1009,54 @@ pub(crate) struct Host<A: App> {
     delivered: Option<u64>,
     script_error: Option<String>,
     run_error: Option<String>,
+    /// What the untouched app asks for: a request, not a mistake.
+    requests: std::sync::Arc<[String]>,
     pub message: String,
+    /// The message of the last Export and the run it was made from (unknown
+    /// until the Export is done).
+    exported: Option<(String, Option<u64>)>,
     saving: bool,
+    own: Exports,
 }
 impl<A: App> Host<A> {
     pub fn new(app: A) -> Self {
         Self {
+            requests: {
+                let nothing = Snapshot::default();
+                [app.execution_script(&nothing), app.script(&nothing)]
+                    .into_iter()
+                    .filter_map(Result::err)
+                    .collect()
+            },
             app,
             runner: Runner::default(),
             delivered: None,
             script_error: None,
             run_error: None,
             message: String::new(),
+            exported: None,
             saving: false,
+            own: Exports::default(),
+        }
+    }
+    /// The message of an Export goes as soon as the app works on something
+    /// else: the names in it no longer stand for what the app shows.
+    fn age_message(&mut self, run: Option<u64>) {
+        let Some((message, of)) = &mut self.exported else {
+            return;
+        };
+        if *message != self.message {
+            self.exported = None;
+        } else if self.own.running.is_none() {
+            // The Export itself may change the names the app proposes next.
+            match of {
+                None => *of = Some(run.unwrap_or_default()),
+                Some(of) if Some(*of) != run => {
+                    self.message.clear();
+                    self.exported = None;
+                }
+                Some(_) => {}
+            }
         }
     }
     /// The private run for the current inputs: the script, then the probe.
@@ -1016,6 +1099,7 @@ impl<A: App> Host<A> {
     }
     /// Starts the run the inputs need and delivers a finished one.
     pub fn refresh(&mut self, ctx: &egui::Context, ws: &Snapshot) {
+        self.tell_exports(ws);
         self.app.prepare(ws);
         if self.app.idle_hint().is_some() {
             self.runner.stop();
@@ -1025,7 +1109,9 @@ impl<A: App> Host<A> {
             self.run_error = None;
             return;
         }
-        match self.request(ws) {
+        let request = self.request(ws);
+        self.age_message(request.as_ref().ok().map(|r| r.key));
+        match request {
             Ok(request) => {
                 self.script_error = None;
                 self.app.submit(&mut self.runner, ctx, request);
@@ -1059,7 +1145,13 @@ impl<A: App> Host<A> {
     }
     pub fn status(&self) -> (String, AppStatus) {
         if let Some(error) = &self.script_error {
-            return (error.clone(), AppStatus::Error);
+            let status = if self.requests.contains(error) || self.app.asks().as_ref() == Some(error)
+            {
+                AppStatus::Plain
+            } else {
+                AppStatus::Error
+            };
+            return (error.clone(), status);
         }
         if let Some(hint) = self.app.idle_hint() {
             return (hint.to_owned(), AppStatus::Plain);
@@ -1074,7 +1166,8 @@ impl<A: App> Host<A> {
             return (error.clone(), AppStatus::Error);
         }
         match self.app.summary() {
-            Some(text) => (text, AppStatus::Success),
+            Some(text) if self.app.reached() => (text, AppStatus::Success),
+            Some(text) => (text, AppStatus::Plain),
             None => (self.app.kind().label().to_owned(), AppStatus::Plain),
         }
     }
@@ -1093,10 +1186,35 @@ impl<A: App> Host<A> {
     /// fails, the exported names get their earlier values back (or are
     /// cleared) and the error is shown, so a failed Export writes no outputs.
     pub fn export(&mut self, ws: &Snapshot) -> Option<Action> {
-        let script = self.app.export_code(ws).ok()?;
+        let script = match self.app.export_code(ws) {
+            Ok(script) => script,
+            Err(error) => {
+                self.message = error;
+                return None;
+            }
+        };
         let names = self.app.exported(ws);
-        self.message = format!("Exported {} to the workspace", names.join(", "));
-        Some(Action::ExportScript(all_or_nothing(&script, &names)))
+        let helpers = helper_names(&script, &names, ws);
+        let action = Action::ExportScript(wrap_export(&script, &names, &helpers));
+        self.message = self.own.started(names, ws);
+        self.exported = Some((self.message.clone(), None));
+        Some(action)
+    }
+    /// Tells the widgets of this frame what is a request and which variables
+    /// are the app's own. An app that draws its panels itself calls it first.
+    fn publish(&mut self, ui: &egui::Ui, ws: &Snapshot, busy: bool) {
+        if let Some((text, _)) = self.own.publish(ui, ws, busy)
+            && self.message.starts_with(WRITING)
+        {
+            self.message = text;
+            self.exported = Some((self.message.clone(), None));
+        }
+        ui.data_mut(|d| d.insert_temp(requests_id(), self.requests.clone()));
+    }
+    /// Tells the app which variables are its own. An app with its own
+    /// `refresh` calls it there.
+    fn tell_exports(&mut self, ws: &Snapshot) {
+        self.app.own_exports(self.own.written(ws));
     }
     /// The Generate script action: header plus the same script.
     pub fn generate(&mut self, ws: &Snapshot, unix_seconds: u64) -> Option<Action> {
@@ -1114,6 +1232,7 @@ impl<A: App> Host<A> {
         busy: bool,
         action: &mut Option<Action>,
     ) {
+        self.publish(ui, ws, busy);
         self.refresh(ui.ctx(), ws);
         let ready = self.ready(ws, busy);
         let kind = self.app.kind();
@@ -1125,13 +1244,18 @@ impl<A: App> Host<A> {
             Area::Output => {
                 result_block(ui, &self.app.results());
                 ui.add_space(crate::tokens::M);
-                self.app.names_ui(ui, ws);
-                ui.add_space(crate::tokens::S);
-                clicked = output_buttons_labelled(ui, ready, self.app.export_label());
-                if !self.message.is_empty() {
+                let above = ui.cursor().top() - ui.min_rect().top();
+                self.app.above_names(above);
+                // A new result can have more or fewer rows.
+                steady(ui, "names", |ui| {
+                    self.app.names_ui(ui, ws);
                     ui.add_space(crate::tokens::S);
-                    crate::tokens::helper(ui, &self.message);
-                }
+                    clicked = output_buttons_labelled(ui, ready, self.app.export_label());
+                    if !self.message.is_empty() {
+                        ui.add_space(crate::tokens::S);
+                        crate::tokens::helper(ui, &self.message);
+                    }
+                });
             }
         });
         *action = match clicked {
@@ -1143,7 +1267,206 @@ impl<A: App> Host<A> {
 }
 
 // ---------------------------------------------------------------------------
+// Charts
+
+/// The legend of an app's chart. It stands in the top right corner; when the
+/// chart's own curves run through it and another corner is free, it moves
+/// there, and stays until curves reach it again.
+pub struct ChartLegend {
+    id: egui::Id,
+    corner: egui_plot::Corner,
+    /// The share of the chart's width it needs beside the curves, once they
+    /// ran through every corner.
+    room: f32,
+    /// The first and the last value of the curves, told by [`Self::beside`].
+    ends: std::cell::Cell<Option<[f64; 2]>>,
+    /// Shapes on the layer before the chart was drawn.
+    before: usize,
+}
+impl ChartLegend {
+    /// The gap egui_plot leaves between the frame and the legend.
+    const PAD: f32 = 4.;
+
+    pub fn new(ui: &egui::Ui, salt: impl Hash + std::fmt::Debug) -> Self {
+        let id = ui.id().with(("chart_legend", salt));
+        let (corner, room) = ui
+            .data(|d| d.get_temp(id))
+            .unwrap_or((egui_plot::Corner::RightTop, 0.));
+        Self {
+            id,
+            corner,
+            room,
+            ends: Default::default(),
+            before: ui
+                .ctx()
+                .graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.all_entries().len())),
+        }
+    }
+    /// The names stand in the order of the curves, not of the alphabet.
+    pub fn place(&self) -> egui_plot::Legend {
+        egui_plot::Legend::default()
+            .position(self.corner)
+            .follow_insertion_order(true)
+    }
+    /// Lists `entries` from the top down in every corner. Called before the
+    /// first curve of a plot with more than two or three: egui_plot
+    /// fills a legend in a bottom corner from below, so there the names go in
+    /// the other way round, on lines without points.
+    pub fn list(
+        &self,
+        plot_ui: &mut egui_plot::PlotUi<'_>,
+        entries: impl DoubleEndedIterator<Item = (String, egui::Color32)>,
+    ) {
+        use egui_plot::Corner;
+        if matches!(self.corner, Corner::LeftBottom | Corner::RightBottom) {
+            for (name, colour) in entries.rev() {
+                // Not `line`, which leaves out one without points.
+                plot_ui.add(egui_plot::Line::new(name, Vec::<[f64; 2]>::new()).color(colour));
+            }
+        }
+    }
+    /// For a chart whose curves can take all four corners: where the legend
+    /// has none left, the axis runs on past `x`, the first and the last value
+    /// of the curves, and the legend stands beside them.
+    pub fn beside<'a>(&self, plot: egui_plot::Plot<'a>, x: [f64; 2]) -> egui_plot::Plot<'a> {
+        // egui_plot leaves this share of the axis free before and after the data.
+        const MARGIN: f64 = 0.05;
+        self.ends.set(Some(x));
+        // The axis gets 2.5 times as long at most.
+        let share = (1. + 2. * MARGIN) * (1. - f64::from(self.room)) - MARGIN;
+        let span = (x[1] - x[0]) / share.max(0.4);
+        if self.room > 0. && span > x[1] - x[0] {
+            plot.include_x(x[0] + span)
+        } else {
+            plot
+        }
+    }
+    /// After the chart is drawn: picks the corner for the next frame.
+    pub fn settle(self, ui: &egui::Ui, transform: &egui_plot::PlotTransform) {
+        use egui_plot::Corner;
+        let frame = *transform.frame();
+        // A panel may cut a little off the chart; egui_plot draws in what is left.
+        let clip = frame.intersect(ui.clip_rect());
+        let area = frame.shrink(Self::PAD);
+        let align = |corner: Corner| match corner {
+            Corner::LeftTop => egui::Align2::LEFT_TOP,
+            Corner::RightTop => egui::Align2::RIGHT_TOP,
+            Corner::LeftBottom => egui::Align2::LEFT_BOTTOM,
+            Corner::RightBottom => egui::Align2::RIGHT_BOTTOM,
+        };
+        let next = ui.ctx().graphics(|graphics| {
+            let shapes: Vec<_> = graphics
+                .get(ui.layer_id())?
+                .all_entries()
+                .skip(self.before)
+                .collect();
+            // egui_plot draws the legend last, outside the chart's clip.
+            let last = shapes.iter().rposition(|s| s.clip_rect == clip)?;
+            let at = |rect: egui::Rect| align(self.corner).pos_in_rect(&rect);
+            let legend = shapes[last + 1..].iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if at(r.rect).distance(at(area)) < 2. * Self::PAD => {
+                    Some(r.rect.size())
+                }
+                _ => None,
+            })?;
+            let covered = |corner: Corner| {
+                let spot = align(corner).align_size_within_rect(legend, area);
+                shapes[..=last]
+                    .iter()
+                    .filter(|s| s.clip_rect == clip)
+                    .any(|s| crosses(&s.shape, spot, frame))
+            };
+            if !covered(self.corner) {
+                return None;
+            }
+            let free = [
+                Corner::RightTop,
+                Corner::LeftTop,
+                Corner::RightBottom,
+                Corner::LeftBottom,
+            ]
+            .into_iter()
+            .find(|corner| !covered(*corner));
+            let room = (legend.x + 3. * Self::PAD) / frame.width().max(1.);
+            // In a part of the chart that somebody zoomed in on, the curves may
+            // take corners that are free in the whole chart.
+            let bounds = transform.bounds();
+            let whole = self
+                .ends
+                .get()
+                .is_none_or(|[first, last]| bounds.min()[0] <= first && last <= bounds.max()[0]);
+            free.map(|corner| (corner, self.room))
+                .or((whole && room > self.room).then_some((Corner::RightTop, room)))
+        });
+        if let Some(next) = next {
+            ui.data_mut(|d| d.insert_temp(self.id, next));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// Whether a drawn curve, marker, bar or label reaches into `spot`; the lines
+/// of the grid and shaded ranges, which run across the whole frame, do not
+/// count.
+fn crosses(shape: &egui::Shape, spot: egui::Rect, frame: egui::Rect) -> bool {
+    match shape {
+        egui::Shape::Noop => false,
+        // The chart's own background, or a range shaded from edge to edge.
+        egui::Shape::Rect(r)
+            if r.rect.height() >= frame.height() - 1. || r.rect.width() >= frame.width() - 1. =>
+        {
+            false
+        }
+        egui::Shape::Vec(shapes) => shapes.iter().any(|s| crosses(s, spot, frame)),
+        egui::Shape::LineSegment { points: [a, b], .. } => {
+            let across = (a.y == b.y && (a.x - b.x).abs() >= frame.width() - 1.)
+                || (a.x == b.x && (a.y - b.y).abs() >= frame.height() - 1.);
+            !across && segment_enters(*a, *b, spot)
+        }
+        egui::Shape::Path(path) => path
+            .points
+            .windows(2)
+            .any(|pair| segment_enters(pair[0], pair[1], spot)),
+        other => other.visual_bounding_rect().intersects(spot),
+    }
+}
+
+/// Whether the segment a-b has a point in `r` (Liang-Barsky clipping).
+fn segment_enters(a: egui::Pos2, b: egui::Pos2, r: egui::Rect) -> bool {
+    let d = b - a;
+    let (mut from, mut to) = (0.0_f32, 1.0_f32);
+    for (p, q) in [
+        (-d.x, a.x - r.min.x),
+        (d.x, r.max.x - a.x),
+        (-d.y, a.y - r.min.y),
+        (d.y, r.max.y - a.y),
+    ] {
+        if p == 0. {
+            if q < 0. {
+                return false;
+            }
+        } else if p < 0. {
+            from = from.max(q / p);
+        } else {
+            to = to.min(q / p);
+        }
+    }
+    from <= to
+}
+
+// ---------------------------------------------------------------------------
 // Layout
+
+/// The model an app works on: the chosen one, or the first of the workspace as
+/// long as nothing was chosen or the chosen one is gone. An app that stays open
+/// from one project to the next then starts with a model that exists.
+pub(crate) fn keep_model(chosen: &mut String, ws: &Snapshot) {
+    if (chosen.is_empty() || !ws.contains(chosen))
+        && let Some((name, _)) = ws.lti_models().next()
+    {
+        *chosen = name.to_owned();
+    }
+}
 
 /// Width of the Inputs and Output columns.
 pub const COLUMN: f32 = 280.;
@@ -1165,6 +1488,14 @@ fn caption(ui: &mut egui::Ui, text: &str) {
     ui.add_space(crate::tokens::S);
 }
 
+/// Apps with a table in OUTPUT: the user can drag that column wider.
+fn has_output_table(kind: AppKind) -> bool {
+    matches!(
+        kind,
+        AppKind::ImageRegionAnalyzer | AppKind::ImageBatchProcessor | AppKind::SystemIdentification
+    )
+}
+
 /// INPUTS (280 px, scrolls) | main view (fills) | OUTPUT (280 px). A host
 /// too narrow for three areas puts OUTPUT under the main view.
 pub fn three_areas(
@@ -1173,26 +1504,75 @@ pub fn three_areas(
     main_caption: &str,
     mut add: impl FnMut(&mut egui::Ui, Area),
 ) {
+    areas(ui, kind, main_caption, None, &mut |ui, part| {
+        if let Part::Area(area) = part {
+            add(ui, area);
+        }
+    });
+}
+
+/// What [`three_areas_with_foot`] asks an app to draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Area(Area),
+    /// The foot of INPUTS: the button that starts the work, and its results.
+    Foot,
+}
+
+/// `three_areas` for apps whose INPUTS are longer than most windows: the foot
+/// stands under the inputs and does not scroll away with them.
+pub fn three_areas_with_foot(
+    ui: &mut egui::Ui,
+    kind: AppKind,
+    main_caption: &str,
+    mut add: impl FnMut(&mut egui::Ui, Part),
+) {
+    // The height the foot had: the inputs above it end there.
+    let height = egui::Id::new(("app_area", kind.label(), "foot"));
+    areas(ui, kind, main_caption, Some(height), &mut add);
+}
+
+/// A column lower than this scrolls as a whole, the foot with it.
+const FOOT_COLUMN: f32 = 360.;
+
+fn areas(
+    ui: &mut egui::Ui,
+    kind: AppKind,
+    main_caption: &str,
+    foot: Option<egui::Id>,
+    add: &mut dyn FnMut(&mut egui::Ui, Part),
+) {
     use crate::panels::PaneBorder;
+    use egui::emath::GuiRounding;
     let ctx = ui.ctx().clone();
     let p = crate::tokens::palette(&ctx);
     let id = |part: &str| egui::Id::new(("app_area", kind.label(), part.to_owned()));
     let frame = egui::Frame::new()
         .fill(p.surface_sunken)
         .inner_margin(crate::tokens::L as i8);
-    let narrow = ui.available_width() < 2. * COLUMN + 360.;
+    const MAIN: f32 = 360.;
+    let narrow = ui.available_width() < 2. * COLUMN + MAIN;
     egui::Panel::left(id("inputs"))
         .exact_size(COLUMN)
         .resizable(false)
         .frame(frame)
         .show_pane(ui, |ui| {
+            let column = ui.available_rect_before_wrap();
+            let fixed = foot.filter(|_| column.height() >= FOOT_COLUMN);
+            let known = fixed.and_then(|foot| ui.data(|d| d.get_temp::<f32>(foot)));
+            let inputs_height = column.height() - known.unwrap_or(0.);
             egui::ScrollArea::vertical()
                 .id_salt(id("inputs_scroll"))
+                .max_height(inputs_height)
                 .auto_shrink([false, false])
                 .show_viewport_themed(ui, |ui, viewport| {
                     ui.spacing_mut().interact_size.y = crate::tokens::CONTROL;
                     caption(ui, "INPUTS");
-                    add(ui, Area::Inputs);
+                    add(ui, Part::Area(Area::Inputs));
+                    if foot.is_some() && fixed.is_none() {
+                        ui.add_space(crate::tokens::S);
+                        add(ui, Part::Foot);
+                    }
                     if ui.rect_contains_pointer(ui.clip_rect()) {
                         for (key, direction) in
                             [(egui::Key::PageDown, -1.), (egui::Key::PageUp, 1.)]
@@ -1203,6 +1583,25 @@ pub fn three_areas(
                         }
                     }
                 });
+            let Some(foot) = fixed else {
+                return;
+            };
+            let top = egui::pos2(column.left(), column.top() + inputs_height);
+            // As much room as the column has: the foot is measured, not cut.
+            let place = egui::Rect::from_min_size(top, column.size());
+            let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
+                ui.spacing_mut().interact_size.y = crate::tokens::CONTROL;
+                ui.separator();
+                add(ui, Part::Foot);
+            });
+            let height = shown.response.rect.height();
+            if known.is_none_or(|known| (known - height).abs() > 0.1) {
+                // Drawn again before anyone sees it: the inputs would end in
+                // the wrong place.
+                ui.data_mut(|d| d.insert_temp(foot, height));
+                ui.ctx().request_discard("the foot of the inputs changed");
+                ui.ctx().request_repaint();
+            }
         });
     if narrow {
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
@@ -1214,20 +1613,30 @@ pub fn three_areas(
                     let size = egui::vec2(ui.available_width(), 320.);
                     ui.allocate_ui(size, |ui| {
                         ui.set_min_size(size);
-                        add(ui, Area::Main);
+                        add(ui, Part::Area(Area::Main));
                     });
                     ui.add_space(crate::tokens::L);
                     caption(ui, "OUTPUT");
-                    add(ui, Area::Output);
+                    add(ui, Part::Area(Area::Output));
                 });
         });
         return;
     }
-    egui::Panel::right(id("output"))
-        .exact_size(COLUMN)
-        .resizable(false)
-        .frame(frame)
-        .show_pane(ui, |ui| {
+    let output = egui::Panel::right(id("output")).exact_size(COLUMN);
+    let output = if has_output_table(kind) {
+        let widest = (ui.available_width() - MAIN).max(COLUMN);
+        output.size_range(COLUMN..=widest).resizable(true)
+    } else {
+        output.resizable(false)
+    };
+    output.frame(frame).show_pane(ui, |ui| {
+        // The scroll area lays its content out on whole screen pixels. At
+        // 125 % the column starts between two, so the content came out a
+        // fraction wider than the column: enough for a scroll bar.
+        let column = ui
+            .available_rect_before_wrap()
+            .round_to_pixels(ui.pixels_per_point());
+        ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
             // A vertical-only ScrollArea expands horizontally to its widest widget.
             // Keep the viewport fixed even for intrinsically wide output tables.
             egui::ScrollArea::both()
@@ -1236,16 +1645,60 @@ pub fn three_areas(
                 .show_themed(ui, |ui| {
                     ui.spacing_mut().interact_size.y = crate::tokens::CONTROL;
                     caption(ui, "OUTPUT");
-                    add(ui, Area::Output);
+                    add(ui, Part::Area(Area::Output));
                 });
         });
+    });
     egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         caption(ui, main_caption);
-        add(ui, Area::Main);
+        add(ui, Part::Area(Area::Main));
+    });
+}
+
+/// A part whose fields keep the keys while something above it comes or goes.
+/// egui numbers the widgets of a panel, and a field without a name of its own
+/// becomes another one, without the keys, when a line appears before it.
+pub fn steady<R>(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let id = ui.id().with(("steady", salt));
+    ui.scope_builder(egui::UiBuilder::new().id(id), add).inner
+}
+
+/// Where the button went down, in the frame in which a drag starts. egui calls
+/// it a drag after 6 points or 0.8 s, and a quick pull is far away by then, so
+/// what was taken hold of lies here and not under the pointer.
+pub(crate) fn drag_origin(response: &egui::Response) -> Option<egui::Pos2> {
+    let from = |i: &egui::InputState| i.pointer.press_origin().or(i.pointer.interact_pos());
+    response.drag_started().then(|| response.ctx.input(from))?
+}
+
+/// The tabs over a main view. Tabs have no frame, so the space between them
+/// is what tells one caption from the next.
+pub fn tab_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(crate::tokens::L, crate::tokens::XS);
+        add(ui);
     });
 }
 
 /// The Output column's result text: label and value per row.
+/// The last warning of a private run, read from `lastwarn` into `name`.
+/// The run has its own engine, so nobody sees the warning unless the app says it.
+fn run_warning(outputs: &Outputs, name: &str) -> Option<String> {
+    match outputs.get(name) {
+        Some(Array::Character(text)) if !text.units().is_empty() => {
+            Some(String::from_utf16_lossy(text.units()))
+        }
+        _ => None,
+    }
+}
+/// The warning of a run under its results.
+fn warning_line(ui: &mut egui::Ui, warning: &str) {
+    let color = crate::tokens::palette(ui.ctx()).warning;
+    ui.add_space(crate::tokens::S);
+    ui.add(
+        egui::Label::new(egui::RichText::new(format!("Warning: {warning}")).color(color)).wrap(),
+    );
+}
 pub fn result_block(ui: &mut egui::Ui, rows: &[(&'static str, String)]) {
     let p = crate::tokens::palette(ui.ctx());
     let width = ui.available_width();
@@ -1267,20 +1720,33 @@ pub fn result_block(ui: &mut egui::Ui, rows: &[(&'static str, String)]) {
         }
     }
     let label_limit = content_width - reserved;
-    egui::Grid::new(ui.id().with("result_block"))
+    let painter = ui.painter().clone();
+    let texts = |limit: f32, color: egui::Color32, texts: &mut dyn Iterator<Item = &str>| {
+        texts
+            .map(|text| painter.layout(text.into(), font.clone(), color, limit))
+            .collect::<Vec<_>>()
+    };
+    let labels = texts(label_limit, p.text_muted, &mut rows.iter().map(|r| r.0));
+    let label_width = labels.iter().map(|l| l.size().x).fold(0., f32::max).ceil();
+    let value_width = (content_width - label_width).max(1.);
+    let values = texts(value_width, p.text, &mut rows.iter().map(|r| r.1.as_str()));
+    // A grid places its columns and rows by what it held the frame before.
+    // Another shape is another grid, so new labels never lie over the values:
+    // egui sizes a new grid before it shows it.
+    let lines = |(label, value): (&Arc<egui::Galley>, &Arc<egui::Galley>)| {
+        label.rows.len().max(value.rows.len())
+    };
+    let heights: Vec<_> = labels.iter().zip(&values).map(lines).collect();
+    let shape = (label_width as usize, heights);
+    egui::Grid::new(ui.id().with(("result_block", shape)))
         .num_columns(2)
         .min_col_width(0.)
         .max_col_width(width)
         .spacing(egui::vec2(crate::tokens::S, crate::tokens::XS))
         .show(ui, |ui| {
-            for (label, value) in rows {
-                ui.label(ui.painter().layout(
-                    (*label).into(),
-                    font.clone(),
-                    p.text_muted,
-                    label_limit,
-                ));
-                ui.add(egui::Label::new(egui::RichText::new(value).color(p.text)).wrap());
+            for (label, value) in labels.into_iter().zip(values) {
+                ui.label(label);
+                ui.label(value);
                 ui.end_row();
             }
         });
@@ -1332,6 +1798,31 @@ pub fn field(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(crate::tokens::S);
 }
 
+/// Takes the only entry of a list when nothing is chosen yet.
+pub fn take_only<'a>(chosen: &mut String, mut names: impl Iterator<Item = &'a String>) {
+    if chosen.is_empty()
+        && let (Some(only), None) = (names.next(), names.next())
+    {
+        chosen.clone_from(only);
+    }
+}
+/// The text of a list of variables: the chosen one, or what to do.
+pub fn choice(chosen: &str) -> &str {
+    if chosen.is_empty() {
+        "Choose a variable"
+    } else {
+        chosen
+    }
+}
+/// The same for the list of workspace tables; `none` when there are none.
+pub fn table_choice(chosen: &str, none: bool) -> &str {
+    match chosen {
+        "" if none => "No table in the workspace",
+        "" => "Choose a table",
+        chosen => chosen,
+    }
+}
+
 /// Validate a field in the same assignment context as generated scripts. The
 /// closing delimiter and semicolon must survive parsing: comments and statement
 /// separators cannot escape into the rest of the script.
@@ -1366,16 +1857,139 @@ pub(crate) fn check_export_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether somebody writes in a field of the panel that `ui` belongs to.
+fn writing(ui: &egui::Ui) -> bool {
+    let ctx = ui.ctx();
+    ctx.memory(|m| m.focused()).is_some_and(|focused| {
+        egui::text_edit::TextEditState::load(ctx, focused).is_some()
+            && ctx.read_response(focused).is_some_and(|field| {
+                field.layer_id == ui.layer_id() && ui.clip_rect().intersects(field.rect)
+            })
+    })
+}
+
 /// A field-local validation message, sharing the app's normal error styling.
+/// What the untouched app asks for is no mistake and stays muted.
+///
+/// Half a number is no mistake yet. While somebody writes, no message comes
+/// up and none goes away: it would move the field under the hand. The verdict
+/// follows as soon as the field is left. Call this with `Ok` too: the widgets
+/// after it then keep their ids, and with them the keys, whether it says
+/// something or not.
 pub(crate) fn expression_message(ui: &mut egui::Ui, result: Result<(), String>) {
-    if let Err(error) = result {
-        let p = crate::tokens::palette(ui.ctx());
-        ui.label(
-            egui::RichText::new(error)
-                .size(crate::tokens::CAPTION)
-                .color(p.error),
-        );
+    let place = ui.next_auto_id().with("message");
+    let stood = ui.data(|d| d.get_temp::<(String, f32)>(place));
+    let error = result.err();
+    let writing = writing(ui);
+    if writing && error.as_ref() != stood.as_ref().map(|(text, _)| text) {
+        match stood {
+            Some((_, height)) => {
+                ui.allocate_space(egui::vec2(0., height));
+            }
+            None => ui.skip_ahead_auto_ids(1),
+        }
+        return;
     }
+    let Some(error) = error else {
+        if stood.is_some() {
+            ui.data_mut(|d| d.remove::<(String, f32)>(place));
+        }
+        ui.skip_ahead_auto_ids(1);
+        return;
+    };
+    let p = crate::tokens::palette(ui.ctx());
+    let request = ui
+        .data(|d| d.get_temp::<std::sync::Arc<[String]>>(requests_id()))
+        .is_some_and(|requests| requests.contains(&error));
+    let line = ui.label(
+        egui::RichText::new(&error)
+            .size(crate::tokens::CAPTION)
+            .color(if request { p.text_muted } else { p.error }),
+    );
+    if !writing {
+        ui.data_mut(|d| d.insert_temp(place, (error, line.rect.height())));
+    }
+}
+
+/// The start of what an app says while its Export runs.
+pub(crate) const WRITING: &str = "Writing ";
+
+/// The workspace variables an app exported. Exporting them again replaces
+/// nothing of the user's.
+#[derive(Default)]
+pub(crate) struct Exports {
+    /// Names of a running Export and the workspace's version before it.
+    running: Option<(Vec<String>, u64)>,
+    /// Exported names with the version that was written.
+    names: BTreeMap<String, u64>,
+}
+impl Exports {
+    /// Returns what the app says until the script has ended.
+    pub fn started(&mut self, names: Vec<String>, ws: &Snapshot) -> String {
+        let text = format!("{WRITING}{} to the workspace…", names.join(", "));
+        self.running = Some((names, ws.next));
+        text
+    }
+    /// The names whose value in the workspace is the one an Export wrote,
+    /// also while its script still runs.
+    fn written(&self, ws: &Snapshot) -> Vec<String> {
+        let running = self.running.iter().flat_map(|(names, before)| {
+            names
+                .iter()
+                .filter(move |name| ws.version(name).is_some_and(|v| v > *before))
+        });
+        self.names
+            .iter()
+            .filter(|(name, version)| ws.version(name) == Some(**version))
+            .map(|(name, _)| name)
+            .chain(running)
+            .cloned()
+            .collect()
+    }
+    /// A finished Export adds its names; a value that came from elsewhere
+    /// since then drops out. The name fields of this frame read the list.
+    /// In the frame after the script has ended: what the app says now, and
+    /// whether the variables are there.
+    pub fn publish(&mut self, ui: &egui::Ui, ws: &Snapshot, busy: bool) -> Option<(String, bool)> {
+        let mut said = None;
+        if !busy && let Some((names, before)) = self.running.take() {
+            // A failed Export leaves the workspace as it was, see `execute_export`.
+            let there = names.iter().any(|name| ws.contains(name));
+            said = Some(if ws.failed || !there {
+                let text = "The export failed. The Command Window says why.";
+                (text.to_owned(), false)
+            } else {
+                let text = format!("Exported {} to the workspace", names.join(", "));
+                self.names.extend(names.into_iter().filter_map(|name| {
+                    let version = ws.version(&name)?;
+                    (version > before).then_some((name, version))
+                }));
+                (text, true)
+            });
+        }
+        self.names
+            .retain(|name, version| ws.version(name) == Some(*version));
+        let own: std::sync::Arc<[String]> = self.written(ws).into();
+        ui.data_mut(|d| d.insert_temp(own_names_id(), own));
+        said
+    }
+}
+
+fn requests_id() -> egui::Id {
+    egui::Id::new("app_requests")
+}
+
+fn own_names_id() -> egui::Id {
+    egui::Id::new("app_own_names")
+}
+
+/// Whether an Export to `name` would replace a variable that the app shown
+/// now did not write itself.
+pub fn replaces_variable(ui: &egui::Ui, name: &str, ws: &Snapshot) -> bool {
+    ws.contains(name)
+        && !ui
+            .data(|d| d.get_temp::<std::sync::Arc<[String]>>(own_names_id()))
+            .is_some_and(|own| own.iter().any(|n| n == name))
 }
 
 /// An editable output name; shows whether it is valid or replaces a variable.
@@ -1393,13 +2007,20 @@ pub fn name_field(ui: &mut egui::Ui, label: &str, name: &mut String, ws: &Snapsh
                 .color(p.error),
         );
     } else if let Err(error) = check_export_name(name) {
-        expression_message(ui, Err(error));
-    } else if ws.contains(name) {
+        ui.label(
+            egui::RichText::new(error)
+                .size(crate::tokens::CAPTION)
+                .color(p.error),
+        );
+    } else if replaces_variable(ui, name, ws) {
         ui.label(
             egui::RichText::new(format!("Replaces the workspace variable {name}"))
                 .size(crate::tokens::CAPTION)
                 .color(p.warning),
         );
+    } else {
+        // The fields after this one keep their ids without the line too.
+        ui.skip_ahead_auto_ids(1);
     }
     ui.add_space(crate::tokens::XS);
 }
@@ -1466,6 +2087,8 @@ pub struct Apps {
     /// Headless tests choose the file instead of the dialog.
     #[cfg(test)]
     pub test_save_path: Option<PathBuf>,
+    #[cfg(test)]
+    pub test_save_cancelled: bool,
     /// Headless tests answer the Import Tool's file picker: the answer and
     /// how often the picker was shown.
     #[cfg(test)]
@@ -1537,6 +2160,8 @@ impl Default for Apps {
             #[cfg(test)]
             test_save_path: None,
             #[cfg(test)]
+            test_save_cancelled: false,
+            #[cfg(test)]
             test_pick: None,
             #[cfg(test)]
             test_picks: 0,
@@ -1565,7 +2190,7 @@ impl Apps {
             AppKind::CameraCalibrator => camera_calibrator::close(&mut self.camera_calibrator),
             AppKind::VolumeViewer => volume_viewer::close(&mut self.volume_viewer),
             AppKind::AppDesigner => {
-                self.app_designer.close_confirm = false;
+                self.app_designer.leaving = None;
                 self.app_designer.placing = None;
                 self.app_designer.dragging = None;
             }
@@ -1639,6 +2264,11 @@ impl Apps {
         busy: bool,
         action: &mut Option<Action>,
     ) {
+        // Nothing said about the app drawn before holds for this one.
+        ui.data_mut(|d| {
+            d.remove::<std::sync::Arc<[String]>>(own_names_id());
+            d.remove::<std::sync::Arc<[String]>>(requests_id());
+        });
         match kind {
             AppKind::DicomBrowser => {
                 dicom_browser::show(&mut self.dicom, ui, &self.workspace, busy, action)
@@ -1881,13 +2511,13 @@ impl Apps {
             AppKind::Optimize => self.optimize.message.as_str(),
             AppKind::SolveOde => self.ode.message.as_str(),
             AppKind::DataStatistics => self.statistics.message.as_str(),
-            AppKind::RegressionLearner => self.regression.message.as_str(),
+            // Shown once: below the buttons of OUTPUT, or in the status line.
+            AppKind::RegressionLearner | AppKind::ClassificationLearner => "",
             AppKind::ImageViewer => self.image.message.as_str(),
             AppKind::VideoViewer => self.video.message.as_str(),
             AppKind::WindowDesigner => self.window.message.as_str(),
             AppKind::SplineTool => self.spline.message.as_str(),
             AppKind::ColorThresholder => self.color.message.as_str(),
-            AppKind::ClassificationLearner => self.classification.message.as_str(),
             AppKind::ImageSegmenter => self.segmenter.message.as_str(),
             AppKind::ImageRegionAnalyzer => self.region.message.as_str(),
             AppKind::ImageBatchProcessor => self.batch.message.as_str(),
@@ -1979,10 +2609,7 @@ impl Apps {
                 self.color.saving = saving;
                 self.color.message = message;
             }
-            AppKind::ClassificationLearner => {
-                self.classification.saving = saving;
-                self.classification.message = message;
-            }
+            AppKind::ClassificationLearner => self.classification.set_saving(saving, message),
             AppKind::BasicFitting => {
                 self.basic.saving = saving;
                 self.basic.message = message;
@@ -2181,7 +2808,11 @@ impl crate::Workspace {
             path
         } else if kind == AppKind::AppDesigner {
             match self.pick_app_designer_save_path() {
-                Ok(path) => path,
+                Ok(Some(path)) => path,
+                Ok(None) => {
+                    self.toolkits.apps.app_designer.on_save_cancelled();
+                    return;
+                }
                 Err(reason) => {
                     let default_path = self.folder.join(format!(
                         "{}.m",
@@ -2243,6 +2874,9 @@ impl crate::Workspace {
         kind: AppKind,
         result: matrust::Result<PathBuf>,
     ) {
+        if result.is_ok() {
+            self.refresh_folder();
+        }
         if kind == AppKind::ComparisonTool {
             self.toolkits.apps.comparison.run_error = result.as_ref().err().cloned();
         }
@@ -2253,18 +2887,24 @@ impl crate::Workspace {
                     self.status = self.toolkits.apps.app_designer.message.clone();
                     let run_after =
                         std::mem::take(&mut self.toolkits.apps.app_designer.run_after_save);
-                    let close_after =
-                        std::mem::take(&mut self.toolkits.apps.app_designer.close_after_save);
+                    let leave_after = self.toolkits.apps.app_designer.leave_after_save.take();
                     if run_after {
                         let class_name = self.toolkits.apps.app_designer.model.class_name.clone();
                         let dir = path
                             .parent()
                             .map(std::path::Path::to_path_buf)
                             .unwrap_or_else(|| self.folder.clone());
-                        self.submit(crate::worker::Job::ScriptInFolder(class_name, dir));
+                        self.submit(crate::worker::Job::ScriptInFolder(class_name.clone(), dir));
+                        self.toolkits.apps.app_designer.starting = self.busy.then_some(class_name);
                     }
-                    if close_after {
-                        self.close_tool_tab(crate::toolkits::Tool::App(AppKind::AppDesigner));
+                    match leave_after {
+                        Some(app_designer::Leaving::Close) => {
+                            self.close_tool_tab(crate::toolkits::Tool::App(AppKind::AppDesigner));
+                        }
+                        Some(app_designer::Leaving::Replace(launch)) => {
+                            self.toolkits.apps.app_designer.open_launch(*launch);
+                        }
+                        None => {}
                     }
                 }
                 Err(error) => {
@@ -2282,39 +2922,34 @@ impl crate::Workspace {
         self.toolkits.apps.set_saving(kind, false, message);
     }
 
-    fn pick_app_designer_save_path(&mut self) -> Result<PathBuf, String> {
+    /// The file for the app; `None` when the dialog was cancelled, and the reason
+    /// when none could be opened.
+    fn pick_app_designer_save_path(&mut self) -> Result<Option<PathBuf>, String> {
         #[cfg(test)]
         {
+            if std::mem::take(&mut self.toolkits.apps.test_save_cancelled) {
+                return Ok(None);
+            }
             self.toolkits
                 .apps
                 .test_save_path
                 .take()
+                .map(Some)
                 .ok_or_else(|| "no native save dialog available".to_string())
         }
         #[cfg(not(test))]
         {
-            #[cfg(all(unix, not(target_os = "macos")))]
-            let no_dbus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none_or(|v| v.is_empty());
-            #[cfg(not(all(unix, not(target_os = "macos"))))]
-            let no_dbus = false;
-            let default_name = format!("{}.m", self.toolkits.apps.app_designer.model.class_name);
-            let picked = if no_dbus {
-                None
-            } else {
-                rfd::FileDialog::new()
-                    .add_filter("MATLAB script (*.m)", &["m"])
-                    .add_filter("MatRust script (*.mr)", &["mr"])
-                    .set_directory(&self.folder)
-                    .set_file_name(&default_name)
-                    .save_file()
-            };
-            picked.ok_or_else(|| {
-                if no_dbus {
-                    "no desktop file dialog service (D-Bus session unavailable)".to_string()
-                } else {
-                    "dialog was cancelled or unavailable".to_string()
-                }
-            })
+            let name = format!("{}.m", self.toolkits.apps.app_designer.model.class_name);
+            let picked = crate::file_dialogs::FileDialog::new()
+                .add_filter("MATLAB script (*.m)", &["m"])
+                .add_filter("MatRust script (*.mr)", &["mr"])
+                .set_directory(&self.folder)
+                .set_file_name(&name)
+                .save_file();
+            if picked.is_none() && crate::file_dialogs::take_missing() {
+                return Err("zenity and the desktop portal are missing".into());
+            }
+            Ok(picked)
         }
     }
 
@@ -2331,7 +2966,7 @@ impl crate::Workspace {
             } else {
                 kind.script_file().to_string()
             };
-            rfd::FileDialog::new()
+            crate::file_dialogs::FileDialog::new()
                 .add_filter("MATLAB script (*.m)", &["m"])
                 .add_filter("MatRust script (*.mr)", &["mr"])
                 .set_directory(&self.folder)
@@ -2344,7 +2979,27 @@ impl crate::Workspace {
 /// Export's desktop transaction. A return or cancellation can bypass a script's
 /// catch block, so only publish the candidate after an appended completion mark.
 /// Engine snapshots share immutable array storage, as Filter Designer Apply does.
+/// Export puts variables into the workspace; the drawing lines of a script are
+/// for the saved file, so the open figures stay as they are.
 pub(crate) fn execute_export(
+    engine: &mut matrust::Engine,
+    script: &str,
+) -> matrust::Result<matrust::Execution> {
+    let figure = engine.figure.clone();
+    let others = engine.other_figures.clone();
+    let current = engine.current_figure;
+    execute_export_then(engine, script, |candidate| {
+        candidate.figure = figure;
+        candidate.other_figures = others;
+        candidate.current_figure = current;
+        candidate.take_closed_figures();
+        candidate.take_figure_file_events();
+        Ok(())
+    })
+}
+
+/// The same transaction for "Apply to figure": the drawing is published too.
+pub(crate) fn execute_apply(
     engine: &mut matrust::Engine,
     script: &str,
 ) -> matrust::Result<matrust::Execution> {
@@ -2376,6 +3031,12 @@ fn execute_export_then(
 /// its value before the run (or clears it when it did not exist), then
 /// rethrows. The error stays in `matrust_export_error`.
 pub(crate) fn all_or_nothing(script: &str, exported: &[String]) -> String {
+    wrap_export(script, exported, &[])
+}
+
+/// `all_or_nothing` that also clears the variables in `helpers`, after a good
+/// run and after an error.
+pub(crate) fn wrap_export(script: &str, exported: &[String], helpers: &[String]) -> String {
     if exported.is_empty() {
         return script.to_string();
     }
@@ -2390,7 +3051,27 @@ pub(crate) fn all_or_nothing(script: &str, exported: &[String]) -> String {
     }
     out += "try\n";
     out += script.trim_end();
-    out += "\ncatch matrust_export_error\n";
+    // Some scripts already end with their own `clear`: do not say it twice.
+    let cleared: Vec<&str> = script
+        .trim_end()
+        .lines()
+        .next_back()
+        .and_then(|line| line.strip_prefix("clear "))
+        .map(|names| names.split_whitespace().collect())
+        .unwrap_or_default();
+    let left: Vec<&str> = helpers
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !cleared.contains(name))
+        .collect();
+    out += "\n";
+    if !left.is_empty() {
+        out += &format!("clear {}\n", left.join(" "));
+    }
+    out += "catch matrust_export_error\n";
+    if !helpers.is_empty() {
+        out += &format!("clear {}\n", helpers.join(" "));
+    }
     for (i, name) in exported.iter().enumerate() {
         let k = i + 1;
         out += &format!(
@@ -2400,6 +3081,72 @@ pub(crate) fn all_or_nothing(script: &str, exported: &[String]) -> String {
     out += "clear mrexp_had mrexp_old\nrethrow(matrust_export_error)\nend\nclear mrexp_had mrexp_old\n";
     out += &definitions;
     out
+}
+
+/// The variables a script sets besides the exported ones. Only the exported
+/// ones may stay in the workspace after Export. A name the workspace held
+/// before is the user's and is not in the list.
+pub(crate) fn helper_names(script: &str, exported: &[String], ws: &Snapshot) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    if let Ok(statements) = matrust::syntax::parse(script) {
+        assigned_names(&statements, &mut names);
+    }
+    names.retain(|name| !exported.contains(name) && !ws.contains(name));
+    names.into_iter().collect()
+}
+
+fn assigned_names(
+    statements: &[matrust::syntax::Statement],
+    names: &mut std::collections::BTreeSet<String>,
+) {
+    use matrust::syntax::StatementKind as Kind;
+    for statement in statements {
+        match &statement.kind {
+            Kind::Evaluate(e) => {
+                names.extend(e.targets.iter().flatten().cloned());
+                names.extend(e.indexed_target.iter().map(|(name, _)| name.clone()));
+                names.extend(e.path_target.iter().map(|(name, _)| name.clone()));
+            }
+            Kind::For { name, body, .. } | Kind::ParFor { name, body, .. } => {
+                names.insert(name.clone());
+                assigned_names(body, names);
+            }
+            Kind::While { body, .. } | Kind::SerialBlock { body, .. } => {
+                assigned_names(body, names);
+            }
+            Kind::If {
+                branches,
+                otherwise,
+            } => {
+                for branch in branches {
+                    assigned_names(&branch.body, names);
+                }
+                assigned_names(otherwise, names);
+            }
+            Kind::Switch {
+                cases, otherwise, ..
+            } => {
+                for case in cases {
+                    assigned_names(&case.body, names);
+                }
+                assigned_names(otherwise, names);
+            }
+            Kind::Try {
+                body,
+                error,
+                handler,
+            } => {
+                assigned_names(body, names);
+                names.extend(error.iter().cloned());
+                assigned_names(handler, names);
+            }
+            Kind::Declaration { .. }
+            | Kind::Function(_)
+            | Kind::Break
+            | Kind::Continue
+            | Kind::Return => (),
+        }
+    }
 }
 
 /// Local functions belong at the script's top level, outside Export's try/catch.

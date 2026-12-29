@@ -20,6 +20,7 @@ use std::{
 
 mod line_files;
 mod search_path;
+pub use search_path::preferences_folder;
 
 const NAMES: &[&str] = &[
     "getenv",
@@ -367,6 +368,10 @@ impl Engine {
             self.obj_call(name, &args, out)?;
             return Ok(true);
         }
+        #[cfg(not(all(feature = "audio", not(target_arch = "wasm32"))))]
+        if name == "pause" && super::audio::call(self, name, &args, out)?.is_some() {
+            return Ok(true);
+        }
         if name == "delete"
             && let Some(first) = args.first()
         {
@@ -619,7 +624,13 @@ impl Engine {
                             .variables
                             .get(&key)
                             .cloned()
-                            .unwrap_or_else(|| std::env::var(&key).unwrap_or_default()),
+                            // A value that is not valid Unicode is still set: its bad
+                            // parts become U+FFFD, as in `system` output.
+                            .unwrap_or_else(|| {
+                                std::env::var_os(&key)
+                                    .map(|v| v.to_string_lossy().into_owned())
+                                    .unwrap_or_default()
+                            }),
                     )
                 } else {
                     let value = args
@@ -1060,7 +1071,8 @@ impl Engine {
             "beep" => {
                 envx_arity(args, 0, 1)?;
                 if let Some(arg) = args.first() {
-                    match self.envx_string(arg, "Unknown command option.")?.as_str() {
+                    let option = self.envx_string(arg, "Unknown command option.")?;
+                    match option.to_ascii_lowercase().as_str() {
                         "on" => self.envx.beep_off = false,
                         "off" => self.envx.beep_off = true,
                         _ => return Err("Unknown command option.".into()),

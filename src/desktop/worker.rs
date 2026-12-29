@@ -7,6 +7,8 @@ use matrust::{Array, BlocksimExt, Engine, Execution, Result, files, plot::Figure
 mod figure_documents;
 #[path = "figure_history.rs"]
 mod figure_history;
+#[path = "ui_event_queue.rs"]
+mod ui_event_queue;
 pub use figure_documents::{FigureConflict, FigureStatus};
 use files::figure_version::DiskVersion;
 use std::{
@@ -49,6 +51,7 @@ pub enum Job {
     /// An unsaved editor tab's text: a script, so command syntax is lexical.
     UnsavedDocumentInFolder(String, PathBuf),
     ExportAppScript(String, PathBuf),
+    ApplyAppScript(String, PathBuf),
     ExportVolumeSettings(
         Box<super::apps::volume_viewer::LabelSettingsExport>,
         PathBuf,
@@ -352,9 +355,13 @@ pub struct Finished {
     pub recovered: Option<RecoveredFigures>,
     pub result: Result<Execution>,
     pub vars: BTreeMap<String, Array>,
+    /// Class names of the objects among `vars` (stored as structs).
+    pub object_classes: BTreeMap<String, String>,
     pub figure: Option<Figure>,
     pub figure_ids: Vec<u32>,
     pub current_figure: u32,
+    /// The job updates the view of an existing figure.
+    pub figure_view_update: bool,
     pub figure_documents: BTreeMap<u32, FigureStatus>,
     pub figure_history: BTreeMap<u32, (usize, usize)>,
     pub saved_figure: Option<u32>,
@@ -435,6 +442,8 @@ pub struct InputRequest {
 /// output it printed before; `reply` is set when the script waits for the answer.
 pub struct DialogTicket {
     pub request: matrust::engine::DialogRequest,
+    /// Owned first by the queued ticket and then by the visible window.
+    pub window: Option<Arc<()>>,
     pub reply: Option<mpsc::Sender<matrust::engine::DialogReply>>,
     pub output: Vec<String>,
     pub clear: bool,
@@ -466,7 +475,7 @@ struct CommandWindowHost {
     /// Latest `drawnow` snapshot; the UI takes it on its next frame.
     frames: FrameSlot,
     /// Interactive UI component events polled during `uiwait(fig)`.
-    ui_events: Arc<std::sync::Mutex<Receiver<matrust::engine::UiEvent>>>,
+    ui_events: Arc<std::sync::Mutex<ui_event_queue::UiEventQueue>>,
     /// Debugger pause/resume and breakpoint updates sent to the UI thread.
     debug_events: mpsc::Sender<DebugEvent>,
     /// Gutter breakpoint mutations sent from the UI while running or paused.
@@ -478,11 +487,143 @@ struct CommandWindowHost {
     debug_hover_reqs: Receiver<(u64, String)>,
     pending_hover_reqs: Vec<(u64, String)>,
     debug_prompt_sent: bool,
+    #[cfg(not(test))]
+    bell: Bell,
 }
+
+/// The system alert sound for `beep`. Tests record the call instead.
+#[cfg(not(test))]
+#[derive(Default)]
+struct Bell {
+    /// Sound-theme player of the previous bell.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    player: Option<std::process::Child>,
+}
+#[cfg(not(test))]
+impl Bell {
+    #[cfg(windows)]
+    fn ring(&mut self) {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBeep(kind: u32) -> i32;
+        }
+        // SAFETY: takes a plain flag (0 = default sound) and queues the sound.
+        unsafe { MessageBeep(0) };
+    }
+    #[cfg(target_os = "macos")]
+    fn ring(&mut self) {
+        #[link(name = "AppKit", kind = "framework")]
+        unsafe extern "C" {
+            fn NSBeep();
+        }
+        // SAFETY: no arguments; plays the user's alert sound asynchronously.
+        unsafe { NSBeep() };
+    }
+    /// Linux has no bell call common to X11 and Wayland: play the desktop
+    /// theme's bell, or ring the terminal the app was started from.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn ring(&mut self) {
+        use std::io::{IsTerminal, Write};
+        use std::process::{Command, Stdio};
+        // One player at a time: a loop of beeps must not pile up processes.
+        // `try_wait` also reaps a finished one.
+        if let Some(player) = &mut self.player
+            && matches!(player.try_wait(), Ok(None))
+        {
+            return;
+        }
+        self.player = Command::new("canberra-gtk-play")
+            .arg("--id=bell")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok();
+        if self.player.is_none() {
+            let mut stderr = std::io::stderr();
+            if stderr.is_terminal() {
+                let _ = stderr.write_all(b"\x07").and_then(|()| stderr.flush());
+            }
+        }
+    }
+}
+
+/// Worker threads that rang the bell, one entry per ring.
+#[cfg(test)]
+static TEST_BELLS: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(Vec::new());
+
 /// One-slot mailbox: a newer frame replaces an unpainted older one.
 pub type FrameSlot = Arc<std::sync::Mutex<Option<matrust::engine::GraphicsFrame>>>;
 pub type BdLiveSlot = Arc<std::sync::Mutex<Option<(String, Arc<matrust::blocksim::live::Live>)>>>;
+
+// Check Stop regularly, but never round a short uiwait up to a full poll.
+fn dialog_poll_interval(now: Instant, deadline: Option<Instant>) -> Duration {
+    let poll = Duration::from_millis(50);
+    deadline.map_or(poll, |end| poll.min(end.saturating_duration_since(now)))
+}
+
+#[test]
+fn dialog_poll_respects_short_waits_and_expired_deadlines() {
+    let now = Instant::now();
+    let short = Duration::from_millis(1);
+    assert_eq!(dialog_poll_interval(now, Some(now + short)), short);
+    assert_eq!(dialog_poll_interval(now + short, Some(now)), Duration::ZERO);
+    assert_eq!(
+        dialog_poll_interval(now, Some(now + Duration::from_secs(1))),
+        dialog_poll_interval(now, None)
+    );
+}
+
 impl CommandWindowHost {
+    fn send_dialog(
+        &mut self,
+        request: matrust::engine::DialogRequest,
+        window: Option<Arc<()>>,
+    ) -> matrust::engine::DialogReply {
+        use matrust::engine::{DialogReply, DialogRequest};
+        let blocks = request.blocks();
+        let deadline = match &request {
+            DialogRequest::WaitClosed {
+                timeout: Some(seconds),
+                ..
+            } => Instant::now().checked_add(Duration::from_secs_f64(seconds.min(1e7))),
+            _ => None,
+        };
+        let (reply, answer) = mpsc::channel();
+        let ticket = DialogTicket {
+            request,
+            window,
+            reply: blocks.then_some(reply),
+            output: if blocks {
+                std::mem::take(&mut self.output)
+            } else {
+                Vec::new()
+            },
+            clear: blocks && std::mem::take(&mut self.clear),
+        };
+        if self.dialogs.send(ticket).is_err() {
+            return DialogReply::Unsupported;
+        }
+        self.context
+            .request_repaint_of(eframe::egui::ViewportId::ROOT);
+        if !blocks {
+            return DialogReply::Done;
+        }
+        loop {
+            if self.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return DialogReply::Cancelled;
+            }
+            let poll = dialog_poll_interval(Instant::now(), deadline);
+            if poll.is_zero() {
+                return DialogReply::Done;
+            }
+            match answer.recv_timeout(poll) {
+                Ok(reply) => return reply,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return DialogReply::Cancelled,
+            }
+        }
+    }
     fn send_edit(&self, request: EditRequest) -> bool {
         if self.edits.send(request).is_err() {
             return false;
@@ -522,48 +663,20 @@ impl matrust::HostIo for CommandWindowHost {
             }
         }
     }
+    fn open_dialog(
+        &mut self,
+        request: matrust::engine::DialogRequest,
+    ) -> (matrust::engine::DialogReply, Option<std::sync::Weak<()>>) {
+        let token = Arc::new(());
+        let window = Arc::downgrade(&token);
+        let reply = self.send_dialog(request, Some(token));
+        // An undelivered request falls back to a headless handle. No native
+        // window owns the token in that case.
+        let lifetime = (reply == matrust::engine::DialogReply::Done).then_some(window);
+        (reply, lifetime)
+    }
     fn dialog(&mut self, request: matrust::engine::DialogRequest) -> matrust::engine::DialogReply {
-        use matrust::engine::{DialogReply, DialogRequest};
-        let blocks = request.blocks();
-        let deadline = match &request {
-            DialogRequest::WaitClosed {
-                timeout: Some(seconds),
-                ..
-            } => Instant::now().checked_add(Duration::from_secs_f64(seconds.min(1e7))),
-            _ => None,
-        };
-        let (reply, answer) = mpsc::channel();
-        let ticket = DialogTicket {
-            request,
-            reply: blocks.then_some(reply),
-            output: if blocks {
-                std::mem::take(&mut self.output)
-            } else {
-                Vec::new()
-            },
-            clear: blocks && std::mem::take(&mut self.clear),
-        };
-        if self.dialogs.send(ticket).is_err() {
-            return DialogReply::Unsupported;
-        }
-        self.context
-            .request_repaint_of(eframe::egui::ViewportId::ROOT);
-        if !blocks {
-            return DialogReply::Done;
-        }
-        loop {
-            if self.cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                return DialogReply::Cancelled;
-            }
-            if deadline.is_some_and(|d| Instant::now() >= d) {
-                return DialogReply::Done;
-            }
-            match answer.recv_timeout(Duration::from_millis(50)) {
-                Ok(reply) => return reply,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return DialogReply::Cancelled,
-            }
-        }
+        self.send_dialog(request, None)
     }
     fn show_output(&mut self, lines: &[String], clear: bool) -> bool {
         if clear {
@@ -607,6 +720,12 @@ impl matrust::HostIo for CommandWindowHost {
             .map_err(|e| format!("unable to launch {program}: {e}"));
         Some(result)
     }
+    fn beep(&mut self) {
+        #[cfg(not(test))]
+        self.bell.ring();
+        #[cfg(test)]
+        TEST_BELLS.lock().unwrap().push(std::thread::current().id());
+    }
     fn supports_ui_wait(&self) -> bool {
         true
     }
@@ -614,10 +733,13 @@ impl matrust::HostIo for CommandWindowHost {
         self.ui_events
             .lock()
             .ok()
-            .and_then(|rx| rx.recv_timeout(timeout).ok())
+            .and_then(|mut queue| queue.next(timeout))
     }
     fn try_poll_ui_event(&mut self) -> Option<matrust::engine::UiEvent> {
-        self.ui_events.lock().ok().and_then(|rx| rx.try_recv().ok())
+        self.ui_events
+            .lock()
+            .ok()
+            .and_then(|mut queue| queue.try_next())
     }
     fn supports_debug_pause(&self) -> bool {
         true
@@ -839,7 +961,9 @@ impl Worker {
         let (dialog_requests, dialogs) = mpsc::channel();
         let (edit_requests, edits) = mpsc::channel();
         let (ui_events, ui_events_rx) = mpsc::channel();
-        let ui_events_rx = Arc::new(std::sync::Mutex::new(ui_events_rx));
+        let ui_events_rx = Arc::new(std::sync::Mutex::new(ui_event_queue::UiEventQueue::new(
+            ui_events_rx,
+        )));
         let worker_ui_events_rx = ui_events_rx.clone();
         let (debug_event_tx, debug_events) = mpsc::channel();
         let (debug_bp_ops, debug_bp_ops_rx) = mpsc::channel();
@@ -862,6 +986,8 @@ impl Worker {
             debug_hover_reqs: debug_hover_reqs_rx,
             pending_hover_reqs: Vec::new(),
             debug_prompt_sent: false,
+            #[cfg(not(test))]
+            bell: Bell::default(),
             requests: input_requests,
             dialogs: dialog_requests,
             edits: edit_requests,
@@ -1019,6 +1145,7 @@ impl Worker {
                 engine.set_graphics_theme_context(theme);
                 engine.set_console_width(console_width);
                 engine.file_diagnostic = None;
+                let figure_view_update = matches!(&job, Job::ViewFigure(_));
                 let folder_job = match &job {
                     Job::ScriptViewContext(inner, _) => inner.as_ref(),
                     _ => &job,
@@ -1027,6 +1154,7 @@ impl Worker {
                     Job::ScriptInFolder(_, folder)
                     | Job::UnsavedDocumentInFolder(_, folder)
                     | Job::ExportAppScript(_, folder)
+                    | Job::ApplyAppScript(_, folder)
                     | Job::ExportVolumeSettings(_, folder)
                     | Job::ApplyDesign(_, folder)
                     | Job::DocumentInFolder(_, _, folder)
@@ -1242,7 +1370,10 @@ impl Worker {
                             };
                             let (run_err, worker_res) = match res {
                                 Ok(exec) => (None, Ok(exec)),
-                                Err(err) => (Some(err), Ok(Execution::default())),
+                                // The warnings before the error stay readable.
+                                Err(err) => {
+                                    (Some(err), Ok(std::mem::take(&mut engine.failed_output)))
+                                }
                             };
                             block_diagram_run = Some(super::bd_run::RunFinished {
                                 model,
@@ -1390,6 +1521,7 @@ impl Worker {
                     let loaded = match job {
                         Job::OpenPagedImage(path, index) => {
                             super::image_pages::open(&path, index, side, &cancel)
+                                .map_err(|error| super::image_load::open_error(&path, error))
                                 .map(|(image, page)| (image, Some(page)))
                         }
                         Job::ImagePage(page) => {
@@ -1398,6 +1530,7 @@ impl Worker {
                         }
                         Job::OpenEps(path, renderer) => {
                             super::eps_load::load(&path, &renderer, side, &cancel)
+                                .map_err(|error| super::image_load::open_error(&path, error))
                                 .map(|image| (image, None))
                         }
                         Job::OpenImage(path) => {
@@ -1410,7 +1543,9 @@ impl Worker {
                             } else {
                                 super::image_load::load
                             };
-                            load(&path, side, &cancel).map(|image| (image, None))
+                            load(&path, side, &cancel)
+                                .map_err(|error| super::image_load::open_error(&path, error))
+                                .map(|image| (image, None))
                         }
                         _ => unreachable!(),
                     };
@@ -1614,7 +1749,7 @@ impl Worker {
                         let next = worker_ui_events_rx
                             .lock()
                             .ok()
-                            .and_then(|rx| rx.try_recv().ok());
+                            .and_then(|mut queue| queue.try_next());
                         let Some(ev) = next else {
                             break;
                         };
@@ -1713,9 +1848,11 @@ impl Worker {
                     partial_output,
                     result,
                     vars: engine.workspace(),
+                    object_classes: engine.object_classes(),
                     figure: engine.figure.clone(),
                     figure_ids: engine.figure_ids(),
                     current_figure: engine.current_figure,
+                    figure_view_update,
                     figure_documents: documents.statuses(),
                     figure_history: documents.history_counts(),
                     saved_figure,
@@ -1943,6 +2080,7 @@ fn figure_snapshot(engine: &Engine, view: Option<[f64; 4]>) -> Result<Figure> {
     Ok(figure)
 }
 pub(crate) fn perform(engine: &mut Engine, job: Job) -> Result<Execution> {
+    let view_only = matches!(&job, Job::ViewFigure(_));
     engine.diagnostic = None;
     engine.failed_output = Execution::default();
     let message = match job {
@@ -2054,6 +2192,10 @@ pub(crate) fn perform(engine: &mut Engine, job: Job) -> Result<Execution> {
             engine.set_current_folder(&folder)?;
             return super::apps::execute_export(engine, &source);
         }
+        Job::ApplyAppScript(source, folder) => {
+            engine.set_current_folder(&folder)?;
+            return super::apps::execute_apply(engine, &source);
+        }
         Job::ExportVolumeSettings(settings, folder) => {
             engine.set_current_folder(&folder)?;
             return settings.execute(engine);
@@ -2147,6 +2289,10 @@ pub(crate) fn perform(engine: &mut Engine, job: Job) -> Result<Execution> {
                 with_history_view(&edit.original, edit.view_before)?;
             }
             engine.figure = Some(edit.updated);
+            if view_only {
+                // Turning a surface or choosing a tile is no edit to report.
+                return Ok(Execution::default());
+            }
             format!("Updated properties of figure {}", edit.id)
         }
         Job::SaveFigure(path, view) => {
@@ -2861,6 +3007,8 @@ pub(crate) fn run_block_diagram_edit(
         }
         let result = if let Some(payload) = stmt.strip_prefix(super::bd_sf_edit::PREFIX) {
             super::bd_sf_edit::apply(engine, model, payload)
+        } else if let Some(payload) = stmt.strip_prefix(super::bd_restore::PREFIX) {
+            super::bd_restore::apply(engine, model, payload)
         } else {
             engine.execute(stmt).map(|_| ())
         };

@@ -26,7 +26,7 @@ exclude = ["tool", "vendor", "web", "research", "rea-review"]
 
 # One version for matrust and its engine crates (env!("CARGO_PKG_VERSION") in each must agree); bump it here.
 [workspace.package]
-version = "0.1.5"
+version = "0.1.6"
 
 [dependencies]
 openjp2 = { version = "=0.7.2", default-features = false }
@@ -198,6 +198,11 @@ harness = false
 [[bench]]
 name = "small_filter"
 harness = false
+
+# Keep recursive evaluator frames small enough for the supported 1 MiB stack.
+# Test inherits this setting. Debug assertions and overflow checks stay enabled.
+[profile.dev.package.matrust-engine]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

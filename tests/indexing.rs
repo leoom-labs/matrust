@@ -434,3 +434,172 @@ fn cs_list_end_and_left_to_right_evaluation() {
     assert_eq!(out3.output.concat().trim(), "g2");
     assert_eq!(e.variables["v3"].data(), &[30.]);
 }
+
+#[test]
+fn logical_masks_match_a_filter_across_chunk_and_parallel_thresholds() {
+    for threads in [1, 8] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                // Around one chunk, the parallel gather and the parallel scan.
+                for len in [8_191usize, 8_193, 300_000, 600_001] {
+                    let mut engine = Engine::default();
+                    engine
+                        .execute(&format!(
+                            "x=mod((1:{len})'*7919,1000003);a=x(x>400000);b=x(mod(x,3)==0);\
+                             r=x';c=r(r>400000);m=false({len},1);m([2 end])=true;d=x(m);z=x;z(m)=[];"
+                        ))
+                        .unwrap();
+                    let x: Vec<f64> = (1..=len).map(|i| ((i * 7919) % 1_000_003) as f64).collect();
+                    let pick = |keep: &dyn Fn(usize, f64) -> bool| -> Vec<f64> {
+                        x.iter()
+                            .enumerate()
+                            .filter(|&(i, &v)| keep(i, v))
+                            .map(|(_, &v)| v)
+                            .collect()
+                    };
+                    let high = pick(&|_, v| v > 400_000.);
+                    let ends = |i: usize| i == 1 || i == len - 1;
+                    for (name, expected, row) in [
+                        ("a", high.clone(), false),
+                        ("b", pick(&|_, v| v % 3. == 0.), false),
+                        ("c", high, true),
+                        ("d", pick(&|i, _| ends(i)), false),
+                        ("z", pick(&|i, _| !ends(i)), false),
+                        ("x", x.clone(), false),
+                    ] {
+                        let actual = &engine.variables[name];
+                        let n = expected.len();
+                        let shape = if row { (1, n) } else { (n, 1) };
+                        assert_eq!((actual.rows(), actual.cols()), shape, "{name} {len}");
+                        assert!(actual.data() == expected, "{name} {len} {threads} workers");
+                    }
+                }
+            });
+    }
+}
+
+#[test]
+fn direct_mask_reads_validate_true_bounds_and_skip_out_of_range_false_tails() {
+    let mut e = Engine::default();
+    // Empty chunks, multiple hits in one 8-byte word, sparse trailing
+    // fragments, a shorter source and a false mask tail beyond its end.
+    e.execute(
+        "x=1:32772; a=reshape(x,4,8193); m=false(1,50000); \
+         m([2 3 5 19 8191 8192 16385 32769 32772])=true; \
+         y=x(m); z=a(m); allx=x(true(1,32772)); b=x([end 1]); \
+         d=[true(1,32770) false true false(1,100)]; q=x(d);",
+    )
+    .unwrap();
+    let expected = [2., 3., 5., 19., 8191., 8192., 16385., 32769., 32772.];
+    for (name, shape) in [("y", (1, 9)), ("z", (9, 1))] {
+        let got = &e.variables[name];
+        assert_eq!((got.rows(), got.cols()), shape);
+        assert_eq!(got.data(), &expected);
+    }
+    assert_eq!(
+        e.variables["allx"].data().as_ptr(),
+        e.variables["x"].data().as_ptr()
+    );
+    assert_eq!(e.variables["b"].data(), &[32772., 1.]);
+    let dense = e.variables["q"].data();
+    assert_eq!(dense.len(), 32771);
+    assert_eq!(&dense[..32770], &e.variables["x"].data()[..32770]);
+    assert_eq!(dense[32770], 32772.);
+    let error = e.execute("m(32773)=true; y=x(m);").unwrap_err();
+    assert!(
+        error.contains("true value outside the array bounds"),
+        "{error}"
+    );
+    assert_eq!(e.variables["y"].data(), &expected);
+}
+
+#[test]
+fn nearly_full_masks_copy_runs_around_words_chunks_and_false_tails() {
+    for threads in [1, 8] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                for len in [8_191usize, 8_193, 16_391, 600_001] {
+                    // Isolated holes, holes on word edges, a hole pair across
+                    // a chunk edge, and a hole just before the last element.
+                    let holes = [1, 8, 9, 17, 4_000, 8_190, 8_192, 8_193, len - 1];
+                    let keep =
+                        |i: usize| !holes.contains(&i) && (i <= 8_193 || !i.is_multiple_of(101));
+                    let mut engine = Engine::default();
+                    engine
+                        .execute(&format!(
+                            "x=(1:{len})'*0.5;m=true({len},1);h=[1 8 9 17 4000 8190 8192 8193];\
+                             m(h(h<={len}))=false;m({len}-1)=false;k=8194:{len};\
+                             m(k(mod(k,101)==0))=false;a=x(m);r=x';b=r([m;false(77,1)]);\
+                             z=x;z(m)=-1;f=x(true({len},1));"
+                        ))
+                        .unwrap();
+                    let expected: Vec<f64> = (1..=len)
+                        .filter(|&i| keep(i))
+                        .map(|i| i as f64 * 0.5)
+                        .collect();
+                    let assigned: Vec<f64> = (1..=len)
+                        .map(|i| if keep(i) { -1. } else { i as f64 * 0.5 })
+                        .collect();
+                    let n = expected.len();
+                    for (name, values, shape) in [
+                        ("a", &expected, (n, 1)),
+                        ("b", &expected, (1, n)),
+                        ("z", &assigned, (len, 1)),
+                    ] {
+                        let actual = &engine.variables[name];
+                        assert_eq!((actual.rows(), actual.cols()), shape, "{name} {len}");
+                        assert!(actual.data() == values, "{name} {len} {threads} workers");
+                    }
+                    assert_eq!(engine.variables["f"].len(), len);
+                }
+            });
+    }
+}
+
+#[test]
+fn mask_reads_join_chunks_of_different_density() {
+    for threads in [1, 8] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                // Below and above the parallel scan threshold.
+                for len in [50_003usize, 600_001] {
+                    // Consecutive 8192-element chunks are empty, full, nearly
+                    // full, half full and sparse, then repeat.
+                    let keep = |i: usize| match (i / 8_192) % 5 {
+                        0 => false,
+                        1 => true,
+                        2 => i % 100 != 7,
+                        3 => (i * 7_919) % 1_009 < 505,
+                        _ => i % 97 == 3,
+                    };
+                    let mut engine = Engine::default();
+                    engine
+                        .execute(&format!(
+                            "i=(0:{len}-1)';x=i*0.5;c=mod(floor(i/8192),5);\
+                             m=c==1|(c==2&mod(i,100)~=7)|(c==3&mod(i*7919,1009)<505)|(c==4&mod(i,97)==3);\
+                             a=x(m);r=x';b=r(m);"
+                        ))
+                        .unwrap();
+                    let expected: Vec<f64> = (0..len)
+                        .filter(|&i| keep(i))
+                        .map(|i| i as f64 * 0.5)
+                        .collect();
+                    let n = expected.len();
+                    for (name, shape) in [("a", (n, 1)), ("b", (1, n))] {
+                        let actual = &engine.variables[name];
+                        assert_eq!((actual.rows(), actual.cols()), shape, "{name} {len}");
+                        assert!(actual.data() == expected, "{name} {len} {threads} workers");
+                    }
+                }
+            });
+    }
+}

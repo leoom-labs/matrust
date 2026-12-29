@@ -161,6 +161,8 @@ fn parse_line_endings(engine: &Engine, value: &Value) -> Result<Vec<String>> {
     Ok(endings)
 }
 
+/// The text between the line endings. What follows the last ending is a line
+/// too, even when it is empty.
 fn split_lines<'a>(text: &'a str, endings: &[String]) -> Vec<&'a str> {
     if text.is_empty() {
         return Vec::new();
@@ -178,9 +180,7 @@ fn split_lines<'a>(text: &'a str, endings: &[String]) -> Vec<&'a str> {
             pos += ch_len;
         }
     }
-    if start < text.len() {
-        lines.push(&text[start..]);
-    }
+    lines.push(&text[start..]);
     lines
 }
 
@@ -287,6 +287,7 @@ impl Engine {
         let text = encoding.decode("readlines", data)?;
         let raw_lines = split_lines(&text, &endings);
         let mut out = Vec::with_capacity(raw_lines.len());
+        let last = raw_lines.len().saturating_sub(1);
         for (idx, line) in raw_lines.into_iter().enumerate() {
             if idx.is_multiple_of(1024) {
                 self.check_cancel()?;
@@ -300,6 +301,8 @@ impl Engine {
             if line.is_empty() {
                 match empty {
                     EmptyLineRule::Read => {}
+                    // Nothing after the last line ending is no fault of the file.
+                    EmptyLineRule::Error if idx == last => {}
                     EmptyLineRule::Skip => continue,
                     EmptyLineRule::Error => {
                         return Err("readlines: empty line encountered".into());

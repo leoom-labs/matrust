@@ -44,6 +44,7 @@ use write::{Field, Geometry, Samples, Structure, Writer};
 const CLASS: &str = "Tiff";
 const FIELD: &str = "FileName";
 /// Tiff objects alive at once (closed ones included until they are cleared).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_OBJECTS: usize = 512;
 /// Directories followed along one chain.
 const MAX_DIRECTORIES: usize = 1 << 16;
@@ -87,6 +88,7 @@ const QUERIES: [&str; 8] = [
 const SHARED: [&str; 3] = ["close", "read", "write"];
 
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 enum Mode {
     Read,
     Write,
@@ -96,6 +98,7 @@ enum Mode {
 }
 
 impl Mode {
+    #[cfg(not(target_arch = "wasm32"))]
     fn parse(text: &str) -> Option<Self> {
         Some(match text {
             "r" => Self::Read,

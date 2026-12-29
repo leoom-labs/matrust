@@ -4,17 +4,17 @@
 //! interactions come back as [`UiEvent`] values and run on the engine thread
 //! through the exact same callback path as `mrUiFire`.
 use super::callbacks::{
-    fire_cancel, fire_choose, fire_edit, fire_press, fire_select, fire_slide, fire_toggle,
-    fire_type, invoke_callback, make_event,
+    fire_cancel, fire_changing, fire_choose, fire_edit, fire_press, fire_select, fire_slide,
+    fire_toggle, fire_type, invoke_callback, make_event, value_changing_callback,
 };
 use super::props::values_equal;
 use super::{
-    GridTrack, TableColumnWidth, TableHeader, UiKind, UiLayout, UiNode, UiSpecific, as_text,
-    close_figure,
+    DEFAULT_FONT_SIZE, GridTrack, TableColumnWidth, TableHeader, UiKind, UiLayout, UiNode,
+    UiSpecific, as_text, close_figure,
 };
 use crate::engine::{Engine, Execution, Value};
 use crate::{Array, CellArray, CharacterRow, LogicalMatrix, Matrix, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 /// A single cell value in a rendered `uitable`.
@@ -166,9 +166,28 @@ pub struct UiNodeSnapshot {
     pub layout: Option<UiLayout>,
     pub font_size: f64,
     pub background_color: [f64; 3],
+    /// `ForegroundColor` of a `uicontrol`; other components have no text colour yet.
+    pub foreground_color: [f64; 3],
     pub tooltip: String,
     pub is_classic: bool,
+    /// The component has a `ValueChangingFcn`: the window reports the value while it changes.
+    pub reports_changing: bool,
     pub widget: UiWidgetSnapshot,
+}
+
+impl UiNodeSnapshot {
+    /// `FontSize`, when a program changed it.
+    pub fn own_font_size(&self) -> Option<f64> {
+        (self.font_size != DEFAULT_FONT_SIZE).then_some(self.font_size)
+    }
+    /// `BackgroundColor`, when a program changed it.
+    pub fn own_background(&self) -> Option<[f64; 3]> {
+        (self.background_color != self.kind.default_bg()).then_some(self.background_color)
+    }
+    /// `ForegroundColor`, when a program changed it.
+    pub fn own_foreground(&self) -> Option<[f64; 3]> {
+        (self.foreground_color != [0.; 3]).then_some(self.foreground_color)
+    }
 }
 
 /// Snapshot of one top-level UI figure window (modern `uifigure` or classic `figure` with controls).
@@ -184,11 +203,26 @@ pub struct UiWindowSnapshot {
     pub progress_dialogs: Vec<usize>,
 }
 
+impl UiWindowSnapshot {
+    /// `Color` of the figure, when a program changed it.
+    pub fn own_color(&self) -> Option<[f64; 3]> {
+        (self.color != UiKind::Figure.default_bg()).then_some(self.color)
+    }
+}
+
 /// Complete snapshot of all visible UI windows and their component trees.
 #[derive(Clone, Debug, Default)]
 pub struct UiSnapshot {
     pub windows: Vec<UiWindowSnapshot>,
     pub nodes: BTreeMap<usize, UiNodeSnapshot>,
+}
+
+/// What a component shows while the user is still changing it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UiLiveValue {
+    Number(f64),
+    Text(String),
+    Lines(Vec<String>),
 }
 
 /// User interaction sent from the desktop UI thread to the engine worker thread.
@@ -226,6 +260,12 @@ pub enum UiEvent {
     ChooseChild {
         key: usize,
     },
+    /// The handle of a slider moves or text is being typed: runs `ValueChangingFcn` only.
+    Changing {
+        key: usize,
+        value: UiLiveValue,
+    },
+    /// The handle of a slider was let go of: runs `ValueChangedFcn` only.
     Slide {
         key: usize,
         value: f64,
@@ -713,8 +753,13 @@ fn snapshot_node(e: &Engine, key: usize, node: &UiNode) -> UiNodeSnapshot {
         layout: node.layout,
         font_size: node.font_size,
         background_color: node.background_color,
+        foreground_color: node
+            .classic
+            .as_ref()
+            .map_or([0.; 3], |meta| meta.foreground_color),
         tooltip: node.tooltip.clone(),
         is_classic: node.classic.is_some(),
+        reports_changing: value_changing_callback(node).is_some(),
         widget,
     }
 }
@@ -836,8 +881,60 @@ pub fn capture_ui_snapshot(engine: &Engine) -> UiSnapshot {
     UiSnapshot { windows, nodes }
 }
 
+impl UiEvent {
+    /// A component whose value changes step by step sends more values than its callback can
+    /// follow. Only the newest one counts: `self` is out of date when `next` follows it.
+    pub fn is_replaced_by(&self, next: &UiEvent) -> bool {
+        matches!((self, next), (Self::Changing { key: a, .. }, Self::Changing { key: b, .. }) if a == b)
+    }
+
+    /// The component of an event that belongs to a step-by-step change.
+    fn changing_component(&self) -> Option<usize> {
+        match self {
+            Self::Changing { key, .. }
+            | Self::Slide { key, .. }
+            | Self::TypeText { key, .. }
+            | Self::TypeTextArea { key, .. } => Some(*key),
+            _ => None,
+        }
+    }
+}
+
 /// Dispatch one desktop UI interaction through the exact same callback path as `mrUiFire`.
+///
+/// A `ValueChangingFcn` may call `drawnow`, which reads the next event of the same handle.
+/// Such an event lines up behind the running callback instead of starting inside it, so a
+/// long drag cannot nest callbacks and the end of the change always comes last.
 pub fn dispatch_ui_event(engine: &mut Engine, event: UiEvent, out: &mut Execution) -> Result<()> {
+    let Some(key) = event.changing_component() else {
+        return run_ui_event(engine, event, out);
+    };
+    if let Some(waiting) = engine.ui.changing.get_mut(&key) {
+        waiting.push_back(event);
+        return Ok(());
+    }
+    if !matches!(event, UiEvent::Changing { .. }) {
+        return run_ui_event(engine, event, out);
+    }
+    let mut queue = VecDeque::from([event]);
+    while let Some(event) = queue.pop_front() {
+        if queue.front().is_some_and(|next| event.is_replaced_by(next)) {
+            continue;
+        }
+        let live = matches!(event, UiEvent::Changing { .. });
+        engine.ui.changing.insert(key, queue);
+        let result = run_ui_event(engine, event, out);
+        queue = engine.ui.changing.remove(&key).unwrap_or_default();
+        super::warn_callback_error(engine, result, out)?;
+        if live {
+            // The handle may go on moving for seconds: show what the callback did now.
+            engine.gobj_flush_frame();
+        }
+    }
+    Ok(())
+}
+
+fn run_ui_event(engine: &mut Engine, event: UiEvent, out: &mut Execution) -> Result<()> {
     match event {
         UiEvent::FigureButton(event) => {
             super::super::apply_figure_button_event(engine, *event, out)
@@ -893,7 +990,7 @@ pub fn dispatch_ui_event(engine: &mut Engine, event: UiEvent, out: &mut Executio
             let Some((h, kind)) = engine.ui.get_key(key).map(|n| (n.handle(), n.kind)) else {
                 return Ok(());
             };
-            fire_type(engine, key, &h, kind, &[Value::Text(text)], out)
+            fire_type(engine, key, &h, kind, &[Value::Text(text)], true, out)
         }
         UiEvent::TypeNumeric { key, value } => {
             let Some((h, kind)) = engine.ui.get_key(key).map(|n| (n.handle(), n.kind)) else {
@@ -905,6 +1002,7 @@ pub fn dispatch_ui_event(engine: &mut Engine, event: UiEvent, out: &mut Executio
                 &h,
                 kind,
                 &[Value::Matrix(Matrix::scalar(value))],
+                false,
                 out,
             )
         }
@@ -919,7 +1017,7 @@ pub fn dispatch_ui_event(engine: &mut Engine, event: UiEvent, out: &mut Executio
             let val = Value::Container(
                 CellArray::from_shared(cells.len(), 1, cells, &engine.cancel)?.into(),
             );
-            fire_type(engine, key, &h, kind, &[val], out)
+            fire_type(engine, key, &h, kind, &[val], true, out)
         }
         UiEvent::ChooseIndex { key, index } => {
             let Some((h, kind, item_val)) = engine.ui.get_key(key).map(|n| {
@@ -1024,6 +1122,7 @@ pub fn dispatch_ui_event(engine: &mut Engine, event: UiEvent, out: &mut Executio
             };
             fire_choose(engine, key, &h, kind, &[], out)
         }
+        UiEvent::Changing { key, value } => fire_changing(engine, key, &value, out),
         UiEvent::Slide { key, value } => {
             let Some((h, kind)) = engine.ui.get_key(key).map(|n| (n.handle(), n.kind)) else {
                 return Ok(());
@@ -1034,6 +1133,7 @@ pub fn dispatch_ui_event(engine: &mut Engine, event: UiEvent, out: &mut Executio
                 &h,
                 kind,
                 &[Value::Matrix(Matrix::scalar(value))],
+                true,
                 out,
             )
         }

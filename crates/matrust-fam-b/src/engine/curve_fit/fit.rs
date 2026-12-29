@@ -211,6 +211,23 @@ fn bounds(opts: &Options, p: usize) -> Result<(Vec<f64>, Vec<f64>)> {
     Ok((lower, upper))
 }
 
+/// The coefficients the data decide. An estimate at one of its bounds is
+/// regarded as fixed and gives its degree of freedom back (MathWorks Curve
+/// Fitting documentation, "Evaluating Goodness of Fit"). The
+/// Levenberg-Marquardt algorithm does not use the bounds.
+fn free_coefficients(opts: &Options, coef: &[f64]) -> Result<Vec<usize>> {
+    if opts.levenberg && opts.method != Method::Linear {
+        return Ok((0..coef.len()).collect());
+    }
+    let (lower, upper) = bounds(opts, coef.len())?;
+    let at = |value: f64, bound: f64| {
+        bound.is_finite() && (value - bound).abs() <= 1e-12 * (1. + bound.abs())
+    };
+    Ok((0..coef.len())
+        .filter(|&k| !at(coef[k], lower[k]) && !at(coef[k], upper[k]))
+        .collect())
+}
+
 /// The weighted problem the nonlinear core iterates on.
 struct Nls<'a> {
     e: &'a mut Engine,
@@ -721,7 +738,12 @@ pub(super) fn fit(
             .zip(&d.w)
             .map(|(y, w)| w * (y - ybar).powi(2))
             .sum();
-    let dfe = if interp { 0. } else { (m - p) as f64 };
+    let free = if interp {
+        Vec::new()
+    } else {
+        free_coefficients(&opts, &sol.coef)?
+    };
+    let dfe = if interp { 0. } else { (m - free.len()) as f64 };
     if !interp && dfe == 0. {
         warn(
             e,
@@ -764,10 +786,8 @@ pub(super) fn fit(
             jw.row_mut(i).scale_mut(w.sqrt());
         }
         let wsse: f64 = resid.iter().zip(&sol.final_w).map(|(r, w)| w * r * r).sum();
-        // A coefficient fixed by Lower == Upper has no variance: NaN bounds.
+        // A coefficient at a bound counts as fixed and has no variance: NaN bounds.
         let np = jw.ncols();
-        let (lower, upper) = bounds(&opts, np)?;
-        let free: Vec<usize> = (0..np).filter(|&k| lower[k] != upper[k]).collect();
         let cov = if free.len() == np {
             solve::covariance(&jw)
         } else {

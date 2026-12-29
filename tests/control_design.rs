@@ -143,7 +143,9 @@ fn locus_branch_continuity_and_plot() {
     e.execute("rlocus(tf([1 2],[1 4 5 0]),[0 .1 1 10 100]);")
         .unwrap();
     let figure = e.figure.as_ref().unwrap();
-    assert_eq!(figure.title, "Root locus");
+    assert_eq!(figure.title, "Root Locus");
+    assert_eq!(figure.axes.xlabel, "Real Axis");
+    assert_eq!(figure.axes.ylabel, "Imaginary Axis");
     assert_eq!(figure.axes.series.len(), 5); // three branches plus pole/zero markers
 }
 #[test]
@@ -333,6 +335,29 @@ fn riccati_seeded_sixty_state_solutions_match_scipy() {
             } else {
                 z.0.hypot(z.1) < 1.
             });
+        }
+    }
+}
+
+/// The gain of `lqr` for a companion form whose states run over twenty decades.
+/// Expected: 60 digit spectral factor, tool/refs/model_reduction/badly_scaled.py.
+#[test]
+#[rustfmt::skip]
+fn lqr_of_a_badly_scaled_companion_form() {
+    let cases = [
+        (1., [0.008077347452767, 8.917062537351, 1330.96601399, 466845.7167605, 14746790.55884, 261015805.8859, 3085909609.985]),
+        (1e4, [18.68372795699, 20800.53992487, 3270940.675124, 1108210963.292, 44094038603.71, 897037838547.1, 9784004983572.0]),
+    ];
+    for (weight, expected) in cases {
+        let mut e = Engine::default();
+        e.execute(&format!(
+            "K=0.115; R=4.5; L=4.5e-3; J=5.8e-4; r=0.06; gear=10; motor=tf(r/(K*gear),[L*J/K^2,R*J/K^2,1]); \
+             mb=6.7; mw=0.8; k=3000; kt=40000; c=60; den=conv([mb,c,k],[mw,c,k+kt]); den(3:5)=den(3:5)-conv([c k],[c k]); \
+             w=ss(motor*tf(kt*[c k],den)*tf(1,[0.05 1])); G=lqr(w,{weight}*(w.C'*w.C),1);")).unwrap();
+        let gain = parts(&e.array("G").unwrap());
+        assert_eq!(gain.len(), expected.len());
+        for (g, x) in gain.iter().zip(expected) {
+            assert!((g.0 / x - 1.).abs() < 1e-7, "{weight}: {} != {x}", g.0);
         }
     }
 }

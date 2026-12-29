@@ -1,9 +1,10 @@
 //! Basic Fitting: a companion for existing figure lines. All fitting,
 //! evaluation and graphics are engine scripts; the UI only formats results.
 use super::{App, AppKind, Host, Outputs, Snapshot, field, number, unused_name};
+use crate::egui;
+use crate::response_plot::BoxZoom;
 use crate::toolkits::Action;
-use eframe::egui;
-use matrust::plot::{Figure, PlotKind, Position, SeriesPoints};
+use matrust::plot::{Figure, LegendLocation, PlotKind, Position, SeriesPoints};
 use std::collections::BTreeMap;
 
 pub const MAX_DATA: usize = 20_000;
@@ -60,6 +61,14 @@ impl ResidualStyle {
             Self::Line => "plot",
         }
     }
+    /// The property that takes the colour of the fit.
+    fn color(self) -> &'static str {
+        match self {
+            Self::Bar => "FaceColor",
+            Self::Scatter => "MarkerEdgeColor",
+            Self::Line => "Color",
+        }
+    }
 }
 #[derive(Clone)]
 pub struct LineChoice {
@@ -74,6 +83,8 @@ pub struct LineChoice {
     /// One-based creation-order index within its axes.
     pub axis_ordinal: usize,
     pub label: String,
+    /// Where the legend of its axes stands.
+    legend: Option<LegendLocation>,
     is_3d: bool,
     identity: matrust::ObjectIdentity,
     points: SeriesPoints,
@@ -298,6 +309,7 @@ impl BasicFitting {
                         } else {
                             s.label.clone()
                         },
+                        legend: a.legend.then_some(a.legend_location),
                         is_3d: s.is_3d(),
                         identity: s.identity.clone(),
                         points: s.points.clone(),
@@ -475,15 +487,10 @@ impl BasicFitting {
         self.seeded = Some((line.figure, line.ordinal, line.points.clone()));
     }
 }
-impl App for BasicFitting {
-    fn kind(&self) -> AppKind {
-        AppKind::BasicFitting
-    }
-    fn preview_setup(&self) -> String {
-        self.seed.clone()
-    }
-    /// Single script path for preview, Apply, export and saved scripts.
-    fn script(&self, ws: &Snapshot) -> Result<String, String> {
+impl BasicFitting {
+    /// One script for preview, Apply, Export and saved files. Export leaves out
+    /// the drawing: it only puts the fits into the workspace.
+    fn code(&self, ws: &Snapshot, draw: bool) -> Result<String, String> {
         if !self.enabled.iter().any(|v| *v) {
             return Err(fail("select at least one fit"));
         }
@@ -576,11 +583,12 @@ impl App for BasicFitting {
             let equation = if let FitKind::Polynomial(degree) = kind {
                 let terms = (0..=degree)
                     .map(|k| {
-                        format!(
-                            "(%.*g)*{}^{}",
-                            if self.normalize { "z" } else { "x" },
-                            degree - k
-                        )
+                        let variable = if self.normalize { "z" } else { "x" };
+                        match degree - k {
+                            0 => "%.*g".to_owned(),
+                            1 => format!("(%.*g)*{variable}"),
+                            power => format!("(%.*g)*{variable}^{power}"),
+                        }
                     })
                     .collect::<Vec<_>>()
                     .join(" + ");
@@ -589,7 +597,7 @@ impl App for BasicFitting {
                     .collect::<String>();
                 let mut template = format!("{}: y = {terms}", kind.label());
                 if self.normalize {
-                    template += "; z=(x-%.*g)/%.*g";
+                    template += "; z = (x - %.*g)/%.*g";
                     args += &format!(
                         ", {}, {id}.mu(1), {}, {id}.mu(2)",
                         self.digits.clamp(2, 8),
@@ -603,17 +611,19 @@ impl App for BasicFitting {
             code += &format!("bf_equation{i} = {equation};\n");
         }
         // All numerical validation precedes graphics changes and output writes.
+        let computed = code.len();
         if !self.workspace_data {
-            code += "if exist('matrust_basic_fitting', 'var') == 1\n\
-                if ~isstruct(matrust_basic_fitting) || ~isfield(matrust_basic_fitting, 'entries') || ~iscell(matrust_basic_fitting.entries) || numel(matrust_basic_fitting.entries) > 256, error('Basic Fitting: reserved graphics registry already exists'); end\n\
-                else, matrust_basic_fitting = struct(); matrust_basic_fitting.entries = {}; end\n\
+            code += "% What this app drew, kept as application data of the root.\n\
+                bf_registry = getappdata(0, 'matrust_basic_fitting');\n\
+                if isempty(bf_registry), bf_registry = struct(); bf_registry.entries = {}; end\n\
+                if ~isstruct(bf_registry) || ~isfield(bf_registry, 'entries') || ~iscell(bf_registry.entries) || numel(bf_registry.entries) > 256, error('Basic Fitting: reserved graphics registry already exists'); end\n\
                 bf_entry = 0;\n\
-                for bf_k = 1:numel(matrust_basic_fitting.entries)\n\
-                  bf_previous = matrust_basic_fitting.entries{bf_k};\n\
+                for bf_k = 1:numel(bf_registry.entries)\n\
+                  bf_previous = bf_registry.entries{bf_k};\n\
                   if isgraphics(bf_previous.axes) && isequal(bf_previous.axes, bf_ax), bf_entry = bf_k; end\n\
                 end\n\
                 if bf_entry > 0\n\
-                  bf_previous = matrust_basic_fitting.entries{bf_entry}; bf_box = bf_previous.position;\n\
+                  bf_previous = bf_registry.entries{bf_entry}; bf_box = bf_previous.position;\n\
                   for bf_k = 1:numel(bf_previous.handles)\n\
                     if isgraphics(bf_previous.handles{bf_k}), delete(bf_previous.handles{bf_k}); end\n\
                   end\n\
@@ -622,7 +632,7 @@ impl App for BasicFitting {
                     if isgraphics(bf_owned_ax) && isempty(get(bf_owned_ax, 'Children')), delete(bf_owned_ax); end\n\
                   end\n\
                 else\n\
-                  bf_entry = numel(matrust_basic_fitting.entries) + 1;\n\
+                  bf_entry = numel(bf_registry.entries) + 1;\n\
                   if bf_entry > 256, error('Basic Fitting: graphics registry is full'); end\n\
                   bf_box = get(bf_ax, 'Position');\n\
                 end\n\
@@ -640,9 +650,14 @@ impl App for BasicFitting {
         } else if self.residuals && !self.separate_residuals {
             // Split only the selected axes' box; neighbouring axes and their
             // line handles are preserved. Compute the lower box before moving.
-            code += "bf_lower = [bf_box(1), bf_box(2), bf_box(3), bf_box(4)*0.32];\nfigure(bf_fig); set(bf_ax, 'Position', [bf_box(1), bf_box(2)+bf_box(4)*0.46, bf_box(3), bf_box(4)*0.54], 'PositionConstraint', 'innerposition');\n";
+            // The gap holds the numbers and the name of the upper x axis.
+            code += "bf_lower = [bf_box(1), bf_box(2), bf_box(3), bf_box(4)*0.28];\nfigure(bf_fig); set(bf_ax, 'Position', [bf_box(1), bf_box(2)+bf_box(4)*0.5, bf_box(3), bf_box(4)*0.5], 'PositionConstraint', 'innerposition');\n";
         }
         code += "bf_hold = get(bf_ax, 'NextPlot'); hold(bf_ax, 'on');\n";
+        let labelled = self.equations || self.show_norm;
+        if labelled {
+            code += "bf_lines = {}; bf_taken = [bf_x bf_y];\n";
+        }
         for (i, kind) in FitKind::ALL
             .into_iter()
             .enumerate()
@@ -652,28 +667,66 @@ impl App for BasicFitting {
                 "bf_draw = plot(bf_ax, bf_grid, bf_curve{i}, 'DisplayName', '{}');\n",
                 kind.label()
             );
+            code += &format!("bf_color{i} = get(bf_draw, 'Color');\n");
             if !self.workspace_data {
                 code += "bf_state.handles{end+1} = bf_draw;\n";
             }
-            if self.equations || self.show_norm {
+            if labelled {
                 code += &format!("bf_label{i} = '';\n");
                 if self.equations {
                     code += &format!("bf_label{i} = bf_equation{i};\n");
                 }
                 if self.show_norm {
+                    let lead = if self.equations {
+                        ";".to_owned()
+                    } else {
+                        format!("{}:", kind.label())
+                    };
                     code += &format!(
-                        "bf_label{i} = [bf_label{i} sprintf('  {}: norm(resid) = %.*g', {}, bf_fit{i}.normresid)];\n",
-                        kind.label(),
+                        "bf_label{i} = [bf_label{i} sprintf('{lead} norm(resid) = %.*g', {}, bf_fit{i}.normresid)];\n",
                         self.digits.clamp(2, 8)
                     );
                 }
                 code += &format!(
-                    "bf_draw = text(bf_ax, min(bf_grid), max(bf_y) - {}*(max(bf_y)-min(bf_y)+eps), bf_label{i}, 'Interpreter', 'none');\n",
-                    number(i as f64 * 0.065)
+                    "bf_lines{{end+1}} = bf_label{i}; bf_taken = [bf_taken; bf_grid bf_curve{i}];\n"
                 );
-                if !self.workspace_data {
-                    code += "bf_state.handles{end+1} = bf_draw;\n";
-                }
+            }
+        }
+        if labelled {
+            // One text in the corner that covers the fewest readings and curves,
+            // not under the legend. A legend made later stands at the top right.
+            use LegendLocation as At;
+            let legend = (!self.workspace_data)
+                .then(|| self.lines.get(self.selected_line)?.legend)
+                .flatten();
+            // Bottom left, top left, bottom right, top right.
+            let behind = match legend {
+                Some(At::Southwest) => [1., 0., 0., 0.],
+                Some(At::Northwest) => [0., 1., 0., 0.],
+                Some(At::Southeast) => [0., 0., 1., 0.],
+                Some(At::Northeast) => [0., 0., 0., 1.],
+                Some(At::South) => [1., 0., 1., 0.],
+                Some(At::North) => [0., 1., 0., 1.],
+                Some(At::West) => [1., 1., 0., 0.],
+                Some(At::East) => [0., 0., 1., 1.],
+                _ => [0., 0., 0., 0.05],
+            };
+            let line = if self.residuals && !self.separate_residuals {
+                0.09
+            } else {
+                0.05
+            };
+            code += &format!(
+                "bf_xl = get(bf_ax, 'XLim'); bf_yl = get(bf_ax, 'YLim');\n\
+                 bf_u = (bf_taken(:,1) - bf_xl(1))/(bf_xl(2) - bf_xl(1)); bf_v = (bf_taken(:,2) - bf_yl(1))/(bf_yl(2) - bf_yl(1));\n\
+                 bf_w = min(0.95, 0.011*max(cellfun(@numel, bf_lines))); bf_h = min(0.9, 0.04 + {line}*numel(bf_lines));\n\
+                 bf_count = [sum(bf_u < bf_w & bf_v < bf_h), sum(bf_u < bf_w & bf_v > 1 - bf_h), sum(bf_u > 1 - bf_w & bf_v < bf_h), sum(bf_u > 1 - bf_w & bf_v > 1 - bf_h)] + numel(bf_u)*{behind:?};\n\
+                 [~, bf_corner] = min(bf_count); bf_right = double(bf_corner > 2); bf_top = double(mod(bf_corner, 2) == 0);\n\
+                 bf_sides = {{'left', 'right'}}; bf_ends = {{'bottom', 'top'}};\n\
+                 bf_draw = text(bf_ax, bf_xl(1) + (0.02 + 0.96*bf_right)*(bf_xl(2) - bf_xl(1)), bf_yl(1) + (0.03 + 0.94*bf_top)*(bf_yl(2) - bf_yl(1)), bf_lines, 'Interpreter', 'none', 'HorizontalAlignment', bf_sides{{bf_right + 1}}, 'VerticalAlignment', bf_ends{{bf_top + 1}});\n"
+            );
+            if !self.workspace_data {
+                code += "bf_state.handles{end+1} = bf_draw;\n";
             }
         }
         if evaluating && self.plot_evaluated {
@@ -706,8 +759,9 @@ impl App for BasicFitting {
                 .filter(|(i, _)| self.enabled[*i])
             {
                 code += &format!(
-                    "bf_draw = {}(bf_resax, bf_x, bf_res{i}, 'DisplayName', '{} residuals');\n",
+                    "bf_draw = {}(bf_resax, bf_x, bf_res{i}, '{}', bf_color{i}, 'DisplayName', '{} residuals');\n",
                     self.residual_style.command(),
+                    self.residual_style.color(),
                     kind.label()
                 );
                 if !self.workspace_data {
@@ -717,7 +771,10 @@ impl App for BasicFitting {
             code += "hold(bf_resax, 'off'); ylabel(bf_resax, 'Residual');\n";
         }
         if !self.workspace_data {
-            code += "matrust_basic_fitting.entries{bf_entry} = bf_state;\n";
+            code += "bf_registry.entries{bf_entry} = bf_state;\nsetappdata(0, 'matrust_basic_fitting', bf_registry);\n";
+        }
+        if !draw {
+            code.truncate(computed);
         }
         for k in 0..names.len() {
             let value = if k < self.enabled.iter().filter(|v| **v).count() {
@@ -755,6 +812,28 @@ impl App for BasicFitting {
             "if exist({}, 'var') == 1, error('Basic Fitting: output name already exists'); end\n", quote(name)
         )).collect::<String>();
         Ok(format!("{guards}{code}"))
+    }
+}
+impl App for BasicFitting {
+    fn kind(&self) -> AppKind {
+        AppKind::BasicFitting
+    }
+    fn preview_setup(&self) -> String {
+        self.seed.clone()
+    }
+    /// Apply and saved scripts: the fit, then its helper variables go. No
+    /// Workspace variable starts with the private prefix.
+    fn script(&self, ws: &Snapshot) -> Result<String, String> {
+        let (code, prefix) = (self.code(ws, true)?, self.prefix(ws));
+        Ok(format!("{code}clear {prefix}*\n"))
+    }
+    fn export_code(&self, ws: &Snapshot) -> Result<String, String> {
+        let (code, prefix) = (self.code(ws, false)?, self.prefix(ws));
+        Ok(format!("{code}clear {prefix}*\n"))
+    }
+    /// The preview reads the helper variables after the run.
+    fn execution_script(&self, ws: &Snapshot) -> Result<String, String> {
+        self.code(ws, true)
     }
     fn inputs(&self) -> Vec<String> {
         let mut names = self.eval_inputs.clone();
@@ -988,8 +1067,37 @@ impl App for BasicFitting {
             );
             return;
         };
+        // The names of the fits stand above the plot, where they cover nothing.
+        if self.equations || self.show_norm {
+            for (k, fit) in current.fits.iter().enumerate() {
+                let mut label = if self.equations {
+                    format!("{}: {}", fit.kind.label(), fit.formula)
+                } else {
+                    fit.kind.label().to_owned()
+                };
+                if self.show_norm {
+                    label += &format!(
+                        "{} norm(resid) = {}",
+                        if self.equations { ";" } else { ":" },
+                        significant(fit.norm, self.digits)
+                    );
+                }
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16., 16.), egui::Sense::hover());
+                    ui.painter().line_segment(
+                        [rect.left_center(), rect.right_center()],
+                        egui::Stroke::new(2., crate::response_plot::series_color(k + 1)),
+                    );
+                    ui.add(egui::Label::new(&label).truncate())
+                        .on_hover_text(&label);
+                });
+            }
+        }
         let height = (ui.available_height() - crate::tokens::S).max(180.);
-        plot(
+        let x_range = shown_x_range(current, self.plot_evaluated);
+        let legend = super::ChartLegend::new(ui, "basic_fitting_preview");
+        let chart_shown = plot(
             "basic_fitting_preview",
             if self.residuals {
                 height * 0.64
@@ -997,68 +1105,65 @@ impl App for BasicFitting {
                 height
             },
         )
-        .show(ui, |p| {
-            p.points(egui_plot::Points::new("data", display_points(&current.data)).radius(2.5));
-            for fit in &current.fits {
-                p.line(egui_plot::Line::new(
-                    fit.kind.label(),
-                    display_points(&fit.curve),
-                ));
+        .y_axis_label("Data")
+        .legend(legend.place())
+        .show_box_zoom(ui, |p| {
+            p.set_plot_bounds_x(x_range.clone());
+            p.points(
+                egui_plot::Points::new("data", display_points(&current.data))
+                    .color(crate::response_plot::series_color(0))
+                    .radius(2.5),
+            );
+            for (k, fit) in current.fits.iter().enumerate() {
+                let color = crate::response_plot::series_color(k + 1);
+                p.line(
+                    egui_plot::Line::new(fit.kind.label(), display_points(&fit.curve)).color(color),
+                );
                 if self.plot_evaluated && !fit.evaluated.is_empty() {
                     p.points(
                         egui_plot::Points::new("evaluated points", fit.evaluated.clone())
+                            .color(color)
                             .radius(4.),
                     );
                 }
-                if self.equations || self.show_norm {
-                    let label = format!(
-                        "{}{}",
-                        if self.equations {
-                            fit.formula.clone()
-                        } else {
-                            fit.kind.label().to_owned()
-                        },
-                        if self.show_norm {
-                            format!("; norm(resid) = {}", significant(fit.norm, self.digits))
-                        } else {
-                            String::new()
-                        }
-                    );
-                    if let Some(pt) = fit.curve.get(fit.curve.len() / 2) {
-                        p.text(egui_plot::Text::new(
-                            fit.kind.label(),
-                            egui_plot::PlotPoint::new(pt[0], pt[1]),
-                            label,
-                        ));
-                    }
-                }
             }
         });
+        legend.settle(ui, &chart_shown.transform);
         if self.residuals {
+            // Same colours as above, so the names are not repeated here.
             plot("basic_fitting_residuals", height * 0.32)
                 .y_axis_label("Residual")
-                .show(ui, |p| {
-                    p.hline(egui_plot::HLine::new("zero", 0.));
-                    for fit in &current.fits {
+                .show_box_zoom(ui, |p| {
+                    p.set_plot_bounds_x(x_range);
+                    p.hline(egui_plot::HLine::new("", 0.).color(egui::Color32::GRAY));
+                    for (k, fit) in current.fits.iter().enumerate() {
+                        let color = crate::response_plot::series_color(k + 1);
+                        let residuals = display_points(&fit.residuals);
                         match self.residual_style {
                             ResidualStyle::Scatter => p.points(
-                                egui_plot::Points::new(
-                                    fit.kind.label(),
-                                    display_points(&fit.residuals),
-                                )
-                                .radius(2.),
+                                egui_plot::Points::new(fit.kind.label(), residuals)
+                                    .color(color)
+                                    .radius(2.),
                             ),
-                            ResidualStyle::Line => p.line(egui_plot::Line::new(
-                                fit.kind.label(),
-                                display_points(&fit.residuals),
-                            )),
-                            ResidualStyle::Bar => p.bar_chart(egui_plot::BarChart::new(
-                                fit.kind.label(),
-                                display_points(&fit.residuals)
-                                    .iter()
-                                    .map(|p| egui_plot::Bar::new(p[0], p[1]))
-                                    .collect(),
-                            )),
+                            ResidualStyle::Line => p.line(
+                                egui_plot::Line::new(fit.kind.label(), residuals).color(color),
+                            ),
+                            ResidualStyle::Bar => {
+                                let xs = residuals.iter().map(|p| p[0]);
+                                let low = xs.clone().fold(f64::INFINITY, f64::min);
+                                let high = xs.fold(f64::NEG_INFINITY, f64::max);
+                                let width = 0.8 * (high - low) / residuals.len().max(1) as f64;
+                                p.bar_chart(
+                                    egui_plot::BarChart::new(
+                                        fit.kind.label(),
+                                        residuals
+                                            .iter()
+                                            .map(|p| egui_plot::Bar::new(p[0], p[1]).width(width))
+                                            .collect(),
+                                    )
+                                    .color(color),
+                                );
+                            }
                         }
                     }
                 });
@@ -1177,9 +1282,9 @@ impl App for BasicFitting {
     fn summary(&self) -> Option<String> {
         self.current.as_ref().map(|r| {
             format!(
-                "Basic Fitting: {} fits, {} data points",
-                r.fits.len(),
-                r.data.len()
+                "Basic Fitting: {}, {}",
+                super::count(r.fits.len(), "fit"),
+                super::count(r.data.len(), "data point")
             )
         })
     }
@@ -1193,6 +1298,23 @@ fn output_name(ui: &mut egui::Ui, label: &str, value: &mut String, default: Opti
         );
     });
 }
+/// The x range of both plots, so a residual stands below its reading. It holds
+/// the data, the curves and, when they are drawn, the evaluated points.
+pub fn shown_x_range(set: &ResultSet, evaluated: bool) -> std::ops::RangeInclusive<f64> {
+    let fits = set.fits.iter();
+    let curves = fits.clone().flat_map(|f| &f.curve);
+    let points = fits.filter(|_| evaluated).flat_map(|f| &f.evaluated);
+    let (low, high) = set
+        .data
+        .iter()
+        .chain(curves)
+        .chain(points)
+        .map(|p| p[0])
+        .filter(|x| x.is_finite())
+        .fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+    let margin = 0.03 * (high - low);
+    (low - margin)..=(high + margin)
+}
 /// Bound drawing work independently of the full data used by the engine.
 fn display_points(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let step = points.len().div_ceil(2_000).max(1);
@@ -1205,13 +1327,14 @@ fn display_points(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     shown
 }
 fn plot(id: &str, height: f32) -> egui_plot::Plot<'_> {
-    egui_plot::Plot::new(id)
+    crate::response_plot::new_plot(id)
         .height(height)
         .allow_scroll(false)
         .allow_drag(false)
         .allow_zoom(false)
         .show_background(false)
-        .legend(egui_plot::Legend::default())
+        // The same room for the numbers on the left keeps the plots in line.
+        .y_axis_min_width(64.)
 }
 /// The Apply button uses the same guarded, transactional script as Export.
 pub(super) fn show(
@@ -1232,7 +1355,15 @@ pub(super) fn show(
             .request(ws)
             .is_ok_and(|r| Some(r.key) == host.runner.key())
     {
-        *action = host.export(ws);
-        host.message = "Applied fits to the figure".into();
+        *action = apply(host, ws);
     }
+}
+/// "Apply to figure": the whole script, with its drawing.
+pub fn apply(host: &mut Host<BasicFitting>, ws: &Snapshot) -> Option<Action> {
+    let script = host.app.script(ws).ok()?;
+    let names = host.app.exported(ws);
+    host.message = "Applied fits to the figure".into();
+    Some(Action::ApplyAppScript(super::all_or_nothing(
+        &script, &names,
+    )))
 }

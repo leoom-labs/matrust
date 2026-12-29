@@ -105,11 +105,14 @@ pub fn open(e: &Engine, args: &[Value], count: usize) -> Result<()> {
     if args.len() > 1 || count != 0 {
         return Err("mpcDesigner: expected zero or one input and no outputs".into());
     }
-    if !OPEN.with(|s| s.borrow().is_some()) {
-        return Err("mpcDesigner requires the desktop".into());
-    }
     let source = if let Some(v) = args.first() {
-        let a = v.clone().array(&e.cancel)?;
+        let expected = "mpcDesigner: expected an ss, tf, zpk or mpc object";
+        let a = v.clone().array(&e.cancel).map_err(|_| expected)?;
+        if !matches!(super::lti_class(&a), Some("ss" | "tf" | "zpk"))
+            && mpc::mpc_value(e, &Value::from(a.clone())).is_none()
+        {
+            return Err(expected.into());
+        }
         let name = e
             .workspace()
             .into_iter()
@@ -120,5 +123,8 @@ pub fn open(e: &Engine, args: &[Value], count: usize) -> Result<()> {
     } else {
         None
     };
+    if !OPEN.with(|s| s.borrow().is_some()) {
+        return Err("mpcDesigner requires the desktop".into());
+    }
     OPEN.with(|s| s.borrow_mut().as_mut().unwrap()(source))
 }

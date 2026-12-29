@@ -46,7 +46,7 @@ try {
   await page.waitForFunction(()=>location.hash.startsWith('#code='));
   await page.reload();
   assert.equal(await page.locator('#editor').inputValue(),"disp('שלום π')");
-  await page.waitForFunction(()=>!document.querySelector('#run').disabled);
+  await page.waitForFunction(()=>document.querySelector('#run').getAttribute('aria-disabled') === 'false');
   await page.locator('#run').click();
   await page.locator('#stop').click();
   assert.match(await page.locator('#command-output').textContent(),/Execution stopped/);
@@ -55,7 +55,7 @@ try {
   await page.goto(base+'/docs/');
   await page.keyboard.press('/');
   await page.locator('#function-search').fill('linspace');
-  await page.waitForFunction(()=>!document.querySelector('[data-name="linspace"]').hidden && document.querySelector('[data-name="abs"]').hidden);
+  await page.waitForFunction(()=>document.querySelector('#functions-list [data-name="linspace"]') && !document.querySelector('#functions-list [data-name="abs"]'));
   await page.locator('[data-name="linspace"] a').click();
   assert.match(await page.getByRole('link',{name:'Try it',exact:true}).getAttribute('href'),/#code=/);
   await context.close();

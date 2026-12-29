@@ -123,13 +123,11 @@ fn mathworks_uncaught_error_identifier_matching_and_quit() {
             .contains("no")
     );
     assert_eq!(f.prompts(), 0);
-    assert!(
-        f.engine
-            .execute("error('Example:yes','yes')")
-            .unwrap_err()
-            .contains("yes")
-    );
+    // The message appears at the stop; quitting returns to the prompt.
+    f.run("error('Example:yes','yes'); x=1;");
     assert_eq!(f.prompts(), 1);
+    assert_eq!(f.text().matches("Error: yes").count(), 1, "{}", f.text());
+    assert!(!f.engine.variables.contains_key("x"));
 }
 
 #[test]

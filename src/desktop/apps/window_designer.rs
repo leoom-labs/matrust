@@ -1,7 +1,8 @@
 //! Spectral windows. The exported script is also the private preview's source
 //! of vectors, spectra and measurements; Rust only validates and draws them.
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, short, unused_name};
-use eframe::egui;
+use crate::egui;
+use crate::response_plot::{BoxZoom, YAxis};
 use matrust::Array;
 use std::collections::BTreeSet;
 
@@ -250,9 +251,12 @@ impl WindowDesigner {
         if self.windows.len() >= MAX_WINDOWS {
             return Err(format!("At most {MAX_WINDOWS} windows"));
         }
-        let name = unused_name("window", |n| {
-            ws.contains(n) || self.windows.iter().any(|w| w.name == n)
-        });
+        // window1, window2, ... like the window the app opens with.
+        let taken = |n: &String| ws.contains(n) || self.windows.iter().any(|w| w.name == *n);
+        let name = (1..)
+            .map(|n| format!("window{n}"))
+            .find(|n| !taken(n))
+            .unwrap();
         self.windows.push(Window::new(self.next_id, kind, name));
         self.next_id += 1;
         self.selected = self.windows.len() - 1;
@@ -433,6 +437,13 @@ impl App for WindowDesigner {
     }
     fn script(&self, ws: &Snapshot) -> Result<String, String> {
         Ok(self.plan(ws)?.script)
+    }
+    /// Only the windows stay in the workspace, not what drew the figure.
+    fn export_code(&self, ws: &Snapshot) -> Result<String, String> {
+        let plan = self.plan(ws)?;
+        let (body, functions) = super::split_local_functions(&plan.script);
+        let helpers: Vec<_> = plan.records.into_iter().flat_map(|r| r.3).collect();
+        Ok(format!("{body}clear {}\n{functions}", helpers.join(" ")))
     }
     fn inputs(&self) -> Vec<String> {
         self.windows
@@ -660,8 +671,8 @@ impl App for WindowDesigner {
     fn summary(&self) -> Option<String> {
         (!self.current.is_empty()).then(|| {
             format!(
-                "Window Designer: {} windows · FFT floor -150 dB",
-                self.current.len()
+                "Window Designer: {} · FFT floor -150 dB",
+                super::count(self.current.len(), "window")
             )
         })
     }
@@ -682,13 +693,50 @@ fn colour(index: usize) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
 }
 impl WindowDesigner {
+    /// The top of the amplitude axis when curves run through every corner of
+    /// the plot (rectwin beside hamming): the legend then stands above them.
+    fn room_for_legend(&self, height: f32) -> Option<f64> {
+        let ends = || {
+            self.current.iter().flat_map(|c| {
+                let part = c.samples.len().div_ceil(8);
+                let (first, last) = (&c.samples[..part], &c.samples[c.samples.len() - part..]);
+                first.iter().chain(last).copied()
+            })
+        };
+        let high = ends().fold(f64::NEG_INFINITY, f64::max);
+        let low = ends().fold(f64::INFINITY, f64::min);
+        let top = (self.current.iter().flat_map(|c| &c.samples))
+            .copied()
+            .fold(0., f64::max);
+        if low > 0.5 * top || high < 0.75 * top || top <= 0. {
+            return None;
+        }
+        let legend = (self.current.len() as f32 + 1.) * crate::tokens::ROW;
+        let share = f64::from((legend / height).min(0.5));
+        Some(top / (1. - share))
+    }
     fn chart(&self, ui: &mut egui::Ui, spectrum: bool, width: f32, height: f32) {
-        egui_plot::Plot::new(("window_designer", spectrum))
+        let legend = super::ChartLegend::new(ui, ("window_designer", spectrum));
+        let height = height.max(120.);
+        let mut plot = crate::response_plot::new_plot(("window_designer", spectrum));
+        plot = if spectrum {
+            YAxis::curves(
+                "Magnitude (dB)",
+                self.current.iter().flat_map(|c| c.db.iter().copied()),
+            )
+        } else {
+            if let Some(top) = self.room_for_legend(height) {
+                plot = plot.include_y(top);
+            }
+            YAxis::amplitudes(self.current.iter().flat_map(|c| c.samples.iter().copied()))
+        }
+        .set(plot);
+        let chart_shown = plot
             .width(width)
-            .height(height.max(120.))
+            .height(height)
             .show_background(false)
             .allow_scroll(false)
-            .legend(egui_plot::Legend::default())
+            .legend(legend.place())
             .x_axis_label(if spectrum {
                 "Frequency / Nyquist"
             } else {
@@ -699,7 +747,11 @@ impl WindowDesigner {
             } else {
                 "Amplitude"
             })
-            .show(ui, |p| {
+            .show_box_zoom(ui, |p| {
+                legend.list(
+                    p,
+                    (self.current.iter()).map(|c| (c.name.clone(), colour(c.color))),
+                );
                 for c in &self.current {
                     let points: Vec<[f64; 2]> = if spectrum {
                         c.frequency
@@ -717,5 +769,6 @@ impl WindowDesigner {
                     p.line(egui_plot::Line::new(&c.name, points).color(colour(c.color)));
                 }
             });
+        legend.settle(ui, &chart_shown.transform);
     }
 }

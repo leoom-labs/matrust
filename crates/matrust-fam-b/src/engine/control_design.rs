@@ -116,6 +116,79 @@ fn cds_sub(a: &Matrix, b: &Matrix) -> Result<Matrix> {
 fn cds_norm(a: &Matrix) -> f64 {
     a.data().iter().fold(0_f64, |s, x| s.hypot(*x))
 }
+/// Units for the states of x' = A x + B u, y = C x: powers of 2 (exact) s_i,
+/// x = diag(s) xs, so that every state's row of [A B] and column of [A; C] have
+/// about the same 1-norm. `inputs` holds the 1-norms of B's rows and `outputs`
+/// those of C's columns. The companion form of a transfer function with fast
+/// and slow poles needs this before any Lyapunov or Riccati equation: its
+/// entries differ by many powers of ten. Parlett & Reinsch, "Balancing a matrix
+/// for calculation of eigenvalues and eigenvectors", Numer. Math. 13 (1969),
+/// with B and C as in SLICOT TB01ID.
+pub(super) fn cds_state_scale(
+    e: &Engine,
+    a: &DMatrix<f64>,
+    inputs: &[f64],
+    outputs: &[f64],
+) -> Result<Vec<f64>> {
+    let n = a.nrows();
+    let mut scale = vec![1.; n];
+    // The norms fall in every sweep; 100 sweeps cover the range of double.
+    for _ in 0..100 {
+        e.check_cancel()?;
+        let mut settled = true;
+        for i in 0..n {
+            let (mut col, mut row) = (outputs[i] * scale[i], inputs[i] / scale[i]);
+            for j in (0..n).filter(|&j| j != i) {
+                col += a[(j, i)].abs() / scale[j] * scale[i];
+                row += a[(i, j)].abs() / scale[i] * scale[j];
+            }
+            if !(col > 0. && row > 0. && col.is_finite() && row.is_finite()) {
+                continue;
+            }
+            let f = (0.5 * (row / col).log2()).round().exp2();
+            let next = scale[i] * f;
+            // LAPACK xGEBAL's test: change a scale only for a gain of 5 %.
+            if next.is_normal()
+                && next.recip().is_normal()
+                && col * f + row / f < 0.95 * (col + row)
+            {
+                scale[i] = next;
+                settled = false;
+            }
+        }
+        if settled {
+            break;
+        }
+    }
+    Ok(scale)
+}
+/// (left_i m_ij) right_j
+fn cds_units(m: &Matrix, left: &[f64], right: &[f64]) -> Result<Matrix> {
+    let rows = m.rows();
+    let data = m.data().iter().enumerate();
+    Matrix::from_column_vec(
+        rows,
+        m.cols(),
+        data.map(|(k, v)| v * left[k % rows] * right[k / rows])
+            .collect(),
+    )
+}
+fn cds_reciprocal(scale: &[f64]) -> Vec<f64> {
+    scale.iter().map(|v| v.recip()).collect()
+}
+/// What the weight of a quadratic form adds to the norms: sqrt(|q_ii|).
+fn cds_weight(q: &Matrix) -> Vec<f64> {
+    (0..q.rows()).map(|i| q.get(i, i).abs().sqrt()).collect()
+}
+/// The power of 2 that makes q / unit and g * unit about equally large.
+fn cds_cost_unit(q: &Matrix, g: &Matrix) -> f64 {
+    let unit = (0.5 * (cds_norm(q) / cds_norm(g)).log2()).round().exp2();
+    if unit.is_normal() && unit.recip().is_normal() {
+        unit
+    } else {
+        1.
+    }
+}
 fn cds_pencil_scale(a: &Matrix, scale: &[f64]) -> Result<Matrix> {
     // A diagonal change of units is elementwise scaling, not a dense solve
     // with the balancing matrix. Powers-of-two factors come from balance.
@@ -263,10 +336,26 @@ fn cds_riccati(
             }
         }
     }
+    // Solve in even units of the states: X = D^-1 Xs D^-1, K = Ks D^-1.
+    let inputs: Vec<f64> = (0..n)
+        .map(|i| (0..m).map(|j| b.get(i, j).abs()).sum())
+        .collect();
+    let units = cds_state_scale(e, &cds_dm(&a), &inputs, &cds_weight(&q))?;
+    let (over, ones) = (cds_reciprocal(&units), vec![1.; m]);
+    let a = cds_units(&a, &over, &units)?;
+    let b = cds_units(&b, &over, &ones)?;
+    let q = cds_units(&q, &units, &units)?;
+    let s = cds_units(&s, &units, &ones)?;
     let rst = r.solve(&s.transpose())?;
     let a0 = cds_sub(&a, &b.mul(&rst)?)?;
     let q0 = cds_sub(&q, &s.mul(&rst)?)?;
     let g = b.mul(&r.solve(&b.transpose())?)?;
+    // An even unit of the cost: with Q, R and S divided by one number K stays
+    // the same and X is divided too. Q as large as B R^-1 B' keeps the two
+    // halves of the stable subspace equally accurate.
+    let unit = cds_cost_unit(&q0, &g);
+    let [q, r, s, q0] = [&q, &r, &s, &q0].map(|m| m.map(|v| v / unit));
+    let g = g.map(|v| v * unit);
     e.check_cancel()?;
     let zero = Matrix::filled(n, n, 0.)?;
     let eye = Matrix::identity(n, n)?;
@@ -419,8 +508,8 @@ fn cds_riccati(
             continue;
         }
         return Ok(vec![
-            Value::Matrix(x),
-            Value::Matrix(k),
+            Value::Matrix(cds_units(&x, &over, &over)?.map(|v| v * unit)),
+            Value::Matrix(cds_units(&k, &ones, &over)?),
             cds_cvalue(e, &poles)?,
         ]);
     }
@@ -1041,11 +1130,13 @@ fn cds_rlocus(
         if degree == 0 {
             return Err("rlocus: a static gain has no branches to plot".into());
         }
+        e.replace_picture(out)?;
         e.call("plot", plot_args, out)?;
+        let names = super::control_response::names::names("rlocus");
         for (name, text) in [
-            ("title", "Root locus"),
-            ("xlabel", "Real axis"),
-            ("ylabel", "Imaginary axis"),
+            ("title", names.title),
+            ("xlabel", names.x),
+            ("ylabel", names.y),
         ] {
             e.call(name, vec![Value::Text(text.into())], out)?;
         }
@@ -1189,9 +1280,29 @@ fn cds_lyap(e: &mut Engine, name: &str, args: &[Value], out: &mut Execution) -> 
         }
         (b, c)
     };
-    Ok(Value::Matrix(cds_lyap_solve(
-        e, name, &a, &b, &c, discrete, out,
-    )?))
+    // Solve in even units: Xs = L^-1 X R, As = L^-1 A L, Bs = R^-1 B R.
+    let left = if args.len() == 2 {
+        cds_state_scale(e, &cds_dm(&a), &cds_weight(&c), &vec![0.; m])?
+    } else {
+        cds_state_scale(e, &cds_dm(&a), &vec![0.; m], &vec![0.; m])?
+    };
+    let right = if args.len() == 2 {
+        cds_reciprocal(&left)
+    } else {
+        let zero = vec![0.; b.rows()];
+        cds_state_scale(e, &cds_dm(&b), &zero, &zero)?
+    };
+    let (over_left, over_right) = (cds_reciprocal(&left), cds_reciprocal(&right));
+    let x = cds_lyap_solve(
+        e,
+        name,
+        &cds_units(&a, &over_left, &left)?,
+        &cds_units(&b, &over_right, &right)?,
+        &cds_units(&c, &over_left, &right)?,
+        discrete,
+        out,
+    )?;
+    Ok(Value::Matrix(cds_units(&x, &left, &over_right)?))
 }
 
 // pidtune: a documented loop-shaping rule (not MathWorks' algorithm).
@@ -1201,6 +1312,8 @@ fn cds_lyap(e: &mut Engine, name: &str, args: &[Value], out: &mut Execution) -> 
 // is where arg G reaches the phase their fixed shape needs; PD, PID and PIDF
 // solve Kp and Kd from the complex target (2x2 real system), default wc where
 // arg G = -150 deg. Fallbacks: the gain crossover of G, then 1 rad/s.
+// A default wc never exceeds ten bandwidths of a stable plant, and a plant
+// that needs no lead at wc gets Kd = 0, so the P or PI rule.
 fn cds_text(v: &Value) -> Result<String> {
     match v {
         Value::Text(s) | Value::QuotedString(s) => Ok(s.clone()),
@@ -1239,6 +1352,17 @@ impl CdsPlant {
         let s = C::new(0., w);
         let sum = |r: &[C]| r.iter().map(|z| (s - z).arg()).sum::<f64>();
         (sum(&self.zeros) - sum(&self.poles)).to_degrees() - if self.negative { 180. } else { 0. }
+    }
+    /// Where the gain of a stable plant has fallen to 1/sqrt(2) of its gain
+    /// at zero frequency.
+    fn bandwidth(&self, lo: f64, hi: f64) -> Option<f64> {
+        if self.poles.iter().any(|p| p.re >= 0.) {
+            return None;
+        }
+        let level = self.at(0.).norm() * std::f64::consts::FRAC_1_SQRT_2;
+        (level > 0. && level.is_finite())
+            .then(|| self.crossing(lo, hi, |w| (self.at(w).norm() / level).ln()))
+            .flatten()
     }
     /// First frequency (ascending) where f changes sign, refined by bisection.
     fn crossing(&self, lo: f64, hi: f64, f: impl Fn(f64) -> f64) -> Option<f64> {
@@ -1470,6 +1594,15 @@ fn cds_pidtune(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Ve
         .or_else(|| plant.crossing(lo, hi, |w| plant.phase(w) - target_phase))
         .or_else(|| plant.crossing(lo, hi, |w| plant.at(w).norm().ln()))
         .unwrap_or(1.);
+    // The phase of a plant with one slow pole and one far faster pole reaches
+    // the target only near the fast one. Without a wc from the caller the loop
+    // is not made more than ten times faster than the plant itself.
+    let wc = match requested {
+        Some(_) => wc,
+        None => plant
+            .bandwidth(lo, hi)
+            .map_or(wc, |band| wc.min(10. * band)),
+    };
     e.check_cancel()?;
     let gw = plant.at(wc);
     if !(gw.norm() > 0. && gw.norm().is_finite()) {
@@ -1479,7 +1612,10 @@ fn cds_pidtune(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Ve
     }
     // Controller value that gives |CG| = 1 and the target loop phase.
     let target = C::from_polar(1., loop_phase.to_radians()) / gw;
-    let tf = if kind.ends_with('F') {
+    // A first-order plant, or any plant well below its lags, has the target
+    // margin without a lead: a derivative gain would have to be negative.
+    let derivative = derivative && loop_phase - plant.phase(wc) > kp_basis.arg().to_degrees();
+    let tf = if derivative && kind.ends_with('F') {
         1. / (10. * wc)
     } else {
         0.
@@ -1499,7 +1635,7 @@ fn cds_pidtune(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Ve
             ));
         }
         (kp, if integral { kp * wc / 10. } else { 0. }, kd)
-    } else if kind == "PI" && requested.is_some() && target.re > 0. && target.im <= 0. {
+    } else if integral && requested.is_some() && target.re > 0. && target.im <= 0. {
         // A given wc: Kp and Ki both free, Kp - j Ki/wc = target, when the
         // needed phase lies within the PI range (-90..0 degrees).
         (target.re, -wc * target.im, 0.)

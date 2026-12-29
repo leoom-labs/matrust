@@ -770,6 +770,73 @@ mod import_tool_tests {
     }
 
     #[test]
+    fn import_tool_format_field_shows_a_whole_date_and_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.csv");
+        std::fs::write(&path, "time,v\n01.02.2024 08:00:00,41\n02.02.2024 08:00:01,42\n").unwrap();
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.open_in_import_tool(path);
+        settle(&mut app, &ctx, SIZE);
+        for (format, shown) in [
+            ("", "Input format (auto)"),
+            ("dd.MM.yyyy HH:mm:ss", "dd.MM.yyyy HH:mm:ss"),
+            ("dd/MM/yyyy HH:mm:ss", "dd/MM/yyyy HH:mm:ss"),
+        ] {
+            let column = &mut app.toolkits.apps.import.app.columns.as_mut().unwrap()[0];
+            column.kind = "datetime".into();
+            column.format = format.into();
+            let output = settle(&mut app, &ctx, SIZE);
+            let texts = clear_panes_texts(&output);
+            let text = texts.iter().find(|t| t.text == shown).expect(shown);
+            assert!(text.clip.contains_rect(text.glyphs), "{shown} is cut off");
+        }
+        // Only a datetime column has that field: the next one starts 24 px
+        // further left without it.
+        let start = |app: &mut Workspace, kind: &str| {
+            app.toolkits.apps.import.app.columns.as_mut().unwrap()[0].kind = kind.into();
+            let output = settle(app, &ctx, SIZE);
+            let texts = clear_panes_texts(&output);
+            let cell = texts.iter().find(|t| t.text == "42").expect("a value of v");
+            cell.glyphs.left()
+        };
+        let shift = start(&mut app, "datetime") - start(&mut app, "string");
+        assert!((shift - 24.).abs() < 0.5, "{shift}");
+    }
+
+    #[test]
+    fn import_tool_can_omit_unreadable_cells_and_keep_empty_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.csv");
+        // Row 2 holds a word where numbers stand, row 3 nothing.
+        std::fs::write(&path, "t,v,w\n1,2,3\n2,ERR,4\n3,,5\n4,6,7\n5,8,9\n").unwrap();
+        let ws = Snapshot::default();
+        let mut host = host_on(&path);
+        settle_host(&mut host, &ws).unwrap();
+        host.app.columns.as_mut().unwrap()[1].kind = "double".into();
+        host.app.omit_rows = true;
+        for (omit_empty, left_out, rows, t) in
+            [(true, vec![1, 2], 3., "[1;4;5]"), (false, vec![1], 4., "[1;3;4;5]")]
+        {
+            host.app.omit_empty = omit_empty;
+            settle_host(&mut host, &ws).unwrap();
+            assert_eq!(
+                script_of(&host, &ws).contains("MissingRule = 'omitrow'"),
+                omit_empty
+            );
+            let columns = host.app.columns.as_ref().unwrap();
+            let preview = host.app.preview.as_ref().unwrap();
+            let marked: Vec<usize> = (0..preview.rows)
+                .filter(|r| preview.omits(*r, columns, omit_empty))
+                .collect();
+            assert_eq!(marked, left_out);
+            assert_eq!(host.app.created.as_ref().unwrap().size[0] as f64, rows);
+            let mut engine = generated(&mut host, &ws);
+            holds(&mut engine, &format!("isequal(log.t, {t})"));
+        }
+    }
+
+    #[test]
     fn import_tool_omit_row_rule_leaves_out_rows_with_missing_cells() {
         let dir = fixtures();
         let ws = Snapshot::default();

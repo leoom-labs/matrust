@@ -6,10 +6,14 @@
 //! to weaken endpoint singularities, infinite ones with t/(1-t) and t/(1-t^2),
 //! and the interval starts as 10 pieces. integral2 and integral3 nest integral
 //! (MATLAB's 'iterated' method). quad is adaptive Simpson with one Romberg step;
-//! dblquad and triplequad nest quad. Integrands are called with a row of points.
-use super::{Engine, Execution, Value};
+//! dblquad and triplequad nest quad. Integrands are called with a row of points;
+//! integral2 and integral3 put several inner integrals in one row when the
+//! integrand is provably elementwise arithmetic (`quadx_varies`).
+use super::{Engine, Execution, Expr, Value};
 use crate::matrix::MAX_ELEMENTS;
+use crate::syntax::Token;
 use crate::{Array, Complex64, ComplexMatrix, FunctionHandle, Matrix, Result};
+use std::cell::Cell;
 use std::sync::atomic::AtomicBool;
 
 type C = Complex64;
@@ -50,6 +54,11 @@ const CENTER_WT7: f64 = 0.4179591836734694;
 const MIN_INTERVALS: usize = 10;
 /// Integrand values one statement may request before stopping with an error.
 const MAX_POINTS: usize = 20_000_000;
+/// Points of the first pass over one interval without waypoints.
+const FIRST_POINTS: usize = 15 * MIN_INTERVALS;
+/// Inner integrals that share one call of an elementwise integrand: about 4000
+/// points, enough to make the call overhead small while the rows stay in cache.
+const BATCH_ROWS: usize = 27;
 
 fn quadx_nodes() -> ([f64; 15], [f64; 15], [f64; 15]) {
     let mut nodes = [0.; 15];
@@ -259,9 +268,15 @@ fn quadx_gk(
     };
     let mut first = true;
     let mut close = None;
+    // Reuse mapping storage between adaptive passes. Each nested call owns
+    // its buffers, so invoking an integrand cannot overwrite an outer pass.
+    let mut x = Vec::new();
+    let mut w = Vec::new();
     let mut transformed = |t: &[f64]| -> Result<Option<GkBatch>> {
-        let mut x = Vec::with_capacity(t.len());
-        let mut w = Vec::with_capacity(t.len());
+        x.clear();
+        w.clear();
+        x.reserve(t.len());
+        w.reserve(t.len());
         for &t in t {
             let (xi, wi) = match map {
                 Map::Finite => (
@@ -290,13 +305,19 @@ fn quadx_gk(
         }
         first = false;
         let mut y = f(&x)?;
-        for (i, (pre, post, div)) in w.into_iter().enumerate() {
-            for v in &mut y.values[i * m..(i + 1) * m] {
+        if m == 1 && y.errors.is_empty() {
+            for (v, &(pre, post, div)) in y.values.iter_mut().zip(&w) {
                 *v = *v * pre * post / div;
             }
-            if !y.errors.is_empty() {
-                for e in &mut y.errors[i * m..(i + 1) * m] {
-                    *e *= (pre * post / div).abs();
+        } else {
+            for (i, (pre, post, div)) in w.iter().copied().enumerate() {
+                for v in &mut y.values[i * m..(i + 1) * m] {
+                    *v = *v * pre * post / div;
+                }
+                if !y.errors.is_empty() {
+                    for e in &mut y.errors[i * m..(i + 1) * m] {
+                        *e *= (pre * post / div).abs();
+                    }
                 }
             }
         }
@@ -312,6 +333,11 @@ fn quadx_gk(
         }
     }
     Ok(result)
+}
+
+/// Real-valued estimates only need an absolute value, even for infinite bounds.
+fn quadx_magnitude(x: C) -> f64 {
+    if x.im == 0. { x.re.abs() } else { x.norm() }
 }
 
 /// quadgk's vadapt: refine the pieces whose error estimate is too large.
@@ -331,10 +357,17 @@ fn quadx_vadapt(
             stop: None,
         });
     }
-    let mut subs: Vec<(f64, f64)> = tinterval.windows(2).map(|w| (w[0], w[1])).collect();
+    let n = tinterval.len() - 1;
     // Reject oversized array-valued problems before even allocating the
     // per-component accumulators. The evaluator charges each batch separately.
-    quadx_batch_elements(subs.len().saturating_mul(15), m)?;
+    quadx_batch_elements(n.saturating_mul(15), m)?;
+    let mut subs: Vec<(f64, f64)> = tinterval.windows(2).map(|w| (w[0], w[1])).collect();
+    drop(tinterval);
+    let mut next = Vec::new();
+    let mut t = Vec::new();
+    let mut estimates = Vec::new();
+    let mut errors = vec![0.; m];
+    let mut tolerances = vec![0.; m];
     let mut q_ok = vec![ZERO; m];
     let mut err_ok = vec![ZERO; m];
     let mut inner_ok = vec![0.; m];
@@ -345,17 +378,19 @@ fn quadx_vadapt(
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("Calculation cancelled".into());
         }
-        let mid: Vec<f64> = subs.iter().map(|(a, b)| (a + b) / 2.).collect();
-        let halfh: Vec<f64> = subs.iter().map(|(a, b)| (b - a) / 2.).collect();
-        let mut t = Vec::with_capacity(15 * subs.len());
-        for (j, h) in halfh.iter().enumerate() {
-            t.extend(nodes.iter().map(|n| n * h + mid[j]));
-        }
-        evaluated += t.len();
+        let count = 15 * subs.len();
+        evaluated += count;
         if evaluated > MAX_POINTS {
             return Err(format!(
                 "Integration needs more than {MAX_POINTS} integrand values; loosen the tolerances or split the interval"
             ));
+        }
+        t.clear();
+        t.reserve(count);
+        for &(a, b) in &subs {
+            let mid = (a + b) / 2.;
+            let h = (b - a) / 2.;
+            t.extend(nodes.iter().map(|n| n * h + mid));
         }
         let Some(fx) = f(&t)? else {
             // Mesh points too close: keep the last complete pass.
@@ -365,54 +400,65 @@ fn quadx_vadapt(
                 stop: Some(Stop::MinStep(f64::NAN)),
             });
         };
-        let n = subs.len();
-        let mut qsubs = vec![ZERO; n * m];
-        let mut errsubs = vec![ZERO; n * m];
-        let mut inner_subs = vec![0.; n * m];
-        for j in 0..n {
-            for c in 0..m {
-                let (mut qs, mut es) = (ZERO, ZERO);
+        // Keep estimates for a subinterval together. Refinement needs the
+        // total before it can decide which intervals meet the relative tolerance.
+        q.fill(ZERO);
+        estimates.clear();
+        estimates.reserve(subs.len() * m);
+        for (j, &(a, b)) in subs.iter().enumerate() {
+            let h = (b - a) / 2.;
+            for (c, sum) in q.iter_mut().enumerate() {
+                let (mut qs, mut es, mut inner) = (ZERO, ZERO, 0.);
                 for k in 0..15 {
                     let index = (j * 15 + k) * m + c;
                     let v = fx.values[index];
                     qs += v * wt[k];
                     es += v * ewt[k];
                     if !fx.errors.is_empty() {
-                        inner_subs[j * m + c] += fx.errors[index] * wt[k] * halfh[j].abs();
+                        inner += fx.errors[index] * wt[k] * h.abs();
                     }
                 }
-                qsubs[j * m + c] = qs * halfh[j];
-                errsubs[j * m + c] = es * halfh[j];
+                let value = qs * h;
+                estimates.push((value, es * h, inner));
+                *sum += value;
             }
         }
         for c in 0..m {
-            q[c] = (0..n).fold(ZERO, |s, j| s + qsubs[j * m + c]) + q_ok[c];
+            q[c] += q_ok[c];
+            tolerances[c] = tol.abs.max(tol.rel * quadx_magnitude(q[c]));
         }
-        let tolerances: Vec<f64> = q.iter().map(|v| tol.abs.max(tol.rel * v.norm())).collect();
-        let accurate: Vec<bool> = (0..n)
-            .map(|j| {
-                (0..m).all(|c| {
-                    let e = errsubs[j * m + c].norm() + inner_subs[j * m + c];
-                    e <= (2. * tolerances[c] / pathlen) * halfh[j].abs()
-                })
-            })
-            .collect();
-        for j in (0..n).filter(|j| accurate[*j]) {
-            for c in 0..m {
-                err_ok[c] += errsubs[j * m + c];
-                inner_ok[c] += inner_subs[j * m + c];
+
+        errors.fill(0.);
+        next.clear();
+        let mut nsubs = 0;
+        for (&(a, b), row) in subs.iter().zip(estimates.chunks_exact(m)) {
+            let h = ((b - a) / 2.).abs();
+            if row
+                .iter()
+                .zip(&tolerances)
+                .all(|((_, e, inner), t)| quadx_magnitude(*e) + inner <= (2. * t / pathlen) * h)
+            {
+                for (c, &(value, e, inner)) in row.iter().enumerate() {
+                    q_ok[c] += value;
+                    err_ok[c] += e;
+                    inner_ok[c] += inner;
+                }
+            } else {
+                for (total, (_, e, inner)) in errors.iter_mut().zip(row) {
+                    *total += quadx_magnitude(*e) + inner;
+                }
+                // Count all requested intervals for the warning, but never
+                // grow the next mesh beyond the configured interval limit.
+                nsubs += 2;
+                if nsubs <= tol.max_intervals {
+                    let mid = (a + b) / 2.;
+                    next.extend([(a, mid), (mid, b)]);
+                }
             }
         }
-        let errors: Vec<f64> = (0..m)
-            .map(|c| {
-                err_ok[c].norm()
-                    + inner_ok[c]
-                    + (0..n)
-                        .filter(|j| !accurate[*j])
-                        .map(|j| errsubs[j * m + c].norm() + inner_subs[j * m + c])
-                        .sum::<f64>()
-            })
-            .collect();
+        for c in 0..m {
+            errors[c] += quadx_magnitude(err_ok[c]) + inner_ok[c];
+        }
         errbnd = errors.iter().copied().fold(0., f64::max);
         if !(q.iter().all(|v| quadx_finite(*v)) && errors.iter().all(|e| e.is_finite())) {
             return Ok(GkResult {
@@ -424,16 +470,9 @@ fn quadx_vadapt(
         if errors.iter().zip(&tolerances).all(|(e, t)| e <= t) {
             break;
         }
-        let remaining: Vec<usize> = (0..n).filter(|j| !accurate[*j]).collect();
-        if remaining.is_empty() {
+        if nsubs == 0 {
             break;
         }
-        for j in (0..n).filter(|j| accurate[*j]) {
-            for c in 0..m {
-                q_ok[c] += qsubs[j * m + c];
-            }
-        }
-        let nsubs = 2 * remaining.len();
         if nsubs > tol.max_intervals {
             return Ok(GkResult {
                 q,
@@ -441,15 +480,147 @@ fn quadx_vadapt(
                 stop: Some(Stop::MaxIntervals(errbnd, nsubs)),
             });
         }
-        subs = remaining
-            .iter()
-            .flat_map(|&j| [(subs[j].0, mid[j]), (mid[j], subs[j].1)])
-            .collect();
+        std::mem::swap(&mut subs, &mut next);
     }
     Ok(GkResult {
         q,
         errbnd,
         stop: None,
+    })
+}
+
+/// The first pass of `quadx_gk` for a real integrand over a finite interval
+/// without waypoints. Its mesh in the mapped variable is the same for every
+/// interval, so nested integrals compute it once. Each operation is done in the
+/// order of `quadx_vadapt`: the results are the same to the last bit.
+struct FirstPass {
+    t: [f64; FIRST_POINTS],
+    halfh: [f64; MIN_INTERVALS],
+    pathlen: f64,
+    wt: [f64; 15],
+    ewt: [f64; 15],
+}
+
+impl FirstPass {
+    fn quadx_new() -> Self {
+        let (nodes, wt, ewt) = quadx_nodes();
+        let (mesh, pathlen) = quadx_split(vec![-1., 1.], MIN_INTERVALS);
+        let halfh = std::array::from_fn(|j| (mesh[j + 1] - mesh[j]) / 2.);
+        let t = std::array::from_fn(|i| {
+            let j = i / 15;
+            nodes[i % 15] * halfh[j] + (mesh[j] + mesh[j + 1]) / 2.
+        });
+        Self {
+            t,
+            halfh,
+            pathlen,
+            wt,
+            ewt,
+        }
+    }
+
+    fn quadx_covers(a: f64, b: f64) -> bool {
+        a.is_finite() && b.is_finite() && a != b
+    }
+
+    /// Appends the points of the pass over [a, b].
+    fn quadx_points(&self, a: f64, b: f64, x: &mut Vec<f64>) {
+        let (lo, hi) = if b < a { (b, a) } else { (a, b) };
+        x.extend(
+            self.t
+                .iter()
+                .map(|&t| 0.25 * (hi - lo) * t * (3. - t * t) + 0.5 * (hi + lo)),
+        );
+    }
+
+    /// Integral and error bound when the values `y` at the points end the
+    /// adaptive loop in its first pass; `None` leaves the case to `quadx_gk`.
+    fn quadx_finish(&self, y: &[f64], a: f64, b: f64, tol: Tolerances) -> Option<(C, f64)> {
+        let y: &[[f64; 15]; MIN_INTERVALS] = y.as_chunks::<15>().0.try_into().ok()?;
+        let pre = 0.75 * (b - a).abs();
+        let mut qsubs = [0_f64; MIN_INTERVALS];
+        let mut errsubs = [0_f64; MIN_INTERVALS];
+        for (k, (wt, ewt)) in self.wt.iter().zip(&self.ewt).enumerate() {
+            for j in 0..MIN_INTERVALS {
+                let t = self.t[j * 15 + k];
+                let v = y[j][k] * pre * (1. - t * t);
+                qsubs[j] += v * wt;
+                errsubs[j] += v * ewt;
+            }
+        }
+        for j in 0..MIN_INTERVALS {
+            qsubs[j] *= self.halfh[j];
+            errsubs[j] *= self.halfh[j];
+        }
+        let q = qsubs.iter().fold(0_f64, |s, v| s + v);
+        let tolerance = tol.abs.max(tol.rel * q.abs());
+        let (mut err_ok, mut err_open, mut open) = (0_f64, 0_f64, false);
+        for (e, h) in errsubs.iter().zip(&self.halfh) {
+            if e.abs() <= (2. * tolerance / self.pathlen) * h.abs() {
+                err_ok += e;
+            } else {
+                err_open += e.abs();
+                open = true;
+            }
+        }
+        let errbnd = err_ok.abs() + err_open;
+        if !(q.is_finite() && errbnd.is_finite()) || (open && errbnd > tolerance) {
+            return None;
+        }
+        let q = C::new(q, 0.);
+        Some((if b < a { -q } else { q }, errbnd))
+    }
+}
+
+/// Whether `e` depends on a parameter, for a body made only of parameters, real
+/// scalars and operators that compute every element by itself in IEEE
+/// arithmetic; `None` for all other bodies. Such a body has no side effects and
+/// gives each point the same bits whatever the length of the row. Functions are
+/// left out: a name may be shadowed by user code, and the vector kernels (exp,
+/// sin, ...) treat the end of a row differently in the last digit.
+fn quadx_varies(
+    e: &Expr,
+    params: &[String],
+    captured: &[(String, Array)],
+    depth: usize,
+) -> Option<bool> {
+    if depth > 64 {
+        return None;
+    }
+    let varies = |e: &Expr| quadx_varies(e, params, captured, depth + 1);
+    match e {
+        Expr::Number(_) => Some(false),
+        Expr::Name(name) if params.contains(name) => Some(true),
+        Expr::Name(name) => captured
+            .iter()
+            .any(|(n, v)| n == name && matches!(v, Array::Numeric(m) if m.len() == 1 && !m.is_nd()))
+            .then_some(false),
+        Expr::Unary(_, x) => varies(x),
+        Expr::Binary(op, a, b) => {
+            let (left, right) = (varies(a)?, varies(b)?);
+            match op {
+                Token::Plus | Token::Minus | Token::DotStar | Token::DotSlash => {
+                    Some(left || right)
+                }
+                Token::Star if !(left && right) => Some(left || right),
+                Token::Slash if !right => Some(left),
+                Token::DotPower => {
+                    matches!(b.as_ref(), Expr::Number(p) if *p >= 0. && p.fract() == 0.)
+                        .then_some(left)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether `handle` takes `count` arguments and `quadx_varies` holds for it.
+fn quadx_elementwise(handle: &FunctionHandle, count: usize) -> bool {
+    handle.anonymous_parts().is_some_and(|(f, captured)| {
+        f.params.len() == count
+            && f.params.last().is_none_or(|p| p != "varargin")
+            && quadx_varies(&f.body, &f.params, captured, 0) == Some(true)
     })
 }
 
@@ -597,7 +768,16 @@ fn quadx_stop_warning(caller: Caller, stop: &Stop) -> String {
 /// A limit of integral2/integral3: a number or a function of the outer variables.
 enum Limit {
     Value(f64),
-    Function(FunctionHandle),
+    /// The flag: elementwise arithmetic, so a row of points gives a row of limits.
+    Function(FunctionHandle, bool),
+}
+
+/// What the levels of one integral2 or integral3 call share.
+struct Nested<'a> {
+    handle: &'a FunctionHandle,
+    first: FirstPass,
+    /// The integrand is elementwise arithmetic; cleared when a batch fails.
+    batch: Cell<bool>,
 }
 
 fn quadx_text(value: &Value) -> Option<String> {
@@ -703,14 +883,13 @@ impl Engine {
         }
     }
 
-    /// Calls `handle(args...)` and returns its values with the size it returned.
-    fn quadx_apply(
+    /// Calls `handle(args...)` and returns its first output.
+    fn quadx_value(
         &mut self,
         handle: &FunctionHandle,
         args: Vec<Value>,
-        complex: &mut bool,
         out: &mut Execution,
-    ) -> Result<(usize, usize, Vec<C>)> {
+    ) -> Result<Value> {
         self.check_cancel()?;
         let points: usize = args
             .iter()
@@ -720,11 +899,26 @@ impl Engine {
             })
             .sum();
         self.charge(points)?;
-        let value = self
-            .hnd_call_transient(handle, args, 1, out)?
+        self.hnd_call_transient(handle, args, 1, out)?
             .into_iter()
             .next()
-            .ok_or("The integrand must return a value.")?;
+            .ok_or_else(|| "The integrand must return a value.".into())
+    }
+
+    /// Calls `handle(args...)` and returns its values with the size it returned.
+    fn quadx_apply(
+        &mut self,
+        handle: &FunctionHandle,
+        args: Vec<Value>,
+        complex: &mut bool,
+        out: &mut Execution,
+    ) -> Result<(usize, usize, Vec<C>)> {
+        let value = self.quadx_value(handle, args, out)?;
+        self.quadx_numbers(value, complex)
+    }
+
+    /// The size and values of a numeric or logical function value.
+    fn quadx_numbers(&self, value: Value, complex: &mut bool) -> Result<(usize, usize, Vec<C>)> {
         match value {
             Value::Matrix(m) => Ok((
                 m.rows(),
@@ -1037,9 +1231,10 @@ impl Engine {
         Ok((self.quadx_result(1, 1, result.q, complex)?, result.errbnd))
     }
 
-    fn quadx_limit(&self, value: &Value, what: &str) -> Result<Limit> {
+    /// A limit that depends on `count` outer variables.
+    fn quadx_limit(&self, value: &Value, count: usize, what: &str) -> Result<Limit> {
         if let Value::Container(Array::Handle(h)) = value {
-            return Ok(Limit::Function(h.clone()));
+            return Ok(Limit::Function(h.clone(), quadx_elementwise(h, count)));
         }
         quadx_scalar(value)
             .map(Limit::Value)
@@ -1050,7 +1245,7 @@ impl Engine {
     fn quadx_limit_at(&mut self, limit: &Limit, outer: &[f64], out: &mut Execution) -> Result<f64> {
         match limit {
             Limit::Value(v) => Ok(*v),
-            Limit::Function(h) => {
+            Limit::Function(h, _) => {
                 let args = outer
                     .iter()
                     .map(|v| Value::Matrix(Matrix::scalar(*v)))
@@ -1076,12 +1271,12 @@ impl Engine {
             return Err("XMAX must be a real scalar.".into());
         };
         let mut limits = vec![
-            self.quadx_limit(&args[3], "YMIN")?,
-            self.quadx_limit(&args[4], "YMAX")?,
+            self.quadx_limit(&args[3], 1, "YMIN")?,
+            self.quadx_limit(&args[4], 1, "YMAX")?,
         ];
         if dims == 3 {
-            limits.push(self.quadx_limit(&args[5], "ZMIN")?);
-            limits.push(self.quadx_limit(&args[6], "ZMAX")?);
+            limits.push(self.quadx_limit(&args[5], 2, "ZMIN")?);
+            limits.push(self.quadx_limit(&args[6], 2, "ZMAX")?);
         }
         let pairs = self.quadx_pairs(&args[1 + 2 * dims..], &["AbsTol", "Method", "RelTol"])?;
         let (mut tol, _, _) = self.quadx_tolerances(&pairs)?;
@@ -1090,8 +1285,13 @@ impl Engine {
         tol.abs /= 10.;
         let mut complex = false;
         let mut stops = Vec::new();
+        let nested = Nested {
+            handle: &handle,
+            first: FirstPass::quadx_new(),
+            batch: Cell::new(quadx_elementwise(&handle, dims)),
+        };
         let (q, _) = self.quadx_level(
-            &handle,
+            &nested,
             &limits,
             &[],
             xa,
@@ -1107,12 +1307,62 @@ impl Engine {
         self.quadx_result(1, 1, vec![q], complex)
     }
 
+    /// Calls an elementwise function (`quadx_elementwise`) with rows of points.
+    /// `None`: make the smaller calls instead. That is also the answer when the
+    /// profiler or debugger would see the difference, or when the call fails,
+    /// as the longer rows may exceed an evaluation budget the short ones keep.
+    fn quadx_batch(
+        &mut self,
+        handle: &FunctionHandle,
+        args: Vec<Vec<f64>>,
+        out: &mut Execution,
+    ) -> Result<Option<Matrix>> {
+        if self.profiler.enabled || self.debug.armed || self.debug.event_naninf || self.probe_mode {
+            return Ok(None);
+        }
+        let n = args[0].len();
+        let args = args
+            .into_iter()
+            .map(|v| Matrix::from_column_vec(1, n, v).map(Value::Matrix))
+            .collect::<Result<Vec<_>>>()?;
+        let evaluated = self.evaluated_elements;
+        if let Ok(Value::Matrix(m)) = self.quadx_value(handle, args, out)
+            && m.rows() == 1
+            && m.cols() == n
+        {
+            return Ok(Some(m));
+        }
+        self.check_cancel()?;
+        self.evaluated_elements = evaluated;
+        Ok(None)
+    }
+
+    /// The values of a limit at every point `x` of the variable after `outer`,
+    /// or `None` when a function has to be called point by point.
+    fn quadx_limit_row(
+        &mut self,
+        limit: &Limit,
+        outer: &[f64],
+        x: &[f64],
+        out: &mut Execution,
+    ) -> Result<Option<Vec<f64>>> {
+        match limit {
+            Limit::Value(v) => Ok(Some(vec![*v; x.len()])),
+            Limit::Function(h, true) => {
+                let mut args: Vec<Vec<f64>> = outer.iter().map(|v| vec![*v; x.len()]).collect();
+                args.push(x.to_vec());
+                Ok(self.quadx_batch(h, args, out)?.map(|m| m.data().to_vec()))
+            }
+            Limit::Function(_, false) => Ok(None),
+        }
+    }
+
     /// Integrates over the variable after `outer` from a to b; deeper variables
-    /// take their limits from `limits` (pairs of lower and upper).
+    /// take their limits from `limits` (pairs of lower and upper, at least one).
     #[allow(clippy::too_many_arguments)]
     fn quadx_level(
         &mut self,
-        handle: &FunctionHandle,
+        nested: &Nested,
         limits: &[Limit],
         outer: &[f64],
         a: f64,
@@ -1123,48 +1373,61 @@ impl Engine {
         out: &mut Execution,
     ) -> Result<(C, f64)> {
         let cancel = self.cancel.clone();
-        let result = if limits.is_empty() {
-            let mut f = |x: &[f64]| {
-                self.quadx_row(
-                    handle,
-                    outer,
-                    x,
-                    &[],
-                    "Integrand output size does not match the input size.",
-                    complex,
-                    out,
-                )
-                .map(GkBatch::quadx_exact)
-            };
-            quadx_gk(&mut f, 1, a, b, &[], tol, &cancel)?
-        } else {
-            let mut f = |x: &[f64]| -> Result<GkBatch> {
-                let mut values = Vec::with_capacity(x.len());
-                let mut errors = Vec::with_capacity(x.len());
-                let mut point = outer.to_vec();
-                point.push(0.);
-                for &xi in x {
-                    *point.last_mut().expect("point") = xi;
-                    let lo = self.quadx_limit_at(&limits[0], &point, out)?;
-                    let hi = self.quadx_limit_at(&limits[1], &point, out)?;
-                    // A finite outer interval integrates a uniform inner error
-                    // over |b-a|. On infinite intervals use an integrable error
-                    // density of total mass one instead of an infinite measure.
-                    let density = if a.is_finite() && b.is_finite() {
-                        1. / (b - a).abs()
-                    } else if a.is_finite() || b.is_finite() {
-                        let endpoint = if a.is_finite() { a } else { b };
-                        (1. + (xi - endpoint).abs()).recip().powi(2)
-                    } else {
-                        0.5 * (1. + xi.abs()).recip().powi(2)
-                    };
-                    let inner_tol = Tolerances {
-                        abs: tol.abs * density / 10.,
-                        rel: tol.rel / 10.,
-                        ..tol
-                    };
-                    let (q, error) = self.quadx_level(
-                        handle,
+        // The rows of the outer variables, the same for all inner integrals.
+        let mut fixed = Vec::new();
+        if limits.len() == 2 {
+            for v in outer {
+                fixed.push(Value::Matrix(Matrix::from_column_vec(
+                    1,
+                    FIRST_POINTS,
+                    vec![*v; FIRST_POINTS],
+                )?));
+            }
+        }
+        let mut f = |x: &[f64]| -> Result<GkBatch> {
+            let mut values = Vec::with_capacity(x.len());
+            let mut errors = Vec::with_capacity(x.len());
+            let mut point = outer.to_vec();
+            point.push(0.);
+            // Limits without side effects can all be computed first. Others keep
+            // their place between the calls of the integrand.
+            let by_point = |l: &Limit| matches!(l, Limit::Function(_, false));
+            let mut bounds = None;
+            if !limits[..2].iter().any(by_point)
+                && let Some(lo) = self.quadx_limit_row(&limits[0], outer, x, out)?
+                && let Some(hi) = self.quadx_limit_row(&limits[1], outer, x, out)?
+            {
+                bounds = Some((lo, hi));
+            }
+            let mut ready: Option<Matrix> = None;
+            for (i, &xi) in x.iter().enumerate() {
+                *point.last_mut().expect("point") = xi;
+                let (lo, hi) = match &bounds {
+                    Some((lo, hi)) => (lo[i], hi[i]),
+                    None => (
+                        self.quadx_limit_at(&limits[0], &point, out)?,
+                        self.quadx_limit_at(&limits[1], &point, out)?,
+                    ),
+                };
+                // A finite outer interval integrates a uniform inner error
+                // over |b-a|. On infinite intervals use an integrable error
+                // density of total mass one instead of an infinite measure.
+                let density = if a.is_finite() && b.is_finite() {
+                    1. / (b - a).abs()
+                } else if a.is_finite() || b.is_finite() {
+                    let endpoint = if a.is_finite() { a } else { b };
+                    (1. + (xi - endpoint).abs()).recip().powi(2)
+                } else {
+                    0.5 * (1. + xi.abs()).recip().powi(2)
+                };
+                let inner_tol = Tolerances {
+                    abs: tol.abs * density / 10.,
+                    rel: tol.rel / 10.,
+                    ..tol
+                };
+                let (q, error) = if limits.len() > 2 {
+                    self.quadx_level(
+                        nested,
                         &limits[2..],
                         &point,
                         lo,
@@ -1173,14 +1436,138 @@ impl Engine {
                         complex,
                         stops,
                         out,
-                    )?;
-                    values.push(q);
-                    errors.push(error);
-                }
-                Ok(GkBatch { values, errors })
-            };
-            quadx_gk(&mut f, 1, a, b, &[], tol, &cancel)?
+                    )?
+                } else {
+                    let row = i % BATCH_ROWS;
+                    if row == 0 {
+                        ready = match &bounds {
+                            Some((lo, hi)) if nested.batch.get() => {
+                                let end = x.len().min(i + BATCH_ROWS);
+                                self.quadx_first_rows(
+                                    nested,
+                                    outer,
+                                    &x[i..end],
+                                    &lo[i..end],
+                                    &hi[i..end],
+                                    out,
+                                )?
+                            }
+                            _ => None,
+                        };
+                    }
+                    let given = ready
+                        .as_ref()
+                        .map(|m| &m.data()[row * FIRST_POINTS..(row + 1) * FIRST_POINTS]);
+                    self.quadx_innermost(
+                        nested, &fixed, &point, lo, hi, inner_tol, given, complex, stops, out,
+                    )?
+                };
+                values.push(q);
+                errors.push(error);
+            }
+            Ok(GkBatch { values, errors })
         };
+        let result = quadx_gk(&mut f, 1, a, b, &[], tol, &cancel)?;
+        if let Some(stop) = result.stop {
+            stops.push(stop);
+        }
+        Ok((result.q[0], result.errbnd))
+    }
+
+    /// First passes of the innermost integrals at the points `x`, evaluated in
+    /// one call of an elementwise integrand: `FIRST_POINTS` values for each.
+    fn quadx_first_rows(
+        &mut self,
+        nested: &Nested,
+        outer: &[f64],
+        x: &[f64],
+        lo: &[f64],
+        hi: &[f64],
+        out: &mut Execution,
+    ) -> Result<Option<Matrix>> {
+        if !lo
+            .iter()
+            .zip(hi)
+            .all(|(lo, hi)| FirstPass::quadx_covers(*lo, *hi))
+        {
+            return Ok(None);
+        }
+        let n = x.len() * FIRST_POINTS;
+        let mut args: Vec<Vec<f64>> = outer.iter().map(|v| vec![*v; n]).collect();
+        let mut last_outer = Vec::with_capacity(n);
+        let mut inner = Vec::with_capacity(n);
+        for ((xi, lo), hi) in x.iter().zip(lo).zip(hi) {
+            last_outer.extend(std::iter::repeat_n(*xi, FIRST_POINTS));
+            nested.first.quadx_points(*lo, *hi, &mut inner);
+        }
+        args.push(last_outer);
+        args.push(inner);
+        let values = self.quadx_batch(nested.handle, args, out)?;
+        if values.is_none() {
+            nested.batch.set(false);
+        }
+        Ok(values)
+    }
+
+    /// The integral over the last variable at `point`. `fixed` holds the rows of
+    /// all but the last value of `point`; `given` the values of the first pass
+    /// when they are already known.
+    #[allow(clippy::too_many_arguments)]
+    fn quadx_innermost(
+        &mut self,
+        nested: &Nested,
+        fixed: &[Value],
+        point: &[f64],
+        a: f64,
+        b: f64,
+        tol: Tolerances,
+        given: Option<&[f64]>,
+        complex: &mut bool,
+        stops: &mut Vec<Stop>,
+        out: &mut Execution,
+    ) -> Result<(C, f64)> {
+        const SIZE_ERROR: &str = "Integrand output size does not match the input size.";
+        let mut known: Option<Vec<C>> = None;
+        if let Some(y) = given {
+            if let Some(done) = nested.first.quadx_finish(y, a, b, tol) {
+                return Ok(done);
+            }
+            known = Some(y.iter().map(|v| C::new(*v, 0.)).collect());
+        } else if FirstPass::quadx_covers(a, b) {
+            let mut x = Vec::with_capacity(FIRST_POINTS);
+            nested.first.quadx_points(a, b, &mut x);
+            let last = *point.last().expect("point");
+            let mut args = Vec::with_capacity(point.len() + 1);
+            args.extend_from_slice(fixed);
+            for row in [vec![last; FIRST_POINTS], x] {
+                args.push(Value::Matrix(Matrix::from_column_vec(
+                    1,
+                    FIRST_POINTS,
+                    row,
+                )?));
+            }
+            let value = self.quadx_value(nested.handle, args, out)?;
+            if let Value::Matrix(m) = &value
+                && m.rows() == 1
+                && m.cols() == FIRST_POINTS
+                && let Some(done) = nested.first.quadx_finish(m.data(), a, b, tol)
+            {
+                return Ok(done);
+            }
+            let (rows, cols, y) = self.quadx_numbers(value, complex)?;
+            if rows != 1 || cols != FIRST_POINTS {
+                return Err(SIZE_ERROR.into());
+            }
+            known = Some(y);
+        }
+        let cancel = self.cancel.clone();
+        let mut f = |x: &[f64]| match known.take() {
+            Some(y) => Ok(GkBatch::quadx_exact(y)),
+            None => self
+                .quadx_row(nested.handle, point, x, &[], SIZE_ERROR, complex, out)
+                .map(GkBatch::quadx_exact),
+        };
+        let result = quadx_gk(&mut f, 1, a, b, &[], tol, &cancel)?;
         if let Some(stop) = result.stop {
             stops.push(stop);
         }
@@ -1407,6 +1794,57 @@ mod tests {
     }
 
     #[test]
+    fn first_pass_matches_the_adaptive_loop_to_the_last_bit() {
+        let pass = FirstPass::quadx_new();
+        let integrands: [fn(f64) -> f64; 7] = [
+            |x| x * x * x - 2. * x + 0.3,
+            |x| (40. * x).sin(),
+            |x| x.abs().ln(),
+            |x| if x > 0.3 { 1. } else { 0. },
+            |x| if x > 0.5 { f64::NAN } else { x },
+            |x| 1e308 * x,
+            |_| -0.,
+        ];
+        let (mut finished, mut left) = (0, 0);
+        for f in integrands {
+            for (a, b) in [(0., 1.), (1., 0.), (-3.7, 2.9), (0., 1e-8), (-1e308, 1e308)] {
+                for (abs, rel) in [(1e-10, 1e-6), (0., 1e-3), (0., 0.)] {
+                    let tol = Tolerances {
+                        rel,
+                        abs,
+                        max_intervals: 650,
+                    };
+                    let mut calls = Vec::new();
+                    let mut g = |x: &[f64]| {
+                        calls.push(x.to_vec());
+                        let values = x.iter().map(|x| C::new(f(*x), 0.)).collect();
+                        Ok(GkBatch::quadx_exact(values))
+                    };
+                    let general =
+                        quadx_gk(&mut g, 1, a, b, &[], tol, &AtomicBool::new(false)).unwrap();
+                    let mut x = Vec::new();
+                    pass.quadx_points(a, b, &mut x);
+                    let bits = |v: &[f64]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+                    assert_eq!(bits(&x), bits(&calls[0]));
+                    let y: Vec<f64> = x.iter().map(|x| f(*x)).collect();
+                    if let Some((q, errbnd)) = pass.quadx_finish(&y, a, b, tol) {
+                        finished += 1;
+                        assert!(calls.len() == 1 && general.stop.is_none());
+                        assert_eq!(
+                            bits(&[q.re, q.im, errbnd]),
+                            bits(&[general.q[0].re, general.q[0].im, general.errbnd])
+                        );
+                    } else {
+                        left += 1;
+                        assert!(calls.len() > 1 || general.stop.is_some());
+                    }
+                }
+            }
+        }
+        assert!(finished > 0 && left > 0, "{finished} {left}");
+    }
+
+    #[test]
     fn printf_formats() {
         assert_eq!(quadx_format_e(1.234e-5, 1), "1.2e-05");
         assert_eq!(quadx_format_g(0.5), "0.5");
@@ -1426,6 +1864,43 @@ mod tests {
         engine.evaluated_elements = 32 * 1024 * 1024 - 599;
         let error = engine.quadx_batch_len(150, 2).unwrap_err();
         assert!(error.contains("256 MiB evaluation budget"), "{error}");
+    }
+
+    #[test]
+    fn adaptive_mesh_keeps_accepted_components_and_limits_refinement() {
+        // Two exact constants, with inner quadrature errors on two disjoint
+        // intervals of just the second component in the first pass.
+        for max_intervals in [3, 4] {
+            let tol = Tolerances {
+                abs: 1e-8,
+                rel: 0.,
+                max_intervals,
+            };
+            let mut passes = Vec::new();
+            let mut f = |x: &[f64]| {
+                let mut values = Vec::new();
+                let mut errors = Vec::new();
+                for (i, _) in x.iter().enumerate() {
+                    values.extend([C::new(2., 1.), C::new(3., 0.)]);
+                    let reject = passes.is_empty() && matches!(i / 15, 1 | 8);
+                    errors.extend([0., if reject { 1. } else { 0. }]);
+                }
+                passes.push(x.len());
+                Ok(Some(GkBatch { values, errors }))
+            };
+            let result =
+                quadx_vadapt(&mut f, 2, vec![0., 1.], tol, &AtomicBool::new(false)).unwrap();
+            assert!((result.q[0] - C::new(2., 1.)).norm() < 1e-14);
+            assert!((result.q[1] - C::new(3., 0.)).norm() < 1e-14);
+            if max_intervals == 3 {
+                assert_eq!(passes, [150]);
+                assert!(matches!(result.stop, Some(Stop::MaxIntervals(_, 4))));
+                assert!((result.errbnd - 0.2).abs() < 1e-14);
+            } else {
+                assert_eq!(passes, [150, 60]);
+                assert!(result.stop.is_none() && result.errbnd < tol.abs);
+            }
+        }
     }
 
     #[test]

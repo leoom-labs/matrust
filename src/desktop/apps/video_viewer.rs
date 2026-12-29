@@ -1,13 +1,14 @@
 //! Clean-room video inspection. Public behavior reference:
 //! https://www.mathworks.com/help/images/ref/videoviewer-app.html
-//! One script builder serves private reads, workspace export and saved scripts.
+//! One script builder serves workspace export and saved scripts; the private
+//! reader makes the same calls, but opens a file only once.
 use super::{App, AppKind, Host, Outputs, Snapshot, field};
+use crate::egui;
 use crate::toolkits::Action;
-use eframe::egui;
 use matrust::{
     Array,
     engine::implay::{Launch, shape},
-    plot::Axes,
+    typed_array::TypedData,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -18,17 +19,15 @@ use std::{
 
 pub(crate) type OpenSlot = Arc<Mutex<Option<Launch>>>;
 pub const CACHE_CAP: usize = 64 * 1024 * 1024;
+/// Frames read from the wanted one on while the video stands still.
 const PREFETCH: usize = 4;
+/// The same while it plays, as far as the cache holds them.
+const AHEAD: usize = 8;
 const FRAME_OVERHEAD: usize = 16 * 1024;
-fn frame_bytes(elements: usize, class: &str) -> Result<usize, String> {
-    let native = match class {
-        "uint8" | "logical" => 1,
-        "uint16" => 2,
-        "single" => 4,
-        _ => 8,
-    };
-    elements
-        .checked_mul(native + 8)
+/// A frame in the cache: four bytes per pixel for the screen.
+fn frame_bytes(pixels: usize) -> Result<usize, String> {
+    pixels
+        .checked_mul(4)
         .and_then(|n| n.checked_add(FRAME_OVERHEAD))
         .ok_or_else(|| "Frame size overflow".into())
 }
@@ -167,8 +166,10 @@ pub struct Properties {
     pub format: String,
 }
 pub struct Frame {
+    #[cfg(test)]
     pub array: Array,
-    pub axes: Axes,
+    /// The frame as `imshow` draws it.
+    pub picture: Arc<egui::ColorImage>,
     bytes: usize,
 }
 #[derive(Default)]
@@ -201,6 +202,15 @@ impl Cache {
     pub fn get(&self, k: usize) -> Option<Arc<Frame>> {
         self.entries.get(&k).cloned()
     }
+    /// Makes frame `k` the last one to go; false when it is not here.
+    fn keep(&mut self, k: usize) -> bool {
+        if !self.entries.contains_key(&k) {
+            return false;
+        }
+        self.order.retain(|i| *i != k);
+        self.order.push_back(k);
+        true
+    }
 }
 pub struct Video {
     pub source: Source,
@@ -211,8 +221,26 @@ pub struct Video {
     pub sample: bool,
 }
 struct Delivery {
-    opened: Option<(Source, Properties, bool)>,
-    frames: Vec<(usize, Arc<Frame>)>,
+    source: Source,
+    properties: Properties,
+    sample: bool,
+    first: Arc<Frame>,
+}
+
+/// What the window and the running reader share. The window keeps the list up
+/// to date, so the reader never works on frames nobody waits for any more.
+#[derive(Default)]
+struct Reading {
+    /// The frames to read, the most urgent one first.
+    wanted: VecDeque<usize>,
+    /// The frame the window waits for: an error in it is shown.
+    target: usize,
+    /// The frame that is being read.
+    now: Option<usize>,
+    /// Frames that were read and not fetched yet.
+    done: Vec<(usize, Arc<Frame>)>,
+    /// A damaged frame further on; it is an error when its turn comes.
+    damaged: Option<usize>,
 }
 
 pub struct VideoViewer {
@@ -222,6 +250,9 @@ pub struct VideoViewer {
     pub fps: f64,
     pub output_name: String,
     pub replace: bool,
+    /// Names this app exported itself: exporting them again replaces nothing
+    /// of the user's.
+    own: Vec<String>,
     pub current: Option<Video>,
     pub shown: Option<Arc<Frame>>,
     pub index: usize,
@@ -241,11 +272,18 @@ pub struct VideoViewer {
     serial: u64,
     delivered: Option<u64>,
     payload: Arc<Mutex<Option<Delivery>>>,
+    reading: Arc<Mutex<Reading>>,
+    damaged: Option<usize>,
+    /// The name of the last export.
+    exported: String,
     launch_source: Option<Source>,
     anchor: Option<(f64, usize)>,
     measured: Option<(f64, usize)>,
+    /// The texture on the screen, and the frame that is in it.
+    texture: Option<(Arc<Frame>, egui::TextureHandle)>,
+    /// How many more frames a test lets the reader read.
     #[cfg(test)]
-    pub task_gate: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub task_gate: Option<Arc<std::sync::atomic::AtomicUsize>>,
     #[cfg(test)]
     pub controls: BTreeMap<&'static str, egui::Rect>,
 }
@@ -258,6 +296,7 @@ impl Default for VideoViewer {
             fps: 20.,
             output_name: "video_frame".into(),
             replace: false,
+            own: Vec::new(),
             current: None,
             shown: None,
             index: 1,
@@ -277,9 +316,13 @@ impl Default for VideoViewer {
             serial: 0,
             delivered: None,
             payload: Default::default(),
+            reading: Default::default(),
+            damaged: None,
+            exported: String::new(),
             launch_source: None,
             anchor: None,
             measured: None,
+            texture: None,
             #[cfg(test)]
             controls: BTreeMap::new(),
             #[cfg(test)]
@@ -288,6 +331,11 @@ impl Default for VideoViewer {
     }
 }
 impl VideoViewer {
+    /// The frame that is being read at this moment.
+    #[cfg(test)]
+    pub fn reads(&self) -> Option<usize> {
+        self.reading.lock().ok()?.now
+    }
     pub fn choose(&mut self, launch: Launch) {
         match launch {
             Launch::Empty => return,
@@ -345,7 +393,8 @@ impl VideoViewer {
         ) {
             return Err("That name is reserved by Video Viewer".into());
         }
-        if ws.contains(&self.output_name) && !self.replace {
+        if ws.contains(&self.output_name) && !self.replace && !self.own.contains(&self.output_name)
+        {
             return Err(format!(
                 "{} exists; choose another name or enable Replace",
                 self.output_name
@@ -384,19 +433,19 @@ impl VideoViewer {
     }
     fn toggle_play(&mut self) {
         self.playing = !self.playing;
+        self.anchor = None;
+        self.measured = None;
         if !self.playing {
             self.index = self.shown_index.max(1);
+            return;
         }
-        if self.playing
-            && self
-                .current
-                .as_ref()
-                .is_some_and(|v| self.index == v.properties.frames)
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|v| self.index == v.properties.frames)
         {
             self.index = 1;
         }
-        self.anchor = None;
-        self.measured = None;
         self.achieved_fps = 0.;
     }
     pub fn tick(&mut self, now: f64, ctx: &egui::Context) {
@@ -421,7 +470,8 @@ impl VideoViewer {
             self.playing = false;
         }
         let (since, count) = *self.measured.get_or_insert((now, 0));
-        if now > since {
+        // The first pictures alone say nothing about the rate.
+        if now - since >= 0.5 {
             self.achieved_fps = count as f64 / (now - since);
         }
         // Wake on the next frame boundary, with no accumulating decode queue.
@@ -445,7 +495,9 @@ impl VideoViewer {
                         .entries
                         .range(..=self.index)
                         .next_back()
-                        .filter(|(k, _)| **k > self.shown_index)
+                        // Behind the clock, but never back, unless the clock
+                        // itself went back: a loop or the track.
+                        .filter(|(k, _)| **k > self.shown_index || self.index < self.shown_index)
                         .map(|(k, frame)| (*k, frame.clone()))
                 } else {
                     None
@@ -460,6 +512,39 @@ impl VideoViewer {
                 *count += 1;
             }
         }
+    }
+    /// The frames to read now, the most urgent one first: from the clock on as
+    /// far as the cache holds them, without those that are there already.
+    fn missing(&mut self) -> Vec<usize> {
+        let ahead = if self.playing { AHEAD } else { PREFETCH };
+        let (playing, looping) = (self.playing, self.looping);
+        let Some(video) = &mut self.current else {
+            return Vec::new();
+        };
+        let frames = video.properties.frames;
+        // One place stays free for the frame that is replaced next.
+        let room = self
+            .shown
+            .as_ref()
+            .map_or(1, |f| (CACHE_CAP / f.bytes.max(1)).saturating_sub(1))
+            .clamp(1, ahead);
+        let mut missing = Vec::new();
+        for k in self.index..self.index + room {
+            let k = if k <= frames {
+                k
+            } else if playing && looping && k - frames < self.index {
+                k - frames
+            } else {
+                break;
+            };
+            if self.damaged == Some(k) && k != self.index {
+                break;
+            }
+            if !video.cache.keep(k) {
+                missing.push(k);
+            }
+        }
+        missing
     }
 }
 
@@ -483,9 +568,8 @@ fn properties(
                 ),
             })
         }
-        Source::File(path) => {
-            let path = super::comparison_tool::path_literal(path)?;
-            engine.execute(&format!("v = VideoReader({path}); vv_meta = [v.Height v.Width v.NumFrames v.FrameRate]; vv_format = v.VideoFormat;"))?;
+        Source::File(_) => {
+            engine.execute("vv_meta = [vv_reader.Height vv_reader.Width vv_reader.NumFrames vv_reader.FrameRate]; vv_format = vv_reader.VideoFormat;")?;
             let Some(Array::Numeric(meta)) = engine.array("vv_meta") else {
                 return Err("Missing video properties".into());
             };
@@ -495,53 +579,114 @@ fn properties(
                 width: m[1] as usize,
                 frames: m[2] as usize,
                 fps: m[3],
-                format: engine
-                    .array("vv_format")
-                    .map_or_else(|| "AVI".into(), |a| a.to_string()),
+                format: match engine.array("vv_format") {
+                    Some(Array::Character(text)) => String::from_utf16_lossy(text.units()),
+                    _ => "AVI".into(),
+                },
             })
         }
     }
 }
+/// Reads frame `k` of a source that `private` made ready.
 fn decode(engine: &mut matrust::Engine, source: &Source, k: usize) -> Result<Arc<Frame>, String> {
-    // Isolate all source names from the private display output name.
-    let output = match source {
-        Source::Variable { name, .. } if name == "vv_frame" => "vv_frame_result",
-        _ => "vv_frame",
+    let script = match source {
+        Source::File(_) => format!("vv_frame = read(vv_reader, {k});"),
+        Source::Variable { .. } => frame_script(source, k, "vv_frame", false)?,
     };
-    let script = frame_script(source, k, output, false)?;
-    let (body, functions) = super::split_local_functions(&script);
-    engine.execute(&format!("{body}imshow({output});\n{functions}"))?;
+    engine.execute(&script)?;
     let array = engine
-        .array(output)
+        .array("vv_frame")
         .ok_or("Frame script did not produce an array")?;
-    let axes = engine
+    let picture = Arc::new(picture(engine, &array)?);
+    let bytes = frame_bytes(picture.pixels.len())?;
+    if bytes > CACHE_CAP {
+        return Err("Frame exceeds the 64 MiB display cache limit".into());
+    }
+    Ok(Arc::new(Frame {
+        #[cfg(test)]
+        array,
+        picture,
+        bytes,
+    }))
+}
+/// The pixels of `vv_frame`. Bytes, as every video file has them, are the
+/// colours already; everything else is drawn by `imshow`.
+fn picture(engine: &mut matrust::Engine, array: &Array) -> Result<egui::ColorImage, String> {
+    if let Array::Typed(typed) = array
+        && let TypedData::Uint8(data) = typed.data()
+        && let Some((height, width, planes)) = match *array.dims() {
+            [height, width] => Some((height, width, [0, 0, 0])),
+            [height, width, 3] => Some((height, width, [0, 1, 2])),
+            _ => None,
+        }
+    {
+        let n = height * width;
+        let [r, g, b] = planes.map(|plane| &data[plane * n..][..n]);
+        let pixels = (0..height)
+            .flat_map(|i| (0..width).map(move |j| i + j * height))
+            .map(|at| egui::Color32::from_rgb(r[at], g[at], b[at]))
+            .collect();
+        return Ok(egui::ColorImage::new([width, height], pixels));
+    }
+    engine.execute("imshow(vv_frame);")?;
+    let axes = &engine
         .figures()
         .next()
         .ok_or("Frame did not produce an image")?
         .1
-        .axes
-        .clone();
-    // Conservative accounting: native array plus the f64 display planes,
-    // axes metadata and cache entry. Shared arrays never copy on assignment.
-    let bytes = frame_bytes(array.len(), array.class())?;
-    if bytes > CACHE_CAP {
-        return Err("Frame exceeds the 64 MiB display cache limit".into());
-    }
-    Ok(Arc::new(Frame { array, axes, bytes }))
+        .axes;
+    let image = axes
+        .extras
+        .images
+        .first()
+        .ok_or("Frame did not produce an image")?;
+    Ok(crate::figure_images::pixels(axes, image))
 }
-fn submit(
-    host: &mut Host<VideoViewer>,
-    ctx: &egui::Context,
-    source: Option<Source>,
-    open: bool,
-    k: usize,
-) {
+/// Holds the job of a test until its gate lets one more frame through.
+#[cfg(test)]
+fn pass(
+    gate: &Option<Arc<std::sync::atomic::AtomicUsize>>,
+    engine: &matrust::Engine,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if let Some(gate) = gate {
+        while gate.load(Relaxed) == 0 {
+            matrust::dsp::check_cancel(&engine.cancellation())?;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // One job runs at a time: nobody else takes this frame.
+        gate.fetch_sub(1, Relaxed);
+    }
+    Ok(())
+}
+
+/// Makes a source ready for `decode`: opens the file, or puts the array under
+/// a private name, so that none named after a display function is in the way.
+fn private(source: &Source, engine: &mut matrust::Engine) -> Result<Source, String> {
+    let source = match source {
+        Source::Variable { array, .. } => Source::Variable {
+            name: "vv_source".into(),
+            array: array.clone(),
+        },
+        Source::File(path) => Source::File(path.clone()),
+    };
+    for (name, array) in source.inputs() {
+        engine.insert_array(&name, array)?;
+    }
+    if let Source::File(path) = &source {
+        let path = super::comparison_tool::path_literal(path)?;
+        engine.execute(&format!("vv_reader = VideoReader({path});"))?;
+    }
+    Ok(source)
+}
+
+/// Opens a source and reads its first frame; None writes the sample first.
+fn submit_open(host: &mut Host<VideoViewer>, ctx: &egui::Context, source: Option<Source>) {
     host.app.serial += 1;
-    host.app.opening = open;
+    host.app.opening = true;
     let serial = host.app.serial;
     let payload = host.app.payload.clone();
     let fps = host.app.fps;
-    let known = host.app.current.as_ref().map(|v| v.properties.clone());
     #[cfg(test)]
     let gate = host.app.task_gate.clone();
     host.runner.submit_task(
@@ -549,12 +694,7 @@ fn submit(
         serial,
         Box::new(move |engine| {
             #[cfg(test)]
-            if let Some(gate) = gate {
-                while !gate.load(std::sync::atomic::Ordering::Relaxed) {
-                    matrust::dsp::check_cancel(&engine.cancellation())?;
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            }
+            pass(&gate, engine)?;
             // None writes the sample in this same job, then opens that file.
             let (source, sample) = match source {
                 None => {
@@ -563,67 +703,88 @@ fn submit(
                 }
                 Some(source) => (source, false),
             };
-            // A private input name prevents workspace arrays named after
-            // display builtins from shadowing the off-thread image probe.
-            let decode_source = match &source {
-                Source::Variable { array, .. } => Source::Variable {
-                    name: "vv_source".into(),
-                    array: array.clone(),
-                },
-                Source::File(path) => Source::File(path.clone()),
-            };
-            for (name, array) in decode_source.inputs() {
-                engine.insert_array(&name, array)?;
-            }
-            let props = if open {
-                properties(engine, &source, fps)?
-            } else {
-                known.ok_or("Open a video first")?
-            };
-            if props.frames == 0 || !props.fps.is_finite() || props.fps <= 0. {
+            let decode_source = private(&source, engine)?;
+            let properties = properties(engine, &source, fps)?;
+            let p = &properties;
+            if p.frames == 0 || !p.fps.is_finite() || p.fps <= 0. {
                 return Err("Video has no frames or valid frame rate".into());
             }
-            let channels = match &source {
-                Source::Variable { array, .. } => shape(array)?[2],
-                Source::File(_) => 3,
-            };
-            let elements = props
-                .height
-                .checked_mul(props.width)
-                .and_then(|n| n.checked_mul(channels))
-                .ok_or("Frame size overflow")?;
-            let class = match &source {
-                Source::Variable { array, .. } => array.class(),
-                Source::File(_) => "uint8",
-            };
-            if frame_bytes(elements, class)? > CACHE_CAP {
+            let pixels = p.height.checked_mul(p.width).ok_or("Frame size overflow")?;
+            if frame_bytes(pixels)? > CACHE_CAP {
                 return Err("Frame exceeds the 64 MiB display cache limit".into());
             }
-            let first = decode(engine, &decode_source, k)?;
-            let count = PREFETCH
-                .min((CACHE_CAP / first.bytes).max(1))
-                .min(props.frames - k + 1);
-            let mut frames = vec![(k, first)];
-            for index in k + 1..k + count {
-                matrust::dsp::check_cancel(&engine.cancellation())?;
-                // A later damaged frame must not discard a successfully read one.
-                match decode(engine, &decode_source, index) {
-                    Ok(frame) => frames.push((index, frame)),
-                    Err(_) => break,
-                }
-            }
+            let first = decode(engine, &decode_source, 1)?;
             matrust::dsp::check_cancel(&engine.cancellation())?;
             *payload.lock().map_err(|_| "Video delivery lock failed")? = Some(Delivery {
-                opened: open.then_some((source, props, sample)),
-                frames,
+                source,
+                properties,
+                sample,
+                first,
             });
             Ok(Outputs::new())
         }),
     );
 }
 
+/// Reads the frames of the shared list one after the other and hands over each
+/// one at once, until the list is empty.
+fn submit_read(host: &mut Host<VideoViewer>, ctx: &egui::Context, source: Source) {
+    host.app.serial += 1;
+    let serial = host.app.serial;
+    let reading = host.app.reading.clone();
+    let context = ctx.clone();
+    #[cfg(test)]
+    let gate = host.app.task_gate.clone();
+    host.runner.submit_task(
+        ctx,
+        serial,
+        Box::new(move |engine| {
+            const LOCK: &str = "Video reading lock failed";
+            let mut ready = None;
+            loop {
+                matrust::dsp::check_cancel(&engine.cancellation())?;
+                let (k, urgent) = {
+                    let mut shared = reading.lock().map_err(|_| LOCK)?;
+                    shared.now = shared.wanted.pop_front();
+                    let Some(k) = shared.now else {
+                        return Ok(Outputs::new());
+                    };
+                    (k, k == shared.target)
+                };
+                #[cfg(test)]
+                pass(&gate, engine)?;
+                if ready.is_none() {
+                    ready = Some(private(&source, engine));
+                }
+                let frame = match ready.as_ref().unwrap() {
+                    Ok(source) => decode(engine, source, k),
+                    Err(error) => Err(error.clone()),
+                };
+                let mut shared = reading.lock().map_err(|_| LOCK)?;
+                shared.now = None;
+                match frame {
+                    Ok(frame) => shared.done.push((k, frame)),
+                    Err(error) if urgent => return Err(error),
+                    // A later damaged frame must not discard those before it.
+                    Err(_) => {
+                        shared.damaged = Some(k);
+                        return Ok(Outputs::new());
+                    }
+                }
+                // The clock wakes the window for the frames read ahead.
+                let awaited = k <= shared.target;
+                drop(shared);
+                if awaited {
+                    context.request_repaint();
+                }
+            }
+        }),
+    );
+}
+
 pub(crate) fn refresh(host: &mut Host<VideoViewer>, ctx: &egui::Context, ws: &Snapshot) {
     host.set_folder(ws.folder());
+    host.tell_exports(ws);
     host.runner.poll(ctx);
     if host.app.delivered != host.runner.key()
         && let Some(result) = host.runner.result()
@@ -633,31 +794,37 @@ pub(crate) fn refresh(host: &mut Host<VideoViewer>, ctx: &egui::Context, ws: &Sn
             Ok(_) => {
                 let delivery = host.app.payload.lock().ok().and_then(|mut s| s.take());
                 if let Some(delivery) = delivery {
-                    if let Some((source, properties, sample)) = delivery.opened {
-                        if sample && let Source::File(path) = &source {
-                            host.app.file_source = true;
-                            host.app.path = path.clone();
-                            host.app.launch_source = None;
-                        }
-                        host.app.current = Some(Video {
-                            source,
-                            properties,
-                            cache: Cache::default(),
-                            sample,
-                        });
-                        host.app.index = 1;
-                        host.app.shown_index = 0;
-                        host.app.playing = false;
-                        host.app.anchor = None;
+                    let Delivery {
+                        source,
+                        properties,
+                        sample,
+                        first,
+                    } = delivery;
+                    let app = &mut host.app;
+                    if sample && let Source::File(path) = &source {
+                        app.file_source = true;
+                        app.path = path.clone();
+                        app.launch_source = None;
                     }
-                    if let Some(video) = &mut host.app.current {
-                        for (k, frame) in delivery.frames {
-                            video.cache.insert(k, frame);
-                        }
-                    }
-                    host.app.error = None;
-                    host.run_error = None;
+                    let mut cache = Cache::default();
+                    cache.insert(1, first);
+                    app.current = Some(Video {
+                        source,
+                        properties,
+                        cache,
+                        sample,
+                    });
+                    app.reading = Default::default();
+                    app.damaged = None;
+                    app.index = 1;
+                    app.shown_index = 0;
+                    app.playing = false;
+                    app.anchor = None;
+                    app.measured = None;
+                    app.achieved_fps = 0.;
                 }
+                host.app.error = None;
+                host.run_error = None;
             }
             Err(error) => {
                 host.app.error = Some(error.clone());
@@ -666,25 +833,37 @@ pub(crate) fn refresh(host: &mut Host<VideoViewer>, ctx: &egui::Context, ws: &Sn
         }
         host.app.opening = false;
     }
+    let app = &mut host.app;
+    if let Some(video) = &mut app.current
+        && let Ok(mut shared) = app.reading.lock()
+    {
+        for (k, frame) in shared.done.drain(..) {
+            video.cache.insert(k, frame);
+        }
+        app.damaged = shared.damaged;
+    }
     let now = ctx.input(|i| i.time);
     host.app.tick(now, ctx);
+    // While it plays the clock draws the window often enough.
+    host.runner.rest = host.app.playing.then_some(Duration::from_secs(1));
     host.app.display_cached();
     let sample = std::mem::take(&mut host.app.sample_requested);
     let open = std::mem::take(&mut host.app.open_requested);
     if sample || open {
         host.runner.stop();
         host.app.delivered = None;
+        host.app.reading = Default::default();
         *host.app.payload.lock().unwrap() = None;
         if sample {
             host.app.error = None;
             host.run_error = None;
-            submit(host, ctx, None, true, 1);
+            submit_open(host, ctx, None);
         } else {
             match host.app.draft_source(ws) {
                 Ok(source) => {
                     host.app.error = None;
                     host.run_error = None;
-                    submit(host, ctx, Some(source), true, 1);
+                    submit_open(host, ctx, Some(source));
                 }
                 Err(error) => {
                     host.run_error = Some(error.clone());
@@ -692,20 +871,42 @@ pub(crate) fn refresh(host: &mut Host<VideoViewer>, ctx: &egui::Context, ws: &Sn
                 }
             }
         }
-    } else if !host.runner.running()
-        && host.app.current.is_some()
-        && host.app.shown_index != host.app.index
-    {
-        // One in-flight batch, no queued seeks. Time continues while decoding;
-        // completion displays only the newest target and skips stale frames.
-        let source = host.app.current.as_ref().unwrap().source.clone();
-        // A failed target is retried by another transport action, not every UI frame.
-        if host.app.error.is_none() {
-            submit(host, ctx, Some(source), false, host.app.index);
-        }
+    } else if !host.app.opening {
+        read_ahead(host, ctx);
     }
     host.app.running = host.runner.running();
 }
+
+/// Tells the reader what is wanted now, and starts one when there is enough to
+/// read. Time goes on while it reads: a reader that is too slow leaves frames
+/// out, and every picture it finishes is shown.
+fn read_ahead(host: &mut Host<VideoViewer>, ctx: &egui::Context) {
+    let mut missing = host.app.missing();
+    let app = &mut host.app;
+    let target = app.index;
+    let running = host.runner.running();
+    if let Ok(mut shared) = app.reading.lock() {
+        if !running {
+            shared.now = None;
+        }
+        missing.retain(|k| Some(*k) != shared.now && shared.done.iter().all(|(d, _)| d != k));
+        shared.target = target;
+        shared.wanted.clear();
+        shared.wanted.extend(&missing);
+    }
+    // A reader starts with an engine of its own: not for every single frame.
+    let enough = if app.playing { AHEAD / 2 } else { 1 };
+    // A failed target is retried by another transport action, not every UI frame.
+    if (missing.len() >= enough || missing.first() == Some(&target))
+        && app.error.is_none()
+        && !running
+        && let Some(video) = &app.current
+    {
+        let source = video.source.clone();
+        submit_read(host, ctx, source);
+    }
+}
+
 pub(crate) fn stop(host: &mut Host<VideoViewer>) {
     host.runner.stop();
     host.app.delivered = None;
@@ -715,6 +916,7 @@ pub(crate) fn stop(host: &mut Host<VideoViewer>) {
     host.app.open_requested = false;
     host.app.sample_requested = false;
     host.app.anchor = None;
+    host.app.reading = Default::default();
     *host.app.payload.lock().unwrap() = None;
     host.message = "Cancelled; previous video retained".into();
 }
@@ -722,6 +924,9 @@ pub(crate) fn stop(host: &mut Host<VideoViewer>) {
 impl App for VideoViewer {
     fn kind(&self) -> AppKind {
         AppKind::VideoViewer
+    }
+    fn own_exports(&mut self, names: Vec<String>) {
+        self.own = names;
     }
     fn script(&self, ws: &Snapshot) -> Result<String, String> {
         let name = self.output(ws)?;
@@ -828,8 +1033,20 @@ impl App for VideoViewer {
         let width = ui.available_width().max(64.);
         let height = (ui.available_height() - 128.).max(240.);
         if let Some(frame) = &self.shown {
-            let h = frame.array.dims()[0] as f32;
-            let w = frame.array.dims()[1] as f32;
+            let [w, h] = frame.picture.size.map(|n| n as f32);
+            let options = egui::TextureOptions::NEAREST;
+            let texture = match self.texture.take() {
+                Some((drawn, texture)) if Arc::ptr_eq(&drawn, frame) => texture,
+                Some((_, mut texture)) => {
+                    texture.set(frame.picture.clone(), options);
+                    texture
+                }
+                None => ui
+                    .ctx()
+                    .load_texture("matrust-video", frame.picture.clone(), options),
+            };
+            let id = texture.id();
+            self.texture = Some((frame.clone(), texture));
             let scale = if self.fit {
                 (width / w).min(height / h).max(0.001)
             } else {
@@ -841,8 +1058,7 @@ impl App for VideoViewer {
                 .max_height(height)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let id = egui::Id::new("video_frame_image");
-                    egui_plot::Plot::new(id)
+                    crate::response_plot::new_picture("video_frame_image")
                         .width(size.x)
                         .height(size.y)
                         .show_axes([false, false])
@@ -858,7 +1074,14 @@ impl App for VideoViewer {
                                 [0.5, 0.5],
                                 [w as f64 + 0.5, h as f64 + 0.5],
                             ));
-                            crate::figure_images::add(plot, &frame.axes, id);
+                            let center = egui_plot::PlotPoint::new(
+                                (w as f64 + 1.) / 2.,
+                                (h as f64 + 1.) / 2.,
+                            );
+                            plot.image(
+                                egui_plot::PlotImage::new("", id, center, egui::vec2(w, h))
+                                    .allow_hover(false),
+                            );
                         });
                 });
         } else {
@@ -915,14 +1138,19 @@ impl App for VideoViewer {
                 egui::vec2(ui.available_width(), 24.),
                 egui::Sense::click_and_drag(),
             );
-            r.widget_info(|| {
-                egui::WidgetInfo::slider(ui.is_enabled(), self.index as f64, "Frame track")
-            });
+            // The place of the picture on the screen; a stopped video follows
+            // the hand, and says which frame it still reads.
+            let at = if self.playing {
+                self.shown_index.max(1)
+            } else {
+                self.index
+            };
+            r.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), at as f64, "Frame track"));
             self.record("Track", &r);
             let rail = rect.shrink2(egui::vec2(8., 8.));
             let palette = crate::tokens::palette(ui.ctx());
             ui.painter().rect_filled(rail, 4., palette.surface);
-            let fraction = (self.index - 1) as f32 / frames.saturating_sub(1).max(1) as f32;
+            let fraction = (at - 1) as f32 / frames.saturating_sub(1).max(1) as f32;
             let x = rail.left() + fraction * rail.width();
             ui.painter()
                 .circle_filled(egui::pos2(x, rect.center().y), 6., palette.accent);
@@ -972,21 +1200,15 @@ impl App for VideoViewer {
                     self.error = None;
                 }
             }
-            ui.label(format!(
-                "{} / {}    {:.3} s    {:.1} fps achieved",
-                self.index,
-                frames,
-                (self.index - 1) as f64 / fps,
-                self.achieved_fps
-            ));
-            if self.shown_index != self.index {
-                crate::tokens::helper(
-                    ui,
-                    format!(
-                        "Showing frame {} while reading {}",
-                        self.shown_index, self.index
-                    ),
-                );
+            // The number always belongs to the picture above it.
+            let shown = self.shown_index.max(1);
+            let mut counter = format!("{shown} / {frames}    {:.3} s", (shown - 1) as f64 / fps);
+            if self.achieved_fps > 0. {
+                counter += &format!("    {:.1} fps achieved", self.achieved_fps);
+            }
+            ui.label(counter);
+            if !self.playing && self.shown_index != self.index && self.error.is_none() {
+                crate::tokens::helper(ui, format!("Reading frame {}…", self.index));
             }
         });
     }
@@ -1027,6 +1249,7 @@ pub(crate) fn show(
     busy: bool,
     action: &mut Option<Action>,
 ) {
+    host.publish(ui, ws, busy);
     refresh(host, ui.ctx(), ws);
     let mut export = false;
     let mut generate = false;
@@ -1050,16 +1273,21 @@ pub(crate) fn show(
             let r = ui.add_enabled(ready, egui::Button::new("Generate script"));
             host.app.record("Generate script", &r);
             generate = r.clicked();
-            if let Err(error) = result {
-                crate::tokens::helper(ui, error);
-            }
             if !host.message.is_empty() {
                 crate::tokens::helper(ui, &host.message);
+            }
+            if let Err(error) = result {
+                // After an export its name exists: the result, not a mistake.
+                let name = &host.app.output_name;
+                let own = !host.app.replace && host.app.exported == *name && ws.contains(name);
+                let next = "Another export needs a new name or Replace";
+                crate::tokens::helper(ui, if own { next } else { error.as_str() });
             }
         }
     });
     if export {
         *action = host.export(ws);
+        host.app.exported.clone_from(&host.app.output_name);
     }
     if generate {
         *action = host.generate(ws, super::now());
@@ -1086,7 +1314,7 @@ fn pick_path(ws: &Snapshot) -> Option<String> {
     }
     #[cfg(not(test))]
     {
-        let mut dialog = rfd::FileDialog::new()
+        let mut dialog = crate::file_dialogs::FileDialog::new()
             .add_filter("AVI video", &["avi"])
             .add_filter("All files", &["*"]);
         if let Some(folder) = ws.folder() {

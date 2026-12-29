@@ -5,12 +5,51 @@ import { plainCodeHash } from '../../../lib/share';
 export function getStaticPaths() { return functions.map(fn => ({ params: { name: fn.name }, props: { fn } })); }
 interface Props { fn: FunctionHelp; }
 const { fn } = Astro.props;
+const plainDescription = fn.summary.replace(/`([^`\r\n]+)`/g, '$1');
 ---
-<Base title={`${fn.name} — Function reference`} description={fn.summary}>
+<Base title={`${fn.name} — Function reference`} description={plainDescription}>
   <article class="container page-body">
-    <div class="page-heading"><p class="breadcrumbs"><a href="/docs/">Docs</a> / <a href="/docs/#functions">Functions</a></p><p class="eyebrow">FUNCTION REFERENCE</p><h1>{fn.name}</h1><p>{fn.summary}</p></div>
-    <div class="actions">{fn.example && <a class="button primary" href={`/try/${plainCodeHash(fn.example)}`}>Try it</a>}<a href="https://github.com/leoom-labs/matrust/blob/main/assets/help/functions.md">View source help →</a></div>
+    <div class="page-heading reference-heading">
+      <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/docs/">Docs</a><span aria-hidden="true">/</span><a href="/docs/#functions">Functions</a></nav>
+      <p class="eyebrow">FUNCTION REFERENCE</p>
+      <h1>{fn.name.split(/(?<=\.)|(?<=[a-z])(?=[A-Z])/).map((part, i) => <>{i > 0 && <wbr />}{part}</>)}</h1>
+      <p set:html={fn.summaryHtml} />
+    </div>
+    <div class="actions">
+      {fn.tryExample && <a class="button primary" href={`/try/${plainCodeHash(fn.tryExample)}`}>Try it</a>}
+      {!fn.tryExample && fn.localRunNote && <a class="button" href="/download/">Download MatRust</a>}
+      <a href="https://github.com/leoom-labs/matrust/blob/main/assets/help/functions.md">View source help →</a>
+    </div>
+    {!fn.tryExample && fn.localRunNote && (
+      <p class="local-run-note" role="note">
+        <strong>Run locally:</strong> {fn.localRunNote}
+      </p>
+    )}
     <div class="prose function-help" set:html={fn.html} />
-    <p class="section-note">These are the engine’s help pages. Each page keeps its compatibility notes. File operations are unavailable in the browser.</p>
+    <p class="section-note">These are the engine’s help pages. Each page keeps its compatibility notes. Browser examples run without local file, shell, debugger, dialog, or direct network access.</p>
   </article>
 </Base>
+
+<style>
+  .local-run-note {
+    max-width: 68ch;
+    margin: 16px 0 0;
+    padding: 12px 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 0.9375rem;
+    line-height: 1.5;
+  }
+  .reference-heading :global(code),
+  .function-help :global(:not(pre) > code) {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.1em 0.35em;
+  }
+  .function-help :global(pre) {
+    white-space: break-spaces;
+  }
+</style>

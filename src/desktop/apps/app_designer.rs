@@ -3,6 +3,8 @@
 //! source of truth — no second model copy.
 #[path = "app_designer/canvas.rs"]
 mod canvas;
+#[path = "app_designer/containers.rs"]
+mod containers;
 #[path = "app_designer/inspector.rs"]
 mod inspector;
 
@@ -11,8 +13,10 @@ use crate::{theme::ThemedScrollArea, tokens, toolkits::Action};
 use eframe::egui::{self, RichText, Stroke};
 use matrust::engine::app_designer_model::{
     self, AppCallback, AppComponent, AppComponentKind, AppDesignerLaunch, AppGridTrack,
-    AppLoadResult, AppModel, AppProblem, AppValue, GridSpanSpec,
+    AppLoadResult, AppModel, AppProblem, AppPropertyValue, AppValue, GridSpanSpec,
+    placement::format_track_list,
 };
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -36,9 +40,33 @@ pub struct ReadOnlyState {
     pub reason: String,
 }
 
+/// What waits until unsaved changes are saved or given up.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Leaving {
+    Close,
+    /// Another app takes the place of this one.
+    Replace(Box<AppDesignerLaunch>),
+}
+
+impl Leaving {
+    /// The word after "Save &" and "Discard &", and the end of the question.
+    fn words(&self) -> (&'static str, String) {
+        match self {
+            Self::Close => ("Close", "closing".into()),
+            Self::Replace(launch) => match launch.as_ref() {
+                AppDesignerLaunch::New => ("New", "starting a new app".into()),
+                AppDesignerLaunch::OpenFile { path, .. } => {
+                    let name = path.file_name().unwrap_or(path.as_os_str());
+                    ("Open", format!("opening {}", name.to_string_lossy()))
+                }
+            },
+        }
+    }
+}
+
 /// Draft buffers for the currently selected item in the inspector.
 #[derive(Default)]
-pub(super) struct InspectorDrafts {
+pub(crate) struct InspectorDrafts {
     pub for_target: Option<String>,
     pub class_name: String,
     pub name: String,
@@ -53,6 +81,12 @@ pub(super) struct InspectorDrafts {
     pub limits_min: String,
     pub limits_max: String,
     pub column_name: String,
+    pub position: String,
+    pub row_height: String,
+    pub column_width: String,
+    /// The value before the items or limits were typed. A half-typed list may not
+    /// hold it, the whole one can.
+    pub(super) wanted_value: Option<AppPropertyValue>,
     pub cb_rename_target: Option<String>,
     pub cb_rename_draft: String,
 }
@@ -72,16 +106,22 @@ pub struct AppDesigner {
     /// edit happened after its code was generated.
     pub(super) edit_generation: u64,
     pub(super) save_generation: Option<u64>,
-    pub close_confirm: bool,
+    /// Asked because of unsaved changes, waiting for the answer.
+    pub leaving: Option<Leaving>,
     pub read_only: Option<ReadOnlyState>,
     pub saving: bool,
     pub save_as_requested: bool,
     pub run_after_save: bool,
-    pub close_after_save: bool,
+    /// What follows when the save under way is complete.
+    pub leave_after_save: Option<Leaving>,
+    /// The app whose start was asked for and has not ended.
+    pub(super) starting: Option<String>,
+    /// The open tab of each tab group on the canvas.
+    pub(super) shown_tabs: BTreeMap<String, String>,
     pub message: String,
     pub last_error: Option<String>,
     pub focus_callback: Option<String>,
-    pub(super) drafts: InspectorDrafts,
+    pub(crate) drafts: InspectorDrafts,
 }
 
 impl Default for AppDesigner {
@@ -106,12 +146,14 @@ impl AppDesigner {
             dirty: false,
             edit_generation: 0,
             save_generation: None,
-            close_confirm: false,
+            leaving: None,
             read_only: None,
             saving: false,
             save_as_requested: false,
             run_after_save: false,
-            close_after_save: false,
+            leave_after_save: None,
+            starting: None,
+            shown_tabs: BTreeMap::new(),
             message: String::new(),
             last_error: None,
             focus_callback: None,
@@ -139,16 +181,32 @@ impl AppDesigner {
     pub fn open_save_path_fallback(&mut self, default_path: PathBuf, reason: String) {
         self.save_path_prompt = Some(default_path.to_string_lossy().into_owned());
         self.focus_save_path = true;
-        let action_word = if self.run_after_save {
-            "save and run"
-        } else if self.close_after_save {
-            "save and close"
-        } else {
-            "save"
+        let action_word = match &self.leave_after_save {
+            _ if self.run_after_save => "save and run",
+            Some(Leaving::Close) => "save and close",
+            Some(Leaving::Replace(_)) => "save and go on",
+            None => "save",
         };
         self.set_error(format!(
             "Could not open a save dialog: {reason}. Enter a .m path above and press Enter to {action_word}."
         ));
+    }
+
+    /// The save dialog was closed without a file: nothing is saved, and what was to
+    /// follow does not.
+    pub fn on_save_cancelled(&mut self) {
+        self.run_after_save = false;
+        self.leave_after_save = None;
+        self.clear_status();
+    }
+
+    /// The run that starts the app has ended.
+    pub fn on_started(&mut self, error: Option<&String>) {
+        if let Some(name) = self.starting.take()
+            && let Some(error) = error
+        {
+            self.set_error(format!("{name} did not start: {error}"));
+        }
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -171,6 +229,15 @@ impl AppDesigner {
         *self = Self::new_app();
     }
 
+    /// Shows another app; asks first when this one has unsaved changes.
+    pub fn open_launch(&mut self, launch: AppDesignerLaunch) {
+        if self.is_dirty() {
+            self.leaving = Some(Leaving::Replace(Box::new(launch)));
+        } else {
+            self.load_launch(launch);
+        }
+    }
+
     pub fn load_launch(&mut self, launch: AppDesignerLaunch) {
         match launch {
             AppDesignerLaunch::New => {
@@ -186,12 +253,14 @@ impl AppDesigner {
     pub fn load_file_result(&mut self, path: PathBuf, result: AppLoadResult) {
         self.placing = None;
         self.dragging = None;
-        self.close_confirm = false;
+        self.leaving = None;
         self.pending_save_path = None;
         self.save_path_prompt = None;
         self.focus_save_path = false;
         self.run_after_save = false;
-        self.close_after_save = false;
+        self.leave_after_save = None;
+        self.starting = None;
+        self.shown_tabs.clear();
         self.last_error = None;
         self.focus_callback = None;
         // A save still in flight belongs to the previous model.
@@ -249,7 +318,7 @@ impl AppDesigner {
     pub fn on_save_error(&mut self, err: String) {
         self.saving = false;
         self.run_after_save = false;
-        self.close_after_save = false;
+        self.leave_after_save = None;
         self.set_error(err);
     }
 
@@ -263,6 +332,10 @@ impl AppDesigner {
         }
         self.drafts.for_target = Some(target_key);
         self.drafts.class_name = self.model.class_name.clone();
+        if let Some(grid) = &self.model.grid {
+            self.drafts.row_height = format_track_list(&grid.row_height);
+            self.drafts.column_width = format_track_list(&grid.column_width);
+        }
 
         if let Selection::Component(ref name) = self.selection
             && let Some(comp) = self.model.component(name)
@@ -291,6 +364,8 @@ impl AppDesigner {
                 self.drafts.limits_min = "0".into();
                 self.drafts.limits_max = "100".into();
             }
+            self.drafts.position = comp.position.map(|x| x.to_string()).join(", ");
+            self.drafts.wanted_value = self.model.get_property(name, "Value");
             match comp.props.value.as_ref() {
                 Some(AppValue::Number(n)) => {
                     self.drafts.value_num = format!("{n}");
@@ -346,6 +421,66 @@ impl AppDesigner {
         }
     }
 
+    /// Adds a component to a container; `at` is the place in it, see `position_in`.
+    pub(super) fn place_component_in(
+        &mut self,
+        kind: AppComponentKind,
+        container: &str,
+        at: [f64; 2],
+    ) {
+        let Some(parent) = self.model.component(container) else {
+            return;
+        };
+        if self.read_only.is_some() {
+            return;
+        }
+        let name = self.model.next_component_name(kind);
+        let mut comp = AppComponent::new(name.clone(), kind)
+            .with_parent(container)
+            .with_position(self.model.position_in(parent, kind, at));
+        apply_default_props(&mut comp);
+        if kind == AppComponentKind::RadioButton {
+            // One button of a group is always chosen, the first at the start.
+            let first = self.model.children_of(container).next().is_none();
+            comp.props.value = first.then_some(AppValue::Bool(true));
+        }
+        match self.model.add_component(comp) {
+            Ok(()) => {
+                self.selection = Selection::Component(name.clone());
+                self.placing = None;
+                self.mark_dirty();
+                self.set_notice(format!(
+                    "Placed {} '{name}' in {container}",
+                    kind.display_name()
+                ));
+                self.sync_drafts(true);
+            }
+            Err(err) => self.set_error(err),
+        }
+    }
+
+    /// Takes a component from the palette, or puts it back.
+    fn take_from_palette(&mut self, kind: AppComponentKind) {
+        self.view = DesignerView::Design;
+        let group = match kind {
+            AppComponentKind::Tab => AppComponentKind::TabGroup,
+            AppComponentKind::RadioButton => AppComponentKind::ButtonGroup,
+            _ => kind,
+        };
+        if self.placing == Some(kind) {
+            self.placing = None;
+        } else if group != kind && !self.model.components.iter().any(|c| c.kind == group) {
+            self.placing = None;
+            self.set_error(format!(
+                "A {} goes into a {group}. Place a {group} first.",
+                kind.display_name(),
+                group = group.display_name()
+            ));
+        } else {
+            self.placing = Some(kind);
+        }
+    }
+
     pub(super) fn delete_selected_component(&mut self) {
         if self.read_only.is_some() {
             return;
@@ -392,7 +527,7 @@ impl AppDesigner {
         &mut self,
         save_as: bool,
         run_after: bool,
-        close_after: bool,
+        leave_after: Option<Leaving>,
         action: &mut Option<Action>,
     ) {
         // A typed fallback path only applies to this save; a refused save must not keep it.
@@ -422,7 +557,7 @@ impl AppDesigner {
                 self.pending_save_path = pending;
                 self.save_as_requested = save_as;
                 self.run_after_save = run_after;
-                self.close_after_save = close_after;
+                self.leave_after_save = leave_after;
                 *action = Some(Action::SaveAppScript(AppKind::AppDesigner, code));
             }
             Err(err) => {
@@ -447,7 +582,7 @@ impl AppDesigner {
         if !read_only && !busy && !self.saving {
             let save_shortcut = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S));
             if save_shortcut {
-                self.trigger_save(false, false, false, action);
+                self.trigger_save(false, false, None, action);
             }
             let delete_pressed = self.view == DesignerView::Design
                 && !ctx.egui_wants_keyboard_input()
@@ -506,7 +641,7 @@ impl AppDesigner {
                             .min_size(egui::vec2(56.0, tokens::CONTROL)),
                         );
                         if run_btn.clicked() {
-                            self.trigger_save(false, true, false, action);
+                            self.trigger_save(false, true, None, action);
                         }
                         if ui
                             .add_enabled(
@@ -517,7 +652,7 @@ impl AppDesigner {
                             )
                             .clicked()
                         {
-                            self.trigger_save(true, false, false, action);
+                            self.trigger_save(true, false, None, action);
                         }
                         if ui
                             .add_enabled(
@@ -528,7 +663,7 @@ impl AppDesigner {
                             )
                             .clicked()
                         {
-                            self.trigger_save(false, false, false, action);
+                            self.trigger_save(false, false, None, action);
                         }
                         if ui
                             .add_enabled(
@@ -539,14 +674,15 @@ impl AppDesigner {
                             )
                             .clicked()
                         {
-                            self.reset_new();
+                            self.open_launch(AppDesignerLaunch::New);
                         }
                     });
                 });
             });
 
-        // Unsaved changes close confirmation banner.
-        if self.close_confirm {
+        // Asks before unsaved changes are lost.
+        if let Some(leaving) = self.leaving.clone() {
+            let (word, before) = leaving.words();
             egui::Panel::top("app_designer_close_confirm")
                 .frame(
                     egui::Frame::new()
@@ -558,23 +694,24 @@ impl AppDesigner {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new(format!(
-                                "Unsaved changes in {}. Save before closing?",
+                                "Unsaved changes in {}. Save before {before}?",
                                 self.model.class_name
                             ))
                             .strong()
                             .color(p.text),
                         );
-                        if ui.button("Save & Close").clicked() {
-                            self.close_confirm = false;
-                            self.trigger_save(false, false, true, action);
-                        }
-                        if ui.button("Discard & Close").clicked() {
-                            self.close_confirm = false;
+                        if ui.button(format!("Save & {word}")).clicked() {
+                            self.leaving = None;
+                            self.trigger_save(false, false, Some(leaving), action);
+                        } else if ui.button(format!("Discard & {word}")).clicked() {
+                            self.leaving = None;
                             self.dirty = false;
-                            *action = Some(Action::CloseAppDesigner);
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.close_confirm = false;
+                            match leaving {
+                                Leaving::Close => *action = Some(Action::CloseAppDesigner),
+                                Leaving::Replace(launch) => self.load_launch(*launch),
+                            }
+                        } else if ui.button("Cancel").clicked() {
+                            self.leaving = None;
                         }
                     });
                 });
@@ -585,14 +722,12 @@ impl AppDesigner {
             let mut submit_path: Option<String> = None;
             let mut cancel_prompt = false;
             let run_after = self.run_after_save;
-            let close_after = self.close_after_save;
+            let leave_after = self.leave_after_save.clone();
             let focus_now = std::mem::take(&mut self.focus_save_path);
-            let save_label = if run_after {
-                "Save & Run"
-            } else if close_after {
-                "Save & Close"
-            } else {
-                "Save Path"
+            let save_label = match &leave_after {
+                _ if run_after => "Save & Run".into(),
+                Some(leaving) => format!("Save & {}", leaving.words().0),
+                None => String::from("Save Path"),
             };
             egui::Panel::top("app_designer_save_path_bar")
                 .frame(
@@ -606,7 +741,7 @@ impl AppDesigner {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = tokens::S;
                             ui.label(RichText::new("Save path (.m):").color(p.text));
-                            let btn_reserve = if run_after || close_after {
+                            let btn_reserve = if run_after || leave_after.is_some() {
                                 176.0
                             } else {
                                 156.0
@@ -622,7 +757,7 @@ impl AppDesigner {
                             }
                             let enter = (resp.lost_focus() || resp.has_focus())
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if enter || ui.button(save_label).clicked() {
+                            if enter || ui.button(&save_label).clicked() {
                                 submit_path = Some(draft.clone());
                             }
                             if ui.button("Cancel").clicked()
@@ -637,9 +772,7 @@ impl AppDesigner {
             if cancel_prompt {
                 self.save_path_prompt = None;
                 self.pending_save_path = None;
-                self.run_after_save = false;
-                self.close_after_save = false;
-                self.clear_status();
+                self.on_save_cancelled();
             } else if let Some(raw) = submit_path {
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
@@ -651,7 +784,7 @@ impl AppDesigner {
                     }
                     self.pending_save_path = Some(path);
                     self.save_path_prompt = None;
-                    self.trigger_save(false, run_after, close_after, action);
+                    self.trigger_save(false, run_after, leave_after, action);
                 }
             }
         }
@@ -868,8 +1001,7 @@ impl AppDesigner {
                                 })
                                 .inner;
                             if resp.clicked() {
-                                self.placing = if active { None } else { Some(kind) };
-                                self.view = DesignerView::Design;
+                                self.take_from_palette(kind);
                             }
                             if idx % 2 == 1 {
                                 ui.end_row();
@@ -886,8 +1018,7 @@ impl AppDesigner {
                             .min_size(egui::vec2(inner_w, tokens::COMPACT_ROW)),
                     );
                     if resp.clicked() {
-                        self.placing = if active { None } else { Some(kind) };
-                        self.view = DesignerView::Design;
+                        self.take_from_palette(kind);
                     }
                 }
             }
@@ -946,6 +1077,7 @@ impl AppDesigner {
             if changed {
                 self.mark_dirty();
                 self.clear_status();
+                self.sync_drafts(true);
             }
             ui.add_space(tokens::S);
             ui.separator();
@@ -972,24 +1104,25 @@ impl AppDesigner {
             self.sync_drafts(true);
         }
 
-        #[allow(clippy::type_complexity)]
-        let comp_items: Vec<(String, &'static str, Option<(GridSpanSpec, GridSpanSpec)>)> = self
+        let comp_items: Vec<(String, String)> = self
             .model
             .components
             .iter()
             .map(|c| {
-                let cell = c.grid_row.zip(c.grid_column);
-                (c.name.clone(), c.kind.display_name(), cell)
+                let place = match (c.grid_row.zip(c.grid_column), &c.parent) {
+                    (Some((r, c)), _) => {
+                        format!(" ({},{})", format_span_input(r), format_span_input(c))
+                    }
+                    (None, Some(parent)) => format!(" in {parent}"),
+                    (None, None) => String::new(),
+                };
+                let label = format!("{} · {}{place}", c.name, c.kind.display_name());
+                (c.name.clone(), label)
             })
             .collect();
 
-        for (name, kind_label, cell) in comp_items {
+        for (name, label) in comp_items {
             let selected = self.selection == Selection::Component(name.clone());
-            let loc = match cell {
-                Some((r, c)) => format!(" ({},{})", format_span_input(r), format_span_input(c)),
-                None => String::new(),
-            };
-            let label = format!("{name} · {kind_label}{loc}");
             if ui
                 .add(
                     egui::Button::selectable(selected, label)
@@ -1177,7 +1310,7 @@ pub(crate) fn receive_open(workspace: &mut crate::Workspace) {
         return;
     }
     if let Some(launch) = launch {
-        workspace.toolkits.apps.app_designer.load_launch(launch);
+        workspace.toolkits.apps.app_designer.open_launch(launch);
         workspace.open_app(crate::toolkits::Tool::App(AppKind::AppDesigner));
     }
 }

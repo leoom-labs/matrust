@@ -40,7 +40,8 @@ const NAMES: &[&str] = &[
 const NOT_ENOUGH: &str = "Not enough input arguments.";
 const TOO_MANY: &str = "Too many input arguments.";
 const OUT_OF_RANGE: &str = "Out of range subscript.";
-const INCONSISTENT: &str = "Dimensions of matrices being concatenated are not consistent.";
+pub(super) const INCONSISTENT: &str =
+    "Dimensions of matrices being concatenated are not consistent.";
 const SIZE_VECTOR: &str = "Size vector must have at least 2 elements.";
 const MAX_DIMENSIONS: usize = 32;
 

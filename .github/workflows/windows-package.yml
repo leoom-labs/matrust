@@ -36,7 +36,7 @@ jobs:
         shell: pwsh
         run: |
           python -m venv tools/v73-python
-          tools/v73-python/Scripts/python -m pip install --quiet 'cmake==4.4.4' 'ninja>=1.13,<1.14'
+          tools/v73-python/Scripts/python -m pip install --quiet 'cmake==4.4.4' 'ninja==1.13.2'
       - name: Package
         shell: pwsh
         run: ./scripts/package.ps1

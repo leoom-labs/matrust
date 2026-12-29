@@ -363,7 +363,7 @@ fn light_static_fig_export_preserves_explicit_canvas_and_never_mutates_source() 
         let dark_before = dark.clone();
         std::fs::write(&path, b"preserved destination").unwrap();
         let error = files::save_figure(&path, dark).unwrap_err();
-        assert!(error.contains("MFIG"), "{error}");
+        assert!(error.contains("save as .mrfig"), "{error}");
         assert_eq!(std::fs::read(&path).unwrap(), b"preserved destination");
         assert!(dark_before.same_snapshot(dark));
     }

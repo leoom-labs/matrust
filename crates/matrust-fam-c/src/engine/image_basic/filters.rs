@@ -3,7 +3,7 @@
 //! large images split their output columns over the worker pool.
 use super::{Img, Kind, POLL, cancelled, image, numbers, poll_column, text, to_value};
 use crate::engine::{Engine, Value};
-use crate::{Matrix, Result};
+use crate::{Array, LogicalMatrix, Matrix, Result, TypedArray, typed_array::TypedData};
 use rayon::prelude::*;
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
@@ -191,6 +191,82 @@ pub(crate) fn source(s: i64, n: usize, boundary: Boundary) -> Option<usize> {
     })
 }
 
+/// A constant integral kernel is separable. When the absolute sum bound
+/// fits exactly, two sliding sums preserve every result of the direct loop.
+/// Reuse the padded plane for the first pass, including the horizontal halo.
+fn integer_box_correlation(
+    engine: &Engine,
+    padded: &mut [f64],
+    kernel: &[f64],
+    (kh, kw): (usize, usize),
+    (oh, ow): (usize, usize),
+) -> Result<Option<Vec<f64>>> {
+    if kernel.len() < 81 || oh == 0 || ow == 0 {
+        return Ok(None);
+    }
+    let weight = kernel[0];
+    if weight == 0. || weight.fract() != 0. {
+        return Ok(None);
+    }
+    for block in kernel.chunks(POLL) {
+        cancelled(&engine.cancel)?;
+        if block.iter().any(|&k| k != weight) {
+            return Ok(None);
+        }
+    }
+    let limit = (1u64 << 52) as f64 / kernel.len() as f64 / weight.abs();
+    for block in padded.chunks(POLL) {
+        cancelled(&engine.cancel)?;
+        if block.iter().any(|x| x.fract() != 0. || x.abs() > limit) {
+            return Ok(None);
+        }
+    }
+    let ph = oh + kh - 1;
+    for (j, col) in padded.chunks_exact_mut(ph).enumerate() {
+        poll_column(engine, j, ph)?;
+        let mut sum = 0.;
+        for block in col[..kh].chunks(POLL) {
+            cancelled(&engine.cancel)?;
+            sum += block.iter().sum::<f64>();
+        }
+        for i in 0..oh {
+            super::poll(engine, i)?;
+            let leaving = col[i];
+            col[i] = sum;
+            if i + 1 < oh {
+                sum = sum - leaving + col[i + kh];
+            }
+        }
+    }
+    let mut out = vec![0.; oh * ow];
+    for (j, col) in padded.chunks_exact(ph).take(kw).enumerate() {
+        poll_column(engine, j, oh)?;
+        for (dst, &x) in out[..oh].iter_mut().zip(col) {
+            *dst += x;
+        }
+    }
+    for j in 1..ow {
+        poll_column(engine, j, oh)?;
+        let (done, next) = out.split_at_mut(j * oh);
+        let prev = &done[(j - 1) * oh..];
+        let leave = (j - 1) * ph;
+        let enter = (j - 1 + kw) * ph;
+        for i in 0..oh {
+            next[i] = prev[i] - padded[leave + i] + padded[enter + i];
+        }
+    }
+    for block in out.chunks_mut(POLL) {
+        cancelled(&engine.cancel)?;
+        for x in block {
+            // A direct sum starts at +0, including for negative weights.
+            if *x != 0. {
+                *x *= weight;
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
 /// Correlation of one plane with a kh x kw kernel (column-major). `top` and
 /// `left` are the padding before the first pixel, so output (i, j) is
 /// sum k(a, b) A(i + a - top, j + b - left) over oh x ow outputs. The caller
@@ -228,6 +304,9 @@ fn correlate(
         }
     }
     engine.check_cancel()?;
+    if let Some(out) = integer_box_correlation(engine, &mut padded, kernel, (kh, kw), (oh, ow))? {
+        return Ok(out);
+    }
     let taps: Vec<(usize, usize, f64)> = (0..kw)
         .flat_map(|b| (0..kh).map(move |a| (a, b)))
         .map(|(a, b)| (a, b, kernel[b * kh + a]))
@@ -677,17 +756,565 @@ pub(super) fn nan_last(a: &f64, b: &f64) -> Ordering {
     }
 }
 
-pub(super) fn medfilt2(engine: &Engine, args: &[Value]) -> Result<Value> {
-    if args.is_empty() {
-        return Err("medfilt2: not enough input arguments (medfilt2(A, [m n]))".into());
+/// One histogram per output column. The second level limits a rank query to
+/// 16 coarse buckets and at most 16 byte values. A 4096² window fits in u32.
+struct ByteHistogram {
+    groups: [u32; 16],
+    values: [u32; 256],
+}
+
+impl ByteHistogram {
+    fn add(&mut self, x: usize) {
+        self.groups[x / 16] += 1;
+        self.values[x] += 1;
     }
-    if args.len() > 3 {
-        return Err("medfilt2: too many input arguments".into());
+
+    fn remove(&mut self, x: usize) {
+        self.groups[x / 16] -= 1;
+        self.values[x] -= 1;
     }
-    let mut img = image(engine, "medfilt2", &args[0])?;
-    if img.c != 1 {
-        return Err("medfilt2: expected a 2-D image".into());
+
+    fn select(&self, mut rank: u32) -> usize {
+        for (g, &count) in self.groups.iter().enumerate() {
+            if rank < count {
+                for v in g * 16..g * 16 + 16 {
+                    if rank < self.values[v] {
+                        return v;
+                    }
+                    rank -= self.values[v];
+                }
+            }
+            rank -= count;
+        }
+        unreachable!("rank lies in the window")
     }
+}
+
+/// Zero-based rank in a full rectangular window of unsigned byte samples.
+/// The caller supplies the padded plane and validates the output and rank.
+/// For even medians, average adjacent ranks with integer truncation.
+pub(super) fn byte_rank_filter(
+    engine: &Engine,
+    padded: &[f64],
+    (h, w): (usize, usize),
+    (m, n): (usize, usize),
+    rank: usize,
+    average_next: bool,
+) -> Result<Vec<f64>> {
+    debug_assert!(rank + usize::from(average_next) < m * n);
+    let ph = h + m - 1;
+    debug_assert_eq!(padded.len(), ph * (w + n - 1));
+    let mut out = vec![0.; h * w];
+    if out.is_empty() {
+        return Ok(out);
+    }
+    let cancel: &AtomicBool = &engine.cancel;
+    let rank = rank as u32;
+    let stride = (POLL / (2 * n + 32)).max(1);
+    let column = |(j, dst): (usize, &mut [f64])| -> Result<()> {
+        let mut hist = ByteHistogram {
+            groups: [0; 16],
+            values: [0; 256],
+        };
+        for b in j..j + n {
+            if (b - j).is_multiple_of((POLL / m).max(1)) {
+                cancelled(cancel)?;
+            }
+            for block in padded[b * ph..b * ph + m].chunks(POLL) {
+                if m > POLL {
+                    cancelled(cancel)?;
+                }
+                for &x in block {
+                    hist.add(x as usize);
+                }
+            }
+        }
+        for (i, d) in dst.iter_mut().enumerate() {
+            if i.is_multiple_of(stride) {
+                cancelled(cancel)?;
+            }
+            if i != 0 {
+                for b in j..j + n {
+                    if n > POLL && b.is_multiple_of(POLL) {
+                        cancelled(cancel)?;
+                    }
+                    let start = b * ph + i - 1;
+                    hist.remove(padded[start] as usize);
+                    hist.add(padded[start + m] as usize);
+                }
+            }
+            let lower = hist.select(rank);
+            *d = if average_next {
+                ((lower + hist.select(rank + 1)) / 2) as f64
+            } else {
+                lower as f64
+            };
+        }
+        Ok(())
+    };
+    // Reuse the median pool threshold, charging only initial windows,
+    // entering/leaving rows and rank lookups rather than a sort per pixel.
+    let work = w.saturating_mul((m * n).saturating_add(h.saturating_mul(2 * n + 32)));
+    if work >= PAR_MEDIAN && crate::parallel::current_worker_count() > 1 {
+        out.par_chunks_mut(h).enumerate().try_for_each(column)?;
+    } else {
+        out.chunks_mut(h).enumerate().try_for_each(column)?;
+    }
+    Ok(out)
+}
+
+/// Pixels filtered together by the 3x3 byte median, a fixed length so that the
+/// compiler can vectorise the min/max steps.
+const BYTE_BLOCK: usize = 64;
+
+/// Medians of BYTE_BLOCK vertically adjacent 3x3 windows. `starts` are the top
+/// samples of the three window columns; `plane` holds at least
+/// BYTE_BLOCK + 2 samples from each of them.
+fn byte_median_3x3(plane: &[u8], starts: [usize; 3]) -> [u8; BYTE_BLOCK] {
+    let row = |start: usize| -> &[u8; BYTE_BLOCK] {
+        plane[start..start + BYTE_BLOCK].try_into().unwrap()
+    };
+    let [a, b, c] = starts.map(|s| [row(s), row(s + 1), row(s + 2)]);
+    let middle = |x: u8, y: u8, z: u8| x.min(y).max(x.max(y).min(z));
+    let mut out = [0; BYTE_BLOCK];
+    for (k, d) in out.iter_mut().enumerate() {
+        let sorted = |t: &[&[u8; BYTE_BLOCK]; 3]| {
+            let (x, y, z) = (t[0][k], t[1][k], t[2][k]);
+            (x.min(y).min(z), middle(x, y, z), x.max(y).max(z))
+        };
+        let (a, b, c) = (sorted(&a), sorted(&b), sorted(&c));
+        // With each triple sorted, the median of nine is the middle of the
+        // largest minimum, the middle median and the smallest maximum.
+        *d = middle(
+            a.0.max(b.0).max(c.0),
+            middle(a.1, b.1, c.1),
+            a.2.min(b.2).min(c.2),
+        );
+    }
+    out
+}
+
+/// medfilt2 for 3x3 windows of byte samples (uint8 and logical images).
+/// One symmetric border sample repeats the nearest edge. The only
+/// other padding mode for byte images (including 'indexed') is zero.
+fn byte_medfilt_3x3(
+    engine: &Engine,
+    data: &[u8],
+    (h, w): (usize, usize),
+    boundary: Boundary,
+    kind: Kind,
+) -> Result<Value> {
+    let (ph, pw) = padded_size("medfilt2", "neighbourhood", (h, w), (3, 3))?;
+    let symmetric = boundary == Boundary::Symmetric;
+    // The spare tail lets the last block of every column read a full block.
+    let mut padded = vec![0u8; ph * pw + BYTE_BLOCK];
+    for q in 0..pw {
+        poll_column(engine, q, ph)?;
+        if let Some(c) = source(q as i64 - 1, w, boundary) {
+            let col = &data[c * h..(c + 1) * h];
+            let dst = &mut padded[q * ph..(q + 1) * ph];
+            for (src, target) in col.chunks(POLL).zip(dst[1..=h].chunks_mut(POLL)) {
+                if h > POLL {
+                    engine.check_cancel()?;
+                }
+                target.copy_from_slice(src);
+            }
+            if symmetric {
+                dst[0] = col[0];
+                dst[h + 1] = col[h - 1];
+            }
+        }
+    }
+    let cancel: &AtomicBool = &engine.cancel;
+    let column = |(j, dst): (usize, &mut [u8])| -> Result<()> {
+        for (block, dst) in dst.chunks_mut(BYTE_BLOCK).enumerate() {
+            cancelled(cancel)?;
+            let start = j * ph + block * BYTE_BLOCK;
+            let medians = byte_median_3x3(&padded, [start, start + ph, start + 2 * ph]);
+            dst.copy_from_slice(&medians[..dst.len()]);
+        }
+        Ok(())
+    };
+    let mut out = vec![0u8; h * w];
+    engine.check_cancel()?;
+    // Keep this vectorised byte path serial. In full calls on an i7-12700KF
+    // the 20-worker pool cost more than it saved even at 2048² pixels.
+    out.chunks_mut(h).enumerate().try_for_each(column)?;
+    engine.check_cancel()?;
+    byte_median_output(h, w, out, kind)
+}
+
+fn byte_median_output(h: usize, w: usize, out: Vec<u8>, kind: Kind) -> Result<Value> {
+    if kind == Kind::Logical {
+        Ok(Value::Logical(LogicalMatrix::from_canonical_vec(
+            h, w, out,
+        )?))
+    } else {
+        Ok(Value::Container(Array::Typed(TypedArray::checked(
+            h,
+            w,
+            TypedData::Uint8(out.into()),
+        )?)))
+    }
+}
+
+// Store byte counts and high-nibble counts together, so the compiler can
+// vectorise adding or subtracting a whole row. Both window sides are at most
+// 255 here, so even an all-equal window fits in a u16.
+const BINS: usize = 256 + 16;
+type RowCounts = [u16; BINS];
+
+fn row_rank(counts: &RowCounts, mut rank: u16) -> u8 {
+    for (group, &size) in counts[256..].iter().enumerate() {
+        if rank < size {
+            let start = group * 16;
+            for (offset, &count) in counts[start..start + 16].iter().enumerate() {
+                if rank < count {
+                    return (start + offset) as u8;
+                }
+                rank -= count;
+            }
+        }
+        rank -= size;
+    }
+    unreachable!("rank lies in the window")
+}
+
+const MEDIAN_TILE: usize = 256;
+
+fn median_stripe_bytes(h: usize, m: usize) -> usize {
+    (h.min(MEDIAN_TILE) + m - 1) * (size_of::<RowCounts>() + size_of::<Option<usize>>())
+}
+
+/// For wide windows, maintain a histogram of the n horizontal neighbours at
+/// each row. Advancing one column replaces only one sample per row. A vertical
+/// scan then adds and subtracts whole histograms instead of visiting n samples
+/// on each edge per pixel. Tiling caps the scratch at 510 histograms per task.
+fn wide_median_into<T: Send>(
+    engine: &Engine,
+    (data, out): (&[u8], &mut [T]),
+    (h, w): (usize, usize),
+    (m, n): (usize, usize),
+    boundary: Boundary,
+    scratch_budget: usize,
+    decode: impl Fn(u8, Option<u8>) -> T + Sync,
+) -> Result<()> {
+    debug_assert_eq!(data.len(), h * w);
+    debug_assert_eq!(out.len(), data.len());
+    const TILE: usize = MEDIAN_TILE;
+    let cancel: &AtomicBool = &engine.cancel;
+    let rank = ((m * n - 1) / 2) as u16;
+    let even = (m * n).is_multiple_of(2);
+    let fill = match boundary {
+        Boundary::Constant(code) => code as usize,
+        _ => 0,
+    };
+    let column = |q: usize| {
+        source(q as i64 - centre(n) as i64, w, boundary).map(|c| &data[c * h..(c + 1) * h])
+    };
+    let stripe = |(stripe, dst): (usize, &mut [T])| -> Result<()> {
+        cancelled(cancel)?;
+        let start = stripe * TILE;
+        let mut rows = vec![[0u16; BINS]; h.min(TILE) + m - 1];
+        for top in (0..h).step_by(TILE) {
+            let height = TILE.min(h - top);
+            let rows = &mut rows[..height + m - 1];
+            let indices: Vec<_> = (0..rows.len())
+                .map(|i| source((top + i) as i64 - centre(m) as i64, h, boundary))
+                .collect();
+            if top != 0 {
+                rows.fill([0; BINS]);
+            }
+            for q in start..start + n {
+                if q.is_multiple_of(64) {
+                    cancelled(cancel)?;
+                }
+                let col = column(q);
+                for (row, &r) in rows.iter_mut().zip(&indices) {
+                    let x = col.zip(r).map_or(fill, |(col, r)| col[r] as usize);
+                    row[x] += 1;
+                    row[256 + x / 16] += 1;
+                }
+            }
+            for (j, out) in dst.chunks_mut(h).enumerate() {
+                cancelled(cancel)?;
+                if j != 0 {
+                    let old = column(start + j - 1);
+                    let new = column(start + j - 1 + n);
+                    for (row, &r) in rows.iter_mut().zip(&indices) {
+                        let a = old.zip(r).map_or(fill, |(col, r)| col[r] as usize);
+                        let b = new.zip(r).map_or(fill, |(col, r)| col[r] as usize);
+                        row[a] -= 1;
+                        row[256 + a / 16] -= 1;
+                        row[b] += 1;
+                        row[256 + b / 16] += 1;
+                    }
+                }
+                let mut counts = [0u16; BINS];
+                for row in &rows[..m] {
+                    for k in 0..BINS {
+                        counts[k] += row[k];
+                    }
+                }
+                for (i, d) in out[top..top + height].iter_mut().enumerate() {
+                    if i != 0 {
+                        let old = &rows[i - 1];
+                        let new = &rows[i - 1 + m];
+                        for k in 0..BINS {
+                            counts[k] = counts[k] - old[k] + new[k];
+                        }
+                    }
+                    let lower = row_rank(&counts, rank);
+                    *d = decode(lower, even.then(|| row_rank(&counts, rank + 1)));
+                }
+            }
+        }
+        Ok(())
+    };
+    let scratch = median_stripe_bytes(h, m);
+    debug_assert!(scratch <= scratch_budget);
+    let workers = crate::parallel::current_worker_count().min(w.div_ceil(TILE));
+    // A 31x31 window on the i7-12700KF benefited from stripes at 512²
+    // and larger. At 256x512 the serial median was faster.
+    if h * w >= 512 * 512 && workers > 1 && workers * scratch <= scratch_budget {
+        out.par_chunks_mut(h * TILE)
+            .enumerate()
+            .try_for_each(stripe)?;
+    } else {
+        out.chunks_mut(h * TILE).enumerate().try_for_each(stripe)?;
+    }
+    engine.check_cancel()
+}
+
+/// Encode finite levels in total_cmp order, keeping the signs of zero
+/// distinct. Average even medians only after recovering both original values.
+fn wide_double_median(
+    engine: &Engine,
+    img: &mut Img,
+    size: (usize, usize),
+    boundary: Boundary,
+) -> Result<bool> {
+    // Keep the ordinary selector available when the histogram would exceed
+    // the budget. Account for the decoded image, level table and input codes.
+    let len = img.data.len();
+    let budget = crate::engine::limits::memory_bytes(&engine.limits)
+        .saturating_sub((len + 256) * size_of::<f64>() + len);
+    if budget < median_stripe_bytes(img.h, size.0) {
+        return Ok(false);
+    }
+    // A double image converted directly from bytes needs no rank lookups.
+    // Compare bits to exclude negative zero as well as fractional samples.
+    let mut bytes = true;
+    for block in img.data.chunks(POLL) {
+        cancelled(&engine.cancel)?;
+        if block
+            .iter()
+            .any(|&x| x.to_bits() != f64::from(x as u8).to_bits())
+        {
+            bytes = false;
+            break;
+        }
+    }
+    let mut levels = Vec::with_capacity(256);
+    if bytes {
+        levels.extend((0..=255).map(f64::from));
+    } else {
+        if let Boundary::Constant(x) = boundary {
+            levels.push(x);
+        }
+        for block in img.data.chunks(POLL) {
+            cancelled(&engine.cancel)?;
+            for &x in block {
+                if !x.is_finite() {
+                    return Ok(false);
+                }
+                if let Err(index) = levels.binary_search_by(|v| v.total_cmp(&x)) {
+                    if levels.len() == 256 {
+                        return Ok(false);
+                    }
+                    levels.insert(index, x);
+                }
+            }
+        }
+    }
+    let code = |x: &f64| {
+        if bytes {
+            return *x as u8;
+        }
+        levels
+            .binary_search_by(|v| v.total_cmp(x))
+            .expect("known level") as u8
+    };
+    let boundary = match boundary {
+        Boundary::Constant(x) => Boundary::Constant(f64::from(code(&x))),
+        other => other,
+    };
+    let mut input = Vec::with_capacity(len);
+    for block in img.data.chunks(POLL) {
+        cancelled(&engine.cancel)?;
+        input.extend(block.iter().map(code));
+    }
+    // The input codes are complete. Reuse the decoded image as output.
+    wide_median_into(
+        engine,
+        (&input, &mut img.data),
+        (img.h, img.w),
+        size,
+        boundary,
+        budget,
+        |lower, upper| {
+            let a = levels[lower as usize];
+            upper.map_or(a, |b| a / 2. + levels[b as usize] / 2.)
+        },
+    )?;
+    Ok(true)
+}
+
+/// A 256² padded tile fits in 16-bit positions. Rank positions, rather than
+/// distinct values, so even a photograph with no repeated samples fits.
+/// The four levels store counts for successive hexadecimal digits of a rank.
+struct TileHistogram {
+    counts: Vec<u16>,
+}
+
+impl TileHistogram {
+    const LEVELS: [usize; 4] = [0, 16, 272, 4368];
+    const BINS: usize = 4368 + 65536;
+
+    fn change(&mut self, code: u16, add: bool) {
+        for (level, shift) in Self::LEVELS.into_iter().zip([12, 8, 4, 0]) {
+            let bin = &mut self.counts[level + (code as usize >> shift)];
+            // At most 128² samples. Remove the outgoing row before adding
+            // the incoming one so the counts never exceed the window size.
+            if add {
+                *bin += 1;
+            } else {
+                *bin -= 1;
+            }
+        }
+    }
+
+    fn select(&self, mut rank: u16) -> usize {
+        let mut prefix = 0;
+        for level in Self::LEVELS {
+            prefix *= 16;
+            while rank >= self.counts[level + prefix] {
+                rank -= self.counts[level + prefix];
+                prefix += 1;
+            }
+        }
+        prefix
+    }
+}
+
+fn tiled_double_median(
+    engine: &Engine,
+    img: &mut Img,
+    (m, n): (usize, usize),
+    boundary: Boundary,
+) -> Result<bool> {
+    if !(16..=128).contains(&m) || !(16..=128).contains(&n) {
+        return Ok(false);
+    }
+    let (h, w) = (img.h, img.w);
+    let (height, width) = (257 - m, 257 - n);
+    let input = &img.data;
+    let cancel = &engine.cancel;
+    // Original and output planes, plus a bounded padded tile, two index
+    // arrays and a histogram for each concurrently processed stripe.
+    let budget = crate::engine::limits::memory_bytes(&engine.limits)
+        .saturating_sub(input.len() * 2 * size_of::<f64>());
+    let scratch =
+        65536 * (size_of::<f64>() + 2 * size_of::<u16>()) + TileHistogram::BINS * size_of::<u16>();
+    if budget < scratch {
+        return Ok(false);
+    }
+    for block in input.chunks(POLL) {
+        cancelled(cancel)?;
+        if block.iter().any(|x| !x.is_finite()) {
+            return Ok(false);
+        }
+    }
+    let pad = if let Boundary::Constant(x) = boundary {
+        x
+    } else {
+        0.
+    };
+    let stripe = |(stripe_index, dst): (usize, &mut [f64])| -> Result<()> {
+        let left = stripe_index * width;
+        let cols = dst.len() / h;
+        let mut hist = TileHistogram {
+            counts: vec![0; TileHistogram::BINS],
+        };
+        let mut data = Vec::with_capacity(65536);
+        let mut order = Vec::with_capacity(65536);
+        let mut codes = vec![0u16; 65536];
+        for top in (0..h).step_by(height) {
+            cancelled(cancel)?;
+            let rows = height.min(h - top);
+            let ph = rows + m - 1;
+            data.clear();
+            for col in left..left + cols + n - 1 {
+                let c = source(col as i64 - centre(n) as i64, w, boundary);
+                for row in top..top + ph {
+                    let r = source(row as i64 - centre(m) as i64, h, boundary);
+                    data.push(c.zip(r).map_or(pad, |(c, r)| input[c * h + r]));
+                }
+            }
+            order.clear();
+            order.extend((0..data.len()).map(|p| p as u16));
+            order.sort_unstable_by(|&a, &b| data[a as usize].total_cmp(&data[b as usize]));
+            for (rank, &p) in order.iter().enumerate() {
+                codes[p as usize] = rank as u16;
+            }
+            let value = |rank: usize| data[order[rank] as usize];
+            for (j, column) in dst.chunks_exact_mut(h).enumerate() {
+                cancelled(cancel)?;
+                hist.counts.fill(0);
+                for col in j..j + n {
+                    for &code in &codes[col * ph..col * ph + m] {
+                        hist.change(code, true);
+                    }
+                }
+                let mid = (m * n / 2) as u16;
+                for (i, d) in column[top..top + rows].iter_mut().enumerate() {
+                    if i > 0 {
+                        for col in j..j + n {
+                            let old = col * ph + i - 1;
+                            hist.change(codes[old], false);
+                            hist.change(codes[old + m], true);
+                        }
+                    }
+                    let upper = value(hist.select(mid));
+                    *d = if (m * n).is_multiple_of(2) {
+                        value(hist.select(mid - 1)) / 2. + upper / 2.
+                    } else {
+                        upper
+                    };
+                }
+            }
+        }
+        Ok(())
+    };
+    let mut out = vec![0.; input.len()];
+    let workers = crate::parallel::current_worker_count().min(w.div_ceil(width));
+    if h * w >= 512 * 512 && workers > 1 && workers <= budget / scratch {
+        out.par_chunks_mut(h * width)
+            .enumerate()
+            .try_for_each(stripe)?;
+    } else {
+        out.chunks_mut(h * width).enumerate().try_for_each(stripe)?;
+    }
+    engine.check_cancel()?;
+    img.data = out;
+    Ok(true)
+}
+
+fn median_options(
+    engine: &Engine,
+    args: &[Value],
+    kind: Kind,
+) -> Result<((usize, usize), Boundary)> {
     let mut size = (3, 3);
     let mut boundary = Boundary::Constant(0.);
     for arg in &args[1..] {
@@ -696,7 +1323,7 @@ pub(super) fn medfilt2(engine: &Engine, args: &[Value]) -> Result<Value> {
                 "zeros" => Boundary::Constant(0.),
                 "symmetric" => Boundary::Symmetric,
                 // 1 for double images, 0 otherwise.
-                "indexed" => Boundary::Constant(if img.kind == Kind::Double { 1. } else { 0. }),
+                "indexed" => Boundary::Constant(if kind == Kind::Double { 1. } else { 0. }),
                 _ => return Err(format!("medfilt2: unknown padding option '{t}'")),
             };
         } else {
@@ -712,6 +1339,64 @@ pub(super) fn medfilt2(engine: &Engine, args: &[Value]) -> Result<Value> {
             };
         }
     }
+    Ok((size, boundary))
+}
+
+pub(super) fn medfilt2(engine: &Engine, args: &[Value]) -> Result<Value> {
+    if args.is_empty() {
+        return Err("medfilt2: not enough input arguments (medfilt2(A, [m n]))".into());
+    }
+    if args.len() > 3 {
+        return Err("medfilt2: too many input arguments".into());
+    }
+    // Keep byte images in their native class for the specialised kernels.
+    let byte_input: Option<(Kind, &[u8])> = match &args[0] {
+        Value::Logical(l) | Value::Container(Array::Logical(l)) => Some((Kind::Logical, l.data())),
+        Value::Container(Array::Typed(t)) => match t.data() {
+            TypedData::Uint8(bytes) => Some((Kind::Typed(t.class()), bytes)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (mut img, (size, boundary)) = if let Some((kind, data)) = byte_input {
+        let (h, w, c) = super::image_shape(engine, "medfilt2", &args[0])?;
+        if c != 1 {
+            return Err("medfilt2: expected a 2-D image".into());
+        }
+        let options = median_options(engine, args, kind)?;
+        if options.0 == (3, 3) && h != 0 && w != 0 {
+            return byte_medfilt_3x3(engine, data, (h, w), options.1, kind);
+        }
+        if matches!(options.0, (1..=255, 24..=255)) && h >= 32 && w >= 32 {
+            padded_size("medfilt2", "neighbourhood", (h, w), options.0)?;
+            let budget = crate::engine::limits::memory_bytes(&engine.limits).saturating_sub(h * w);
+            if budget < median_stripe_bytes(h, options.0.0) {
+                return Err(crate::engine::limits::memory_error(
+                    "medfilt2: workspace",
+                    &engine.limits,
+                ));
+            }
+            let mut out = vec![0; h * w];
+            wide_median_into(
+                engine,
+                (data, &mut out),
+                (h, w),
+                options.0,
+                options.1,
+                budget,
+                |lower, upper| upper.map_or(lower, |b| lower.midpoint(b)),
+            )?;
+            return byte_median_output(h, w, out, kind);
+        }
+        (image(engine, "medfilt2", &args[0])?, options)
+    } else {
+        let img = image(engine, "medfilt2", &args[0])?;
+        if img.c != 1 {
+            return Err("medfilt2: expected a 2-D image".into());
+        }
+        let options = median_options(engine, args, img.kind)?;
+        (img, options)
+    };
     let (h, w) = (img.h, img.w);
     let (m, n) = size;
     if h == 0 || w == 0 {
@@ -720,6 +1405,16 @@ pub(super) fn medfilt2(engine: &Engine, args: &[Value]) -> Result<Value> {
     // Bounded before the padded copy is allocated (the window may be larger
     // than the image: medfilt2(zeros(1, 1e7), [4096 1]) would ask for 3e11).
     let (ph, pw) = padded_size("medfilt2", "neighbourhood", (h, w), (m, n))?;
+    if img.kind == Kind::Double
+        && h >= 32
+        && w >= 32
+        && matches!(size, (1..=255, 24..=255))
+        && m * n >= 81
+        && (wide_double_median(engine, &mut img, size, boundary)?
+            || tiled_double_median(engine, &mut img, size, boundary)?)
+    {
+        return to_value(engine, img);
+    }
     let (top, left) = (centre(m), centre(n));
     let fill = match boundary {
         Boundary::Constant(v) => v,
@@ -728,6 +1423,10 @@ pub(super) fn medfilt2(engine: &Engine, args: &[Value]) -> Result<Value> {
     let rows: Vec<Option<usize>> = (0..ph)
         .map(|p| source(p as i64 - top as i64, h, boundary))
         .collect();
+    let bytes = matches!(
+        img.kind,
+        Kind::Logical | Kind::Typed(crate::NumericClass::Uint8)
+    );
     let mut padded = Vec::with_capacity(ph * pw);
     for q in 0..pw {
         poll_column(engine, q, ph)?;
@@ -740,6 +1439,17 @@ pub(super) fn medfilt2(engine: &Engine, args: &[Value]) -> Result<Value> {
         }
     }
     let count = m * n;
+    if count >= 81 && bytes {
+        img.data = byte_rank_filter(
+            engine,
+            &padded,
+            (h, w),
+            size,
+            (count - 1) / 2,
+            count.is_multiple_of(2),
+        )?;
+        return to_value(engine, img);
+    }
     let integer = matches!(img.kind, Kind::Typed(c) if c.is_integer()) || img.kind == Kind::Logical;
     // A pixel costs about `count` operations (up to ~1e7 for a 4096 x 4096
     // window): every worker polls the shared flag between blocks of pixels
@@ -1093,8 +1803,177 @@ mod tests {
 
     #[test]
     fn medfilt2_polls_the_cancel_flag_inside_the_pixel_loop() {
-        // 512^2 pixels x a 151 x 151 window: about 6e9 element moves.
+        // Exercise both the two-rank and single-rank histogram paths.
+        serial_and_pooled(|engine| medfilt2(engine, &[filled(512, 512, 0.5), filled(1, 2, 150.)]));
         serial_and_pooled(|engine| medfilt2(engine, &[filled(512, 512, 0.5), filled(1, 2, 151.)]));
+    }
+
+    #[test]
+    fn double_histogram_matches_sorted_windows_including_both_signs_of_zero() {
+        let engine = Engine::default();
+        let (h, w) = (32, 33);
+        let values = [-2.25, -0., 0., 1.5, f64::from_bits(1)];
+        let input: Vec<_> = (0..h * w)
+            .map(|i| {
+                if i % h < 8 {
+                    -0.
+                } else if i % h >= 24 {
+                    0.
+                } else {
+                    values[i % values.len()]
+                }
+            })
+            .collect();
+        for boundary in [
+            Boundary::Symmetric,
+            Boundary::Constant(0.),
+            Boundary::Constant(1.),
+        ] {
+            let mut img = Img {
+                h,
+                w,
+                c: 1,
+                kind: Kind::Double,
+                data: input.clone(),
+            };
+            for (m, n) in [(5, 25), (4, 25), (5, 24), (32, 34)] {
+                img.data.copy_from_slice(&input);
+                assert!(wide_double_median(&engine, &mut img, (m, n), boundary).unwrap());
+                let mut window = Vec::with_capacity(m * n);
+                for (index, actual) in img.data.iter().enumerate() {
+                    window.clear();
+                    for col in 0..n {
+                        for row in 0..m {
+                            let dc = col as i64 - centre(n) as i64;
+                            let dr = row as i64 - centre(m) as i64;
+                            let r = source((index % h) as i64 + dr, h, boundary);
+                            let c = source((index / h) as i64 + dc, w, boundary);
+                            window.push(match (r.zip(c), boundary) {
+                                (Some((r, c)), _) => input[c * h + r],
+                                (None, Boundary::Constant(pad)) => pad,
+                                _ => unreachable!(),
+                            });
+                        }
+                    }
+                    window.sort_unstable_by(f64::total_cmp);
+                    let mid = m * n / 2;
+                    let expected = if (m * n).is_multiple_of(2) {
+                        window[mid - 1] / 2. + window[mid] / 2.
+                    } else {
+                        window[mid]
+                    };
+                    assert_eq!(
+                        actual.to_bits(),
+                        expected.to_bits(),
+                        "{boundary:?} {index} {m}x{n}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ranked_tiles_cover_edges_full_u16_range_and_even_medians() {
+        let engine = Engine::default();
+        let (h, w) = (245, 247);
+        let data: Vec<_> = (0..h * w)
+            .map(|i| match i % 11 {
+                0 => -0.,
+                1 => 0.,
+                _ => ((i * 7919) % 65537) as f64 / 13. - 2048.,
+            })
+            .collect();
+        for (m, n, boundary) in [
+            (16, 24, Boundary::Constant(1.)),
+            (31, 31, Boundary::Symmetric),
+            (128, 128, Boundary::Constant(0.)),
+        ] {
+            let mut img = Img {
+                h,
+                w,
+                c: 1,
+                kind: Kind::Double,
+                data: data.clone(),
+            };
+            assert!(tiled_double_median(&engine, &mut img, (m, n), boundary).unwrap());
+            let mut window = Vec::with_capacity(m * n);
+            for j in [0, 256 - n, 257 - n, w - 1] {
+                for i in [0, 256 - m, 257 - m, h - 1] {
+                    window.clear();
+                    for x in j..j + n {
+                        for y in i..i + m {
+                            let rc = source(y as i64 - centre(m) as i64, h, boundary).zip(source(
+                                x as i64 - centre(n) as i64,
+                                w,
+                                boundary,
+                            ));
+                            window.push(match (rc, boundary) {
+                                (Some((r, c)), _) => data[c * h + r],
+                                (None, Boundary::Constant(v)) => v,
+                                _ => unreachable!(),
+                            });
+                        }
+                    }
+                    window.sort_unstable_by(f64::total_cmp);
+                    let mid = m * n / 2;
+                    let expected = if (m * n).is_multiple_of(2) {
+                        window[mid - 1] / 2. + window[mid] / 2.
+                    } else {
+                        window[mid]
+                    };
+                    assert_eq!(expected.to_bits(), img.data[j * h + i].to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ranked_tiles_decline_before_mutation_and_poll_cancellation() {
+        let mut engine = Engine::default();
+        let mut img = Img {
+            h: 32,
+            w: 32,
+            c: 1,
+            kind: Kind::Double,
+            data: (0..1024).map(f64::from).collect(),
+        };
+        let original = img.data.clone();
+        engine.limits.memory_bytes = 65536;
+        assert!(!tiled_double_median(&engine, &mut img, (32, 32), Boundary::Symmetric).unwrap());
+        assert_eq!(img.data, original);
+        let engine = Engine::default();
+        img.data[17] = f64::INFINITY;
+        assert!(!tiled_double_median(&engine, &mut img, (32, 32), Boundary::Symmetric).unwrap());
+        img.data[17] = 17.;
+        engine
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(tiled_double_median(&engine, &mut img, (32, 32), Boundary::Symmetric).is_err());
+        assert_eq!(img.data, original);
+    }
+
+    #[test]
+    fn double_histogram_counts_padding_and_declines_nonfinite_samples() {
+        let engine = Engine::default();
+        let mut img = Img {
+            h: 32,
+            w: 32,
+            c: 1,
+            kind: Kind::Double,
+            data: (0..1024).map(|i| f64::from(i % 256 + 1)).collect(),
+        };
+        let original = img.data.clone();
+        let mut tight = Engine::default();
+        tight.limits.memory_bytes = 32 * 1024;
+        assert!(!wide_double_median(&tight, &mut img, (31, 31), Boundary::Symmetric).unwrap());
+        assert_eq!(img.data, original);
+        assert!(!wide_double_median(&engine, &mut img, (31, 31), Boundary::Constant(0.)).unwrap());
+        assert_eq!(img.data, original);
+        assert!(wide_double_median(&engine, &mut img, (31, 31), Boundary::Constant(1.)).unwrap());
+        for nonfinite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            img.data[0] = nonfinite;
+            assert!(!wide_double_median(&engine, &mut img, (31, 31), Boundary::Symmetric).unwrap());
+        }
     }
 
     #[test]

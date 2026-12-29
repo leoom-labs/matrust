@@ -2,8 +2,8 @@
 //! Public behavior reference: https://www.mathworks.com/help/matlab/ref/visdiff.html
 //! The sole script builder is used by preview, workspace export and script save.
 use super::{App, AppKind, Host, Outputs, Request, Runner, Snapshot, field};
+use crate::egui;
 use crate::toolkits::Action;
-use eframe::egui;
 use matrust::engine::compare::{
     self, ArrayDifference, Comparison, ComparisonType, DiffStatus, DifferenceReason, HunkKind,
     TextDiffOptions,
@@ -118,16 +118,13 @@ impl Spec {
                 normalize += &format!("{text} = strrep({text}, char([13 10]), char(10));\n");
             }
             if self.ignore_whitespace {
-                // Match compare::text_diff: collapse non-LF whitespace and
-                // trim each line's edges, retaining every line terminator.
-                // Suffix unterminated final lines with one space so an
+                // As in compare::text_diff: remove whitespace, retaining every
+                // line terminator. Suffix unterminated final lines with one space so an
                 // empty normalized final line still occupies a file line.
                 // LF-terminated lines cannot match these keys either way.
                 normalize += &format!(
                     "has_tail = ~isempty({text}) && {text}(end) ~= char(10);\n\
-                     {text} = regexprep({text}, '[^\\S\\n]+', ' ');\n\
-                     {text} = regexprep({text}, '(^|\\n) +', '$1');\n\
-                     {text} = regexprep({text}, ' +(\\n|$)', '$1');\n\
+                     {text} = regexprep({text}, '[^\\S\\n]+', '');\n\
                      if has_tail, {text} = [{text} ' ']; end\n"
                 );
             }
@@ -235,7 +232,15 @@ impl View {
                 },
             )?);
         }
-        let report = compare::render_report(&comparison, &spec.left, &spec.right, cancel)?;
+        let report = match &comparison {
+            Comparison::Text(_) | Comparison::Binary(_) => {
+                compare::render_report(&comparison, &spec.left, &spec.right, cancel)?
+            }
+            // Written below, in the words of the window.
+            Comparison::Mat(_) | Comparison::Folder(_) => {
+                format!("Left:  {}\nRight: {}\n\n", spec.left, spec.right)
+            }
+        };
         let mut view = Self {
             spec,
             comparison,
@@ -311,6 +316,11 @@ impl View {
                     view.counts.record(row.status);
                     let mut lines = Vec::new();
                     detail_lines(row, "", cancel, &mut lines, &mut detail_bytes)?;
+                    for (i, line) in lines.iter().enumerate() {
+                        view.report += if i == 0 { "" } else { "  " };
+                        view.report += line;
+                        view.report.push('\n');
+                    }
                     view.details.push(lines);
                 }
                 for (side, path) in [&view.spec.left, &view.spec.right].into_iter().enumerate() {
@@ -326,6 +336,11 @@ impl View {
             Comparison::Folder(diff) => {
                 for row in &diff.files {
                     view.counts.record(row.status);
+                    view.report += &format!(
+                        "{:<11}{}\n",
+                        status_label(row.status),
+                        row.name.to_string_lossy()
+                    );
                 }
             }
             Comparison::Binary(diff) => {
@@ -685,7 +700,8 @@ impl App for ComparisonTool {
                     }
                 });
         });
-        ui.checkbox(&mut self.draft.ignore_whitespace, "Ignore whitespace");
+        ui.checkbox(&mut self.draft.ignore_whitespace, "Ignore whitespace")
+            .on_hover_text("Hides differences that are only spaces or tabs. Line breaks count.");
         ui.checkbox(&mut self.draft.ignore_case, "Ignore case");
         ui.checkbox(&mut self.draft.ignore_line_endings, "Ignore line endings");
         crate::tokens::helper(ui, "Press Compare to apply paths and options.");
@@ -838,7 +854,19 @@ impl App for ComparisonTool {
                         "Right class / size",
                         "Status",
                     ]) {
-                        column.label(title);
+                        // The names below are buttons: start where their text does.
+                        let left = if title == "Variable" {
+                            column.spacing().button_padding.x
+                                - column.visuals().widgets.inactive.bg_stroke.width
+                        } else {
+                            0.
+                        };
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                left: left as i8,
+                                ..Default::default()
+                            })
+                            .show(column, |ui| ui.label(title));
                     }
                 });
                 egui::ScrollArea::vertical()
@@ -849,15 +877,16 @@ impl App for ComparisonTool {
                         for i in range {
                             let row = &diff.variables[i];
                             ui.columns(4, |columns| {
-                                if columns[0]
-                                    .add(
+                                if cell(&mut columns[0], |ui| {
+                                    ui.add(
                                         egui::Button::selectable(
                                             self.selected_variable == Some(i),
                                             &row.name,
                                         )
                                         .truncate(),
                                     )
-                                    .clicked()
+                                })
+                                .clicked()
                                 {
                                     self.selected_variable = Some(i);
                                 }
@@ -865,11 +894,10 @@ impl App for ComparisonTool {
                                     let text = view.metadata[side]
                                         .get(&row.name)
                                         .map_or("—", String::as_str);
-                                    column
-                                        .add(egui::Label::new(text).truncate())
+                                    cell(column, |ui| ui.add(egui::Label::new(text).truncate()))
                                         .on_hover_text(text);
                                 }
-                                columns[3].label(status_label(row.status));
+                                cell(&mut columns[3], |ui| ui.label(status_label(row.status)));
                             });
                         }
                     });
@@ -891,14 +919,27 @@ impl App for ComparisonTool {
                 }
             }
             Comparison::Folder(diff) => {
-                ui.columns(2, |columns| {
-                    columns[0].label("File");
-                    columns[1].label("Status");
+                // The rows are as high as their text, and the hint below keeps its line.
+                let line = ui.text_style_height(&egui::TextStyle::Body);
+                let step = line + ui.spacing().item_spacing.y;
+                let height = (ui.available_height() - 3. * step).max(96.);
+                let bar = if diff.files.len() as f32 * step > height {
+                    ui.spacing().scroll.allocated_width()
+                } else {
+                    0.
+                };
+                let width = ui.available_width() - bar;
+                ui.allocate_ui(egui::vec2(width, line), |ui| {
+                    ui.columns(2, |columns| {
+                        columns[0].label("File");
+                        columns[1].label("Status");
+                    });
                 });
                 let mut drill = None;
                 egui::ScrollArea::vertical()
                     .id_salt("comparison_folder")
-                    .show_rows(ui, ROW_HEIGHT, diff.files.len(), |ui, range| {
+                    .max_height(height)
+                    .show_rows(ui, line, diff.files.len(), |ui, range| {
                         self.laid_out_rows = range.len();
                         for i in range {
                             let file = &diff.files[i];
@@ -984,6 +1025,17 @@ impl App for ComparisonTool {
     fn export_label(&self) -> &'static str {
         "Export counts to workspace"
     }
+}
+
+/// One cell of a table row, its content centred on the row's height.
+fn cell(
+    column: &mut egui::Ui,
+    add: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> egui::Response {
+    let size = egui::vec2(column.available_width(), ROW_HEIGHT);
+    column
+        .allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), add)
+        .inner
 }
 
 pub fn row_tint(kind: HunkKind, side: usize, p: &crate::tokens::Palette) -> egui::Color32 {
@@ -1176,7 +1228,7 @@ fn pick_path(ws: &Snapshot, folder: bool) -> Option<String> {
     }
     #[cfg(not(test))]
     {
-        let mut dialog = rfd::FileDialog::new();
+        let mut dialog = crate::file_dialogs::FileDialog::new();
         if let Some(path) = ws.folder() {
             dialog = dialog.set_directory(path);
         }
@@ -1196,7 +1248,7 @@ fn pick_report(ws: &Snapshot) -> Option<PathBuf> {
     }
     #[cfg(not(test))]
     {
-        let mut dialog = rfd::FileDialog::new()
+        let mut dialog = crate::file_dialogs::FileDialog::new()
             .set_file_name("comparison.txt")
             .add_filter("Text report", &["txt", "diff"]);
         if let Some(path) = ws.folder() {

@@ -424,7 +424,21 @@ fn matches_reference() {
     let mut failures = Vec::new();
     let mut passed = 0;
     let mut known = 0;
+    let mut codec_errors = 0;
     for case in cases() {
+        // These cases write JPEG, BMP or TIFF before the reference check.
+        // Run them in both builds, checking codec availability explicitly.
+        if !cfg!(feature = "plot-export") && matches!(case.id, 24 | 25 | 27..=30 | 47..=49 | 185) {
+            let (_, result) = evaluate(&case, &case.statement, root.path());
+            assert_eq!(
+                unplaced(&result.unwrap_err()),
+                "imwrite: JPEG/BMP/TIFF need the desktop build",
+                "case {}",
+                case.id
+            );
+            codec_errors += 1;
+            continue;
+        }
         match check(&case, root.path()) {
             Ok(true) => passed += 1,
             Ok(false) => known += 1,
@@ -439,9 +453,9 @@ fn matches_reference() {
         failures.len(),
         failures.join("\n")
     );
-    assert_eq!(passed + known, CASES);
+    assert_eq!(passed + known + codec_errors, CASES);
     println!(
-        "{passed}/{CASES} exact or HARNESS matches; {known} validated KNOWN cases; no skipped cases"
+        "{passed}/{CASES} exact or HARNESS matches; {known} validated KNOWN cases; {codec_errors} missing codec diagnostics"
     );
 }
 

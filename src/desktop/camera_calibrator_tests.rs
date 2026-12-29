@@ -74,6 +74,10 @@ mod camera_calibrator_tests {
             vec![egui::Event::PointerMoved(pos), pointer(pos, true)],
         );
         let action = frame(h, ws, ctx, vec![pointer(pos, false)]).1;
+        if name == "Export" {
+            // The next frame would already say how its script ended.
+            return action;
+        }
         action.or(frame(h, ws, ctx, vec![]).1)
     }
 
@@ -432,7 +436,7 @@ mod camera_calibrator_tests {
         };
         assert_eq!(
             h.message,
-            "Exported cameraParams, estimationErrors to the workspace"
+            "Writing cameraParams, estimationErrors to the workspace…"
         );
         assert!(h.app.error.is_none(), "{:?}", h.app.error);
         assert_eq!(h.status().1, toolkits::AppStatus::Success);
@@ -492,7 +496,7 @@ mod camera_calibrator_tests {
         assert!(!h.app.stale);
 
         let variables = reference.workspace_count();
-        for (index, button) in ["Show extrinsics", "PatternCentric"]
+        for (index, button) in ["Show extrinsics", "Pattern-centric"]
             .into_iter()
             .enumerate()
         {
@@ -575,7 +579,7 @@ mod camera_calibrator_tests {
         };
         assert_eq!(
             h.message,
-            "Exported cameraParams, estimationErrors to the workspace"
+            "Writing cameraParams, estimationErrors to the workspace…"
         );
         let mut exported = matrust::Engine::with_limits(matrust::engine::Limits::local());
         let _hook = camcal_app_hooks::present(|_| panic!("export must not open the app"));
@@ -1248,5 +1252,144 @@ mod camera_calibrator_tests {
             &mut fresh,
             "isa(estimationErrors, 'cameraCalibrationErrors')"
         ));
+    }
+
+    fn course_frame(
+        h: &mut Host<CameraCalibrator>,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let ws = Snapshot::default();
+        let mut action = None;
+        let raw = egui::RawInput {
+            screen_rect: Some(COURSE_WINDOW),
+            events,
+            ..Default::default()
+        };
+        crate::headless::run(ctx, raw, |ui| cc::show(h, ui, &ws, false, &mut action))
+    }
+
+    /// The room for an app in a window of 1920x984 pixels at 125 %: its tabs,
+    /// toolbar and status bar take 96 points of the 787.
+    const COURSE_WINDOW: egui::Rect = egui::Rect {
+        min: egui::Pos2::ZERO,
+        max: egui::pos2(1536., 691.),
+    };
+
+    /// Twenty images in a window of a usual size: a bar and a whole number
+    /// for each, the value under the pointer, and a name for the line.
+    #[test]
+    fn camera_calibrator_errors_of_twenty_images_fit_the_column() {
+        let (_, files) = fixture_fit();
+        let dir = tempfile::tempdir().unwrap();
+        let copies = (1..=20).map(|k| {
+            let copy = dir.path().join(format!("photo_{k:02}.png"));
+            std::fs::copy(&files[k % files.len()], &copy).unwrap();
+            copy.to_string_lossy().into_owned()
+        });
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        let mut h = host();
+        h.app.set_files(copies.collect());
+        wait(&mut h, &ws, &ctx);
+
+        // Before a calibration no marks lie over the picture, and the button
+        // that starts one is in view.
+        course_frame(&mut h, &ctx, vec![]);
+        let texts = crate::headless::texts(&course_frame(&mut h, &ctx, vec![]));
+        assert!(texts.iter().any(|(text, _)| text == "photo_01.png"));
+        assert!(!texts.iter().any(|(text, _)| text.contains("(o)") || text.contains("(+)")));
+        let places = ["Calibrate", "Cancel"].map(|name| {
+            let rect = h.app.controls.0[name];
+            assert!(COURSE_WINDOW.contains_rect(rect), "{name} at {rect:?}");
+            rect
+        });
+        assert!(h.app.controls.1["Calibrate"]);
+        // A message over the buttons does not push them out of the window.
+        h.app.settings.square_size = -1.;
+        let texts = crate::headless::texts(&course_frame(&mut h, &ctx, vec![]));
+        let message = "Square size must be positive and finite";
+        assert!(texts.iter().any(|(text, _)| text == message));
+        for (name, place) in ["Calibrate", "Cancel"].into_iter().zip(places) {
+            assert_eq!(h.app.controls.0[name], place, "{name} under a message");
+        }
+        h.app.settings.square_size = 25.;
+
+        // `click` draws a window of another size, where the button is lower.
+        frame(&mut h, &ws, &ctx, vec![]);
+        click(&mut h, &ws, &ctx, "Calibrate");
+        wait(&mut h, &ws, &ctx);
+        assert!(h.app.error.is_none(), "{:?}", h.app.error);
+        for _ in 0..3 {
+            course_frame(&mut h, &ctx, vec![]);
+        }
+        let texts = crate::headless::texts(&course_frame(&mut h, &ctx, vec![]));
+        let caption = "photo_01.png    Detected (o)    Reprojected (+)";
+        assert!(texts.iter().any(|(text, _)| text == caption), "{texts:?}");
+        for (name, place) in ["Calibrate", "Cancel"].into_iter().zip(places) {
+            assert_eq!(h.app.controls.0[name], place, "{name}");
+        }
+        let errors = h.app.result.as_ref().unwrap().per_view_errors.clone();
+        let mean = h.app.result.as_ref().unwrap().mean_error;
+        assert_eq!(errors.len(), 20);
+        let bars: Vec<_> = (0..20)
+            .map(|k| h.app.controls.0[&format!("bar:{k}")].center())
+            .collect();
+        let apart = bars[1].x - bars[0].x;
+        assert!(apart >= 6., "{bars:?}");
+        assert!(bars[0].x - apart / 2. > COURSE_WINDOW.right() - 280.);
+        assert!(bars[19].x + apart / 2. < COURSE_WINDOW.right());
+        // The numbers under the bars: whole, and each under its own bar.
+        let numbers: Vec<_> = texts
+            .iter()
+            .filter(|(_, rect)| {
+                let below = rect.center().y > bars[0].y;
+                below
+                    && rect.center().x > bars[0].x - apart
+                    && rect.center().y < h.app.controls.0["Show extrinsics"].top()
+            })
+            .collect();
+        assert!(numbers.len() >= 8, "{numbers:?}");
+        for (text, rect) in &numbers {
+            let image: usize = text.parse().unwrap_or_else(|_| panic!("{text:?}"));
+            let bar = bars[image - 1].x;
+            assert!((rect.center().x - bar).abs() < 2., "{text} at {rect:?}, bar at {bar}");
+        }
+        let line = format!("Mean error, {} px", apps::short(mean));
+        assert!(texts.iter().any(|(text, _)| *text == line), "{texts:?}");
+        // The value under the pointer.
+        for k in [0, 11, 19] {
+            course_frame(&mut h, &ctx, vec![egui::Event::PointerMoved(bars[k])]);
+            let texts = crate::headless::texts(&course_frame(&mut h, &ctx, vec![]));
+            let value = apps::short(errors[k]);
+            let tip = format!("{}  photo_{:02}.png\n{value} px", k + 1, k + 1);
+            let shown = texts.iter().find(|(text, _)| *text == tip);
+            let (_, rect) = shown.unwrap_or_else(|| panic!("{tip:?} in {texts:?}"));
+            assert!(COURSE_WINDOW.contains_rect(*rect), "{rect:?}");
+        }
+
+        // The cross belongs to the plot and not to the picture.
+        let free = egui::pos2(bars[3].x, bars[3].y - 60.);
+        let picture = egui::pos2(700., 400.);
+        let mut lines = |pointer, at| {
+            course_frame(&mut h, &ctx, vec![egui::Event::PointerMoved(pointer)]);
+            crate::headless::lines_through(&course_frame(&mut h, &ctx, vec![]), at)
+        };
+        assert_eq!(lines(picture, picture), 0);
+        // A line of the grid may lie there as well.
+        let grid = lines(picture, free);
+        assert_eq!(lines(free, free), grid + 2);
+
+        // The notice speaks of these parameters, not of the next ones.
+        let _ticket_guard = EXPORT_TICKET_TESTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(click(&mut h, &ws, &ctx, "Export").is_some());
+        assert!(h.message.starts_with("Writing "), "{}", h.message);
+        click(&mut h, &ws, &ctx, "Calibrate");
+        assert!(h.message.is_empty(), "{}", h.message);
+        wait(&mut h, &ws, &ctx);
+        assert!(h.message.is_empty(), "{}", h.message);
+        cc::close(&mut h);
     }
 }

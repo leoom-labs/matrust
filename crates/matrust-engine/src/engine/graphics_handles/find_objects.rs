@@ -27,12 +27,56 @@ pub(super) fn find_objects(engine: &mut Engine, args: &[Value]) -> Result<Value>
         None => return Err("findobj requires a Type filter: figure, axes, line or volume".into()),
     };
     let (depth, filters) = search_depth(properties, "findobj")?;
-    let found = if needs_general_filter(filters, false) {
+    let legends = filters.as_chunks::<2>().0.iter().any(|pair| {
+        text(&pair[0]).is_ok_and(|s| s.eq_ignore_ascii_case("type"))
+            && text(&pair[1]).is_ok_and(|s| s.eq_ignore_ascii_case("legend"))
+    });
+    let found = if legends {
+        find_legends(engine, scope, filters, depth)?
+    } else if needs_general_filter(filters, false) {
         general_filter(engine, scope, filters, depth, false)?
     } else {
         find_objects_inner(engine, scope, filters, depth, false, "findobj")?
     };
     depth_first(engine, found)
+}
+
+/// Legends for `findobj`: a legend is a child of its figure, so a search below
+/// an axes, or one that stops above the figure's children, finds none.
+fn find_legends(
+    engine: &mut Engine,
+    scope: Option<&Value>,
+    filters: &[Value],
+    depth: f64,
+) -> Result<Value> {
+    let level = match scope {
+        Some(value) => match handle(value)?.kind() {
+            GraphicsKind::Root => 2.,
+            GraphicsKind::Figure => 1.,
+            GraphicsKind::Legend => 0.,
+            _ => f64::NAN,
+        },
+        None => 2.,
+    };
+    let mut args: Vec<Value> = scope.into_iter().cloned().collect();
+    args.extend_from_slice(filters);
+    let found = find_all_unordered(engine, &args)?;
+    let Value::Container(Array::Graphics(handles)) = found else {
+        unreachable!()
+    };
+    let mut kept = Vec::new();
+    if depth >= level {
+        for i in 0..handles.len() {
+            let h = handles.get_linear(i)?.clone();
+            let figure = figure_of(engine, &h)?;
+            if level < 2. || !engine.is_figure_hidden(&figure.identity) {
+                kept.push(h);
+            }
+        }
+    }
+    Ok(Value::Container(
+        GraphicsArray::from_shared(kept.len(), 1, kept, &engine.cancel)?.into(),
+    ))
 }
 
 fn needs_general_filter(filters: &[Value], all: bool) -> bool {

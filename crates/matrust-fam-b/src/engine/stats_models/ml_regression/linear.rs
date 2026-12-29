@@ -5,6 +5,8 @@ use super::*;
 pub(super) struct Linear {
     pub beta: Vec<f64>,
     pub bias: f64,
+    /// False when the support vector solver ended before its tolerance.
+    pub converged: bool,
 }
 pub(super) fn train(
     e: &mut Engine,
@@ -48,7 +50,11 @@ pub(super) fn train(
                     .sum()
             })
             .collect();
-        return Ok(Linear { beta, bias: s.bias });
+        return Ok(Linear {
+            beta,
+            bias: s.bias,
+            converged: s.converged,
+        });
     }
     let (means, _) = means_scales(x);
     let ym = y.iter().sum::<f64>() / n as f64;
@@ -123,7 +129,11 @@ pub(super) fn train(
     if !bias.is_finite() || beta.iter().any(|v| !v.is_finite()) {
         return Err("fitrlinear: numerical overflow; rescale the data".into());
     }
-    Ok(Linear { beta, bias })
+    Ok(Linear {
+        beta,
+        bias,
+        converged: true,
+    })
 }
 // L1 epsilon-insensitive regression is a linear program. A deterministic
 // primal-dual hybrid gradient method solves its saddle form. The dual prox is
@@ -191,6 +201,7 @@ fn l1_svm(e: &Engine, x: &Matrix, y: &[f64], lambda: f64, epsilon: f64) -> Resul
                 return Ok(Linear {
                     beta: beta[..p].to_vec(),
                     bias: beta[p],
+                    converged: true,
                 });
             }
         }

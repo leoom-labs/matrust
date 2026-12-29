@@ -6,8 +6,9 @@
 //! file's status. Generate script saves the same functions with one call over
 //! the whole listing. Export publishes the table the app collected.
 use super::{AppKind, Outputs, Request, Runner, Snapshot, field, name_field, number, short};
+use crate::egui;
+use crate::theme::ThemedScrollArea;
 use crate::toolkits::{Action, AppStatus};
-use eframe::egui;
 use matrust::Array;
 use matrust::typed_array::TypedData;
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -20,6 +21,10 @@ pub const MAX_FILES: usize = 10_000;
 pub const THUMB_SIDE: usize = 160;
 pub const DEFAULT_PATTERN: &str = "*.png; *.jpg; *.jpeg; *.tif; *.tiff; *.bmp; *.gif";
 const MAX_PATTERNS: usize = 16;
+/// Rows of the results table that show at a time.
+const TABLE_ROWS: f32 = 8.6;
+/// Room the results table keeps for file names, in points.
+const NAME_WIDTH: f32 = 72.;
 const MAX_PATH: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +90,15 @@ pub struct FileRow {
     pub seconds: Option<f64>,
     /// The struct's scalar results, in field order.
     pub values: Vec<(String, f64)>,
+    /// What reading the file warned about, for example a cut-off file.
+    pub warning: Option<String>,
+    /// Write time and size of the file these results came from.
+    stamp: Option<Stamp>,
+}
+type Stamp = (std::time::SystemTime, u64);
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 impl FileRow {
     fn new(name: String) -> Self {
@@ -93,7 +107,13 @@ impl FileRow {
             status: Status::Pending,
             seconds: None,
             values: Vec::new(),
+            warning: None,
+            stamp: None,
         }
+    }
+    /// The file in `folder` is no longer the one these results came from.
+    fn changed(&self, folder: &Path) -> bool {
+        self.stamp.is_some() && stamp(&folder.join(&self.name)) != self.stamp
     }
 }
 
@@ -175,6 +195,7 @@ impl Plan {
             "[ibp_probe_table, ibp_probe_report] = {};\n\
              ibp_probe_status = ibp_probe_report.status{{1}};\n\
              ibp_probe_message = ibp_probe_report.message{{1}};\n\
+             ibp_probe_warning = ibp_probe_report.warning{{1}};\n\
              ibp_probe_seconds = ibp_probe_report.seconds(1);\n{}",
             self.call(&format!("{{{}}}", quote(file))),
             self.functions
@@ -301,6 +322,7 @@ impl Process<'_> {
              n = numel(files);\n\
              status = repmat({{'pending'}}, n, 1);\n\
              message = repmat({{''}}, n, 1);\n\
+             warned = repmat({{''}}, n, 1);\n\
              seconds = nan(n, 1);\n\
              rows = cell(n, 1);\n\
              if ~exist(out_folder, 'dir'), mkdir(out_folder); end\n",
@@ -318,7 +340,9 @@ impl Process<'_> {
             }
             s += "    '');\nfclose(fid);\n";
         }
-        s += "for k = 1:n\n    started = tic;\n    try\n        image = imread(fullfile(in_folder, files{k}));\n";
+        s += "for k = 1:n\n    started = tic;\n    try\n        lastwarn('');\n\
+              \x20       image = imread(fullfile(in_folder, files{k}));\n\
+              \x20       warned{k} = lastwarn;\n";
         match self.returns {
             Returns::One => {
                 s += "        out = func(image);\n        row = struct();\n\
@@ -372,7 +396,7 @@ impl Process<'_> {
               \x20   end\n\
               \x20   results.(names{j}) = values;\n\
               end\n\
-              report = struct('status', {status}, 'message', {message}, 'seconds', seconds);\n\
+              report = struct('status', {status}, 'message', {message}, 'warning', {warned}, 'seconds', seconds);\n\
               fprintf('Image Batch Processor: %d ok, %d errors\\n', numel(done), n - numel(done));\n\
               end\n";
         s
@@ -401,6 +425,7 @@ pub struct ImageBatchProcessor {
     pub skipped: usize,
     pub message: String,
     pub(super) saving: bool,
+    own: super::Exports,
     pub stopped: bool,
     list_runner: Runner,
     file_runner: Runner,
@@ -422,6 +447,10 @@ pub struct ImageBatchProcessor {
     plan_error: Option<String>,
     /// Canonical paths (and, on Unix, device/inode) of the listed inputs.
     input_ids: Option<(u64, String, InputIds)>,
+    /// The next finished file is the first of its run.
+    first_file: bool,
+    /// Files were written since the main window last read its folder.
+    wrote: bool,
 }
 impl Default for ImageBatchProcessor {
     fn default() -> Self {
@@ -444,6 +473,7 @@ impl Default for ImageBatchProcessor {
             skipped: 0,
             message: String::new(),
             saving: false,
+            own: super::Exports::default(),
             stopped: false,
             list_runner: Runner::default(),
             file_runner: Runner::default(),
@@ -462,6 +492,8 @@ impl Default for ImageBatchProcessor {
             thumb_error: None,
             plan_error: None,
             input_ids: None,
+            first_file: false,
+            wrote: false,
         }
     }
 }
@@ -1012,11 +1044,16 @@ impl ImageBatchProcessor {
             .count();
         (ok, error, self.files.len() - ok - error)
     }
+    /// Files that ran ok although reading them gave a warning.
+    fn warnings(&self) -> usize {
+        self.files.iter().filter(|f| f.warning.is_some()).count()
+    }
     /// Queue every file (already ok ones only when forced).
     pub fn run_all(&mut self) {
         if self.running() {
             return;
         }
+        self.forget_changed();
         let force = self.force;
         self.queue = (0..self.files.len())
             .filter(|k| force || self.files[*k].status != Status::Ok)
@@ -1035,8 +1072,26 @@ impl ImageBatchProcessor {
             self.start_run();
         }
     }
+    /// A file that was changed since it ran is pending again.
+    fn forget_changed(&mut self) {
+        let Some((_, folder)) = &self.listed else {
+            return;
+        };
+        for f in &mut self.files {
+            if f.changed(Path::new(folder)) {
+                *f = FileRow::new(std::mem::take(&mut f.name));
+                self.thumb_serial += 1;
+            }
+        }
+    }
+    /// Whether files were written since the last call, so that the main
+    /// window reads its folder again.
+    pub fn take_wrote(&mut self) -> bool {
+        std::mem::take(&mut self.wrote)
+    }
     fn start_run(&mut self) {
         self.stopped = false;
+        self.first_file = true;
         self.run_error = None;
         self.message.clear();
     }
@@ -1052,6 +1107,7 @@ impl ImageBatchProcessor {
             mark_stopped(&mut self.files, index);
         }
         self.stopped = true;
+        self.wrote = true;
         self.file_runner.stop();
     }
     fn ensure_input_ids(&mut self, plan: &Plan) {
@@ -1188,6 +1244,7 @@ impl ImageBatchProcessor {
             Err(error) => self.list_error = Some(error),
         }
         self.listed = Some((k, plan.input));
+        self.forget_changed();
     }
     fn poll_files(&mut self, ctx: &egui::Context, ws: &Snapshot, plan: Option<&Plan>) {
         self.file_runner.poll(ctx);
@@ -1208,14 +1265,25 @@ impl ImageBatchProcessor {
             let result = result.clone();
             self.active = None;
             self.thumb_serial += 1;
+            // The output folder is new after the first file, and complete
+            // after the last one.
+            self.wrote |= std::mem::take(&mut self.first_file) || self.queue.is_empty();
+            // A run that replaces the originals changes them itself.
+            let replaced = plan.filter(|p| normal(&p.input) == normal(&p.output));
             if let Some(row) = self.files.get_mut(index) {
+                if let Some(plan) = replaced {
+                    row.stamp = stamp(&Path::new(&plan.input).join(&row.name));
+                }
                 match result.and_then(|out| file_result(&out)) {
-                    Ok((status, seconds, values)) => {
-                        row.status = status;
-                        row.seconds = Some(seconds);
-                        row.values = values;
+                    Ok(done) => {
+                        row.status = done.status;
+                        row.seconds = Some(done.seconds);
+                        row.values = done.values;
+                        row.warning = done.warning;
                     }
                     Err(error) => {
+                        // The place is one in the app's own script.
+                        let error = crate::filter_spec::without_position(&error);
                         row.status = Status::Error(error.clone());
                         row.seconds = None;
                         row.values.clear();
@@ -1265,6 +1333,10 @@ impl ImageBatchProcessor {
             }
         };
         let code = plan.file_code(&name);
+        if let Some(row) = self.files.get_mut(index) {
+            row.warning = None;
+            row.stamp = stamp(&Path::new(&plan.input).join(&name));
+        }
         self.serial += 1;
         let k = key((&code, self.serial));
         self.active = Some((index, k));
@@ -1274,7 +1346,7 @@ impl ImageBatchProcessor {
                 key: k,
                 inputs,
                 code,
-                outputs: ["table", "status", "message", "seconds"]
+                outputs: ["table", "status", "message", "warning", "seconds"]
                     .map(|p| format!("ibp_probe_{p}"))
                     .to_vec(),
             },
@@ -1317,21 +1389,40 @@ impl ImageBatchProcessor {
             }
         }
     }
+    /// Whether the app only waits for the next choice, which is no mistake.
+    fn waits(&self) -> bool {
+        self.input.trim().is_empty()
+            || self.function == Function::Named && self.name.trim().is_empty()
+    }
     pub fn status(&self) -> (String, AppStatus) {
         let label = AppKind::ImageBatchProcessor.label();
         if let Some((index, _)) = self.active {
             let (ok, error, _) = self.counts();
+            let errors = super::count(error, "error");
             return (
                 format!(
-                    "{label}: processing {} · {ok} ok · {error} errors · {} queued",
+                    "{label}: processing {} · {ok} ok · {errors} · {} queued",
                     self.files.get(index).map_or("", |f| f.name.as_str()),
                     self.queue.len()
                 ),
                 AppStatus::Plain,
             );
         }
+        // Nothing chosen yet is no mistake.
+        if self.input.trim().is_empty() {
+            return (
+                format!("{label}: choose the input folder"),
+                AppStatus::Plain,
+            );
+        }
         if let Some(error) = self.list_error.as_ref().or(self.plan_error.as_ref()) {
-            return (error.clone(), AppStatus::Error);
+            let waits = self.list_error.is_none() && self.waits();
+            let status = if waits {
+                AppStatus::Plain
+            } else {
+                AppStatus::Error
+            };
+            return (error.clone(), status);
         }
         if let Some(error) = &self.run_error {
             return (format!("{label}: {error}"), AppStatus::Error);
@@ -1340,20 +1431,25 @@ impl ImageBatchProcessor {
             return (self.message.clone(), AppStatus::Plain);
         }
         let (ok, error, pending) = self.counts();
+        let errors = super::count(error, "error");
         if self.stopped {
             return (
-                format!("{label}: stopped · {ok} ok · {error} errors · {pending} pending"),
+                format!("{label}: stopped · {ok} ok · {errors} · {pending} pending"),
                 AppStatus::Plain,
             );
         }
         if ok + error == 0 {
             return (
-                format!("{label}: {} files", self.files.len()),
+                format!("{label}: {}", super::count(self.files.len(), "file")),
                 AppStatus::Plain,
             );
         }
+        let warnings = match self.warnings() {
+            0 => String::new(),
+            n => format!(" ({} with a warning)", n),
+        };
         let text = format!(
-            "{label}: {ok} ok · {error} errors · {} skipped · {pending} pending",
+            "{label}: {ok} ok{warnings} · {errors} · {} skipped · {pending} pending",
             self.skipped
         );
         if error > 0 {
@@ -1365,11 +1461,10 @@ impl ImageBatchProcessor {
     pub fn export(&mut self, ws: &Snapshot) -> Option<Action> {
         let script = self.export_script(ws).map_err(|e| self.message = e).ok()?;
         let name = self.table_name.trim().to_owned();
-        self.message = format!("Exported {name} to the workspace");
-        Some(Action::ExportScript(super::all_or_nothing(
-            &script,
-            &[name],
-        )))
+        let names = vec![name];
+        let action = Action::ExportScript(super::all_or_nothing(&script, &names));
+        self.message = self.own.started(names, ws);
+        Some(action)
     }
     pub fn generate(&mut self, ws: &Snapshot, time: u64) -> Option<Action> {
         let script = self.script(ws).map_err(|e| self.message = e).ok()?;
@@ -1386,6 +1481,11 @@ impl ImageBatchProcessor {
         action: &mut Option<Action>,
     ) {
         self.poll(ui.ctx(), ws);
+        if let Some((text, _)) = self.own.publish(ui, ws, busy)
+            && self.message.starts_with(super::WRITING)
+        {
+            self.message = text;
+        }
         let idle = !busy && !self.saving && !self.running();
         let script_ready = idle && self.script(ws).is_ok();
         let export_ready = script_ready && self.files.iter().any(|f| f.status == Status::Ok);
@@ -1402,13 +1502,15 @@ impl ImageBatchProcessor {
                     ui.add_space(crate::tokens::S);
                     self.table_ui(ui);
                     ui.add_space(crate::tokens::M);
-                    name_field(ui, "Results table name", &mut self.table_name, ws);
-                    ui.add_space(crate::tokens::S);
-                    click = output_buttons(ui, export_ready, script_ready);
-                    if !self.message.is_empty() {
+                    super::steady(ui, "names", |ui| {
+                        name_field(ui, "Results table name", &mut self.table_name, ws);
                         ui.add_space(crate::tokens::S);
-                        crate::tokens::helper(ui, &self.message);
-                    }
+                        click = output_buttons(ui, export_ready, script_ready);
+                        if !self.message.is_empty() {
+                            ui.add_space(crate::tokens::S);
+                            crate::tokens::helper(ui, &self.message);
+                        }
+                    });
                 }
             },
         );
@@ -1428,10 +1530,13 @@ impl ImageBatchProcessor {
             ("Skipped (already ok)", self.skipped.to_string()),
             ("Pending", pending.to_string()),
         ];
+        if self.warnings() > 0 {
+            rows.insert(2, ("OK with a warning", self.warnings().to_string()));
+        }
         if !times.is_empty() {
             let total: f64 = times.iter().sum();
-            rows.push(("Time per file (s)", short(total / times.len() as f64)));
-            rows.push(("Total time (s)", short(total)));
+            rows.push(("Time per file", duration(total / times.len() as f64)));
+            rows.push(("Total time", duration(total)));
         }
         rows
     }
@@ -1556,7 +1661,12 @@ impl ImageBatchProcessor {
             }
         });
         ui.add_space(crate::tokens::S);
-        super::expression_message(ui, self.plan(ws).map(|_| ()));
+        match self.plan(ws) {
+            Err(request) if self.waits() => {
+                crate::tokens::helper(ui, request);
+            }
+            result => super::expression_message(ui, result.map(|_| ())),
+        }
         crate::tokens::helper(
             ui,
             "Images are written under the same name and format; struct results of real scalars become table rows.",
@@ -1627,7 +1737,6 @@ impl ImageBatchProcessor {
         self.thumbs_ui(ui);
     }
     fn list_ui(&mut self, ui: &mut egui::Ui, height: f32) {
-        use crate::theme::ThemedScrollArea;
         let p = crate::tokens::palette(ui.ctx());
         let row = crate::tokens::ROW;
         let mut select = None;
@@ -1640,14 +1749,14 @@ impl ImageBatchProcessor {
                     let f = &self.files[k];
                     let (text, colour) = match &f.status {
                         Status::Pending => ("pending".to_owned(), p.text_muted),
-                        Status::Ok => ("ok".to_owned(), p.success),
+                        Status::Ok => match &f.warning {
+                            Some(m) => (format!("ok, warning: {m}"), p.warning),
+                            None => ("ok".to_owned(), p.success),
+                        },
                         Status::Stopped => ("stopped".to_owned(), p.text_muted),
                         Status::Error(m) => (format!("error: {m}"), p.error),
                     };
-                    let time = f
-                        .seconds
-                        .map(|s| format!("{} s", short(s)))
-                        .unwrap_or_default();
+                    let time = f.seconds.map(duration).unwrap_or_default();
                     ui.horizontal(|ui| {
                         ui.set_height(row);
                         let name = ui.add_sized(
@@ -1664,7 +1773,7 @@ impl ImageBatchProcessor {
                         let status = ui.add(
                             egui::Label::new(egui::RichText::new(&text).color(colour)).truncate(),
                         );
-                        if matches!(f.status, Status::Error(_)) {
+                        if matches!(f.status, Status::Error(_)) || f.warning.is_some() {
                             status.on_hover_text(text);
                         }
                     });
@@ -1676,6 +1785,8 @@ impl ImageBatchProcessor {
     }
     fn thumbs_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(error) = &self.thumb_error {
+            // The place is one in the app's own preview script.
+            let error = crate::filter_spec::without_position(error);
             crate::tokens::helper(ui, format!("Preview: {error}"));
             return;
         }
@@ -1729,27 +1840,75 @@ impl ImageBatchProcessor {
         crate::tokens::helper(
             ui,
             format!(
-                "Results table: {} rows · File{}",
-                t.files.len(),
+                "Results table: {} · File{}",
+                super::count(t.files.len(), "row"),
                 t.names.iter().map(|n| format!(", {n}")).collect::<String>()
             ),
         );
+        // The numbers take the room they need, the file name the rest.
         let p = crate::tokens::palette(ui.ctx());
-        egui::Grid::new("ibp_table")
-            .num_columns(1 + t.names.len().min(3))
-            .spacing(egui::vec2(crate::tokens::S, crate::tokens::XS))
-            .show(ui, |ui| {
-                for (r, file) in t.files.iter().take(8).enumerate() {
-                    ui.add(egui::Label::new(egui::RichText::new(file).color(p.text)).truncate());
-                    for c in t.columns.iter().take(3) {
-                        ui.label(egui::RichText::new(short(c[r])).color(p.text_muted));
+        let font = egui::FontSelection::Default.resolve(ui.style());
+        let gap = crate::tokens::M;
+        let mut left = ui.available_width() - NAME_WIDTH;
+        let mut columns = Vec::new();
+        for values in &t.columns {
+            let texts: Vec<String> = values.iter().map(|v| short(*v)).collect();
+            let longest = texts.iter().max_by_key(|text| text.chars().count());
+            let width = longest.map_or(0., |text| {
+                ui.painter()
+                    .layout_no_wrap(text.clone(), font.clone(), p.text)
+                    .size()
+                    .x
+                    .ceil()
+            });
+            left -= gap + width;
+            if left < 0. && !columns.is_empty() {
+                break;
+            }
+            columns.push((texts, width));
+        }
+        let row = crate::tokens::CONTROL;
+        let count = t.files.len();
+        ui.spacing_mut().item_spacing.y = crate::tokens::XS;
+        egui::ScrollArea::vertical()
+            .id_salt("ibp_table")
+            // Part of a ninth row says that the list goes on.
+            .max_height((row + crate::tokens::XS) * TABLE_ROWS)
+            .auto_shrink([false, true])
+            .show_rows_themed(ui, row, count, |ui, range| {
+                for r in range {
+                    let width = ui.available_width();
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(width, row), egui::Sense::hover());
+                    let mut right = rect.right();
+                    for (texts, width) in columns.iter().rev() {
+                        ui.painter().text(
+                            egui::pos2(right, rect.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            &texts[r],
+                            font.clone(),
+                            p.text_muted,
+                        );
+                        right -= width + gap;
                     }
-                    ui.end_row();
+                    let name = egui::Rect::from_min_max(
+                        rect.min,
+                        egui::pos2(right.max(rect.left()), rect.bottom()),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .id_salt(r)
+                            .max_rect(name)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&t.files[r]).color(p.text))
+                                    .truncate(),
+                            )
+                        },
+                    );
                 }
             });
-        if t.files.len() > 8 {
-            crate::tokens::helper(ui, format!("… {} more rows", t.files.len() - 8));
-        }
     }
     #[cfg(test)]
     pub fn thumbnails(&self) -> Option<(&Thumb, Option<&Thumb>)> {
@@ -1791,7 +1950,7 @@ fn pick_folder(ws: &Snapshot) -> Option<String> {
     }
     #[cfg(not(test))]
     {
-        let mut dialog = rfd::FileDialog::new();
+        let mut dialog = crate::file_dialogs::FileDialog::new();
         if let Some(folder) = ws.folder() {
             dialog = dialog.set_directory(folder);
         }
@@ -1854,7 +2013,28 @@ fn text(outputs: &Outputs, name: &str) -> String {
     }
 }
 
-type FileResult = (Status, f64, Vec<(String, f64)>);
+/// A time for a list, with three digits at most: "0.3 ms", "254 ms", "2.54 s".
+pub fn duration(seconds: f64) -> String {
+    let ms = seconds * 1e3;
+    if ms < 0.05 {
+        "<0.1 ms".into()
+    } else if ms < 9.95 {
+        format!("{ms:.1} ms")
+    } else if ms < 999.5 {
+        format!("{ms:.0} ms")
+    } else if seconds < 9.995 {
+        format!("{seconds:.2} s")
+    } else {
+        format!("{seconds:.1} s")
+    }
+}
+
+struct FileResult {
+    status: Status,
+    seconds: f64,
+    values: Vec<(String, f64)>,
+    warning: Option<String>,
+}
 fn file_result(outputs: &Outputs) -> Result<FileResult, String> {
     let seconds = match outputs.get("ibp_probe_seconds") {
         Some(Array::Numeric(m)) if m.data().len() == 1 => m.data()[0],
@@ -1882,7 +2062,12 @@ fn file_result(outputs: &Outputs) -> Result<FileResult, String> {
             }
         }
     }
-    Ok((status, seconds, values))
+    Ok(FileResult {
+        status,
+        seconds,
+        values,
+        warning: Some(text(outputs, "ibp_probe_warning")).filter(|w| !w.is_empty()),
+    })
 }
 
 /// A uint8 H-by-W(-by-3) thumbnail; None for an empty array.

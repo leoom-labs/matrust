@@ -496,6 +496,9 @@ const AXES_PROPERTIES: &[&str] = &[
     "XLimMode",
     "YLimMode",
     "ZLimMode",
+    "XLimitMethod",
+    "YLimitMethod",
+    "ZLimitMethod",
     "XScale",
     "YScale",
     "ZScale",
@@ -2797,6 +2800,7 @@ impl Engine {
                         figure.axes.extras.data_aspect_ratio = None;
                         figure.axes.extras.data_aspect_ratio_manual = false;
                         figure.axes.extras.equal_aspect = false;
+                        figure.axes.extras.tight_plot_box = false;
                     } else {
                         figure.axes.extras.data_aspect_ratio_manual = true;
                     }

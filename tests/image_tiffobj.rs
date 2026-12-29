@@ -2084,6 +2084,7 @@ fn write_grey_strips_with_text_and_resolution_tags() {
         same_tags(&mut e, &j[name]["pages"][0], name);
     }
     exec(&mut e, "close(t);");
+    #[cfg(feature = "plot-export")]
     holds(&mut e, &format!("isequal(imread('{f}'),A)"));
 }
 
@@ -2116,6 +2117,7 @@ fn write_rgb16_lzw_predictor_from_a_tag_structure() {
         same_tags(&mut e, &j[name]["pages"][0], name);
     }
     exec(&mut e, "close(t);");
+    #[cfg(feature = "plot-export")]
     holds(&mut e, &format!("isequal(imread('{f}'),A)"));
     // A tag structure with a bad field changes nothing.
     let scratch = quote(dir.join("scratch.tif"));
@@ -3097,6 +3099,12 @@ fn help_examples_of_the_tiff_page_run() {
     let mut results = Vec::new();
     for line in page.lines().filter_map(|l| l.strip_prefix("Example: ")) {
         let mut e = Engine::default();
+        // The generic help suite tests the missing-codec diagnostic.
+        // Still verify the written pixels through Tiff in that build.
+        #[cfg(not(feature = "plot-export"))]
+        let fallback = line.replace("A=imread(f);", "r=Tiff(f,'r'); A=read(r); close(r);");
+        #[cfg(not(feature = "plot-export"))]
+        let line = fallback.as_str();
         let shown = e
             .execute(line)
             .unwrap_or_else(|err| panic!("{line}: {err}"))
@@ -3199,6 +3207,7 @@ fn methods_on_cell_indexed_tiff_and_videoreader() {
     error(&mut e, "read(c{1})", "read: the Tiff object is closed");
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn imread_and_imfinfo_read_bigtiff_w8() {
     let dir = tempfile::tempdir().unwrap();

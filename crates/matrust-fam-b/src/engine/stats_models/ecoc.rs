@@ -23,7 +23,7 @@ pub(super) fn fit(
     }
     let probability = matches!(
         learner,
-        FitOptions::Knn { .. } | FitOptions::Tree { .. } | FitOptions::Nb
+        FitOptions::Knn { .. } | FitOptions::Tree { .. } | FitOptions::Nb { .. }
     ) || matches!(learner,FitOptions::Advanced(c) if matches!(c.as_ref(),super::ml::Config::Discriminant{..}|super::ml::Config::Linear{logistic:true,..}));
     let mut coding = vec![Vec::new(); classes];
     let mut learners = Vec::new();

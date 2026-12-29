@@ -1149,4 +1149,297 @@ mod mpc_designer_tests {
             AppKind::MpcDesigner.tab()
         );
     }
+
+    /// A usual window: 1920 x 984 pixels at 125 percent.
+    const WINDOW: egui::Vec2 = egui::vec2(1536., 787.);
+    const TALL: egui::Vec2 = egui::vec2(1440., 2400.);
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+    /// The red texts of a frame.
+    fn mistakes(out: &egui::FullOutput, ctx: &egui::Context) -> Vec<String> {
+        fn walk(shape: &egui::Shape, red: egui::Color32, found: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.job.sections.iter().any(|s| s.format.color == red) => {
+                    found.push(t.galley.text().to_owned())
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, red, found)),
+                _ => {}
+            }
+        }
+        let (red, mut found) = (tokens::palette(ctx).error, vec![]);
+        out.shapes.iter().for_each(|s| walk(&s.shape, red, &mut found));
+        found
+    }
+    /// The strokes of the drawn lines with their points, dashes one by one.
+    fn strokes(out: &egui::FullOutput) -> Vec<(egui::Color32, Vec<egui::Pos2>)> {
+        fn walk(shape: &egui::Shape, found: &mut Vec<(egui::Color32, Vec<egui::Pos2>)>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, found)),
+                egui::Shape::Path(path) => {
+                    if let egui::epaint::ColorMode::Solid(colour) = path.stroke.color {
+                        found.push((colour, path.points.clone()));
+                    }
+                }
+                egui::Shape::LineSegment { points, stroke } => {
+                    found.push((stroke.color, points.to_vec()))
+                }
+                _ => {}
+            }
+        }
+        let mut found = vec![];
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut found));
+        found
+    }
+    /// Draws until the chart has settled its legend.
+    fn settled(
+        h: &mut Host<MpcDesigner>,
+        ctx: &egui::Context,
+        ws: &Snapshot,
+        size: egui::Vec2,
+    ) -> egui::FullOutput {
+        for _ in 0..8 {
+            frame(h, ctx, ws, vec![], size);
+        }
+        frame(h, ctx, ws, vec![], size).0
+    }
+
+    /// Half a number is not valid yet. A message above the field would push it
+    /// away and take the keys from it.
+    #[test]
+    fn mpc_designer_numbers_can_be_typed_key_by_key() {
+        type Field = fn(&mut mpc::Spec) -> &mut String;
+        let (_, ws) = workspace(PLANT);
+        let fields: [(&str, Field, &str, &str); 5] = [
+            ("Sample time", |s| &mut s.ts, "0.8765", "0.05"),
+            ("Prediction horizon", |s| &mut s.prediction, "17", "25"),
+            ("Control horizon / blocking vector", |s| &mut s.control, "7", "[2 3 5]"),
+            ("ECR weight", |s| &mut s.ecr, "8765", "0.5"),
+            ("Constraints", |s| &mut s.mv[0].bounds[2], "-87.5", "-3"),
+        ];
+        for (label, field, old, typed) in fields {
+            let (ctx, mut h) = loaded(&ws);
+            *field(h.app.editor.as_mut().unwrap()) = old.into();
+            settle_frames(&mut h, &ctx, &ws);
+            click(&mut h, &ctx, &ws, old);
+            let (out, _) = frame(&mut h, &ctx, &ws, vec![], TALL);
+            let place = position(&out, label);
+            assert!(mistakes(&out, &ctx).is_empty(), "{:?}", mistakes(&out, &ctx));
+            frame(&mut h, &ctx, &ws, vec![key(egui::Key::A, egui::Modifiers::COMMAND)], TALL);
+            for c in typed.chars() {
+                for events in [vec![egui::Event::Text(c.into())], vec![], vec![]] {
+                    let (out, _) = frame(&mut h, &ctx, &ws, events, TALL);
+                    assert_eq!(position(&out, label), place, "{typed}: moved at {c}");
+                    assert!(mistakes(&out, &ctx).is_empty(), "{typed}: a message at {c}");
+                }
+            }
+            assert_eq!(field(h.app.editor.as_mut().unwrap()), typed);
+
+            // What is still wrong after the last key is said once the field is left.
+            frame(&mut h, &ctx, &ws, vec![key(egui::Key::A, egui::Modifiers::COMMAND)], TALL);
+            frame(&mut h, &ctx, &ws, vec![egui::Event::Text("-".into())], TALL);
+            pointer(&mut h, &ctx, &ws, egui::pos2(700., 2300.));
+            let (out, _) = frame(&mut h, &ctx, &ws, vec![], TALL);
+            assert!(!mistakes(&out, &ctx).is_empty(), "{label}: no message");
+        }
+    }
+
+    /// Two controllers of an unnamed plant with a small sample time.
+    fn compared() -> (Snapshot, egui::Context, Host<MpcDesigner>) {
+        let (_, ws) = workspace("plant=tf(1,[1 1]);");
+        let (ctx, mut h) = loaded(&ws);
+        h.app.editor.as_mut().unwrap().ts = "0.05".into();
+        run(&mut h, &ctx, &ws, Command::Apply);
+        click(&mut h, &ctx, &ws, "Duplicate");
+        h.app.editor.as_mut().unwrap().weights[2] = "2".into();
+        run(&mut h, &ctx, &ws, Command::Apply);
+        h.app.scenario.reference = "1".into();
+        h.app.compare = Some(0);
+        run(&mut h, &ctx, &ws, Command::Run);
+        assert_eq!(h.app.result.as_ref().unwrap().trajectories.len(), 2);
+        (ws, ctx, h)
+    }
+
+    #[test]
+    fn mpc_designer_compared_controllers_have_a_colour_each_and_a_free_legend() {
+        let (ws, ctx, mut h) = compared();
+        for dark in [false, true] {
+            ctx.set_visuals(if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            });
+            for limits in [["-Inf", "Inf"], ["0", "1.2"]] {
+                let run = &mut h.app.result.as_mut().unwrap().run;
+                for c in &mut run.controllers {
+                    c.spec.ov[0].bounds[0] = limits[0].into();
+                    c.spec.ov[0].bounds[1] = limits[1].into();
+                    c.spec.mv[0].bounds[0] = limits[0].into();
+                    c.spec.mv[0].bounds[1] = limits[1].into();
+                }
+                for view in [0, 1] {
+                    h.app.view = view;
+                    let out = settled(&mut h, &ctx, &ws, WINDOW);
+                    let curves = strokes(&out);
+                    let colours = [
+                        tokens::palette(&ctx).accent,
+                        crate::response_plot::series_color(0),
+                    ];
+                    assert_ne!(colours[0], colours[1]);
+                    let names: Vec<_> = clear_panes_texts(&out)
+                        .into_iter()
+                        .filter(|t| t.text.ends_with(" · solid") || t.text.ends_with(" · dashed"))
+                        .collect();
+                    assert_eq!(names.len(), 2, "each controller stands in the legend only");
+                    let legend = names[0].rect.union(names[1].rect);
+                    for colour in colours {
+                        let points: Vec<_> = curves
+                            .iter()
+                            .filter(|(c, points)| *c == colour && points.len() > 1)
+                            .flat_map(|(_, points)| points)
+                            .collect();
+                        assert!(points.len() > 20, "view {view}: {colour:?} is not drawn");
+                        assert!(
+                            points.iter().all(|p| !legend.contains(**p)),
+                            "view {view}, limits {limits:?}: the legend covers a curve"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mpc_designer_hint_under_the_plot_is_inside_the_window() {
+        let (ws, ctx, mut h) = compared();
+        for size in [WINDOW, egui::vec2(1366., 768.), egui::vec2(1920., 1080.)] {
+            for view in [0, 1] {
+                h.app.view = view;
+                let out = settled(&mut h, &ctx, &ws, size);
+                let texts = clear_panes_texts(&out);
+                let hint = texts
+                    .iter()
+                    .find(|t| t.text.contains("drag to pan"))
+                    .expect("hint");
+                assert!(
+                    hint.clip.contains_rect(hint.glyphs) && hint.glyphs.bottom() < size.y,
+                    "{size:?}: {:?} of {:?}",
+                    hint.glyphs,
+                    hint.clip
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mpc_designer_names_a_signal_only_as_far_as_it_is_named() {
+        let (ws, ctx, mut h) = compared();
+        let shown = |h: &mut Host<MpcDesigner>, label: &str| {
+            for (view, size) in [(0, TALL), (1, TALL), (3, TALL)] {
+                h.app.view = view;
+                let out = settled(h, &ctx, &ws, size);
+                // The summary of a controller has an honest "UserData: []".
+                let texts = clear_panes_texts(&out);
+                for text in texts.iter().filter(|t| !t.text.contains("UserData")) {
+                    assert!(
+                        !text.text.contains("[]") && !text.text.contains("·  "),
+                        "{:?}",
+                        text.text
+                    );
+                }
+                if view == 0 {
+                    position(&out, label);
+                }
+            }
+        };
+        shown(&mut h, "Output 1");
+        let run = &mut h.app.result.as_mut().unwrap().run;
+        run.controllers[0].spec.ov[0].units = "m/s".into();
+        shown(&mut h, "Output 1 · [m/s]");
+        let run = &mut h.app.result.as_mut().unwrap().run;
+        run.controllers[0].spec.ov[0].name = "speed".into();
+        shown(&mut h, "Output 1 · speed [m/s]");
+    }
+
+    /// The units that a plant carries reach the charts of the app.
+    #[test]
+    fn mpc_designer_shows_the_units_of_the_plant() {
+        let (_, ws) = workspace(
+            "plant=ss(-1,1,1,0,'InputName','force','InputUnit','N','OutputName','speed','OutputUnit','m/s');",
+        );
+        let (ctx, mut h) = loaded(&ws);
+        h.app.scenario.reference = "1".into();
+        run(&mut h, &ctx, &ws, Command::Run);
+        let (out, _) = frame(&mut h, &ctx, &ws, vec![], TALL);
+        position(&out, "Output 1 · speed [m/s]");
+        position(&out, "MV 1: force [N] (plant channel 1)");
+        h.app.view = 1;
+        let (out, _) = frame(&mut h, &ctx, &ws, vec![], TALL);
+        position(&out, "MV 1 · force [N]");
+    }
+
+    /// 3 * 0.05 is 0.15000000000000002 in double precision.
+    #[test]
+    fn mpc_designer_numbers_are_rounded_for_reading() {
+        let (ws, ctx, mut h) = compared();
+        h.app.view = 2;
+        h.app.scenario.samples = "4".into();
+        run(&mut h, &ctx, &ws, Command::Run);
+        let (out, _) = frame(&mut h, &ctx, &ws, vec![], TALL);
+        for label in ["0.05", "0.1", "0.15", "Duration: 0.15 time units · 3 transitions"] {
+            position(&out, label);
+        }
+        for text in clear_panes_texts(&out) {
+            let digits = text.text.chars().filter(char::is_ascii_digit).count();
+            assert!(
+                text.text.parse::<f64>().is_err() || digits <= 9,
+                "{} has {digits} digits",
+                text.text
+            );
+        }
+        // The numbers behind them keep every digit.
+        let t = &h.app.result.as_ref().unwrap().trajectories[0].t;
+        assert_eq!(t.get(3, 0), 3. * 0.05);
+    }
+
+    /// Between two samples the controller holds its output: a level line, then
+    /// a jump, never a slope.
+    #[test]
+    fn mpc_designer_draws_the_held_input_as_steps() {
+        let (_, ws) = workspace("plant=tf(1,[1 1]);");
+        let (ctx, mut h) = loaded(&ws);
+        h.app.scenario.reference = "1".into();
+        run(&mut h, &ctx, &ws, Command::Run);
+        let accent = tokens::palette(&ctx).accent;
+        let curve = |h: &mut Host<MpcDesigner>, view| {
+            h.app.view = view;
+            let out = settled(h, &ctx, &ws, WINDOW);
+            strokes(&out)
+                .into_iter()
+                .filter(|(colour, _)| *colour == accent)
+                .map(|(_, points)| points)
+                .max_by_key(Vec::len)
+                .unwrap()
+        };
+        let slopes = |points: &[egui::Pos2]| {
+            points
+                .windows(2)
+                .filter(|p| (p[0].x - p[1].x).abs() > 0.01 && (p[0].y - p[1].y).abs() > 0.01)
+                .count()
+        };
+        let steps = curve(&mut h, 1);
+        assert_eq!(steps.len(), 2 * 30 - 1);
+        assert_eq!(slopes(&steps), 0);
+        // The output of a continuous plant does slope.
+        let output = curve(&mut h, 0);
+        assert_eq!(output.len(), 30);
+        assert!(slopes(&output) > 0);
+    }
 }

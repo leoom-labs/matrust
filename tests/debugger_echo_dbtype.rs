@@ -63,7 +63,15 @@ fn mathworks_dbtype_relative_absolute_and_search_path() {
 fn mathworks_dbtype_errors_missing_bad_range_and_past_end() {
     let mut f = Fixture::new(&[("tiny.m", "a = 1;\nb = 2;\n")], &[]);
     let err = f.engine.execute("dbtype nonexistent_file_xyz").unwrap_err();
-    assert!(err.contains("not found"), "{err}");
+    assert!(
+        err.contains("File 'nonexistent_file_xyz' not found."),
+        "{err}"
+    );
+    assert!(!err.contains("File file "), "{err}");
+
+    let err = f.engine.execute("dbtype('')").unwrap_err();
+    assert!(err.contains("Invalid file."), "{err}");
+    assert!(!err.contains("Invalid file file"), "{err}");
 
     let err = f.engine.execute("dbtype tiny 3:2").unwrap_err();
     assert!(

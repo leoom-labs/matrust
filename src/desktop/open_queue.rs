@@ -148,7 +148,7 @@ impl Workspace {
         self.answer.cancel();
         self.debug_ui.clear_pause();
         self.status = if self.busy {
-            format!("Stopping after current operation; cancelled {queued} queued files")
+            format!("Stop requested. Cancelled {queued} queued files.")
         } else if navigating {
             format!("Cancelled folder change and {queued} queued files")
         } else {

@@ -12,12 +12,13 @@ use super::bd_edit::{EditPlan, matlab_char};
 use super::bd_run::format_sim_time;
 use super::bd_scope::{MAX_PLOT_POINTS, decimate_trace_element};
 use super::tokens;
+use crate::response_plot::BoxZoom;
 use eframe::egui::{self, Color32, Pos2, RichText};
 use matrust::LoggedSignal;
 use matrust::blocksim::diagram::{Diagram, PortKind, PortRef};
 use matrust::blocksim::live::Live;
 use matrust::blocksim::signal::Dims;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Default height of the resizable Logged Signals bottom panel.
 const DEFAULT_PANEL_HEIGHT: f32 = 240.0;
@@ -39,6 +40,9 @@ pub struct LoggedSignalData {
     pub dims: String,
     /// Real Simulink signal shape (`Dims::Vector(w)` or `Dims::Matrix(r, c)`).
     pub shape: Dims,
+    /// The signal keeps its value from one sample to the next, see
+    /// [`TraceSpec::held`](matrust::blocksim::live::TraceSpec::held).
+    pub held: bool,
     /// Sample timestamps.
     pub t: VecDeque<f64>,
     /// Flattened sample values (`width` values per timestamp, column-major per sample).
@@ -54,6 +58,8 @@ pub struct SinkTraceData {
     pub source_keys: Vec<String>,
     /// Number of scalar elements per sample.
     pub width: usize,
+    /// See [`LoggedSignalData::held`].
+    pub held: bool,
     /// Sample timestamps.
     pub t: VecDeque<f64>,
     /// Flattened sample values (`width` values per timestamp).
@@ -74,7 +80,10 @@ pub struct PlottedLogSeries {
     pub label: String,
     pub is_previous: bool,
     pub color: Color32,
+    /// The samples.
     pub points: Vec<[f64; 2]>,
+    /// Drawn in steps, see [`LoggedSignalData::held`].
+    pub held: bool,
 }
 
 /// Action emitted by the Logged Signals panel to `BdView`.
@@ -85,6 +94,18 @@ pub enum LogsAction {
     HighlightSignal { block_path: String, port: usize },
 }
 
+/// What the panel keeps of an open model while another one is shown: its last
+/// two runs and what the user chose for them.
+#[derive(Default)]
+struct ModelRuns {
+    current: Option<RunData>,
+    previous: Option<RunData>,
+    checked: Vec<String>,
+    seen_keys: BTreeSet<String>,
+    highlighted_key: Option<String>,
+    cursor_time: Option<f64>,
+}
+
 /// State of the Logged Signals panel and run-to-run comparison.
 pub struct BdLogs {
     /// Whether the Logged Signals panel is visible.
@@ -93,6 +114,8 @@ pub struct BdLogs {
     pub height: f32,
     /// Model name the stored runs belong to.
     model: Option<String>,
+    /// The runs of the open models that are not shown, by name.
+    others: BTreeMap<String, ModelRuns>,
     /// Signal data from the most recent completed run.
     pub current: Option<RunData>,
     /// Signal data from the run before `current` (replaced on each new run).
@@ -128,6 +151,7 @@ impl Default for BdLogs {
             open: false,
             height: DEFAULT_PANEL_HEIGHT,
             model: None,
+            others: BTreeMap::new(),
             current: None,
             previous: None,
             checked: Vec::new(),
@@ -148,15 +172,22 @@ impl Default for BdLogs {
 }
 
 impl BdLogs {
-    /// Clears captured run data and viewer selection when the model closes or switches.
+    /// Clears captured run data and viewer selection when the shown model closes.
     pub fn reset(&mut self) {
         self.model = None;
-        self.current = None;
-        self.previous = None;
-        self.checked.clear();
-        self.seen_keys.clear();
-        self.highlighted_key = None;
-        self.cursor_time = None;
+        self.exchange_runs(ModelRuns::default());
+    }
+
+    /// Puts `runs` in the place of the runs shown until now, which it returns.
+    fn exchange_runs(&mut self, runs: ModelRuns) -> ModelRuns {
+        let shown = ModelRuns {
+            current: std::mem::replace(&mut self.current, runs.current),
+            previous: std::mem::replace(&mut self.previous, runs.previous),
+            checked: std::mem::replace(&mut self.checked, runs.checked),
+            seen_keys: std::mem::replace(&mut self.seen_keys, runs.seen_keys),
+            highlighted_key: std::mem::replace(&mut self.highlighted_key, runs.highlighted_key),
+            cursor_time: std::mem::replace(&mut self.cursor_time, runs.cursor_time),
+        };
         self.reset_view = true;
         self.last_series.clear();
         self.last_diffs.clear();
@@ -165,6 +196,57 @@ impl BdLogs {
             self.last_list_rect = None;
             self.last_plot_rect = None;
         }
+        shown
+    }
+
+    /// Shows the runs of `model`; those of the model shown until now stay for
+    /// when it is shown again.
+    pub fn show_model(&mut self, model: &str) {
+        if self.model.as_deref() == Some(model) {
+            return;
+        }
+        let runs = self.others.remove(model).unwrap_or_default();
+        let former = self.exchange_runs(runs);
+        if let Some(name) = self.model.replace(model.to_string())
+            && former.current.is_some()
+        {
+            self.others.insert(name, former);
+        }
+    }
+
+    /// Forgets the runs of every model that is not in `open` any more.
+    pub fn keep_models(&mut self, open: &[String]) {
+        self.others.retain(|model, _| open.contains(model));
+        if self.model.as_ref().is_some_and(|m| !open.contains(m)) {
+            self.reset();
+        }
+    }
+
+    /// The shown model got a new name: its captured runs stay.
+    pub fn rename_model(&mut self, old: &str, new: &str) {
+        if self.model.as_deref() != Some(old) {
+            return;
+        }
+        self.model = Some(new.to_string());
+        let rename = |path: &mut String| matrust::blocksim::live::rename_path(path, old, new);
+        for run in self.current.iter_mut().chain(&mut self.previous) {
+            for signal in &mut run.logged {
+                rename(&mut signal.key);
+                rename(&mut signal.block_path);
+            }
+            for trace in &mut run.sink_traces {
+                trace.source_keys.iter_mut().for_each(rename);
+            }
+        }
+        self.checked.iter_mut().for_each(rename);
+        self.highlighted_key.iter_mut().for_each(rename);
+        self.seen_keys = std::mem::take(&mut self.seen_keys)
+            .into_iter()
+            .map(|mut key| {
+                rename(&mut key);
+                key
+            })
+            .collect();
     }
 
     /// Whether at least one completed run's data is available for the open model.
@@ -185,6 +267,7 @@ impl BdLogs {
     /// traces in `live`. Non-logged sink traces (Scope / Display / XY Graph)
     /// are still read from `live` for port-hover values on unlogged lines.
     /// Replaces `previous` with the former `current` run for the same model.
+    /// The run of a model that is not shown is kept with that model.
     pub fn on_run_finished(
         &mut self,
         model: &str,
@@ -192,10 +275,16 @@ impl BdLogs {
         live: &Live,
         logsout: Option<Vec<LoggedSignal>>,
     ) {
-        if self.model.as_deref() != Some(model) {
-            self.reset();
-            self.model = Some(model.to_string());
+        let diagram = diagram.filter(|d| d.name == model);
+        if let Some(shown) = self.model.clone().filter(|shown| shown != model) {
+            let view = self.reset_view;
+            self.show_model(model);
+            self.on_run_finished(model, diagram, live, logsout);
+            self.show_model(&shown);
+            self.reset_view = view;
+            return;
         }
+        self.model = Some(model.to_string());
         let traces = live.snapshot();
         let mut logged = Vec::new();
         let mut sink_traces = Vec::new();
@@ -212,6 +301,9 @@ impl BdLogs {
                     sig.name
                 };
                 let width = sig.dims.len();
+                let held = traces
+                    .iter()
+                    .any(|tr| tr.held && tr.kind == "Logged" && tr.name == key);
                 logged.push(LoggedSignalData {
                     key,
                     name,
@@ -220,6 +312,7 @@ impl BdLogs {
                     width,
                     dims: format_signal_dims(sig.dims),
                     shape: sig.dims,
+                    held,
                     t: VecDeque::from(sig.times),
                     values: VecDeque::from(sig.values),
                 });
@@ -251,6 +344,7 @@ impl BdLogs {
                     width,
                     dims: format_signal_dims(shape),
                     shape,
+                    held: tr.held,
                     t: tr.t,
                     values: tr.values,
                 });
@@ -268,6 +362,7 @@ impl BdLogs {
                 sink_traces.push(SinkTraceData {
                     source_keys,
                     width,
+                    held: tr.held,
                     t: tr.t,
                     values: tr.values,
                 });
@@ -317,24 +412,24 @@ impl BdLogs {
             return format!("{label}\nno data - log this signal");
         };
         let keys = candidate_port_keys(d, src);
-        let found: Option<(&VecDeque<f64>, &VecDeque<f64>, usize, Dims)> = keys
+        let found = keys
             .iter()
             .find_map(|k| {
                 run.logged
                     .iter()
                     .find(|e| &e.key == k && e.width > 0 && !e.t.is_empty())
-                    .map(|e| (&e.t, &e.values, e.width, e.shape))
+                    .map(|e| (&e.t, &e.values, e.width, e.shape, e.held))
             })
             .or_else(|| {
                 keys.iter().find_map(|k| {
                     run.sink_traces
                         .iter()
                         .find(|s| s.source_keys.contains(k) && s.width > 0 && !s.t.is_empty())
-                        .map(|s| (&s.t, &s.values, s.width, Dims::Vector(s.width)))
+                        .map(|s| (&s.t, &s.values, s.width, Dims::Vector(s.width), s.held))
                 })
             });
 
-        let Some((t, values, width, shape)) = found else {
+        let Some((t, values, width, shape, held)) = found else {
             return format!("{label}\nno data - log this signal");
         };
         let Some((t_final, v_final)) = final_sample(t, values, width) else {
@@ -353,7 +448,7 @@ impl BdLogs {
             format_sim_time(t_final)
         );
         if let Some(tc) = self.cursor_time {
-            match sample_at_time(t, values, width, tc) {
+            match sample_at_time(t, values, width, held, tc) {
                 Some(vc) => {
                     let cur_str = format_signal_value_dims(&vc, shape);
                     let cur_sep = if is_matrix || cur_str.contains('\n') {
@@ -510,7 +605,10 @@ impl BdLogs {
                         .layout(egui::Layout::top_down(egui::Align::LEFT)),
                     |ui| {
                         ui.set_clip_rect(right_rect.intersect(ui.clip_rect()));
-                        self.plot_ui(ui, plot_w, avail_h);
+                        // Half of the highest number of the axis stands above
+                        // the top of the plot.
+                        ui.add_space(tokens::S);
+                        self.plot_ui(ui, plot_w, avail_h - tokens::S);
                     },
                 );
             });
@@ -697,13 +795,19 @@ impl BdLogs {
         let mut plotted_keys = BTreeSet::new();
 
         if let Some(curr) = &self.current {
-            for key in &self.checked {
-                if !plotted_keys.insert(key.as_str()) {
-                    continue;
-                }
-                let Some(entry) = curr.logged.iter().find(|e| &e.key == key) else {
-                    continue;
-                };
+            let entries: Vec<&LoggedSignalData> = self
+                .checked
+                .iter()
+                .filter(|key| plotted_keys.insert(key.as_str()))
+                .filter_map(|key| curr.logged.iter().find(|e| &e.key == key))
+                .collect();
+            let names = distinct_names(
+                &entries
+                    .iter()
+                    .map(|e| (e.name.as_str(), e.block_path.as_str(), e.port))
+                    .collect::<Vec<_>>(),
+            );
+            for (entry, (base, addition)) in entries.into_iter().zip(names) {
                 if let (Some(&t0), Some(&t1)) = (entry.t.front(), entry.t.back()) {
                     x_bounds = Some(match x_bounds {
                         Some((a, b)) => (a.min(t0), b.max(t1)),
@@ -726,21 +830,16 @@ impl BdLogs {
                     });
                 }
 
-                let base = if entry.name.is_empty() {
-                    entry.key.clone()
-                } else {
-                    entry.name.clone()
-                };
                 let width = entry.width;
                 for elem in 0..width {
                     let label = match entry.shape {
                         Dims::Matrix(rows, _) if rows > 0 => {
                             let r = (elem % rows) + 1;
                             let c = (elem / rows) + 1;
-                            format!("{base}({r},{c})")
+                            format!("{base}({r},{c}){addition}")
                         }
-                        _ if width == 1 => base.clone(),
-                        _ => format!("{base}({})", elem + 1),
+                        _ if width == 1 => format!("{base}{addition}"),
+                        _ => format!("{base}({}){addition}", elem + 1),
                     };
                     let color = palette_color(color_idx);
                     color_idx += 1;
@@ -758,6 +857,7 @@ impl BdLogs {
                         is_previous: false,
                         color,
                         points: pts,
+                        held: entry.held,
                     });
 
                     if let Some(pe) = prev_entry
@@ -776,6 +876,7 @@ impl BdLogs {
                             is_previous: true,
                             color,
                             points: prev_pts,
+                            held: pe.held,
                         });
                     }
                 }
@@ -785,11 +886,15 @@ impl BdLogs {
         self.last_series = to_draw.clone();
         let force_bounds = self.reset_view;
         let model_prefix = self.model.as_deref().map(|m| format!("{m}/"));
-        let mut chart = egui_plot::Plot::new("bd_logs_plot")
+        // Other curves leave other corners free.
+        let shown: Vec<_> = to_draw.iter().map(|s| (&s.key, s.is_previous)).collect();
+        let legend = crate::apps::ChartLegend::new(ui, ("bd_logs", shown));
+        let mut chart = crate::response_plot::new_plot("bd_logs_plot")
             .id(egui::Id::new("bd_logs_plot"))
             .width(plot_w.max(120.0))
             .height(plot_h.max(96.0))
-            .legend(egui_plot::Legend::default())
+            .legend(legend.place())
+            .label_formatter(super::bd_scope::hover_values)
             .x_axis_label("Time (s)")
             .x_axis_formatter(|mark, _| super::bd_scope::format_axis_tick(mark))
             .y_axis_formatter(|mark, _| super::bd_scope::format_axis_tick(mark))
@@ -799,25 +904,39 @@ impl BdLogs {
             && xmin.is_finite()
             && xmax.is_finite()
         {
-            chart = chart
-                .include_x(xmin)
-                .include_x(if xmax > xmin { xmax } else { xmin + 1.0 });
+            let xmax = if xmax > xmin { xmax } else { xmin + 1.0 };
+            chart = legend.beside(chart.include_x(xmin).include_x(xmax), [xmin, xmax]);
         }
 
         let mut clicked_time = None;
-        let plot_resp = chart.show(ui, |plot_ui| {
+        let plot_resp = chart.show_box_zoom(ui, |plot_ui| {
             if force_bounds {
                 plot_ui.set_auto_bounds(egui::Vec2b::new(true, self.autoscale_y));
             }
-            for s in &to_draw {
-                let legend_name = compact_legend_label(&s.label, model_prefix.as_deref(), plot_w);
-                let mut line = egui_plot::Line::new(legend_name, s.points.clone())
-                    .color(s.color)
-                    .width(1.5);
+            let mut names = compact_legend_labels(
+                &to_draw.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
+                model_prefix.as_deref(),
+                plot_w,
+            );
+            // The legend shows a dot of the same colour for both runs.
+            for (name, _) in names
+                .iter_mut()
+                .zip(&to_draw)
+                .filter(|(_, s)| s.is_previous)
+            {
+                name.push_str(", dashed");
+            }
+            legend.list(
+                plot_ui,
+                names.iter().cloned().zip(to_draw.iter().map(|s| s.color)),
+            );
+            for (s, name) in to_draw.iter().zip(names) {
+                let line = super::bd_scope::SignalLine::new(name, &s.points, s.held, s.color);
                 if s.is_previous {
-                    line = line.style(egui_plot::LineStyle::dashed_dense());
+                    line.dashed().show(plot_ui);
+                } else {
+                    line.show(plot_ui);
                 }
-                plot_ui.line(line);
             }
             if let Some(tc) = self.cursor_time {
                 plot_ui.vline(
@@ -832,7 +951,9 @@ impl BdLogs {
             {
                 clicked_time = Some(coord.x);
             }
+            legend
         });
+        plot_resp.inner.settle(ui, &plot_resp.transform);
         if to_draw.is_empty() {
             let hint = match &self.current {
                 None => "Run the model to see data",
@@ -887,21 +1008,132 @@ pub(crate) fn truncate_left(
     best
 }
 
-/// Shortens a legend entry when needed so the plot legend stays inside `plot_w`.
-fn compact_legend_label(label: &str, model_prefix: Option<&str>, plot_w: f32) -> String {
-    let trimmed = model_prefix
-        .and_then(|pfx| label.strip_prefix(pfx))
-        .unwrap_or(label);
-    let max_chars = ((plot_w * 0.55) / 7.5).floor().clamp(12.0, 48.0) as usize;
-    let count = trimmed.chars().count();
-    if count <= max_chars {
-        trimmed.to_string()
-    } else {
-        let keep = max_chars.saturating_sub(1);
-        let mut out: String = trimmed.chars().take(keep).collect();
-        out.push('\u{2026}');
-        out
+/// How the legend names each signal, given as (name, path of its block, port):
+/// its own name, or path and port where it has none, and an addition for
+/// signals that share a name: the part of the path in which they differ, as in
+/// `speed (Left)`. The legend has one entry for each name, not for each curve.
+pub(super) fn distinct_names(signals: &[(&str, &str, usize)]) -> Vec<(String, String)> {
+    let named: Vec<(String, String)> = signals
+        .iter()
+        .map(|&(name, path, port)| {
+            if name.is_empty() {
+                return (format!("{path}:{port}"), String::new());
+            }
+            let twins: Vec<&str> = signals
+                .iter()
+                .filter(|other| other.0 == name)
+                .map(|other| other.1)
+                .collect();
+            if twins.len() == 1 {
+                return (name.to_string(), String::new());
+            }
+            let own = path_parts(path);
+            let paths: Vec<Vec<&str>> = twins.iter().map(|twin| path_parts(twin)).collect();
+            let part = differing_part(&own, &paths).join("/");
+            let several_ports = twins.iter().filter(|twin| **twin == path).count() > 1;
+            let addition = if several_ports {
+                format!(" ({part}:{port})")
+            } else {
+                format!(" ({part})")
+            };
+            (name.to_string(), addition)
+        })
+        .collect();
+    // A name may look like another one with its addition.
+    let whole = |(name, addition): &(String, String)| format!("{name}{addition}");
+    named
+        .iter()
+        .zip(signals)
+        .map(|(shown, (_, path, port))| {
+            let alike = |other: &&(String, String)| whole(other) == whole(shown);
+            if named.iter().filter(alike).count() > 1 {
+                (shown.0.clone(), format!("{} ({path}:{port})", shown.1))
+            } else {
+                shown.clone()
+            }
+        })
+        .collect()
+}
+
+/// What is left of the path `own` without the parts that all `paths` start
+/// with and those that all end with; of each path at least one part is left.
+fn differing_part<'p, 'a>(own: &'p [&'a str], paths: &[Vec<&str>]) -> &'p [&'a str] {
+    let shortest = paths.iter().map(Vec::len).min().unwrap_or(1);
+    let mut start = 0;
+    while start + 1 < shortest && paths.iter().all(|p| p[start] == own[start]) {
+        start += 1;
     }
+    let mut end = 0;
+    while start + end + 1 < shortest
+        && paths
+            .iter()
+            .all(|p| p[p.len() - 1 - end] == own[own.len() - 1 - end])
+    {
+        end += 1;
+    }
+    &own[start..own.len() - end]
+}
+
+/// The names in a block path, whose own slashes stand there twice.
+fn path_parts(path: &str) -> Vec<&str> {
+    let bytes = path.as_bytes();
+    let (mut parts, mut start, mut i) = (Vec::new(), 0, 0);
+    while i < bytes.len() {
+        if bytes[i] != b'/' {
+            i += 1;
+        } else if bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+        } else {
+            parts.push(&path[start..i]);
+            i += 1;
+            start = i;
+        }
+    }
+    parts.push(&path[start..]);
+    parts
+}
+
+/// Shortens legend entries when needed so that the plot legend stays inside
+/// `plot_w`; entries that would look the same stay longer.
+fn compact_legend_labels(labels: &[&str], model_prefix: Option<&str>, plot_w: f32) -> Vec<String> {
+    let max_chars = ((plot_w * 0.55) / 7.5).floor().clamp(12.0, 48.0) as usize;
+    let whole: Vec<&str> = labels
+        .iter()
+        .map(|label| {
+            model_prefix
+                .and_then(|pfx| label.strip_prefix(pfx))
+                .unwrap_or(label)
+        })
+        .collect();
+    let mut shown: Vec<String> = whole
+        .iter()
+        .map(|label| cut_label(label, max_chars, 0))
+        .collect();
+    // The end tells them apart where the start does not; else all of it.
+    for tail in [max_chars / 2, usize::MAX] {
+        let alike: Vec<usize> = (0..shown.len())
+            .filter(|&i| (0..shown.len()).any(|k| shown[k] == shown[i] && whole[k] != whole[i]))
+            .collect();
+        for i in alike {
+            shown[i] = cut_label(whole[i], max_chars, tail);
+        }
+    }
+    shown
+}
+
+/// `label`, or where it is longer than `max_chars` its start, an ellipsis and
+/// its last `tail` characters.
+fn cut_label(label: &str, max_chars: usize, tail: usize) -> String {
+    let count = label.chars().count();
+    if count <= max_chars || tail >= max_chars {
+        return label.to_string();
+    }
+    label
+        .chars()
+        .take(max_chars - tail - 1)
+        .chain(std::iter::once('\u{2026}'))
+        .chain(label.chars().skip(count - tail))
+        .collect()
 }
 
 /// Builds an undoable b2 edit plan that sets `DataLogging` (`'on'` or `'off'`)
@@ -979,8 +1211,8 @@ pub fn format_signal_dims(dims: Dims) -> String {
 }
 
 /// Computes `max |curr(t) - prev(t)|` across all elements and overlapping
-/// sample times. Exact on matching time grids; linearly interpolates across
-/// differing variable-step grids.
+/// sample times. Exact on matching time grids; between the samples of
+/// differing grids it takes the value [`sample_at_time`] gives.
 pub fn max_abs_diff(curr: &LoggedSignalData, prev: &LoggedSignalData) -> Option<f64> {
     if curr.width == 0 || curr.width != prev.width || curr.shape != prev.shape {
         return None;
@@ -1010,7 +1242,7 @@ pub fn max_abs_diff(curr: &LoggedSignalData, prev: &LoggedSignalData) -> Option<
     // General path for differing grids (e.g. variable-step solvers).
     for i in 0..nc {
         let t = curr.t[i];
-        if let Some(pv) = sample_at_time(&prev.t, &prev.values, w, t) {
+        if let Some(pv) = sample_at_time(&prev.t, &prev.values, w, prev.held, t) {
             for (e, &p_elem) in pv.iter().enumerate() {
                 bump((curr.values[i * w + e] - p_elem).abs());
             }
@@ -1018,7 +1250,7 @@ pub fn max_abs_diff(curr: &LoggedSignalData, prev: &LoggedSignalData) -> Option<
     }
     for i in 0..np {
         let t = prev.t[i];
-        if let Some(cv) = sample_at_time(&curr.t, &curr.values, w, t) {
+        if let Some(cv) = sample_at_time(&curr.t, &curr.values, w, curr.held, t) {
             for (e, &c_elem) in cv.iter().enumerate() {
                 bump((c_elem - prev.values[i * w + e]).abs());
             }
@@ -1047,11 +1279,13 @@ pub fn final_sample(
 }
 
 /// Evaluates a `(t, values)` trace at `target_t` (exact at recorded timestamps,
-/// linear interpolation between adjacent samples, `None` outside `[t0, t_last]`).
+/// `None` outside `[t0, t_last]`): between two samples the value of the first
+/// for a `held` signal, else linear interpolation.
 pub fn sample_at_time(
     t: &VecDeque<f64>,
     values: &VecDeque<f64>,
     width: usize,
+    held: bool,
     target_t: f64,
 ) -> Option<Vec<f64>> {
     if width == 0 || !target_t.is_finite() {
@@ -1094,6 +1328,9 @@ pub fn sample_at_time(
         return Some(slice_at(hi));
     }
     let lo = hi - 1;
+    if held {
+        return Some(slice_at(lo));
+    }
     let dt = t[hi] - t[lo];
     if dt <= 0.0 {
         return Some(slice_at(hi));
@@ -1237,7 +1474,7 @@ fn port_display_label(d: &Diagram, src: PortRef) -> String {
     match src.kind {
         PortKind::State => format!("{}/State", b.name),
         PortKind::Outport | PortKind::Inport => {
-            let n_out = b.counts().map(|c| c.outputs).unwrap_or(1);
+            let n_out = super::bd_canvas::port_counts(b).1;
             if n_out > 1 {
                 format!("{}:{}", b.name, src.port)
             } else {
@@ -1749,6 +1986,301 @@ mod tests {
             texts.iter().any(|t| t == "3"),
             "Max |diff| value '3' must render: {texts:?}"
         );
+    }
+
+    /// Fault 344: between two samples a signal with a sample time keeps its
+    /// value, also where the panel reads or compares it.
+    #[test]
+    fn a_held_signal_keeps_its_value_between_samples() {
+        let (mut e, mut v) = setup(
+            "new_system('m');
+             add_block('simulink/Sources/Clock','m/Clock','Position',[40 80 80 120]);
+             add_block('simulink/Discrete/Zero-Order Hold','m/Hold','SampleTime','1','Position',[120 80 160 120]);
+             add_block('simulink/Sinks/Terminator','m/T','Position',[200 80 240 120]);
+             add_line('m','Clock/1','Hold/1'); add_line('m','Hold/1','T/1');
+             set_param(get_param('m/Clock','PortHandles').Outport(1),'DataLogging','on','Name','t');
+             set_param(get_param('m/Hold','PortHandles').Outport(1),'DataLogging','on','Name','n');
+             set_param('m','Solver','ode1','FixedStep','0.5','StopTime','3');",
+        );
+        let ctx = egui::Context::default();
+        v.logs.open = true;
+        v.logs.compare_previous = true;
+        run_live_direct(&mut e, &mut v, "m");
+        frame(&ctx, &mut v, vec![]);
+        let shown = |v: &BdView| -> Vec<(String, bool)> {
+            let series = v.logs.last_series.iter();
+            series.map(|s| (s.label.clone(), s.held)).collect()
+        };
+        assert_eq!(
+            shown(&v),
+            [("t".to_string(), false), ("n".to_string(), true)]
+        );
+        // floor(t), as the run recorded it.
+        assert_eq!(
+            v.logs.last_series[1].points,
+            [
+                [0., 0.],
+                [0.5, 0.],
+                [1., 1.],
+                [1.5, 1.],
+                [2., 2.],
+                [2.5, 2.],
+                [3., 3.]
+            ]
+        );
+
+        v.logs.cursor_time = Some(1.75);
+        let d = v.diagram.clone().unwrap();
+        let tip = |v: &BdView, block: &str| {
+            let block = d.block_index(block).unwrap();
+            v.logs.hover_tooltip(
+                &d,
+                PortRef {
+                    block,
+                    port: 1,
+                    kind: PortKind::Outport,
+                },
+            )
+        };
+        assert!(
+            tip(&v, "Hold").ends_with("At t = 1.75: 1"),
+            "{}",
+            tip(&v, "Hold")
+        );
+        assert!(
+            tip(&v, "Clock").ends_with("At t = 1.75: 1.75"),
+            "{}",
+            tip(&v, "Clock")
+        );
+
+        // The same signal on other sample times: nothing has changed.
+        e.execute("set_param('m','FixedStep','0.25');").unwrap();
+        run_live_direct(&mut e, &mut v, "m");
+        frame(&ctx, &mut v, vec![]);
+        assert_eq!(
+            v.logs.last_diffs,
+            [("m/Clock:1".to_string(), 0.), ("m/Hold:1".to_string(), 0.)]
+        );
+    }
+
+    /// Fault 345: the choice of another model threw away the last run and the
+    /// one before.
+    #[test]
+    fn each_open_model_keeps_its_last_two_runs() {
+        let model = |m: &str| {
+            format!(
+                "new_system('{m}'); add_block('simulink/Sources/Clock','{m}/C');
+                 add_block('simulink/Math Operations/Gain','{m}/G','Gain','2');
+                 add_block('simulink/Sinks/Terminator','{m}/T');
+                 add_line('{m}','C/1','G/1'); add_line('{m}','G/1','T/1');
+                 set_param(get_param('{m}/G','PortHandles').Outport(1),'DataLogging','on','Name','y');
+                 set_param('{m}','Solver','ode1','FixedStep','1','StopTime','2');"
+            )
+        };
+        let (mut e, mut v) = setup(&(model("other") + &model("m")));
+        let ctx = egui::Context::default();
+        v.logs.open = true;
+        v.logs.compare_previous = true;
+        // The last value of the run and of the one before.
+        let ends = |v: &BdView| {
+            let last = |run: &Option<RunData>| {
+                let signal = &run.as_ref()?.logged[0];
+                Some(*signal.values.back().unwrap())
+            };
+            (last(&v.logs.current), last(&v.logs.previous))
+        };
+        let choose = |e: &mut Engine, v: &mut BdView, name: &str| {
+            v.show_model(name);
+            sync(e, v);
+            frame(&ctx, v, vec![]);
+        };
+        run_live_direct(&mut e, &mut v, "m");
+        assert_eq!(ends(&v), (Some(4.), None));
+        choose(&mut e, &mut v, "other");
+        assert_eq!(ends(&v), (None, None));
+        e.execute("set_param('other/G','Gain','3'); set_param('m/G','Gain','5');")
+            .unwrap();
+        run_live_direct(&mut e, &mut v, "other");
+        assert_eq!(ends(&v), (Some(6.), None));
+
+        choose(&mut e, &mut v, "m");
+        assert_eq!(ends(&v), (Some(4.), None));
+        run_live_direct(&mut e, &mut v, "m");
+        frame(&ctx, &mut v, vec![]);
+        assert_eq!(ends(&v), (Some(10.), Some(4.)));
+        assert_eq!(v.logs.last_diffs, [("m/G:1".to_string(), 6.)]);
+
+        // A run that ends while another model is shown belongs to its model.
+        v.logs.checked.clear();
+        choose(&mut e, &mut v, "other");
+        e.execute("set_param('m/G','Gain','7');").unwrap();
+        run_live_direct(&mut e, &mut v, "m");
+        assert_eq!(ends(&v), (Some(6.), None));
+        choose(&mut e, &mut v, "m");
+        assert_eq!(ends(&v), (Some(14.), Some(10.)));
+        assert!(v.logs.checked.is_empty(), "the choice of signals stays too");
+
+        // They go when the model is closed.
+        e.execute("close_system('other',0);").unwrap();
+        v.receive(e.blocksim_snapshot(Some("m"), 0));
+        assert!(v.logs.others.is_empty());
+        e.execute("close_system('m',0);").unwrap();
+        v.receive(e.blocksim_snapshot(Some("m"), 0));
+        assert_eq!(ends(&v), (None, None));
+        e.execute(&model("m")).unwrap();
+        choose(&mut e, &mut v, "m");
+        assert_eq!(ends(&v), (None, None));
+    }
+
+    /// Fault 293: with curves in all four corners the legend lay on one of them.
+    #[test]
+    fn a_legend_without_a_free_corner_stands_beside_the_curves() {
+        let signal = |name: &str, value: &str| {
+            format!(
+                "add_block('simulink/Sources/Constant','m/{name}','Value','{value}');
+                 add_block('simulink/Sinks/Terminator','m/T{name}');
+                 add_line('m','{name}/1','T{name}/1');
+                 set_param(get_param('m/{name}','PortHandles').Outport(1),'DataLogging','on','Name','{name}');"
+            )
+        };
+        let (mut e, mut v) = setup(&format!(
+            "new_system('m'); {} {} set_param('m','Solver','ode1','FixedStep','1','StopTime','9');",
+            signal("cold", "0"),
+            signal("warm", "9")
+        ));
+        let ctx = egui::Context::default();
+        v.logs.open = true;
+        run_live_direct(&mut e, &mut v, "m");
+        let ends = |v: &mut BdView, name: &str, colour: Color32| {
+            (0..8).for_each(|_| drop(frame(&ctx, v, vec![])));
+            let out = frame(&ctx, v, vec![]);
+            let curve = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Path(p)
+                    if p.stroke.color == eframe::epaint::ColorMode::Solid(colour) =>
+                {
+                    Some(p.points.last()?.x)
+                }
+                _ => None,
+            });
+            let entry = out.shapes.iter().filter_map(|s| match &s.shape {
+                // The list of signals on the left has the same names.
+                egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos.x),
+                _ => None,
+            });
+            (curve.fold(0., f32::max), entry.fold(0., f32::max))
+        };
+        let (curve, entry) = ends(&mut v, "warm", palette_color(1));
+        assert!(curve > 0. && entry > curve, "{entry} is not past {curve}");
+        // One of them alone leaves two corners free, and the axis ends with it.
+        v.logs.checked.retain(|key| key.contains("cold"));
+        assert_eq!(v.logs.checked.len(), 1);
+        let (alone, entry) = ends(&mut v, "cold", palette_color(0));
+        assert!(
+            alone > curve + 20. && entry < alone,
+            "{entry} {alone} {curve}"
+        );
+    }
+
+    /// Fault 346: signals with the same name shared one entry of the legend.
+    #[test]
+    fn signals_with_the_same_name_have_entries_of_their_own() {
+        let side = |name: &str, gain: &str| {
+            format!(
+                "add_block('simulink/Ports & Subsystems/Subsystem','m/{name}');
+                 add_block('simulink/Sources/Clock','m/{name}/C');
+                 add_block('simulink/Math Operations/Gain','m/{name}/G','Gain','{gain}');
+                 add_block('simulink/Sinks/Terminator','m/{name}/T');
+                 add_line('m/{name}','C/1','G/1'); add_line('m/{name}','G/1','T/1');
+                 set_param(get_param('m/{name}/G','PortHandles').Outport(1),'DataLogging','on','Name','speed');"
+            )
+        };
+        let (mut e, mut v) = setup(&format!(
+            "new_system('m'); {} {}
+             add_block('simulink/Sinks/Floating Scope','m/Look','Position',[40 80 80 120]);
+             set_param('m','Solver','ode1','FixedStep','1','StopTime','2');",
+            side("Left", "2"),
+            side("Right", "3")
+        ));
+        let ctx = egui::Context::default();
+        v.logs.open = true;
+        run_live_direct(&mut e, &mut v, "m");
+        (0..3).for_each(|_| drop(frame(&ctx, &mut v, vec![])));
+        let out = frame(&ctx, &mut v, vec![]);
+        let labels: Vec<&str> = v.logs.last_series.iter().map(|s| &*s.label).collect();
+        assert_eq!(labels, ["speed (Left)", "speed (Right)"]);
+        let texts = rendered_texts(&out);
+        for (label, colour) in labels.iter().zip([palette_color(0), palette_color(1)]) {
+            assert!(texts.iter().any(|t| t == label), "{label}: {texts:?}");
+            assert!(
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.fill == colour)),
+                "no entry in the colour of {label}"
+            );
+        }
+
+        // The same in a Floating Scope.
+        let d = v.diagram.clone().unwrap();
+        assert!(v.scopes.open(&d, d.block_index("Look").unwrap()));
+        v.scopes.windows[0].selected_traces = vec!["m/Left/G:1".into(), "m/Right/G:1".into()];
+        frame(&ctx, &mut v, vec![]);
+        frame(&ctx, &mut v, vec![]);
+        let scope = &v.scopes.windows[0].last_series;
+        let labels: Vec<&str> = scope.iter().map(|s| &*s.label).collect();
+        assert_eq!(labels, ["speed (Left)", "speed (Right)"]);
+    }
+
+    #[test]
+    fn names_differ_by_the_shortest_part_of_the_path() {
+        let names = |signals: &[(&str, &str, usize)]| -> Vec<String> {
+            let named = distinct_names(signals).into_iter();
+            named.map(|(name, addition)| name + &addition).collect()
+        };
+        assert_eq!(names(&[("", "m/A", 2), ("x", "m/B", 1)]), ["m/A:2", "x"]);
+        assert_eq!(
+            names(&[
+                ("v", "m/Left/Motor", 1),
+                ("i", "m/Left/Motor", 2),
+                ("v", "m/Right/Motor", 1)
+            ]),
+            ["v (Left)", "i", "v (Right)"]
+        );
+        assert_eq!(
+            names(&[("v", "m/Bus", 1), ("v", "m/Bus", 2), ("v", "m/a//b", 1)]),
+            ["v (Bus:1)", "v (Bus:2)", "v (a//b)"]
+        );
+        assert_eq!(
+            names(&[("v", "m/A", 1), ("v", "m/A/A", 1)]),
+            ["v (A)", "v (A/A)"]
+        );
+        assert_eq!(
+            names(&[
+                ("v", "m/A/x/G", 1),
+                ("v", "m/A/y/G", 1),
+                ("v", "m/B/x/G", 1)
+            ]),
+            ["v (A/x)", "v (A/y)", "v (B/x)"]
+        );
+    }
+
+    /// Long names are cut for the legend, but not into the same name.
+    #[test]
+    fn cut_legend_entries_stay_different() {
+        let cut = |labels: &[&str]| compact_legend_labels(labels, Some("m/"), 120.);
+        assert_eq!(cut(&["m/Gain:1", "speed"]), ["Gain:1", "speed"]);
+        assert_eq!(
+            cut(&["angular velocity (Left)", "torque"]),
+            ["angular vel\u{2026}", "torque"]
+        );
+        assert_eq!(
+            cut(&["angular velocity (Left)", "angular velocity (Right)"]),
+            ["angul\u{2026}(Left)", "angul\u{2026}Right)"]
+        );
+        let long = [
+            "angular velocity (Left/Motor)",
+            "angular velocity (Right/Motor)",
+        ];
+        assert_eq!(cut(&long), long);
     }
 
     #[test]

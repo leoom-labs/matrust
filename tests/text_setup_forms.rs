@@ -24,7 +24,9 @@ assert(strcmp(regexprep('ab', '(a)(b)', '$2$1'), 'ba'));
         )
         .unwrap();
     assert!(engine.execute("regexp('x','[');").is_err());
-    assert!(engine.execute("regexp('x','(?=x)');").is_err());
+    engine
+        .execute("assert(isempty(regexp('x','(?=x)')));")
+        .unwrap();
 }
 
 #[test]

@@ -120,6 +120,8 @@ fn error_histogram_stacks_counts_and_draws_zero_line() {
         &mut e,
         "f=ploterrhist([-1 -.5 0 .5 1],'Training',[0 .5],'Validation',1,'Test','bins',4); a=findobj(f,'Type','axes'); assert(numel(a)==1); title_text=get(get(a,'Title'),'String'); h=findobj(a,'Type','line'); assert(numel(h)==1); assert(isequal(get(h,'XData'),[0 0])); children=get(a,'Children'); found=0; for k=1:numel(children); if strcmp(get(children(k),'Type'),'patch'); label=get(children(k),'DisplayName'); if strcmp(label,'Training'); found=found+1; end; if strcmp(label,'Validation'); found=found+1; end; end; end; assert(found==2); lg=legend(a,'show'); assert(isequal(get(lg,'String'),{'Training';'Validation';'Test';'Zero Error'}));",
     );
+    // The line at zero is no pale yellow, which white paper swallows.
+    run(&mut e, "c=get(h,'Color'); assert(c(2)<.6);");
     assert_eq!(string(&e, "title_text"), "Error Histogram with 4 Bins");
     // Patch coordinate queries are not exposed by get yet. Inspect retained vertices.
     let f = e.figure.as_ref().unwrap();
@@ -158,6 +160,15 @@ fn performance_record_log_curves_best_marker_and_missing_validation() {
     assert_eq!(
         string(&e, "title_text"),
         "Best Training Performance is 0.5 at epoch 1"
+    );
+    // A small error is written as num2str writes it, not with all its zeros.
+    run(
+        &mut e,
+        "tr.perf=[1 2.5440236685e-10 .25]; tr.best_perf=2.5440236685e-10; f=plotperform(tr); title_text=get(get(findobj(f,'Type','axes'),'Title'),'String');",
+    );
+    assert_eq!(
+        string(&e, "title_text"),
+        "Best Training Performance is 2.544e-10 at epoch 1"
     );
 }
 #[test]
@@ -253,4 +264,71 @@ fn help_examples_execute_and_names_are_registered() {
             run(&mut e, line);
         }
     }
+}
+
+/// Fault 170: titles like "Best Validation Performance is 0.0009103582301840353".
+#[test]
+fn titles_hold_five_significant_digits() {
+    let mut e = Engine::default();
+    run(&mut e, RECORD);
+    // sprintf('%.5g') of C for the same values.
+    for (value, shown) in [
+        ("0.0009103582301840353", "0.00091036"),
+        ("1/3", "0.33333"),
+        ("123456.789", "1.2346e+05"),
+        ("2.5e-9/3", "8.3333e-10"),
+    ] {
+        run(
+            &mut e,
+            &format!(
+                "tr.best_vperf={value}; tr.gradient(end)={value}; tr.mu(end)={value};
+                 f=plotperform(tr); best=get(get(findobj(f,'Type','axes'),'Title'),'String');
+                 f=plottrainstate(tr); a=findobj(f,'Type','axes'); a=a(end:-1:1);
+                 gradient=get(get(a(1),'Title'),'String'); mu=get(get(a(2),'Title'),'String');"
+            ),
+        );
+        assert_eq!(
+            string(&e, "best"),
+            format!("Best Validation Performance is {shown} at epoch 1")
+        );
+        assert_eq!(
+            string(&e, "gradient"),
+            format!("Gradient = {shown}, at epoch 2")
+        );
+        assert_eq!(string(&e, "mu"), format!("Mu = {shown}, at epoch 2"));
+    }
+}
+/// Fault 173: the diagonal of the ROC plot had no name and was called data4.
+#[test]
+fn every_roc_curve_has_a_name() {
+    let mut e = Engine::default();
+    run(&mut e, THREE);
+    run(&mut e, "plotroc(t,y);");
+    let (_, axes) = e.figure.as_ref().unwrap().all_axes().next().unwrap();
+    let names: Vec<_> = axes.series.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(names, ["Class 1", "Class 2", "Class 3", "Random guess"]);
+}
+/// Fault 175: a list of class names keeps its order in the matrix.
+#[test]
+fn confusion_plot_keeps_the_order_of_equal_categories() {
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "names={'8';'10';'-4'}; t=categorical({'8','10','-4','8'},names); y=categorical({'8','10','8','8'},names); plotconfusion(t,y);",
+    );
+    let (_, axes) = e.figure.as_ref().unwrap().all_axes().next().unwrap();
+    // Names under the matrix: the lowest row of texts, from left to right.
+    let mut under: Vec<_> = axes
+        .extras
+        .texts
+        .iter()
+        .filter(|t| ["8", "10", "-4"].contains(&t.string.as_str()))
+        .collect();
+    under.sort_by(|a, b| a.position[0].total_cmp(&b.position[0]));
+    let under: Vec<_> = under
+        .iter()
+        .filter(|t| t.position[0] > 0.6)
+        .map(|t| t.string.as_str())
+        .collect();
+    assert_eq!(under, ["8", "10", "-4"]);
 }

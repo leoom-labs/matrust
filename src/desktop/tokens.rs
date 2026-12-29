@@ -153,6 +153,20 @@ pub(super) fn tab(ui: &mut egui::Ui, on: bool, text: &str) -> egui::Response {
     response
 }
 
+/// A check box in a menu. egui takes the lines off everything there, and a
+/// box without its line cannot be seen on the light ground of a menu.
+pub(super) fn menu_checkbox(ui: &mut egui::Ui, on: &mut bool, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let plain = ui.ctx().global_style().visuals.widgets.clone();
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.bg_stroke = plain.inactive.bg_stroke;
+        widgets.hovered.bg_stroke = plain.hovered.bg_stroke;
+        widgets.active.bg_stroke = plain.active.bg_stroke;
+        ui.checkbox(on, text)
+    })
+    .inner
+}
+
 pub(super) fn swatch_stroke(ui: &egui::Ui) -> egui::Stroke {
     egui::Stroke::new(1., palette(ui.ctx()).border)
 }

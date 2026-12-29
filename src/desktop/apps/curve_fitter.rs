@@ -7,8 +7,8 @@
 use super::{
     App, AppKind, Outputs, Request, Runner, Snapshot, field, name_field, number, short, unused_name,
 };
+use crate::egui;
 use crate::theme::ThemedScrollArea;
-use eframe::egui;
 use matrust::Array;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
@@ -382,6 +382,19 @@ pub struct Coefficient {
     pub value: f64,
     pub lower: f64,
     pub upper: f64,
+    /// Held by one of its limits: it was not estimated and has no interval.
+    pub fixed: bool,
+}
+impl Coefficient {
+    /// "0.5  (0.4, 0.6)", or "0  fixed".
+    fn text(&self) -> String {
+        let interval = if self.fixed {
+            "fixed".to_owned()
+        } else {
+            format!("({}, {})", short(self.lower), short(self.upper))
+        };
+        super::estimate(self.value, &interval)
+    }
 }
 
 /// The fitted surface sampled on a GRID x GRID mesh, rows from the lowest y.
@@ -474,6 +487,17 @@ impl FitResult {
             .collect();
         let c = values(outputs, "app_c")?;
         let ci = values(outputs, "app_ci")?;
+        let dfe = scalar(outputs, "app_dfe")?;
+        let limits = [values(outputs, "app_lo")?, values(outputs, "app_up")?];
+        // The engine gives a coefficient at a limit no interval; one that the
+        // data cannot tell from another has none either, but is not fixed.
+        let at_limit = |k: usize, value: f64| {
+            limits.iter().any(|limit| {
+                limit.get(k).is_some_and(|limit| {
+                    limit.is_finite() && (value - limit).abs() <= 1e-12 * (1. + limit.abs())
+                })
+            })
+        };
         let coefficients = if !c.is_empty() && c.len() == names.len() && ci.len() == 2 * c.len() {
             names
                 .iter()
@@ -483,6 +507,7 @@ impl FitResult {
                     value: c[k],
                     lower: ci[2 * k],
                     upper: ci[2 * k + 1],
+                    fixed: dfe > 0. && ci[2 * k].is_nan() && at_limit(k, c[k]),
                 })
                 .collect()
         } else {
@@ -532,7 +557,7 @@ impl FitResult {
             rsquare: scalar(outputs, "app_r2")?,
             adjrsquare: scalar(outputs, "app_adj")?,
             rmse: scalar(outputs, "app_rmse")?,
-            dfe: scalar(outputs, "app_dfe")?,
+            dfe,
             smoothing,
             warning: (!warning.is_empty()).then_some(warning),
             fitted: values(outputs, "app_fx")?,
@@ -552,7 +577,7 @@ impl FitResult {
     }
 }
 
-const CURVE_PROBE: [&str; 18] = [
+const CURVE_PROBE: [&str; 20] = [
     "app_warn",
     "app_x",
     "app_y",
@@ -561,6 +586,8 @@ const CURVE_PROBE: [&str; 18] = [
     "app_names",
     "app_c",
     "app_ci",
+    "app_lo",
+    "app_up",
     "app_sse",
     "app_r2",
     "app_adj",
@@ -655,6 +682,10 @@ pub struct CurveFitter {
     pub functional: bool,
     next: usize,
     coefficients: Coefficients,
+    /// The custom equation has the keyboard.
+    typing: bool,
+    /// What was last known about the equation while it is typed.
+    readable: Option<CoefInfo>,
 }
 impl Default for CurveFitter {
     fn default() -> Self {
@@ -668,6 +699,8 @@ impl Default for CurveFitter {
             functional: false,
             next: 2,
             coefficients: Coefficients::default(),
+            typing: false,
+            readable: None,
         }
     }
 }
@@ -683,11 +716,16 @@ impl CurveFitter {
     /// of the last Fit click.
     pub fn active(&self) -> &Spec {
         let entry = self.fit();
-        if self.auto {
+        if self.auto && !self.unfinished() {
             &entry.spec
         } else {
             &entry.applied
         }
+    }
+    /// The custom equation is being typed and does not read as one yet. Until
+    /// then the last complete one stays in force.
+    fn unfinished(&self) -> bool {
+        self.typing && !matches!(self.coefficient_info(&self.fit().spec), Some(Ok(_)))
     }
     /// New fit: the selected fit's data with a default model.
     pub fn new_fit(&mut self) {
@@ -1046,18 +1084,14 @@ impl CurveFitter {
     }
 }
 
-impl App for CurveFitter {
-    fn kind(&self) -> AppKind {
-        AppKind::CurveFitter
-    }
-    fn script(&self, ws: &Snapshot) -> Result<String, String> {
-        let call = self.call(ws)?;
-        let spec = self.active();
+impl CurveFitter {
+    /// The lines that make the exported variables: model, options and fit.
+    fn definitions(&self, call: &Call) -> String {
         let mut script = format!(
             "{}\n{} = fittype({});\n",
             call.comment,
             call.ft,
-            spec.fittype_argument()
+            self.active().fittype_argument()
         );
         if let Some(opts) = &call.opts {
             script.push_str(&format!("{opts} = fitoptions({});\n", call.ft));
@@ -1066,15 +1100,32 @@ impl App for CurveFitter {
             }
         }
         script.push_str(&format!(
-            "[{}, {}] = fit({});\nplot({}, {}, {})\n",
+            "[{}, {}] = fit({});\n",
             call.fit,
             call.gof,
-            call.arguments(),
+            call.arguments()
+        ));
+        script
+    }
+}
+
+impl App for CurveFitter {
+    fn kind(&self) -> AppKind {
+        AppKind::CurveFitter
+    }
+    fn script(&self, ws: &Snapshot) -> Result<String, String> {
+        let call = self.call(ws)?;
+        Ok(format!(
+            "{}plot({}, {}, {})\n",
+            self.definitions(&call),
             call.fit,
             call.predictors,
             call.response
-        ));
-        Ok(script)
+        ))
+    }
+    /// The fit alone: the app already shows the curve, so no figure opens.
+    fn export_code(&self, ws: &Snapshot) -> Result<String, String> {
+        Ok(self.definitions(&self.call(ws)?))
     }
     fn inputs(&self) -> Vec<String> {
         self.active().variables()
@@ -1104,6 +1155,18 @@ impl App for CurveFitter {
         } else {
             "app_c = [];\napp_ci = [];\n"
         });
+        // The limits the fit ran with: a coefficient at one of them is fixed.
+        if spec.family.nonlinear() {
+            let options = call
+                .opts
+                .clone()
+                .unwrap_or_else(|| format!("fitoptions({})", call.ft));
+            code.push_str(&format!(
+                "app_o = {options};\napp_lo = app_o.Lower;\napp_up = app_o.Upper;\n"
+            ));
+        } else {
+            code.push_str("app_lo = [];\napp_up = [];\n");
+        }
         code.push_str(
             "app_sse = app_g.sse; app_r2 = app_g.rsquare; app_adj = app_g.adjrsquare;\n\
              app_rmse = app_g.rmse; app_dfe = app_g.dfe;\n",
@@ -1152,6 +1215,7 @@ impl App for CurveFitter {
     }
     fn prepare(&mut self, ws: &Snapshot) {
         let auto = self.auto;
+        let unfinished = self.unfinished();
         let entry = self.fit_mut();
         if entry.spec.surface() && entry.spec.family != Family::Polynomial {
             entry.spec.set_family(Family::Polynomial);
@@ -1163,7 +1227,7 @@ impl App for CurveFitter {
             }
             entry.data_identity = Some(identity);
         }
-        if auto && entry.applied != entry.spec {
+        if auto && entry.applied != entry.spec && !unfinished {
             entry.applied = entry.spec.clone();
         }
     }
@@ -1176,12 +1240,26 @@ impl App for CurveFitter {
         self.query_coefficients(ui.ctx());
         let info = self.coefficient_info(&self.fit().spec).cloned();
         let default_p = self.fit().result.as_ref().and_then(|r| r.smoothing);
+        // A half-typed equation is no mistake: until the field is left, the
+        // coefficients stay as they were and nothing below the field moves.
+        match &info {
+            Some(Ok(known)) => self.readable = Some(known.clone()),
+            _ if !self.typing => self.readable = None,
+            _ => {}
+        }
+        let unfinished = self.typing && !matches!(info, Some(Ok(_)));
         let spec = &mut self.fits[self.selected].spec;
         data_ui(ui, spec, ws);
         section(ui);
-        model_ui(ui, spec, info.as_ref(), default_p);
+        let shown = if unfinished { None } else { info.as_ref() };
+        let typing = model_ui(ui, spec, shown, default_p);
+        if typing != self.typing {
+            self.typing = typing;
+            ui.ctx().request_repaint();
+        }
         section(ui);
-        options_ui(ui, spec, info.as_ref());
+        let last = self.readable.clone().filter(|_| unfinished).map(Ok);
+        options_ui(ui, spec, last.as_ref().or(info.as_ref()));
         section(ui);
         exclude_ui(ui, spec);
         section(ui);
@@ -1316,14 +1394,9 @@ impl App for CurveFitter {
                     .show(ui, |ui| {
                         for c in &r.coefficients {
                             ui.label(egui::RichText::new(&c.name).color(p.text_muted));
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{}  ({}, {})",
-                                    short(c.value),
-                                    short(c.lower),
-                                    short(c.upper)
-                                ))
-                                .color(p.text),
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(c.text()).color(p.text))
+                                    .wrap(),
                             );
                             ui.end_row();
                         }
@@ -1554,14 +1627,16 @@ fn number_picker(
     });
 }
 
+/// The model's controls; true while the custom equation is being typed.
 fn model_ui(
     ui: &mut egui::Ui,
     spec: &mut Spec,
     info: Option<&Result<CoefInfo, String>>,
     default_p: Option<f64>,
-) {
+) -> bool {
     let p = crate::tokens::palette(ui.ctx());
     let surface = spec.surface();
+    let mut typing = false;
     field(ui, "Fit type", |ui| {
         let mut chosen = spec.family;
         egui::ComboBox::from_id_salt("curve_fitter_family")
@@ -1638,12 +1713,14 @@ fn model_ui(
         Family::SmoothingSpline => smoothing_ui(ui, spec, default_p),
         Family::Custom => {
             field(ui, "Equation y =", |ui| {
-                ui.add(
-                    crate::tokens::input(
-                        egui::TextEdit::singleline(&mut spec.equation).char_limit(400),
+                typing = ui
+                    .add(
+                        crate::tokens::input(
+                            egui::TextEdit::singleline(&mut spec.equation).char_limit(400),
+                        )
+                        .desired_width(ui.available_width()),
                     )
-                    .desired_width(ui.available_width()),
-                );
+                    .has_focus();
                 match info {
                     Some(Ok(info)) => {
                         crate::tokens::helper(
@@ -1673,6 +1750,7 @@ fn model_ui(
             }
         }
     }
+    typing
 }
 
 fn smoothing_ui(ui: &mut egui::Ui, spec: &mut Spec, default_p: Option<f64>) {
@@ -1743,9 +1821,20 @@ fn options_ui(ui: &mut egui::Ui, spec: &mut Spec, info: Option<&Result<CoefInfo,
     ui.add_space(crate::tokens::S);
     field(ui, "Coefficients", |ui| match info {
         Some(Ok(info)) if !info.names.is_empty() => {
-            let cell = ((ui.available_width() - 48.) / 3. - crate::tokens::XS).max(40.);
+            // The grid would cap the first two fields at its minimum column width,
+            // so every field asks for its own share of the row.
+            let font = egui::FontSelection::Default.resolve(ui.style());
+            let names = info.names.iter().fold(0.0_f32, |width, name| {
+                let ink = egui::Color32::PLACEHOLDER;
+                let text = ui.painter().layout_no_wrap(name.clone(), font.clone(), ink);
+                width.max(text.size().x)
+            });
+            let cell = ((ui.available_width() - names) / 3. - crate::tokens::XS)
+                .floor()
+                .max(48.);
             egui::Grid::new("curve_fitter_bounds")
                 .num_columns(4)
+                .min_col_width(0.)
                 .spacing(egui::vec2(crate::tokens::XS, crate::tokens::XS))
                 .show(ui, |ui| {
                     ui.label("");
@@ -1757,7 +1846,8 @@ fn options_ui(ui: &mut egui::Ui, spec: &mut Spec, info: Option<&Result<CoefInfo,
                         ui.label(name.as_str());
                         let entry = spec.bounds.entry(name.clone()).or_default();
                         for text in entry.iter_mut() {
-                            ui.add(
+                            ui.add_sized(
+                                [cell, crate::tokens::CONTROL],
                                 crate::tokens::input(
                                     egui::TextEdit::singleline(text).char_limit(32),
                                 )
@@ -1788,7 +1878,10 @@ fn exclude_ui(ui: &mut egui::Ui, spec: &mut Spec) {
             "Click a point in the plot to leave it out; click again to bring it back.",
         );
         ui.horizontal(|ui| {
-            crate::tokens::helper(ui, format!("{} points clicked out", spec.excluded.len()));
+            crate::tokens::helper(
+                ui,
+                format!("{} clicked out", super::count(spec.excluded.len(), "point")),
+            );
             if !spec.excluded.is_empty() && ui.button("Bring back").clicked() {
                 spec.excluded.clear();
             }
@@ -1910,7 +2003,7 @@ impl CurveFitter {
 }
 
 fn chart<'a>(id: &str, height: f32, (x_label, y_label): (&str, &str)) -> egui_plot::Plot<'a> {
-    egui_plot::Plot::new(id.to_owned())
+    crate::response_plot::new_plot(id.to_owned())
         .height(height)
         .allow_scroll(false)
         .allow_drag(false)

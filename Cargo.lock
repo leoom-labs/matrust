@@ -344,12 +344,27 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "bit-set"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
+dependencies = [
+ "bit-vec 0.8.0",
+]
+
+[[package]]
+name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09ec2f926cc3060f09db9ebc5b52823d85268d24bb917e472c0c4bea35780a7d"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.9.1",
 ]
+
+[[package]]
+name = "bit-vec"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
 
 [[package]]
 name = "bit-vec"
@@ -1360,6 +1375,17 @@ dependencies = [
  "pulp",
  "qd",
  "reborrow",
+]
+
+[[package]]
+name = "fancy-regex"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1996b6de38a7c9efb92dddfc0f5da1a909aa1bee8a91641da1372caa861157b7"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]
@@ -2523,7 +2549,7 @@ dependencies = [
 
 [[package]]
 name = "matrust"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -2580,7 +2606,7 @@ dependencies = [
 
 [[package]]
 name = "matrust-core-model"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -2611,10 +2637,11 @@ dependencies = [
 
 [[package]]
 name = "matrust-engine"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "cpal",
  "faer",
+ "fancy-regex",
  "js-sys",
  "libloading",
  "libm",
@@ -2624,6 +2651,7 @@ dependencies = [
  "quick-xml 0.41.0",
  "rayon",
  "regex",
+ "regex-syntax",
  "robust",
  "rustfft",
  "serde",
@@ -2635,7 +2663,7 @@ dependencies = [
 
 [[package]]
 name = "matrust-fam-b"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "faer",
  "libm",
@@ -2655,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "matrust-fam-c"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "bytemuck",
  "calamine",
@@ -2788,7 +2816,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a616d2fb8c89516ac2723a581f69d6c18576046bed761bd6b305e5618e6ae130"
 dependencies = [
  "arrayvec",
- "bit-set",
+ "bit-set 0.10.0",
  "bitflags 2.13.2",
  "cfg-if",
  "cfg_aliases",
@@ -5220,8 +5248,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "14c018fce9b6270aa203c2fdd56f3cce996713534bd757e4ea58c8560b121f14"
 dependencies = [
  "arrayvec",
- "bit-set",
- "bit-vec",
+ "bit-set 0.10.0",
+ "bit-vec 0.9.1",
  "bitflags 2.13.2",
  "bytemuck",
  "cfg_aliases",

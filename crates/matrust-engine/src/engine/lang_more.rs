@@ -644,6 +644,21 @@ pub struct LngState {
 }
 
 impl LngState {
+    pub(super) fn cleanup_pending(&self) -> bool {
+        self.cleanup
+            .values()
+            .any(|entry| entry.owner.strong_count() == 0)
+    }
+
+    /// A pure anonymous call can omit entering and leaving its frame only
+    /// when there are no caller bindings to sync or cleanup tasks to sweep.
+    pub(super) fn can_skip_anonymous_frame(&self) -> bool {
+        self.context.frame.is_none()
+            && self.context.globals.is_empty()
+            && self.context.persistent.is_empty()
+            && self.cleanup.is_empty()
+    }
+
     pub fn frame_count(&self) -> usize {
         self.frames.len()
     }
@@ -955,7 +970,8 @@ impl Engine {
     pub fn lng_leave(&mut self, out: &mut Execution, keep: &[Value]) -> (LngWorkspace, Result<()>) {
         let sync = self.lng_sync();
         drop(super::user_functions::nested::suspend(self));
-        self.clear_arrays();
+        self.lng_clear_locals();
+        super::linalg_more::prune_lu(&mut self.ext);
         let cleanup = self.lng_sweep_with(out, keep);
         let (mut caller, mut context) = self.functions.lng.frames.pop().expect("function frame");
         context.lookup = Default::default();
@@ -1442,7 +1458,7 @@ impl Engine {
             let label = label.map_or(String::new(), |s| format!("\n{s} =\n\n"));
             let names = lng_public_fields(object).join("\n    ");
             return Ok(Some(format!(
-                "{label}  {}x{} gabor array with properties:\n\n    {names}\n",
+                "{label}  {}\u{00d7}{} gabor array with properties:\n\n    {names}\n",
                 object.rows(),
                 object.cols()
             )));
@@ -1563,13 +1579,7 @@ impl Engine {
     fn lng_sweep_with(&mut self, out: &mut Execution, keep: &[Value]) -> Result<()> {
         // Copies of a cleanup object share its task slot, so while every slot
         // is alive nothing can be released: O(live objects) per statement.
-        if self
-            .functions
-            .lng
-            .cleanup
-            .values()
-            .all(|entry| entry.owner.strong_count() > 0)
-        {
+        if !self.functions.lng.cleanup_pending() {
             return Ok(());
         }
         fn lng_visit(
@@ -2486,7 +2496,7 @@ impl Engine {
     }
 
     pub(super) fn whos_workspace(&self, filter: Option<&[regex::Regex]>) -> Result<String> {
-        let mut text = String::new();
+        let mut table = super::whos_table::WhosTable::default();
         for (n, m) in self.workspace() {
             self.check_cancel()?;
             if let Some(regexes) = filter
@@ -2495,43 +2505,22 @@ impl Engine {
             {
                 continue;
             }
-            let line = if m.is_nd() {
-                let size = m
-                    .dims()
-                    .iter()
-                    .map(usize::to_string)
-                    .collect::<Vec<_>>()
-                    .join("x");
-                let class = if m.is_complex() {
-                    "double (complex)".into()
-                } else {
-                    lng_class(&m)
-                };
-                format!("{n:<18} {size:>18} {:>10} bytes  {class}\n", m.bytes())
-            } else {
-                format!(
-                    "{n:<18} {:>6} x {:<6} {:>10} bytes  {}\n",
-                    m.rows(),
-                    m.cols(),
-                    m.bytes(),
-                    if m.is_complex() {
-                        "double (complex)".into()
-                    } else if let Some(class) = super::sparse_fns::whos_class(&m) {
-                        class.into()
-                    } else {
-                        lng_class(&m)
-                    }
-                )
-            };
-            if text.len() + line.len() > 2 * 1024 * 1024 {
-                return Err("Workspace display exceeds 2 MiB".into());
+            let mut attributes = Vec::new();
+            if self.functions.lng.context.globals.contains(&n) {
+                attributes.push("global");
+            } else if self.functions.lng.context.persistent.contains(&n) {
+                attributes.push("persistent");
             }
-            text.push_str(&line);
+            if m.is_complex() {
+                attributes.push("complex");
+            }
+            if matches!(m, Array::Sparse(_)) {
+                attributes.push("sparse");
+            }
+            let class = self.value_class(&m);
+            table.push(&n, &m.dims(), Some(m.bytes() as u64), &class, &attributes)?;
         }
-        if text.ends_with('\n') {
-            text.pop();
-        }
-        Ok(text)
+        Ok(table.text())
     }
 }
 

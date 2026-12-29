@@ -103,12 +103,12 @@ fn struct_roundtrips_all_shapes_fields_and_containers() {
     let display = out.output.join("\n");
     let scalar = display
         .lines()
-        .find(|line| line.starts_with("scalar "))
+        .find(|line| line.starts_with("  scalar "))
         .unwrap();
     let columns = scalar.split_whitespace().collect::<Vec<_>>();
     assert_eq!(columns[1], "1x1");
     assert_eq!(columns[2], e.array("scalar").unwrap().bytes().to_string());
-    assert_eq!(columns[4], "struct");
+    assert_eq!(columns[3], "struct");
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn struct_save_fields_and_errors() {
         assert!(
             error.contains("child")
                 && error.contains("callback")
-                && error.contains("function handles"),
+                && error.contains("function_handle"),
             "{error}"
         );
         assert!(!dir.path().join("bad.mat").exists());
@@ -350,14 +350,18 @@ fn struct_distribution_and_table_fields_remain_unavailable() {
             .unwrap_err();
         assert!(
             error.contains("s.nested.distribution")
-                && error.contains("saving structs is not supported yet"),
+                && error.contains("which MAT files cannot hold yet"),
             "{error}"
+        );
+        assert!(
+            !error.contains("holds a struct"),
+            "an object is no struct: {error}"
         );
         let error = e
             .execute(&format!("save('bad.mat','t','{v}')"))
             .unwrap_err();
         assert!(
-            error.contains("nested") && error.contains("table variables cannot be saved yet"),
+            error.contains("'t.nested.table' has the class table, which MAT files cannot hold yet"),
             "{error}"
         );
         assert!(!dir.path().join("bad.mat").exists());

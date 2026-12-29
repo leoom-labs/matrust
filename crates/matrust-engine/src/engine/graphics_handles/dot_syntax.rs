@@ -12,8 +12,9 @@ use crate::syntax::PathStep;
 use crate::{Array, GraphicsArray, GraphicsHandle, GraphicsKind, LogicalMatrix, Matrix, Result};
 use std::sync::Arc;
 
-const MAP_FUNCTIONS: [&str; 19] = [
+const MAP_FUNCTIONS: [&str; 20] = [
     "viridis",
+    "turbo",
     "parula",
     "gray",
     "hot",
@@ -154,7 +155,10 @@ fn limits(value: &Value, what: &str) -> Result<[f64; 2]> {
     }
     Ok([v[0], v[1]])
 }
-pub(super) fn any_rgb(value: &Value, cancel: &std::sync::atomic::AtomicBool) -> Result<[f64; 3]> {
+pub(in crate::engine) fn any_rgb(
+    value: &Value,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<[f64; 3]> {
     if let Value::Text(_) = value {
         return Ok(super::super::plot_properties::color(value)?.map(|v| f64::from(v) / 255.));
     }
@@ -377,6 +381,9 @@ fn known_property(class: &str, name: &str) -> bool {
             "xlimmode",
             "ylimmode",
             "zlimmode",
+            "xlimitmethod",
+            "ylimitmethod",
+            "zlimitmethod",
             "xscale",
             "yscale",
             "zscale",
@@ -529,6 +536,20 @@ fn known_property(class: &str, name: &str) -> bool {
             "overlaycolormap",
             "overlayalphamap",
             "overlaydisplayrange",
+        ],
+        "SliceViewer" => &[
+            "slicenumber",
+            "slicedirection",
+            "colormap",
+            "displayrange",
+            "scalefactors",
+        ],
+        "OrthosliceViewer" => &[
+            "slicenumbers",
+            "crosshairenabled",
+            "colormap",
+            "displayrange",
+            "scalefactors",
         ],
         "ConstantLine" => &[
             "value",
@@ -1393,6 +1414,16 @@ impl Engine {
                     "linewidth" => scalar(extras.line_width.unwrap_or(0.5)),
                     "ticklabelinterpreter" => string(extras.tick_label_interpreter.as_str()),
                     "title" => child(&extras.title_identity, GraphicsKind::Text)?,
+                    "legend" => match &axes.legend_state {
+                        Some(state) => handle_value(GraphicsHandle::legend(
+                            &figure.identity,
+                            &axes.identity,
+                            &state.identity,
+                        ))?,
+                        None => Value::Container(
+                            GraphicsArray::from_shared(0, 0, Vec::new(), &self.cancel)?.into(),
+                        ),
+                    },
                     "subtitle" => child(&extras.subtitle_identity, GraphicsKind::Text)?,
                     "xlabel" => child(&extras.xlabel_identity, GraphicsKind::Text)?,
                     "ylabel" => match yy_right {
@@ -1407,11 +1438,24 @@ impl Engine {
                     }),
                     "view" => super::view_value(axes.view)?,
                     "zlim" => Value::Matrix(Matrix::from_column_slice(1, 2, &axes.zbounds())?),
-                    "zlimmode" => string(if axes.zlim.is_some() {
-                        "manual"
-                    } else {
-                        "auto"
-                    }),
+                    "xlimmode" | "ylimmode" | "zlimmode" => {
+                        let stored = match name.as_str() {
+                            "xlimmode" => axes.xlim,
+                            "ylimmode" => match yy_right {
+                                Some(yy) => yy.right_ylim,
+                                None => axes.ylim,
+                            },
+                            _ => axes.zlim,
+                        };
+                        string(if stored.is_some() { "manual" } else { "auto" })
+                    }
+                    "xlimitmethod" | "ylimitmethod" | "zlimitmethod" => {
+                        let axis = usize::from(name.as_bytes()[0] - b'x');
+                        string(match yy_right {
+                            Some(yy) if axis == 1 => yy.right_limit_method.as_str(),
+                            _ => extras.limit_methods[axis].as_str(),
+                        })
+                    }
                     "zgrid" => on_off(axes.zgrid),
                     "box" => on_off(axes.box_outline),
                     "xminorgrid" => on_off(axes.minor_grid[0]),
@@ -1807,11 +1851,28 @@ impl Engine {
                         let side = if right_side { right } else { left };
                         Ok(Some(Value::Matrix(Matrix::from_column_slice(1, 2, &side)?)))
                     }
-                    [Value::Text(mode)] if mode.eq_ignore_ascii_case("auto") => {
+                    [Value::Text(word)] => {
+                        // The word acts on the active side, which stands in
+                        // for the y-axis of the axes while it is read.
+                        let sides = axes.yy_ranges().unwrap();
+                        let left = (axes.ylim, axes.extras.limit_methods[1]);
                         if right_side {
-                            axes.extras.yy.as_mut().unwrap().right_ylim = None;
-                        } else {
-                            axes.ylim = None;
+                            let yy = axes.extras.yy.as_ref().unwrap();
+                            axes.ylim = yy.right_ylim;
+                            axes.extras.limit_methods[1] = yy.right_limit_method;
+                        }
+                        let answer = crate::engine::graphics::limit_word(axes, 1, word, "ylim")?;
+                        if word.eq_ignore_ascii_case("manual") {
+                            axes.ylim = Some(if right_side { sides.1 } else { sides.0 });
+                        }
+                        if right_side {
+                            let yy = axes.extras.yy.as_mut().unwrap();
+                            yy.right_ylim = axes.ylim;
+                            yy.right_limit_method = axes.extras.limit_methods[1];
+                            (axes.ylim, axes.extras.limit_methods[1]) = left;
+                        }
+                        if let Some(answer) = answer {
+                            return Ok(Some(Value::Text(answer.into())));
                         }
                         self.gobj_publish(id, figure)?;
                         Ok(Some(Value::Void))
@@ -2459,7 +2520,7 @@ pub(in crate::engine) fn set_extended(
                 .find(|l| l.identity.same_object(&h.object))
                 .ok_or("ConstantLine is no longer live")?;
             for pair in args.as_chunks::<2>().0 {
-                super::shapes_commands::constant_line_set(line, pair)?;
+                super::shapes_commands::constant_line_set(line, pair, cancel)?;
             }
         }
         GraphicsKind::Rectangle => {
@@ -2925,11 +2986,44 @@ pub(in crate::engine) fn set_extended(
                             Some(lim)
                         };
                     }
-                    "zlimmode" => match text(&pair[1])?.to_ascii_lowercase().as_str() {
-                        "auto" => axes.zlim = None,
-                        "manual" => axes.zlim = Some(axes.zbounds()),
-                        _ => return Err("ZLimMode must be auto or manual".into()),
-                    },
+                    "xlimmode" | "ylimmode" | "zlimmode" => {
+                        let limits =
+                            match text(&pair[1])?.to_ascii_lowercase().as_str() {
+                                "auto" => None,
+                                "manual" => Some(match (name.as_str(), axes.yy_ranges()) {
+                                    ("xlimmode", _) => axes.bounds().0,
+                                    ("ylimmode", Some((left, right))) => {
+                                        if yy_active == Some(true) { right } else { left }
+                                    }
+                                    ("ylimmode", None) => axes.bounds().1,
+                                    _ => axes.zbounds(),
+                                }),
+                                _ => {
+                                    return Err(format!(
+                                        "{}LimMode must be auto or manual",
+                                        name[..1].to_ascii_uppercase()
+                                    ));
+                                }
+                            };
+                        match name.as_str() {
+                            "xlimmode" => axes.xlim = limits,
+                            "ylimmode" if yy_active == Some(true) => {
+                                axes.extras.yy.as_mut().unwrap().right_ylim = limits;
+                            }
+                            "ylimmode" => axes.ylim = limits,
+                            _ => axes.zlim = limits,
+                        }
+                    }
+                    "xlimitmethod" | "ylimitmethod" | "zlimitmethod" => {
+                        let axis = usize::from(name.as_bytes()[0] - b'x');
+                        let method = crate::plot::LimitMethod::parse(text(&pair[1])?)
+                            .ok_or("A limit method must be tickaligned, tight or padded")?;
+                        if axis == 1 && yy_active == Some(true) {
+                            axes.extras.yy.as_mut().unwrap().right_limit_method = method;
+                        } else {
+                            axes.extras.limit_methods[axis] = method;
+                        }
+                    }
                     "zgrid" => axes.zgrid = on_off_arg(&pair[1], "ZGrid")?,
                     "box" => axes.box_outline = on_off_arg(&pair[1], "Box")?,
                     "xminorgrid" => axes.minor_grid[0] = on_off_arg(&pair[1], "XMinorGrid")?,

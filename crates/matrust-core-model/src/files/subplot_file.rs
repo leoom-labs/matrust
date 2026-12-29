@@ -113,7 +113,10 @@ struct Metadata {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     linked_axes: Vec<NativeAxisLink>,
 }
-pub(super) fn encode_with_limit(figure: &Figure, limit: usize) -> Result<Vec<u8>> {
+pub(super) fn encode_with_limit(
+    figure: &Figure,
+    limit: usize,
+) -> Result<(Vec<u8>, super::axes_look::Extent)> {
     let mut axes: Vec<_> = figure.all_axes().collect();
     axes.sort_by_key(|(p, _)| *p);
     let slice_viewers = if figure.slice_viewers.is_empty() && figure.orthoslice_viewers.is_empty() {
@@ -194,7 +197,8 @@ pub(super) fn encode_with_limit(figure: &Figure, limit: usize) -> Result<Vec<u8>
     }
     let mut bytes = Vec::with_capacity((16 * figure.point_count() + 4096).min(limit));
     let extended = !metadata.slice_viewers.is_empty()
-        || axes.iter().any(|(_, a)| !a.extras.volumes.is_empty());
+        || axes.iter().any(|(_, a)| !a.extras.volumes.is_empty())
+        || looks_extended(figure, &axes)?;
     let mut metadata_remaining = NATIVE_SUBPLOT_METADATA_LIMIT;
     let needs_a = !metadata.xlabel.is_empty()
         || !metadata.ylabel.is_empty()
@@ -296,10 +300,14 @@ pub(super) fn encode_with_limit(figure: &Figure, limit: usize) -> Result<Vec<u8>
     });
     bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&json);
+    let mut images = super::axes_look::Extent::default();
     for (index, (_, axes)) in axes.into_iter().enumerate() {
         let mut axes = axes.clone();
         slice_viewer_file::prepare_pane(&metadata.slice_viewers, index, &mut axes)?;
-        let payload = encode_native_figure_with_limit(
+        axes.extras
+            .images
+            .retain(|image| !slice_viewer_file::owns_image(figure, &image.identity));
+        let (payload, extent) = super::encode_native_record(
             &Figure {
                 identity: crate::ObjectIdentity::default(),
                 axes,
@@ -318,17 +326,34 @@ pub(super) fn encode_with_limit(figure: &Figure, limit: usize) -> Result<Vec<u8>
             let size = u32::from_le_bytes(payload[8..12].try_into().unwrap()) as usize;
             charge_metadata(&mut metadata_remaining, size)?;
         }
-        if bytes.len() + 4 + payload.len() + viewer_payload > limit {
+        images.images += extent.images;
+        images.samples += extent.samples;
+        images.check()?;
+        if bytes.len() + 4 + payload.len() + viewer_payload - images.images > limit {
             return Err(limit_error());
         }
         bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&payload);
     }
     slice_viewer_file::write_payload(&mut bytes, figure);
-    Ok(bytes)
+    Ok((bytes, images))
+}
+/// True when an axes holds something only the extended records store.
+fn looks_extended(figure: &Figure, axes: &[(Position, &crate::plot::Axes)]) -> Result<bool> {
+    for (_, axes) in axes {
+        let mut images = axes.extras.images.iter();
+        if images.any(|image| !slice_viewer_file::owns_image(figure, &image.identity))
+            || !super::axes_look::Look::capture(axes, |_| true)?
+                .0
+                .is_default()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 pub(super) fn decode(bytes: &[u8]) -> Result<Figure> {
-    if bytes.len() < 12 || bytes.len() > super::NATIVE_FIGURE_LIMIT {
+    if bytes.len() < 12 || bytes.len() > super::NATIVE_FILE_LIMIT {
         return Err("Invalid subplot container length".into());
     }
     let extended = bytes.starts_with(NATIVE_EXTENDED_SUBPLOTS);
@@ -434,6 +459,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Figure> {
         .filter(|&end| end >= 12 + size)
         .ok_or("Truncated native slice viewer payload")?;
     let (bytes, viewer_payload) = bytes.split_at(viewer_offset);
+    let mut images = super::axes_look::Extent::default();
     let mut figure = Figure {
         textboxes: metadata.textboxes,
         annotations: metadata.annotations,
@@ -796,6 +822,14 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Figure> {
                     .into(),
             );
         }
+        images.samples += decoded
+            .axes
+            .extras
+            .images
+            .iter()
+            .map(|i| i.data.len())
+            .sum::<usize>();
+        images.check()?;
         decoded_ids.push(decoded.axes.identity.clone());
         if i == metadata.active {
             figure.axes = decoded.axes;

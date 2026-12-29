@@ -1220,6 +1220,10 @@ impl Parser {
         }
     }
     fn matrix_rows(&mut self, close: Token) -> Result<Vec<Vec<Expr>>> {
+        // A failed subexpression can exit while parentheses or arguments
+        // have temporarily disabled matrix separators. Restore the caller's
+        // depth on both paths, independent of where parsing stopped.
+        let outer_depth = self.matrix_depth;
         self.matrix_depth += 1;
         let result = (|| {
             let mut rows = Vec::new();
@@ -1291,7 +1295,7 @@ impl Parser {
             }
             Ok(rows)
         })();
-        self.matrix_depth -= 1;
+        self.matrix_depth = outer_depth;
         result
     }
     fn cell_literal(&mut self) -> Result<Expr> {
@@ -2089,6 +2093,20 @@ mod incomplete_tests {
 #[cfg(test)]
 mod node_limit_regression {
     use super::*;
+
+    #[test]
+    fn malformed_subexpressions_inside_literals_return_errors() {
+        for source in [
+            "[c{[1 2)]}]=deal(1,2);",
+            "[a(1,[2 3}),b]=deal(1,2);",
+            "[1 (2 + )]",
+            "{[s.(x + )]}",
+            "[g(1)(2 + )]",
+        ] {
+            assert!(parse(source).is_err(), "{source}");
+        }
+        assert!(parse("[a(1,[2 3]),b]=deal(1,2);").is_ok());
+    }
 
     #[test]
     fn flat_statement_over_node_cap_is_rejected() {

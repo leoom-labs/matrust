@@ -33,9 +33,11 @@ fn labels(e: &Engine) -> Vec<String> {
     e.figure
         .as_ref()
         .unwrap()
-        .textboxes
+        .axes
+        .extras
+        .texts
         .iter()
-        .map(|t| t.text.clone())
+        .map(|t| t.string.clone())
         .collect()
 }
 /// Area of a triangle list.
@@ -359,20 +361,25 @@ fn heatmap_cells_carry_their_values_and_labels() {
     assert_eq!(text(&e, "t"), "heatmap");
     assert_eq!(num(&e, "l"), vec![1., 4.]);
     let f = e.figure.as_ref().unwrap();
-    let find = |s: &str| {
-        f.textboxes
-            .iter()
-            .find(|t| t.text == s && t.font_size == 9.)
-            .map(|t| t.position)
-    };
-    let labels: Vec<_> = f.textboxes.iter().map(|t| t.text.as_str()).collect();
+    let texts = &f.axes.extras.texts;
     // Column labels 1 2, row labels 1 2, colour-scale limits 1 4, cell values 1 2 3 4.
-    assert_eq!(labels.len(), 2 + 2 + 2 + 4);
-    // The cell of row 1 (value 2 in column 2) sits above row 2's value 4.
-    let cells: Vec<_> = f.textboxes.iter().rev().take(4).collect();
-    let pos = |v: &str| cells.iter().find(|t| t.text == v).unwrap().position;
-    assert!(pos("2")[1] > pos("4")[1] && pos("1")[0] < pos("2")[0]);
-    assert!(find("4").is_some());
+    assert_eq!(texts.len(), 2 + 2 + 2 + 4);
+    assert!(texts.iter().all(|t| t.font_size == 9.));
+    // Every value stands in the middle of its cell; row 1 is at the top.
+    let cells: Vec<_> = texts
+        .iter()
+        .rev()
+        .take(4)
+        .map(|t| (t.string.as_str(), [t.position[0], t.position[1]]))
+        .collect();
+    for cell in [
+        ("1", [1., 2.]),
+        ("2", [2., 2.]),
+        ("3", [1., 1.]),
+        ("4", [2., 1.]),
+    ] {
+        assert!(cells.contains(&cell), "{cell:?} in {cells:?}");
+    }
     // Colour levels: low values light, high values dark.
     let patches: Vec<_> = f
         .series
@@ -386,8 +393,36 @@ fn heatmap_cells_carry_their_values_and_labels() {
     );
     let f = e.figure.as_ref().unwrap();
     assert_eq!(f.axes.title, "T");
-    let labels: Vec<_> = f.textboxes.iter().map(|t| t.text.as_str()).collect();
-    assert_eq!(labels, vec!["a", "b", "c", "r1", "r2", "1", "5"]);
+    assert_eq!(labels(&e), vec!["a", "b", "c", "r1", "r2", "1", "5"]);
+}
+
+#[test]
+fn chart_labels_are_tied_to_the_data_and_have_no_box() {
+    let e = run("h=pie([1 2 3 4]);t=get(h(2),'Type');s=get(h(2),'String');");
+    assert_eq!([text(&e, "t"), text(&e, "s")], ["text", "10%"]);
+    let f = e.figure.as_ref().unwrap();
+    // The label of a slice stands on the line through its middle: the slices
+    // run clockwise from twelve o'clock, so those of 10, 20, 30 and 40 percent
+    // have their middles at 5, 20, 45 and 80 percent of the turn.
+    for (label, turn) in f.axes.extras.texts.iter().zip([0.05, 0.2, 0.45, 0.8]) {
+        let angle = std::f64::consts::FRAC_PI_2 - std::f64::consts::TAU * turn;
+        let [x, y, _] = label.position;
+        assert!((x - 0.62 * angle.cos()).abs() < 1e-12, "{}", label.string);
+        assert!((y - 0.62 * angle.sin()).abs() < 1e-12, "{}", label.string);
+    }
+    for source in [
+        "pie([1 2 3 4]);",
+        "polarplot([0 pi/2],[1 2]);",
+        "heatmap([1 2;3 4]);",
+    ] {
+        let e = run(source);
+        assert!(!labels(&e).is_empty(), "{source}");
+        assert!(e.figure.as_ref().unwrap().textboxes.is_empty(), "{source}");
+    }
+    // A tile keeps its labels when another tile is drawn.
+    let e = run("subplot(1,2,1);pie([1 1]);subplot(1,2,2);plot(1:3);");
+    let svg = e.figure.as_ref().unwrap().svg();
+    assert_eq!(svg.matches(">50%</text>").count(), 2, "{svg}");
 }
 
 #[test]
@@ -969,17 +1004,23 @@ fn corpus_scalar_fill_maps_cdata_through_axes_clim_and_colormap_and_preserves_co
 // linearly interpolated scalar. The 256-row ramp palettes make row k exactly
 // k/255, so expected channels are integers: red->blue row k = [255-k 0 k],
 // green->yellow row k = [k 255 0].
+#[cfg(feature = "plot-export")]
 const VF_RED_BLUE: &str =
     "colormap([linspace(1,0,256)' zeros(256,1) linspace(0,1,256)']); clim([0 1]);";
+#[cfg(feature = "plot-export")]
 const VF_GREEN_YELLOW: &str = "colormap([linspace(0,1,256)' ones(256,1) zeros(256,1)]);";
 /// Left corners C=0, right corners C=1 on the rectangle [0 2]x[0 1].
+#[cfg(feature = "plot-export")]
 const VF_FIXTURE: &str = "h=fill([0;2;2;0],[0;0;1;1],[0;1;1;0],'EdgeColor','none');";
 /// Two interior points of the first rendered triangle (0,1),(0,0),(2,0).
+#[cfg(feature = "plot-export")]
 const VF_SAMPLES: [[f64; 2]; 2] = [[0.3, 0.2], [1.3, 0.2]];
 
+#[cfg(feature = "plot-export")]
 fn vf_row(c: f64) -> u8 {
     ((256. * c).floor() as usize).min(255) as u8
 }
+#[cfg(feature = "plot-export")]
 fn vf_inside(tri: &[[f64; 2]], p: [f64; 2]) -> bool {
     let cross =
         |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
@@ -992,6 +1033,7 @@ fn vf_inside(tri: &[[f64; 2]], p: [f64; 2]) -> bool {
 }
 /// Exported raster pixels at data points of the [0 2]x[0 1] patch, located
 /// from the bounding box of pixels matching `patch` (the red->blue fill).
+#[cfg(feature = "plot-export")]
 fn vf_raster(
     figure: &matrust::plot::Figure,
     bbox: &mut Option<[f64; 4]>,
@@ -1033,6 +1075,7 @@ fn vf_raster(
         })
         .collect()
 }
+#[cfg(feature = "plot-export")]
 fn vf_close(actual: &[[u8; 3]], expected: &[[u8; 3]], tol: u8) {
     for (a, e) in actual.iter().zip(expected) {
         assert!(
@@ -1088,6 +1131,7 @@ fn corpus_vertex_fill_column_cdata_is_interp_and_row_rgb_stays_fixed() {
     assert_eq!(e.figure.as_ref().unwrap().series.len(), before);
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn corpus_vertex_fill_export_interpolates_within_one_triangle_and_follows_palette() {
     let mut e = run(&format!("{VF_FIXTURE}{VF_RED_BLUE}"));

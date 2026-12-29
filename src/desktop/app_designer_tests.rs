@@ -10,7 +10,9 @@ mod app_designer_tests {
     };
     use matrust::{
         Engine,
-        engine::app_designer_model::{AppComponentKind, GridSpanSpec},
+        engine::app_designer_model::{
+            AppComponentKind, AppGridTrack, AppPropertyValue, GridSpanSpec,
+        },
     };
     use std::io::Write as _;
 
@@ -405,7 +407,7 @@ mod app_designer_tests {
             app.toolkits.apps.is_open(AppKind::AppDesigner),
             "dirty App Designer should not close without confirmation"
         );
-        assert!(app.toolkits.apps.app_designer.close_confirm);
+        assert!(app.toolkits.apps.app_designer.leaving.is_some());
         let out = step(&mut app, &ctx);
         let t_close: Vec<String> = texts(&out).into_iter().map(|(t, _)| t).collect();
         assert!(
@@ -413,7 +415,7 @@ mod app_designer_tests {
             "expected unsaved changes prompt, got: {t_close:?}"
         );
         click_text(&mut app, &ctx, "Cancel");
-        assert!(!app.toolkits.apps.app_designer.close_confirm);
+        assert!(app.toolkits.apps.app_designer.leaving.is_none());
         assert!(app.toolkits.apps.is_open(AppKind::AppDesigner));
 
         // Now confirm Discard & Close.
@@ -521,7 +523,7 @@ mod app_designer_tests {
         focus_id_and_replace_text(
             &mut app,
             &ctx,
-            egui::Id::new(("app_designer_body", "ButtonButtonPushed")),
+            egui::Id::new(("app_designer_body", "ButtonPushed")),
             "app.Label.Text = sprintf('%s:%.1f', app.DropDown.Value, app.NumericEditField.Value);",
             false,
         );
@@ -1173,7 +1175,7 @@ mod app_designer_tests {
         focus_id_and_replace_text(
             &mut app,
             &ctx,
-            egui::Id::new(("app_designer_body", "ButtonButtonPushed")),
+            egui::Id::new(("app_designer_body", "ButtonPushed")),
             "app.Label.Text = 'FallbackOK';",
             false,
         );
@@ -1247,20 +1249,6 @@ mod app_designer_tests {
     }
 
 
-    // One frame without `app.receive()`: the save job's reply stays queued,
-    // so this input lands while the designer still shows "Saving…".
-    fn step_while_saving(app: &mut Workspace, ctx: &egui::Context, events: Vec<egui::Event>) {
-        crate::headless::run(
-            ctx,
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
-                events,
-                ..Default::default()
-            },
-            |ui| app.ui(ui),
-        );
-    }
-
     // 9b review must-fix 2: edits made while a save is in flight stay dirty.
     #[test]
     fn app_designer_edits_during_saving_stay_dirty_and_close_asks() {
@@ -1271,14 +1259,18 @@ mod app_designer_tests {
         let dir = tempfile::tempdir().unwrap();
         let saved_path = dir.path().join("SavingEditApp.m");
         app.toolkits.apps.test_save_path = Some(saved_path.clone());
+        // Workspace::ui also polls the worker, including on layout retries.
+        // Keep the real reply queued until after the edit, even on a fast disk.
+        let (_sender, empty) = std::sync::mpsc::channel();
+        let replies = std::mem::replace(&mut app.worker.receive, empty);
         click_text(&mut app, &ctx, "Save");
         assert!(app.toolkits.apps.app_designer.saving, "save should be in flight");
 
         // Edit the figure title through the inspector before the reply lands.
         let id = egui::Id::new("app_designer_fig_title");
         ctx.memory_mut(|m| m.request_focus(id));
-        step_while_saving(&mut app, &ctx, Vec::new());
-        step_while_saving(
+        step(&mut app, &ctx);
+        step_with(
             &mut app,
             &ctx,
             vec![
@@ -1298,6 +1290,7 @@ mod app_designer_tests {
         );
         assert!(app.toolkits.apps.app_designer.saving, "reply must still be queued");
 
+        app.worker.receive = replies;
         wait_idle(&mut app, &ctx);
         let on_disk = std::fs::read_to_string(&saved_path).unwrap();
         assert!(!on_disk.contains("Edited While Saving"));
@@ -1314,7 +1307,7 @@ mod app_designer_tests {
         // Closing now asks instead of dropping the edit.
         app.close_tool_tab(toolkits::Tool::App(AppKind::AppDesigner));
         assert!(app.toolkits.apps.is_open(AppKind::AppDesigner));
-        assert!(app.toolkits.apps.app_designer.close_confirm);
+        assert!(app.toolkits.apps.app_designer.leaving.is_some());
         click_text(&mut app, &ctx, "Cancel");
 
         // A plain save with no later edits clears dirty.
@@ -1366,5 +1359,307 @@ mod app_designer_tests {
             .filter(|(t, _)| t.contains("stolen"))
             .count();
         assert_eq!(generated, 0, "Code View must not show the refused text");
+    }
+
+    fn new_designer(ctx: &egui::Context) -> Workspace {
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        open_designer(&mut app, ctx);
+        app
+    }
+
+    /// Types `text` one letter at a time over what the field holds.
+    fn type_letters(app: &mut Workspace, ctx: &egui::Context, id: &str, text: &str) {
+        let mut letters = text.chars().map(String::from);
+        let first = letters.next().unwrap();
+        focus_id_and_replace_text(app, ctx, egui::Id::new(id), &first, false);
+        for letter in letters {
+            step_with(app, ctx, vec![egui::Event::Text(letter)]);
+        }
+    }
+
+    fn press_key(app: &mut Workspace, ctx: &egui::Context, key: egui::Key) {
+        step_with(
+            app,
+            ctx,
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+
+    fn component_value(app: &Workspace, name: &str) -> Option<AppPropertyValue> {
+        app.toolkits.apps.app_designer.model.get_property(name, "Value")
+    }
+
+    /// Fault 318: new items left a value that is not one of them.
+    #[test]
+    fn app_designer_value_follows_typed_items_and_limits() {
+        let ctx = egui::Context::default();
+        let mut app = new_designer(&ctx);
+        click_text(&mut app, &ctx, "Drop Down");
+        click_text(&mut app, &ctx, "(1, 1)");
+        type_letters(&mut app, &ctx, "app_designer_prop_items", "Low, High");
+        let low = Some(AppPropertyValue::Text("Low".into()));
+        assert_eq!(component_value(&app, "DropDown"), low);
+        // The field shows the new value too, and the app can be saved.
+        assert_eq!(app.toolkits.apps.app_designer.drafts.value_text, "Low");
+        assert!(app.toolkits.apps.app_designer.problems().is_empty());
+
+        // The chosen item comes back when a longer list is complete again.
+        type_letters(&mut app, &ctx, "app_designer_prop_val_text", "High");
+        type_letters(&mut app, &ctx, "app_designer_prop_items", "Off, Low, High");
+        let high = Some(AppPropertyValue::Text("High".into()));
+        assert_eq!(component_value(&app, "DropDown"), high);
+
+        click_text(&mut app, &ctx, "Slider");
+        click_text(&mut app, &ctx, "(2, 2)");
+        type_letters(&mut app, &ctx, "app_designer_prop_val_num", "50");
+        // 1 and 10 are too small for the value, 100 is not.
+        type_letters(&mut app, &ctx, "app_designer_prop_lim_max", "100");
+        assert_eq!(component_value(&app, "Slider"), Some(AppPropertyValue::Number(50.)));
+        type_letters(&mut app, &ctx, "app_designer_prop_lim_max", "20");
+        assert_eq!(component_value(&app, "Slider"), Some(AppPropertyValue::Number(20.)));
+        assert_eq!(app.toolkits.apps.app_designer.drafts.value_num, "20");
+        assert!(app.toolkits.apps.app_designer.problems().is_empty());
+    }
+
+    /// Fault 322: a tab or radio button without its group.
+    #[test]
+    fn app_designer_puts_tabs_and_radio_buttons_into_their_group() {
+        let ctx = egui::Context::default();
+        let mut app = new_designer(&ctx);
+        click_text(&mut app, &ctx, "Tab");
+        let designer = &app.toolkits.apps.app_designer;
+        assert!(designer.placing.is_none());
+        assert_eq!(
+            designer.last_error.as_deref(),
+            Some("A Tab goes into a Tab Group. Place a Tab Group first.")
+        );
+
+        // An empty cell does not take a tab, the group does.
+        click_text(&mut app, &ctx, "Tab Group");
+        click_text(&mut app, &ctx, "(1, 1)");
+        click_text(&mut app, &ctx, "Tab");
+        click_text(&mut app, &ctx, "(1, 2)");
+        let designer = &app.toolkits.apps.app_designer;
+        assert_eq!(designer.model.components.len(), 1);
+        assert!(designer.last_error.as_ref().unwrap().contains("must be in a Tab Group"));
+        let group = ctx
+            .read_response(egui::Id::new(("app_designer_comp", "TabGroup")))
+            .unwrap()
+            .rect;
+        let above = group.center();
+        click_pos(&mut app, &ctx, above);
+        click_text(&mut app, &ctx, "Tab");
+        click_pos(&mut app, &ctx, above);
+        let parents = |app: &Workspace| -> Vec<(String, Option<String>)> {
+            let model = &app.toolkits.apps.app_designer.model;
+            let parts = model.components.iter();
+            parts.map(|c| (c.name.clone(), c.parent.clone())).collect()
+        };
+        assert_eq!(
+            parents(&app)[1..],
+            [
+                ("Tab".into(), Some("TabGroup".into())),
+                ("Tab2".into(), Some("TabGroup".into()))
+            ]
+        );
+
+        // A button goes into the open tab, under the pointer.
+        let place = egui::pos2(group.left() + 60., group.bottom() - 60.);
+        click_text(&mut app, &ctx, "Button");
+        click_pos(&mut app, &ctx, place);
+        assert_eq!(parents(&app)[3], ("Button".into(), Some("Tab2".into())));
+        assert_eq!(
+            app.toolkits.apps.app_designer.selection,
+            Selection::Component("Button".into())
+        );
+        let out = step(&mut app, &ctx);
+        let button = texts(&out)
+            .into_iter()
+            .filter(|(text, rect)| text == "Button" && group.contains(rect.center()))
+            .map(|(_, rect)| rect)
+            .next_back()
+            .expect("the button is drawn in the tab");
+        assert!((button.center() - place).length() < 120., "{button:?} {place:?}");
+        // The first tab hides it, and the canvas selects what is clicked.
+        let first = texts(&out)
+            .into_iter()
+            .find(|(text, rect)| text == "Tab" && group.contains(rect.center()))
+            .unwrap()
+            .1;
+        click_pos(&mut app, &ctx, first.center());
+        assert_eq!(
+            app.toolkits.apps.app_designer.selection,
+            Selection::Component("Tab".into())
+        );
+        let out = step(&mut app, &ctx);
+        assert!(
+            !texts(&out)
+                .iter()
+                .any(|(text, rect)| text == "Button" && group.contains(rect.center()))
+        );
+
+        click_text(&mut app, &ctx, "Button Group");
+        click_text(&mut app, &ctx, "(2, 1)");
+        step(&mut app, &ctx);
+        for _ in 0..3 {
+            let group = ctx
+                .read_response(egui::Id::new(("app_designer_comp", "ButtonGroup")))
+                .unwrap()
+                .rect;
+            click_text(&mut app, &ctx, "Radio Button");
+            click_pos(&mut app, &ctx, group.center());
+        }
+        let designer = &app.toolkits.apps.app_designer;
+        assert_eq!(designer.model.children_of("ButtonGroup").count(), 3);
+        assert!(designer.problems().is_empty(), "{:?}", designer.problems());
+
+        // The saved app starts with everything in its place.
+        let dir = tempfile::tempdir().unwrap();
+        app.toolkits.apps.test_save_path = Some(dir.path().join("Groups.m"));
+        click_text(&mut app, &ctx, "Run");
+        wait_idle(&mut app, &ctx);
+        let designer = &app.toolkits.apps.app_designer;
+        assert_eq!(designer.last_error, None);
+        assert_eq!(app.ui_windows.window_count(), 1);
+    }
+
+    /// Fault 323: the designer said "Saved" while the app had not started.
+    #[test]
+    fn app_designer_tells_when_the_app_does_not_start() {
+        let ctx = egui::Context::default();
+        let mut app = new_designer(&ctx);
+        click_text(&mut app, &ctx, "+ Add startupFcn");
+        let body = egui::Id::new(("app_designer_body", "startupFcn"));
+        focus_id_and_replace_text(&mut app, &ctx, body, "error('no drive found');", false);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Broken.m");
+        app.toolkits.apps.test_save_path = Some(path.clone());
+        click_text(&mut app, &ctx, "Run");
+        wait_idle(&mut app, &ctx);
+        let error = app.toolkits.apps.app_designer.last_error.clone().unwrap_or_default();
+        assert!(error.starts_with("Broken did not start: "), "{error:?}");
+        assert!(error.contains("no drive found"), "{error:?}");
+        // The file is saved all the same.
+        assert!(path.exists() && !app.toolkits.apps.app_designer.is_dirty());
+
+        // The next start works, and an error in the Command Window is not the app's.
+        focus_id_and_replace_text(&mut app, &ctx, body, "x = 1;", false);
+        click_text(&mut app, &ctx, "Run");
+        wait_idle(&mut app, &ctx);
+        assert_eq!(app.toolkits.apps.app_designer.last_error, None);
+        app.submit(worker::Job::Script("error('something else')".into()));
+        wait_idle(&mut app, &ctx);
+        assert_eq!(app.toolkits.apps.app_designer.last_error, None);
+    }
+
+    /// Fault 329: New threw unsaved work away.
+    #[test]
+    fn app_designer_asks_before_another_app_replaces_unsaved_work() {
+        let ctx = egui::Context::default();
+        let mut app = new_designer(&ctx);
+        let edit = |app: &mut Workspace| {
+            click_text(app, &ctx, "Button");
+            click_text(app, &ctx, "(1, 1)");
+        };
+        let parts = |app: &Workspace| app.toolkits.apps.app_designer.model.components.len();
+        edit(&mut app);
+        click_text(&mut app, &ctx, "New");
+        assert_eq!(parts(&app), 1);
+        let out = step(&mut app, &ctx);
+        find_text_rect(&out, "Unsaved changes in app1. Save before starting a new app?");
+        click_text(&mut app, &ctx, "Cancel");
+        assert_eq!(parts(&app), 1);
+        assert!(app.toolkits.apps.app_designer.is_dirty());
+
+        // `appdesigner` in the Command Window asks as well.
+        app.submit(worker::Job::Script("appdesigner".into()));
+        wait_idle(&mut app, &ctx);
+        assert_eq!(parts(&app), 1);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Kept.m");
+        app.toolkits.apps.test_save_path = Some(path.clone());
+        click_text(&mut app, &ctx, "Save & New");
+        wait_idle(&mut app, &ctx);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("app.Button = uibutton"));
+        assert_eq!(parts(&app), 0);
+        assert!(!app.toolkits.apps.app_designer.is_dirty());
+
+        // So does opening a file.
+        edit(&mut app);
+        let open = format!("appdesigner('{}')", path.display());
+        app.submit(worker::Job::Script(open));
+        wait_idle(&mut app, &ctx);
+        assert_eq!(app.toolkits.apps.app_designer.model.class_name, "app1");
+        let out = step(&mut app, &ctx);
+        find_text_rect(&out, "Save before opening Kept.m?");
+        click_text(&mut app, &ctx, "Discard & Open");
+        assert_eq!(app.toolkits.apps.app_designer.model.class_name, "Kept");
+        // Without changes nothing is asked.
+        click_text(&mut app, &ctx, "New");
+        assert_eq!(parts(&app), 0);
+        assert!(app.toolkits.apps.app_designer.leaving.is_none());
+    }
+
+    /// Fault 320: Cancel in the save dialog was shown as an error.
+    #[test]
+    fn app_designer_cancel_in_the_save_dialog_changes_nothing() {
+        let ctx = egui::Context::default();
+        let mut app = new_designer(&ctx);
+        click_text(&mut app, &ctx, "Button");
+        click_text(&mut app, &ctx, "(1, 1)");
+        for button in ["Save", "Run", "Save As"] {
+            app.toolkits.apps.test_save_cancelled = true;
+            click_text(&mut app, &ctx, button);
+            step(&mut app, &ctx);
+            let designer = &app.toolkits.apps.app_designer;
+            assert_eq!(designer.last_error, None, "{button}");
+            assert_eq!(designer.save_path_prompt, None, "{button}");
+            assert!(designer.is_dirty() && !designer.saving && !designer.run_after_save);
+            assert!(!app.busy, "{button}");
+        }
+        // A close that was to follow does not.
+        app.close_tool_tab(toolkits::Tool::App(AppKind::AppDesigner));
+        app.toolkits.apps.test_save_cancelled = true;
+        click_text(&mut app, &ctx, "Save & Close");
+        step(&mut app, &ctx);
+        assert!(app.toolkits.apps.is_open(AppKind::AppDesigner));
+        assert!(app.toolkits.apps.app_designer.leave_after_save.is_none());
+    }
+
+    /// Limit 324: sizes of rows and columns.
+    #[test]
+    fn app_designer_row_heights_are_typed_and_drawn() {
+        let ctx = egui::Context::default();
+        let mut app = new_designer(&ctx);
+        type_letters(&mut app, &ctx, "app_designer_row_heights", "40, 1x, 2x");
+        let grid = app.toolkits.apps.app_designer.model.grid.clone().unwrap();
+        assert_eq!(
+            grid.row_height,
+            [
+                AppGridTrack::Pixels(40.),
+                AppGridTrack::Weight(1.),
+                AppGridTrack::Weight(2.)
+            ]
+        );
+        step(&mut app, &ctx);
+        let height = |row: usize| {
+            let cell = egui::Id::new(("app_designer_cell", row, 1usize));
+            ctx.read_response(cell).unwrap().rect.height()
+        };
+        assert_eq!(height(1), 40.);
+        assert!((height(3) - 2. * height(2)).abs() < 0.5, "{} {}", height(2), height(3));
+
+        // A size that cannot be read is told and changes nothing.
+        type_letters(&mut app, &ctx, "app_designer_row_heights", "wide");
+        press_key(&mut app, &ctx, egui::Key::Enter);
+        let designer = &app.toolkits.apps.app_designer;
+        assert!(designer.last_error.as_ref().unwrap().contains("is not a size"));
+        assert_eq!(designer.model.grid.as_ref().unwrap(), &grid);
     }
 }

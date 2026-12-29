@@ -6,7 +6,11 @@
 use super::{tokens, worker::DialogTicket};
 use eframe::egui;
 use matrust::engine::{DialogReply, DialogRequest, FileFilter, MessageIcon};
-use std::{collections::BTreeMap, path::Path, sync::mpsc::Sender};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, mpsc::Sender},
+};
 
 /// An answer the script waits for.
 struct Pending {
@@ -59,16 +63,24 @@ enum Shown {
 pub(super) struct DialogWindows {
     pending: Option<Pending>,
     pointer: super::figure_pointer::Pointer,
-    shown: BTreeMap<u32, Shown>,
-    /// `uiwait` callers per window.
-    waiters: Vec<(u32, Sender<DialogReply>)>,
+    // Dropping the window token invalidates the script's handle even if
+    // no uiwait/waitfor request was pending.
+    shown: BTreeMap<u32, (Shown, Option<Arc<()>>)>,
+    /// A worker runs one script synchronously. Each new wait supersedes
+    /// any previous wait that timed out without closing its window.
+    waiter: Option<(u32, Sender<DialogReply>)>,
 }
 
 impl DialogWindows {
     /// Take one request from the running script. File and folder pickers are
     /// native and modal: they block this frame until the user picks.
     pub(super) fn receive(&mut self, ticket: DialogTicket) {
-        let DialogTicket { request, reply, .. } = ticket;
+        let DialogTicket {
+            request,
+            reply,
+            window,
+            ..
+        } = ticket;
         let answer = |reply: Option<Sender<DialogReply>>, value: DialogReply| {
             if let Some(reply) = reply {
                 let _ = reply.send(value);
@@ -107,7 +119,7 @@ impl DialogWindows {
                 files_reply(picked, &filters)
             }),
             DialogRequest::Folder { title, folder } => run_picker(reply, move || {
-                let mut dialog = rfd::FileDialog::new().set_title(&title);
+                let mut dialog = crate::file_dialogs::FileDialog::new().set_title(&title);
                 if let Some(folder) = folder.filter(|f| f.is_dir()) {
                     dialog = dialog.set_directory(folder);
                 }
@@ -188,7 +200,8 @@ impl DialogWindows {
                 text,
                 icon,
             } => {
-                self.shown.insert(id, Shown::Message { title, text, icon });
+                self.shown
+                    .insert(id, (Shown::Message { title, text, icon }, window));
                 answer(reply, DialogReply::Done);
             }
             DialogRequest::Progress {
@@ -197,24 +210,30 @@ impl DialogWindows {
                 text,
                 fraction,
             } => {
-                self.shown.insert(
-                    id,
-                    Shown::Progress {
-                        title,
-                        text,
-                        fraction,
-                    },
-                );
+                let progress = Shown::Progress {
+                    title,
+                    text,
+                    fraction,
+                };
+                if window.is_some() {
+                    self.shown.insert(id, (progress, window));
+                } else if let Some((shown, _)) = self.shown.get_mut(&id) {
+                    *shown = progress;
+                }
                 answer(reply, DialogReply::Done);
             }
             DialogRequest::Close { id } => {
                 self.close(id);
                 answer(reply, DialogReply::Done);
             }
-            DialogRequest::WaitClosed { id, .. } => match reply {
-                Some(reply) if self.shown.contains_key(&id) => self.waiters.push((id, reply)),
-                reply => answer(reply, DialogReply::Done),
-            },
+            DialogRequest::WaitClosed { id, .. } => {
+                self.waiter = if self.shown.contains_key(&id) {
+                    reply.map(|reply| (id, reply))
+                } else {
+                    answer(reply, DialogReply::Done);
+                    None
+                };
+            }
             DialogRequest::UiAlert { .. } | DialogRequest::UiConfirm { .. } => {
                 answer(reply, DialogReply::Cancelled);
             }
@@ -238,12 +257,9 @@ impl DialogWindows {
 
     fn close(&mut self, id: u32) {
         self.shown.remove(&id);
-        self.waiters.retain(|(waiting, reply)| {
-            if *waiting == id {
-                let _ = reply.send(DialogReply::Done);
-            }
-            *waiting != id
-        });
+        if let Some((_, reply)) = self.waiter.take_if(|(waiting, _)| *waiting == id) {
+            let _ = reply.send(DialogReply::Done);
+        }
     }
 
     /// The run ended or was stopped: forms it waited for go away; message and
@@ -251,13 +267,13 @@ impl DialogWindows {
     pub(super) fn end_run(&mut self) {
         self.pointer.clear();
         self.pending = None;
-        self.waiters.clear();
+        self.waiter = None;
     }
 
     pub(super) fn show(&mut self, ctx: &egui::Context) {
         self.pointer.install(ctx);
         let mut closed = Vec::new();
-        for (index, (&id, shown)) in self.shown.iter().enumerate() {
+        for (index, (&id, (shown, _))) in self.shown.iter().enumerate() {
             let offset = egui::vec2(tokens::XL, tokens::XL) * (index % 8) as f32;
             if !show_window(ctx, id, shown, offset) {
                 closed.push(id);
@@ -359,8 +375,8 @@ fn picker(
     filters: &[FileFilter],
     folder: Option<&Path>,
     name: &str,
-) -> rfd::FileDialog {
-    let mut dialog = rfd::FileDialog::new().set_title(title);
+) -> crate::file_dialogs::FileDialog {
+    let mut dialog = crate::file_dialogs::FileDialog::new().set_title(title);
     for (label, extensions) in native_filters(filters, picker_platform()) {
         dialog = dialog.add_filter(&label, &extensions);
     }
@@ -534,7 +550,11 @@ pub(super) fn window_chrome<R>(
         bar.bottom() - 0.5,
         egui::Stroke::new(1., p.hairline),
     );
-    painter.text(
+    let mut caption = bar;
+    if open.is_some() {
+        caption.max.x -= TITLE_BAR;
+    }
+    painter.with_clip_rect(caption).text(
         bar.left_center() + egui::vec2(tokens::M, 0.),
         egui::Align2::LEFT_CENTER,
         title,
@@ -877,6 +897,7 @@ mod tests {
     fn ticket(request: DialogRequest, reply: Option<Sender<DialogReply>>) -> DialogTicket {
         DialogTicket {
             request,
+            window: None,
             reply,
             output: Vec::new(),
             clear: false,
@@ -886,7 +907,7 @@ mod tests {
     #[test]
     fn uiwait_returns_when_the_window_closes() {
         let mut windows = DialogWindows::default();
-        windows.receive(ticket(
+        let mut message = ticket(
             DialogRequest::Message {
                 id: 1_000_001,
                 title: "t".into(),
@@ -894,7 +915,12 @@ mod tests {
                 icon: MessageIcon::None,
             },
             None,
-        ));
+        );
+        let lifetime = Arc::new(());
+        let observed = Arc::downgrade(&lifetime);
+        message.window = Some(lifetime);
+        windows.receive(message);
+        assert!(observed.upgrade().is_some());
         let (send, receive) = mpsc::channel();
         windows.receive(ticket(
             DialogRequest::WaitClosed {
@@ -906,6 +932,7 @@ mod tests {
         assert!(receive.try_recv().is_err(), "still open");
         windows.receive(ticket(DialogRequest::Close { id: 1_000_001 }, None));
         assert_eq!(receive.try_recv(), Ok(DialogReply::Done));
+        assert!(observed.upgrade().is_none());
         // A closed window answers at once.
         let (send, receive) = mpsc::channel();
         windows.receive(ticket(
@@ -916,6 +943,63 @@ mod tests {
             Some(send),
         ));
         assert_eq!(receive.try_recv(), Ok(DialogReply::Done));
+    }
+
+    #[test]
+    fn repeated_dialog_timeouts_replace_waiters_and_late_updates_stay_closed() {
+        let mut windows = DialogWindows::default();
+        let progress = |update| {
+            ticket(
+                DialogRequest::Progress {
+                    id: 1_000_001,
+                    title: "Work".into(),
+                    text: vec!["Running".into()],
+                    fraction: if update { 0.5 } else { 0. },
+                },
+                None,
+            )
+        };
+        let mut created = progress(false);
+        let lifetime = Arc::new(());
+        let observed = Arc::downgrade(&lifetime);
+        created.window = Some(lifetime);
+        windows.receive(created);
+        windows.receive(progress(true));
+        assert!(
+            observed.upgrade().is_some(),
+            "an update must preserve the token"
+        );
+        let wait = || {
+            let (send, receive) = mpsc::channel();
+            (
+                ticket(
+                    DialogRequest::WaitClosed {
+                        id: 1_000_001,
+                        timeout: Some(0.001),
+                    },
+                    Some(send),
+                ),
+                receive,
+            )
+        };
+        let (request, mut prior) = wait();
+        windows.receive(request);
+        for _ in 0..32 {
+            let (request, next) = wait();
+            windows.receive(request);
+            assert_eq!(prior.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+            prior = next;
+        }
+        windows.close(1_000_002);
+        assert_eq!(prior.try_recv(), Err(mpsc::TryRecvError::Empty));
+        windows.close(1_000_001);
+        assert_eq!(prior.try_recv(), Ok(DialogReply::Done));
+        assert!(observed.upgrade().is_none());
+        windows.receive(progress(true));
+        assert!(
+            windows.shown.is_empty(),
+            "an in-flight update reopened the waitbar"
+        );
     }
 
     #[test]

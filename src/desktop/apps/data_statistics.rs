@@ -2,8 +2,9 @@
 //! the table, the preview, exports and saved scripts; the UI does no statistics.
 //! Low-level `line` is the engine's supported alternative to xline/yline.
 use super::{App, AppKind, Host, Outputs, Snapshot, field, number, short, unused_name};
+use crate::egui;
+use crate::response_plot::BoxZoom;
 use crate::toolkits::Action;
-use eframe::egui;
 use matrust::plot::{Figure, PlotKind, SeriesPoints};
 use std::collections::BTreeMap;
 
@@ -145,7 +146,10 @@ impl DataStatistics {
         for (&figure, f) in figures {
             let positions = f.normalized_axes_positions();
             let parent = f.axes_parent_pixels();
-            for (axes_index, (pos, axes)) in f.all_axes().enumerate() {
+            // The numbers of the figure window; all_axes() starts with the active axes.
+            let mut ordered: Vec<_> = f.all_axes().collect();
+            ordered.sort_by_key(|(position, _)| *position);
+            for (axes_index, (pos, axes)) in ordered.into_iter().enumerate() {
                 let position = positions.iter().find(|(p, _)| *p == pos).unwrap().1;
                 // Same conversion as get(ax, 'Position') in the engine.
                 let (units, unit_position) = match axes.units {
@@ -312,12 +316,13 @@ impl DataStatistics {
         };
         let mut code = format!(
             "% Data Statistics: NaNs omitted independently in X and Y; std uses N-1.\n\
-             if exist('{STATE}', 'var') == 1\n\
-               if ~isstruct({STATE}) || ~isfield({STATE}, 'tag') || ~strcmp({STATE}.tag, '{TAG}')\n\
-                 error('Data Statistics: reserved registry {STATE} already exists');\n\
-               end\n\
-             else\n\
+             % The lines this app drew are kept as application data of the root.\n\
+             if exist('{STATE}', 'var') == 1, error('Data Statistics: the name {STATE} is reserved'); end\n\
+             {STATE} = getappdata(0, '{STATE}');\n\
+             if isempty({STATE})\n\
                {STATE} = struct(); {STATE}.tag = '{TAG}'; {STATE}.handles = {{}};\n\
+             elseif ~isstruct({STATE}) || ~isfield({STATE}, 'tag') || ~strcmp({STATE}.tag, '{TAG}')\n\
+               error('Data Statistics: reserved registry {STATE} already exists');\n\
              end\n"
         );
         if !apply {
@@ -333,7 +338,7 @@ impl DataStatistics {
         };
         let parameters = if self.workspace { ", x, y" } else { "" };
         code += &format!(
-            "[{outputs}, {STATE}] = {FUNCTION}({STATE}{arguments});\nfunction [xs, ys, state] = {FUNCTION}(state{parameters})\n{data}"
+            "[{outputs}, {STATE}] = {FUNCTION}({STATE}{arguments});\nsetappdata(0, '{STATE}', {STATE}); clear {STATE}\nfunction [xs, ys, state] = {FUNCTION}(state{parameters})\n{data}"
         );
         code += &format!(
             "x = x(:); y = y(:);\n\
@@ -439,7 +444,7 @@ impl App for DataStatistics {
                 .join(" ")
         };
         let code = format!(
-            "app_ds_xs = [{}]; app_ds_ys = [{}];\napp_ds_x = {STATE}.x; app_ds_y = {STATE}.y;\napp_ds_count = {STATE}.count; app_ds_ignored = {STATE}.ignored; app_ds_overlay = {STATE}.overlay; app_ds_names = {STATE}.names;\n",
+            "app_ds_xs = [{}]; app_ds_ys = [{}]; app_ds_state = getappdata(0, '{STATE}');\napp_ds_x = app_ds_state.x; app_ds_y = app_ds_state.y;\napp_ds_count = app_ds_state.count; app_ds_ignored = app_ds_state.ignored; app_ds_overlay = app_ds_state.overlay; app_ds_names = app_ds_state.names;\n",
             fields(&x),
             fields(&y)
         );
@@ -577,8 +582,10 @@ impl App for DataStatistics {
             crate::tokens::helper(
                 ui,
                 format!(
-                    "{} points · NaNs ignored: X {}, Y {}",
-                    r.count, r.ignored[0], r.ignored[1]
+                    "{} · NaNs ignored: X {}, Y {}",
+                    super::count(r.count, "point"),
+                    r.ignored[0],
+                    r.ignored[1]
                 ),
             );
         }
@@ -623,11 +630,12 @@ impl App for DataStatistics {
         }
         ui.add_space(crate::tokens::S);
         if let Some(r) = &self.current {
-            egui_plot::Plot::new("data_statistics_preview")
+            let legend = super::ChartLegend::new(ui, "data_statistics");
+            let chart_shown = crate::response_plot::new_plot("data_statistics_preview")
                 .height(ui.available_height().max(140.))
                 .allow_scroll(false)
-                .legend(egui_plot::Legend::default())
-                .show(ui, |plot| {
+                .legend(legend.place())
+                .show_box_zoom(ui, |plot| {
                     let [red, green, blue] = matrust::plot::COLORS[0];
                     let ink = egui::Color32::from_rgb(red, green, blue);
                     // Missing coordinates break the trace, without joining across
@@ -644,13 +652,15 @@ impl App for DataStatistics {
                                 .color(ink),
                         );
                     }
-                    for ((a, b), name) in r.overlays.iter().zip(&r.names) {
+                    for (i, ((a, b), name)) in r.overlays.iter().zip(&r.names).enumerate() {
                         plot.line(
                             egui_plot::Line::new(name.clone(), vec![*a, *b])
+                                .color(crate::response_plot::series_color(i + 1))
                                 .style(egui_plot::LineStyle::dashed_dense()),
                         );
                     }
                 });
+            legend.settle(ui, &chart_shown.transform);
         } else {
             crate::tokens::helper(ui, "Choose data to compute statistics");
         }
@@ -692,8 +702,10 @@ impl App for DataStatistics {
     fn summary(&self) -> Option<String> {
         self.current.as_ref().map(|r| {
             format!(
-                "Data Statistics: {} points; NaNs ignored X {}, Y {}",
-                r.count, r.ignored[0], r.ignored[1]
+                "Data Statistics: {}; NaNs ignored X {}, Y {}",
+                super::count(r.count, "point"),
+                r.ignored[0],
+                r.ignored[1]
             )
         })
     }

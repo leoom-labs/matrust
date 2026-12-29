@@ -172,11 +172,7 @@ impl Workspace {
                     } else if self.folder_browser.filter.is_empty() {
                         entry_count(listing.entries.len())
                     } else {
-                        format!(
-                            "{} matches · {} checked",
-                            listing.entries.len(),
-                            listing.visited
-                        )
+                        match_count(listing.entries.len(), listing.visited)
                     };
                     // Refresh preserves an existing selection by path, never by the old row index.
                     self.folder_browser.selection =
@@ -737,6 +733,10 @@ impl Workspace {
 }
 
 /// "1 entry", "5 entries".
+fn match_count(matches: usize, checked: usize) -> String {
+    let noun = if matches == 1 { "match" } else { "matches" };
+    format!("{matches} {noun} · {checked} checked")
+}
 pub(super) fn entry_count(count: usize) -> String {
     if count == 1 {
         "1 entry".into()
@@ -869,7 +869,9 @@ impl Workspace {
         }
         #[cfg(not(test))]
         {
-            rfd::FileDialog::new().set_directory(_folder).pick_folder()
+            crate::file_dialogs::FileDialog::new()
+                .set_directory(_folder)
+                .pick_folder()
         }
     }
 }

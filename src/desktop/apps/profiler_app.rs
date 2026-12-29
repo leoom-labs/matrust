@@ -79,6 +79,8 @@ pub struct Profiler {
     pub descending: bool,
     pub order: Vec<usize>,
     pub selected: Option<usize>,
+    /// Scroll the source listing to the function that was just opened.
+    show_start: bool,
     back: Vec<Option<usize>>,
     mode: Mode,
     serial: u64,
@@ -103,6 +105,7 @@ impl Default for Profiler {
             descending: true,
             order: Vec::new(),
             selected: None,
+            show_start: false,
             back: Vec::new(),
             mode: Mode::Empty,
             serial: 0,
@@ -573,10 +576,12 @@ impl Profiler {
         {
             self.back.push(self.selected);
             self.selected = Some(index);
+            self.show_start = true;
         }
     }
     pub fn back(&mut self) {
         self.selected = self.back.pop().flatten();
+        self.show_start = true;
     }
     pub fn html_request(&self, folder: &str, key: u64) -> Result<Request, String> {
         if folder.trim().is_empty() || folder.len() > 4096 || folder.chars().any(char::is_control) {
@@ -597,6 +602,71 @@ impl Profiler {
             outputs: Vec::new(),
         })
     }
+}
+
+fn is_number(column: Sort) -> bool {
+    matches!(column, Sort::Calls | Sort::Total | Sort::SelfTime)
+}
+
+/// One table cell of a fixed width; numbers stand at its right edge.
+fn table_cell<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    number: bool,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let layout = if number {
+        egui::Layout::right_to_left(egui::Align::Center)
+    } else {
+        egui::Layout::left_to_right(egui::Align::Center)
+    };
+    let size = egui::vec2(width, crate::tokens::CONTROL);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    add(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout)))
+}
+
+/// Widths that hold the headings (with a sort arrow) and every row, so that
+/// headings and values share their columns.
+fn column_widths<const N: usize>(
+    ui: &egui::Ui,
+    heads: &[&str; N],
+    rows: impl Iterator<Item = [String; N]>,
+) -> [f32; N] {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let padding = 2. * ui.spacing().button_padding.x + crate::tokens::S;
+    ui.fonts_mut(|fonts| {
+        let mut width = |text: &str| -> f32 {
+            text.chars()
+                .map(|c| fonts.glyph_width(&font, c))
+                .sum::<f32>()
+                + padding
+        };
+        let mut widths = heads.map(|h| width(&format!("{h} ↓")));
+        for row in rows {
+            for (widest, cell) in widths.iter_mut().zip(row) {
+                *widest = widest.max(width(&cell));
+            }
+        }
+        widths
+    })
+}
+
+/// Row of the source listing where the function starts (counted from 0).
+fn first_line(f: &Function) -> usize {
+    let Some(&first) = f.lines.keys().next() else {
+        return 0;
+    };
+    let first = first.clamp(1, f.source.len().max(1)) - 1;
+    (0..=first)
+        .rev()
+        .find(|&i| {
+            f.source.get(i).is_some_and(|line| {
+                line.trim_start()
+                    .strip_prefix("function")
+                    .is_some_and(|rest| rest.starts_with([' ', '\t', '[']))
+            })
+        })
+        .unwrap_or(0)
 }
 
 impl App for Profiler {
@@ -751,7 +821,10 @@ impl App for Profiler {
                             if ui.link(&p.functions[edge.index].name).clicked() {
                                 navigate = Some(edge.index);
                             }
-                            ui.label(format!("{} calls", edge.calls));
+                            ui.label(match edge.calls {
+                                1 => "1 call".to_owned(),
+                                n => format!("{n} calls"),
+                            });
                             ui.label(if title == "Children" {
                                 format!("{} s", short(edge.time))
                             } else {
@@ -776,97 +849,138 @@ impl App for Profiler {
                     "Mark = five slowest executed lines. Dim lines were not executed by this function.",
                 );
                 let palette = crate::tokens::palette(ui.ctx());
-                egui::ScrollArea::both()
-                    .id_salt("profiler_source")
-                    .show_rows(ui, crate::tokens::CONTROL, f.source.len(), |ui, range| {
-                        for i in range {
-                            let line = f.lines.get(&(i + 1));
-                            let calls = line.map_or(0, |l| l.calls);
-                            let time = line.map_or(0., |l| l.time);
-                            let mark = if f.hottest.contains(&(i + 1)) {
-                                "•"
-                            } else {
-                                " "
-                            };
-                            let color = if calls == 0 {
-                                palette.text_disabled
-                            } else {
-                                palette.text
-                            };
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{mark} {:4}  {:6}  {:>10} s   {}",
-                                    i + 1,
-                                    calls,
-                                    short(time),
-                                    f.source[i]
-                                ))
-                                .color(color),
+                let row = |mark: &str, line: &str, calls: &str, time: &str, code: &str| {
+                    egui::RichText::new(format!(
+                        "{mark:1} {line:>5}  {calls:>8}  {time:>10}  {code}"
+                    ))
+                    .monospace()
+                };
+                egui::ScrollArea::horizontal()
+                    .id_salt("profiler_source_columns")
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(row("", "Line", "Calls", "Time (s)", "Code").strong())
+                                .extend(),
+                        );
+                        let mut area =
+                            egui::ScrollArea::vertical().id_salt(("profiler_source", index));
+                        let height = ui.text_style_height(&egui::TextStyle::Monospace);
+                        if self.show_start {
+                            let step = height + ui.spacing().item_spacing.y;
+                            let end = f.source.len() as f32 * step - ui.available_height();
+                            area = area.vertical_scroll_offset(
+                                (first_line(f) as f32 * step).min(end).max(0.),
                             );
                         }
+                        area.show_rows(ui, height, f.source.len(), |ui, range| {
+                            for i in range {
+                                let line = f.lines.get(&(i + 1));
+                                let number = (i + 1).to_string();
+                                let text = match line.filter(|l| l.calls > 0) {
+                                    Some(l) => row(
+                                        if f.hottest.contains(&(i + 1)) {
+                                            "•"
+                                        } else {
+                                            ""
+                                        },
+                                        &number,
+                                        &l.calls.to_string(),
+                                        &short(l.time),
+                                        &f.source[i],
+                                    )
+                                    .color(palette.text),
+                                    None => row("", &number, "", "", &f.source[i])
+                                        .color(palette.text_disabled),
+                                };
+                                ui.add(egui::Label::new(text).extend());
+                            }
+                        });
                     });
             }
+            self.show_start = false;
             if let Some(index) = navigate {
                 self.navigate(index);
             }
         } else {
-            ui.horizontal(|ui| {
-                for (sort, label) in [
-                    (Sort::Name, "Function"),
-                    (Sort::Type, "Type"),
-                    (Sort::Calls, "Calls"),
-                    (Sort::Total, "Total time"),
-                    (Sort::SelfTime, "Self time"),
-                ] {
-                    let arrow = if sort == self.sort {
-                        if self.descending { " ↓" } else { " ↑" }
-                    } else {
-                        ""
-                    };
-                    if ui.button(format!("{label}{arrow}")).clicked() {
-                        self.sort_by(sort);
-                    }
-                }
-            });
             let p = self.current.as_ref().unwrap();
             let max = p.functions.iter().map(|f| f.self_time).fold(0., f64::max);
+            let cells = |f: &Function| {
+                [
+                    f.name.clone(),
+                    f.kind.clone(),
+                    f.calls.to_string(),
+                    format!("{} s", short(f.total)),
+                    format!("{} s", short(f.self_time)),
+                ]
+            };
+            let heads = [
+                (Sort::Name, "Function"),
+                (Sort::Type, "Type"),
+                (Sort::Calls, "Calls"),
+                (Sort::Total, "Total time"),
+                (Sort::SelfTime, "Self time"),
+            ];
+            let widths = column_widths(ui, &heads.map(|h| h.1), p.functions.iter().map(cells));
             let mut navigate = None;
-            egui::ScrollArea::both()
-                .id_salt("profiler_summary")
-                .show_rows(ui, crate::tokens::CONTROL, self.order.len(), |ui, range| {
-                    egui::Grid::new("profiler_rows")
-                        .num_columns(6)
-                        .min_col_width(64.)
-                        .show(ui, |ui| {
+            let mut sort_by = None;
+            egui::ScrollArea::horizontal()
+                .id_salt("profiler_columns")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for ((sort, label), width) in heads.into_iter().zip(widths) {
+                            let arrow = if sort == self.sort {
+                                if self.descending { " ↓" } else { " ↑" }
+                            } else {
+                                ""
+                            };
+                            let clicked = table_cell(ui, width, is_number(sort), |ui| {
+                                ui.button(format!("{label}{arrow}")).clicked()
+                            });
+                            if clicked {
+                                sort_by = Some(sort);
+                            }
+                        }
+                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt("profiler_summary")
+                        .show_rows(ui, crate::tokens::CONTROL, self.order.len(), |ui, range| {
                             for row in range {
                                 let index = self.order[row];
                                 let f = &p.functions[index];
-                                if ui.selectable_label(false, &f.name).clicked() {
-                                    navigate = Some(index);
-                                }
-                                ui.label(&f.kind);
-                                ui.label(f.calls.to_string());
-                                ui.label(format!("{} s", short(f.total)));
-                                ui.label(format!("{} s", short(f.self_time)));
-                                let (rect, _) = ui
-                                    .allocate_exact_size(egui::vec2(80., 8.), egui::Sense::hover());
-                                if max > 0. {
-                                    ui.painter().rect_filled(
-                                        egui::Rect::from_min_size(
-                                            rect.min,
-                                            egui::vec2(
-                                                rect.width() * (f.self_time / max) as f32,
-                                                rect.height(),
-                                            ),
-                                        ),
-                                        0.,
-                                        crate::tokens::palette(ui.ctx()).accent,
+                                ui.horizontal(|ui| {
+                                    for (i, text) in cells(f).into_iter().enumerate() {
+                                        table_cell(ui, widths[i], is_number(heads[i].0), |ui| {
+                                            if i > 0 {
+                                                ui.label(text);
+                                            } else if ui.selectable_label(false, text).clicked() {
+                                                navigate = Some(index);
+                                            }
+                                        });
+                                    }
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(80., 8.),
+                                        egui::Sense::hover(),
                                     );
-                                }
-                                ui.end_row();
+                                    if max > 0. {
+                                        ui.painter().rect_filled(
+                                            egui::Rect::from_min_size(
+                                                rect.min,
+                                                egui::vec2(
+                                                    rect.width() * (f.self_time / max) as f32,
+                                                    rect.height(),
+                                                ),
+                                            ),
+                                            0.,
+                                            crate::tokens::palette(ui.ctx()).accent,
+                                        );
+                                    }
+                                });
                             }
                         });
                 });
+            if let Some(sort) = sort_by {
+                self.sort_by(sort);
+            }
             if let Some(index) = navigate {
                 self.navigate(index);
             }
@@ -923,7 +1037,7 @@ impl App for Profiler {
         });
         #[cfg(not(test))]
         if ui.button("Choose folder…").clicked()
-            && let Some(folder) = rfd::FileDialog::new().pick_folder()
+            && let Some(folder) = crate::file_dialogs::FileDialog::new().pick_folder()
         {
             self.html_folder = folder.to_string_lossy().into_owned();
         }

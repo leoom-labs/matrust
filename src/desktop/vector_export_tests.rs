@@ -21,14 +21,31 @@ fn vector_export_presets_reopen_at_requested_size_and_keep_editable_figure() {
     assert!(original.same_snapshot(app.figure.as_ref().unwrap()));
     assert!(app.figure_dirty(app.current_figure));
     assert!(data.same_snapshot(&app.variables["x"]));
+    // Check the actual exported page size even on hosts without a PDF renderer.
+    let bytes = std::fs::read(&pdf).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    let text = String::from_utf8_lossy(&bytes);
+    assert_eq!(text.matches("/Type /Page\n").count(), 1);
+    let (_, bounds) = text.split_once("/MediaBox [").unwrap();
+    let points = bounds.split_once(']').unwrap().0.split_whitespace()
+        .map(|v| v.parse::<f32>().unwrap()).collect::<Vec<_>>();
+    assert_eq!(&points[..2], &[0., 0.]);
+    assert!((points[2] - settings.vector.width).abs() < 0.001);
+    assert!((points[3] - settings.vector.height).abs() < 0.001);
     app.open_path(pdf);
     finish(&mut app);
     frame(&mut app, &ctx, vec![]);
-    let page = app.image_view.as_ref().unwrap();
-    assert_eq!(page.page.as_ref().unwrap().document.page_count, 1);
-    let ratio = page.original_size[0] as f32 / page.original_size[1] as f32;
-    assert!((ratio - settings.vector.width / settings.vector.height).abs() < 0.01);
-    app.close_image_preview();
+    if cfg!(windows) {
+        let page = app.image_view.as_ref().unwrap();
+        assert_eq!(page.page.as_ref().unwrap().document.page_count, 1);
+        let ratio = page.original_size[0] as f32 / page.original_size[1] as f32;
+        assert!((ratio - settings.vector.width / settings.vector.height).abs() < 0.01);
+        app.close_image_preview();
+    } else {
+        assert!(app.image_view.is_none());
+        assert!(original.same_snapshot(app.figure.as_ref().unwrap()));
+        assert!(data.same_snapshot(&app.variables["x"]));
+    }
     app.export_settings.format = figure_export::Format::Svg;
     app.begin_figure_export();
     frame(&mut app, &ctx, vec![]);

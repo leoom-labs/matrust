@@ -9,8 +9,8 @@
 //! `armax`, `oe`, `bj`, `tfest`, `n4sid`, `ssest`, `procest`, `compare`,
 //! `resid`, `step`, `bode`); Rust only validates the inputs and draws.
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, short, unused_name};
+use crate::egui;
 use crate::theme::ThemedScrollArea;
-use eframe::egui;
 use matrust::Array;
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -746,10 +746,17 @@ struct Plan {
     ranges: [(usize, usize); 2],
 }
 
+const OUTPUT: &str = "the output y";
+const INPUT: &str = "the input u";
+const OBJECT: &str = "the iddata object";
+/// The message while `what` is still to be chosen.
+fn to_choose(what: &str) -> String {
+    format!("{APP}: choose {what} in INPUTS")
+}
 /// A workspace variable's name, checked before it enters a script.
 fn variable<'a>(ws: &'a Snapshot, name: &str, what: &str) -> Result<&'a Array, String> {
     if name.is_empty() {
-        return fail(format!("choose {what} in INPUTS"));
+        return Err(to_choose(what));
     }
     one_expression(name, what)?;
     if !matrust::files::valid_name(name) {
@@ -933,8 +940,8 @@ impl SystemIdentification {
     fn origin(&self, ws: &Snapshot) -> Result<(Origin, usize), String> {
         match self.source {
             Source::Vectors => {
-                let y = variable(ws, &self.output, "the output y")?;
-                let u = variable(ws, &self.input, "the input u")?;
+                let y = variable(ws, &self.output, OUTPUT)?;
+                let u = variable(ws, &self.input, INPUT)?;
                 for (name, array) in [(&self.output, y), (&self.input, u)] {
                     if !real_vector(array) {
                         return fail(format!("{name} must be a real numeric vector"));
@@ -961,7 +968,7 @@ impl SystemIdentification {
                 ))
             }
             Source::Object => {
-                let array = variable(ws, &self.object, "the iddata object")?;
+                let array = variable(ws, &self.object, OBJECT)?;
                 match iddata_size(array) {
                     Some((samples, 1, 1)) => Ok((Origin::Object(self.object.clone()), samples)),
                     Some(_) => fail(format!(
@@ -1186,6 +1193,16 @@ impl App for SystemIdentification {
         }
         Ok(self.plan(ws)?.script)
     }
+    /// The data are chosen one after the other: what is still to come is no
+    /// mistake.
+    fn asks(&self) -> Option<String> {
+        let chosen = match self.source {
+            Source::Vectors => vec![(&self.output, OUTPUT), (&self.input, INPUT)],
+            Source::Object => vec![(&self.object, OBJECT)],
+        };
+        let next = chosen.into_iter().find(|(name, _)| name.is_empty());
+        next.map(|(_, what)| to_choose(what))
+    }
     fn inputs(&self) -> Vec<String> {
         let names = match self.source {
             Source::Vectors => vec![&self.output, &self.input],
@@ -1294,8 +1311,7 @@ impl App for SystemIdentification {
         "IDENTIFICATION"
     }
     fn main_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(crate::tokens::XS, crate::tokens::XS);
+        super::tab_row(ui, |ui| {
             for view in View::ALL {
                 if crate::tokens::tab(ui, self.view == view, view.label()).clicked() {
                     self.view = view;
@@ -1485,19 +1501,25 @@ fn error_line(ui: &mut egui::Ui, result: Result<(), String>) {
     let local = result.map_err(|e| e.trim_start_matches("System Identification: ").to_owned());
     super::expression_message(ui, local);
 }
-/// What `name_field` says under a name: invalid, reserved or replacing.
+/// What `name_field` says under a name: invalid, reserved or replacing. The
+/// fields after it keep their ids with and without a line.
 fn name_message(ui: &mut egui::Ui, name: &str, ws: &Snapshot) {
     let p = crate::tokens::palette(ui.ctx());
-    if !matrust::files::valid_name(name) {
-        super::expression_message(ui, Err("Use a valid variable name".into()));
-    } else if let Err(error) = super::check_export_name(name) {
-        super::expression_message(ui, Err(error));
-    } else if ws.contains(name) {
+    let checked = if matrust::files::valid_name(name) {
+        super::check_export_name(name)
+    } else {
+        Err("Use a valid variable name".into())
+    };
+    let replaces = checked.is_ok() && super::replaces_variable(ui, name, ws);
+    super::expression_message(ui, checked);
+    if replaces {
         ui.label(
             egui::RichText::new(format!("Replaces the workspace variable {name}"))
                 .size(crate::tokens::CAPTION)
                 .color(p.warning),
         );
+    } else {
+        ui.skip_ahead_auto_ids(1);
     }
 }
 /// Real vectors of at least two values: name and length.
@@ -1756,8 +1778,14 @@ fn colour(index: usize) -> egui::Color32 {
     let [r, g, b] = matrust::plot::COLORS[index % matrust::plot::COLORS.len()];
     egui::Color32::from_rgb(r, g, b)
 }
-fn chart(id: &str, height: f32, x: &str, y: &str) -> egui_plot::Plot<'static> {
-    egui_plot::Plot::new(id.to_owned())
+fn chart(
+    legend: &super::ChartLegend,
+    id: &str,
+    height: f32,
+    x: &str,
+    y: &str,
+) -> egui_plot::Plot<'static> {
+    crate::response_plot::new_plot(id.to_owned())
         .height(height)
         .allow_scroll(false)
         .allow_drag(false)
@@ -1769,7 +1797,7 @@ fn chart(id: &str, height: f32, x: &str, y: &str) -> egui_plot::Plot<'static> {
         .x_axis_label(x.to_owned())
         .y_axis_label(y.to_owned())
         .y_axis_min_width(crate::tokens::XL * 2.)
-        .legend(egui_plot::Legend::default().follow_insertion_order(true))
+        .legend(legend.place())
         .show_background(false)
 }
 /// Heights of two charts stacked with a gap.
@@ -1781,6 +1809,8 @@ fn halves(height: f32) -> f32 {
 fn time_view(ui: &mut egui::Ui, data: &Data, height: f32) {
     let p = crate::tokens::palette(ui.ctx());
     let half = halves(height);
+    let left = ui.available_rect_before_wrap().left();
+    let mut column = crate::response_plot::Column::new(ui, "sysid_time");
     for (k, (label, points)) in [("Output y", &data.output), ("Input u", &data.input)]
         .into_iter()
         .enumerate()
@@ -1788,53 +1818,74 @@ fn time_view(ui: &mut egui::Ui, data: &Data, height: f32) {
         if k == 1 {
             ui.add_space(crate::tokens::S);
         }
-        chart(&format!("sysid_time_{k}"), half, "Time (s)", label)
-            .link_axis(egui::Id::new("sysid_time_axes"), [true, false])
-            .show(ui, |plot| {
-                for (what, samples, (from, to), fill) in [
-                    ("Estimation", data.estimation, data.spans[0], p.accent_soft),
-                    ("Validation", data.validation, data.spans[1], p.hairline),
-                ] {
+        let legend = super::ChartLegend::new(ui, ("sysid_time", k));
+        let time = chart(&legend, &format!("sysid_time_{k}"), half, "Time (s)", label)
+            .link_axis(egui::Id::new("sysid_time_axes"), [true, false]);
+        let chart_shown = column.align(time).show(ui, |plot| {
+            for (what, samples, (from, to), fill) in [
+                ("Estimation", data.estimation, data.spans[0], p.accent_soft),
+                ("Validation", data.validation, data.spans[1], p.hairline),
+            ] {
+                // A span writes its name into the chart, where the curve
+                // runs through it: the legend of the upper chart has it.
+                // Without borders, which the legend would keep away from.
+                let range = egui_plot::Span::new("", from..=to).fill(fill);
+                plot.span(range.border_width(0.));
+                if k == 0 {
                     let name = format!("{what} {}:{}", samples.0, samples.1);
-                    plot.span(egui_plot::Span::new(name, from..=to).fill(fill));
+                    let none = Vec::<[f64; 2]>::new();
+                    plot.add(egui_plot::Line::new(name, none).color(fill));
                 }
-                plot.line(
-                    egui_plot::Line::new(label, points.clone())
-                        .color(colour(k))
-                        .width(1.),
-                );
-            });
+            }
+            plot.line(
+                egui_plot::Line::new(label, points.clone())
+                    .color(colour(k))
+                    .width(1.),
+            );
+        });
+        column.settle(left, &chart_shown.transform);
+        legend.settle(ui, &chart_shown.transform);
     }
+    column.finish(ui);
 }
 
 /// The validation output and each shown model's simulated output.
 fn output_view(ui: &mut egui::Ui, data: &Data, shown: &[&Model], height: f32) {
     let p = crate::tokens::palette(ui.ctx());
-    chart("sysid_output", height, "Time (s)", "Output y").show(ui, |plot| {
-        plot.line(
-            egui_plot::Line::new("Validation data", data.measured.clone())
-                .color(p.text_muted)
-                .width(1.),
-        );
-        for model in shown {
-            let Some(r) = &model.result else { continue };
+    let legend = super::ChartLegend::new(ui, "sysid_output");
+    let chart_shown =
+        chart(&legend, "sysid_output", height, "Time (s)", "Output y").show(ui, |plot| {
             plot.line(
-                egui_plot::Line::new(
-                    format!("{} ({} %)", model.title(), short(r.fit)),
-                    r.output.clone(),
-                )
-                .color(colour(model.color))
-                .width(1.5),
+                egui_plot::Line::new("Validation data", data.measured.clone())
+                    .color(p.text_muted)
+                    .width(1.),
             );
-        }
-    });
+            for model in shown {
+                let Some(r) = &model.result else { continue };
+                plot.line(
+                    egui_plot::Line::new(
+                        format!("{} ({} %)", model.title(), short(r.fit)),
+                        r.output.clone(),
+                    )
+                    .color(colour(model.color))
+                    .width(1.5),
+                );
+            }
+        });
+    legend.settle(ui, &chart_shown.transform);
 }
 
 /// Correlation tests of the residuals on the validation range, with the
-/// 99 % bounds dashed.
+/// 99 % bounds dashed. There is nothing between two lags, so each value stands
+/// on a stem of its own; the stems of several models stand side by side.
 fn residual_view(ui: &mut egui::Ui, shown: &[&Model], height: f32) {
     let p = crate::tokens::palette(ui.ctx());
     let half = halves(height);
+    let left = ui.available_rect_before_wrap().left();
+    let mut column = crate::response_plot::Column::new(ui, "sysid_residual");
+    let count = shown.iter().filter(|m| m.result.is_some()).count();
+    // The models of one lag take at most 0.6 of the way to the next one.
+    let apart = 0.6 / count.max(3) as f64;
     for (k, label) in [
         "Autocorrelation of residuals",
         "Cross-correlation of input and residuals",
@@ -1845,25 +1896,49 @@ fn residual_view(ui: &mut egui::Ui, shown: &[&Model], height: f32) {
         if k == 1 {
             ui.add_space(crate::tokens::S);
         }
-        chart(&format!("sysid_residual_{k}"), half, "Lag (samples)", label).show(ui, |plot| {
+        let legend = super::ChartLegend::new(ui, ("sysid_residual", k));
+        let lags = chart(
+            &legend,
+            &format!("sysid_residual_{k}"),
+            half,
+            "Lag (samples)",
+            label,
+        )
+        .label_formatter(|position| match position {
+            egui_plot::HoverPosition::NearDataPoint {
+                plot_name,
+                position,
+                ..
+            } => {
+                let (lag, value) = (position.x.round(), short(position.y));
+                Some(format!("{plot_name}\nlag {lag}: {value}"))
+            }
+            egui_plot::HoverPosition::Elsewhere { .. } => None,
+        });
+        let chart_shown = column.align(lags).show(ui, |plot| {
             let mut bounds = Vec::new();
-            for model in shown {
-                let Some(r) = &model.result else { continue };
+            let models = shown.iter().filter_map(|m| Some((m, m.result.as_ref()?)));
+            for (place, (model, r)) in models.enumerate() {
                 let (points, bound) = if k == 0 {
                     (&r.auto, r.auto_bound)
                 } else {
                     (&r.cross, r.cross_bound)
                 };
                 let ink = colour(model.color);
-                plot.line(
-                    egui_plot::Line::new(model.title(), points.clone())
-                        .color(ink)
-                        .width(1.5),
-                );
+                let shift = apart * (place as f64 - 0.5 * (count as f64 - 1.));
+                let points: Vec<_> = points.iter().map(|[x, y]| [x + shift, *y]).collect();
+                for &[x, y] in &points {
+                    plot.line(
+                        egui_plot::Line::new(model.title(), vec![[x, 0.], [x, y]])
+                            .color(ink)
+                            .width(1.5)
+                            .allow_hover(false),
+                    );
+                }
                 plot.points(
-                    egui_plot::Points::new(model.title(), points.clone())
+                    egui_plot::Points::new(model.title(), points)
                         .color(ink)
-                        .radius(2.),
+                        .radius(2.5),
                 );
                 bounds.push((bound, ink));
             }
@@ -1883,54 +1958,73 @@ fn residual_view(ui: &mut egui::Ui, shown: &[&Model], height: f32) {
                 }
             }
         });
+        column.settle(left, &chart_shown.transform);
+        legend.settle(ui, &chart_shown.transform);
     }
+    column.finish(ui);
 }
 
 fn step_view(ui: &mut egui::Ui, shown: &[&Model], height: f32) {
-    chart("sysid_step", height, "Time (s)", "Step response").show(ui, |plot| {
-        for model in shown {
-            let Some(r) = &model.result else { continue };
-            plot.line(
-                egui_plot::Line::new(model.title(), r.step.clone())
-                    .color(colour(model.color))
-                    .width(1.5),
-            );
-        }
-    });
+    let legend = super::ChartLegend::new(ui, "sysid_step");
+    let chart_shown =
+        chart(&legend, "sysid_step", height, "Time (s)", "Step response").show(ui, |plot| {
+            for model in shown {
+                let Some(r) = &model.result else { continue };
+                plot.line(
+                    egui_plot::Line::new(model.title(), r.step.clone())
+                        .color(colour(model.color))
+                        .width(1.5),
+                );
+            }
+        });
+    legend.settle(ui, &chart_shown.transform);
 }
 
 /// Magnitude and phase over a logarithmic frequency axis.
 fn bode_view(ui: &mut egui::Ui, shown: &[&Model], height: f32) {
     let half = halves(height);
+    let left = ui.available_rect_before_wrap().left();
+    let mut column = crate::response_plot::Column::new(ui, "sysid_bode");
     for (k, label) in ["Magnitude (dB)", "Phase (deg)"].into_iter().enumerate() {
         if k == 1 {
             ui.add_space(crate::tokens::S);
         }
         // x is log10 of the frequency; the marks read in rad/s.
-        chart(&format!("sysid_bode_{k}"), half, "Frequency (rad/s)", label)
-            .link_axis(egui::Id::new("sysid_bode_axes"), [true, false])
-            .x_axis_formatter(|mark, _| short(10_f64.powf(mark.value)))
-            .show(ui, |plot| {
-                for model in shown {
-                    let Some(r) = &model.result else { continue };
-                    let response = if k == 0 { &r.magnitude } else { &r.phase };
-                    let points: Vec<[f64; 2]> =
-                        response.iter().map(|p| [p[0].log10(), p[1]]).collect();
-                    plot.line(
-                        egui_plot::Line::new(model.title(), points)
-                            .color(colour(model.color))
-                            .width(1.5),
-                    );
-                }
-            });
+        let legend = super::ChartLegend::new(ui, ("sysid_bode", k));
+        let bode = chart(
+            &legend,
+            &format!("sysid_bode_{k}"),
+            half,
+            "Frequency (rad/s)",
+            label,
+        )
+        .link_axis(egui::Id::new("sysid_bode_axes"), [true, false]);
+        let bode = crate::response_plot::log_x(column.align(bode));
+        let chart_shown = bode.show(ui, |plot| {
+            for model in shown {
+                let Some(r) = &model.result else { continue };
+                let response = if k == 0 { &r.magnitude } else { &r.phase };
+                let points: Vec<[f64; 2]> = response.iter().map(|p| [p[0].log10(), p[1]]).collect();
+                plot.line(
+                    egui_plot::Line::new(model.title(), points)
+                        .color(colour(model.color))
+                        .width(1.5),
+                );
+            }
+        });
+        column.settle(left, &chart_shown.transform);
+        legend.settle(ui, &chart_shown.transform);
     }
+    column.finish(ui);
 }
 
 // ---------------------------------------------------------------------------
 // Output UI
 
 impl SystemIdentification {
-    /// The model list: one row per model with its fit, FPE and loss.
+    /// The model list: one row per model with its fit, orders, type, FPE and
+    /// loss. What a comparison needs stands in front, in the width the area
+    /// has; the area can be drawn wider for the rest.
     fn list_ui(&mut self, ui: &mut egui::Ui) {
         heading(ui, "Models");
         if self.models.is_empty() {
@@ -1944,9 +2038,9 @@ impl SystemIdentification {
             .show_themed(ui, |ui| {
                 egui::Grid::new("sysid_models_table")
                     .num_columns(7)
-                    .spacing(egui::vec2(crate::tokens::M, crate::tokens::XS))
+                    .spacing(egui::vec2(crate::tokens::S, crate::tokens::XS))
                     .show(ui, |ui| {
-                        for title in ["Show", "Model", "Type", "Orders", "Fit %", "FPE", "Loss"] {
+                        for title in ["Show", "Model", "Fit %", "Orders", "Type", "FPE", "Loss"] {
                             muted(ui, title);
                         }
                         ui.end_row();
@@ -1970,20 +2064,15 @@ impl SystemIdentification {
                             {
                                 chosen = Some(k);
                             }
-                            ui.label(model.kind.label());
+                            let result = |value: fn(&Estimate) -> f64| {
+                                let result = model.result.as_ref();
+                                result.map_or("—".into(), |r| short(value(r)))
+                            };
+                            ui.label(result(|r| r.fit));
                             ui.label(model.describe());
-                            match &model.result {
-                                Some(r) => {
-                                    ui.label(short(r.fit));
-                                    ui.label(short(r.fpe));
-                                    ui.label(short(r.loss));
-                                }
-                                None => {
-                                    for _ in 0..3 {
-                                        ui.label("—");
-                                    }
-                                }
-                            }
+                            ui.label(model.kind.label());
+                            ui.label(result(|r| r.fpe));
+                            ui.label(result(|r| r.loss));
                             ui.end_row();
                         }
                     });

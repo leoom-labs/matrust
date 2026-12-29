@@ -12,9 +12,7 @@
 //! block with an atomic `SubSystem` carrying an isolated per-subsystem
 //! workspace entry in [`Diagram::scoped_workspaces`].
 use super::super::block::R;
-use super::super::diagram::{
-    BlockRec, Diagram, Handles, MAX_BLOCKS, MAX_LINES, PortKind, PortRef, SignalProps,
-};
+use super::super::diagram::{BlockRec, Diagram, Handles, MAX_BLOCKS, MAX_LINES, PortKind, PortRef};
 use super::super::library::{self, PortCounts};
 use super::super::registry::valid_model_name;
 use super::s4_variant;
@@ -631,19 +629,16 @@ fn splice_child_into_parent(
 ) -> R<()> {
     let sub_scope = d.inner_path(b_idx);
 
-    // Save any signal name / logging set on the ModelReference block's output ports.
-    let saved_signals: Vec<(usize, SignalProps)> = (1..=d.blocks[b_idx].ports.outport.len())
+    // Save any signal name set on the ModelReference block's output ports. Their
+    // logging stays with the subsystem that takes the place of the block.
+    let saved_names: Vec<(usize, String)> = (1..=d.blocks[b_idx].ports.outport.len())
         .filter_map(|p| {
             let props = d.signal(PortRef {
                 block: b_idx,
                 port: p,
                 kind: PortKind::Outport,
             });
-            if !props.name.is_empty() || props.logged {
-                Some((p, props))
-            } else {
-                None
-            }
+            (!props.name.is_empty()).then_some((p, props.name))
         })
         .collect();
 
@@ -725,9 +720,9 @@ fn splice_child_into_parent(
         d.lines.push(line);
     }
 
-    // Forward signal names / logging from the ModelReference output ports onto
-    // the internal sources driving the child's root Outport blocks.
-    for (port_1based, props) in saved_signals {
+    // Forward signal names from the ModelReference output ports onto the
+    // internal sources driving the child's root Outport blocks.
+    for (port_1based, name) in saved_names {
         let out_blk = (base_idx..base_idx + child_block_count).find(|&i| {
             d.blocks[i].parent == sub_scope
                 && d.blocks[i].block_type == "Outport"
@@ -745,11 +740,8 @@ fn splice_child_into_parent(
         {
             let src = d.lines[l].src;
             let _ = d.set_signal(src, |s| {
-                if props.logged {
-                    s.logged = true;
-                }
-                if s.name.is_empty() && !props.name.is_empty() {
-                    s.name = props.name.clone();
+                if s.name.is_empty() {
+                    s.name = name;
                 }
             });
         }

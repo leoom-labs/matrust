@@ -259,7 +259,7 @@ fn final_run_admission_rechecks_placeholder_without_retaining_source_text() {
 }
 
 #[test]
-fn script_run_echoes_a_command_line_for_untitled_saved_and_selection_runs() {
+fn script_run_echo_identifies_editor_snapshot_even_if_disk_changed() {
     let ctx = egui::Context::default();
     let dir = tempfile::tempdir().unwrap();
     let mut app = Workspace::with_context(ctx, true);
@@ -272,9 +272,18 @@ fn script_run_echoes_a_command_line_for_untitled_saved_and_selection_runs() {
     std::fs::write(&path, "echo_b=2;").unwrap();
     app.documents[app.active] = Document::open(&path).unwrap();
     app.folder = app.documents[app.active].path.as_ref().unwrap().parent().unwrap().into();
+    std::fs::write(&path, "echo_b=99;").unwrap();
     app.run_document(None);
     finish(&mut app);
-    assert!(app.console.iter().any(|l| l == ">> run('it''s.m')"), "{:?}", app.console);
+    assert_eq!(app.variables["echo_b"].as_numeric().unwrap().data(), &[2.]);
+    assert!(app.console.iter().any(|l| l == ">> % Run editor buffer it's.m"), "{:?}", app.console);
+    app.documents[app.active].text = "echo_b=3;".into();
+    app.documents[app.active].changed();
+    app.run_document(None);
+    finish(&mut app);
+    assert_eq!(app.variables["echo_b"].as_numeric().unwrap().data(), &[3.]);
+    assert!(app.console.iter().any(|l| l == ">> % Run editor buffer it's.m (unsaved changes)"));
+    assert!(!app.console.iter().any(|l| l.starts_with(">> run(")));
     app.run_document(Some(0..4));
     finish(&mut app);
     assert!(app.console.iter().any(|l| l == ">> % Run selection of it's.m"), "{:?}", app.console);

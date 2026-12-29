@@ -35,8 +35,66 @@ pub fn svg_render_options() -> resvg::usvg::Options<'static> {
                 Arc::new(db)
             })
             .clone(),
+        font_resolver: resvg::usvg::FontResolver {
+            select_font: Box::new(select_font),
+            ..Default::default()
+        },
         ..Default::default()
     }
+}
+/// Fonts with the shapes and widths of Arial, for computers without it.
+const ARIAL_LIKE: &[&str] = &[
+    "Liberation Sans",
+    "Arimo",
+    "Helvetica",
+    "Nimbus Sans",
+    "DejaVu Sans",
+];
+/// usvg falls back to a serif font when a family is missing. Figures ask for
+/// Arial, which few Linux systems have: take a similar font instead.
+fn select_font(
+    font: &resvg::usvg::Font,
+    fonts: &mut Arc<resvg::usvg::fontdb::Database>,
+) -> Option<resvg::usvg::fontdb::ID> {
+    use resvg::usvg::{FontFamily, FontStretch, FontStyle, fontdb};
+    let mut families = Vec::new();
+    for family in font.families() {
+        match family {
+            FontFamily::Serif => families.push(fontdb::Family::Serif),
+            FontFamily::SansSerif => families.push(fontdb::Family::SansSerif),
+            FontFamily::Cursive => families.push(fontdb::Family::Cursive),
+            FontFamily::Fantasy => families.push(fontdb::Family::Fantasy),
+            FontFamily::Monospace => families.push(fontdb::Family::Monospace),
+            FontFamily::Named(name) => {
+                families.push(fontdb::Family::Name(name));
+                if name.eq_ignore_ascii_case("Arial") || name.eq_ignore_ascii_case("Helvetica") {
+                    families.extend(ARIAL_LIKE.iter().map(|name| fontdb::Family::Name(name)));
+                    families.push(fontdb::Family::SansSerif);
+                }
+            }
+        }
+    }
+    families.push(fontdb::Family::Serif);
+    fonts.query(&fontdb::Query {
+        families: &families,
+        weight: fontdb::Weight(font.weight()),
+        stretch: match font.stretch() {
+            FontStretch::UltraCondensed => fontdb::Stretch::UltraCondensed,
+            FontStretch::ExtraCondensed => fontdb::Stretch::ExtraCondensed,
+            FontStretch::Condensed => fontdb::Stretch::Condensed,
+            FontStretch::SemiCondensed => fontdb::Stretch::SemiCondensed,
+            FontStretch::Normal => fontdb::Stretch::Normal,
+            FontStretch::SemiExpanded => fontdb::Stretch::SemiExpanded,
+            FontStretch::Expanded => fontdb::Stretch::Expanded,
+            FontStretch::ExtraExpanded => fontdb::Stretch::ExtraExpanded,
+            FontStretch::UltraExpanded => fontdb::Stretch::UltraExpanded,
+        },
+        style: match font.style() {
+            FontStyle::Normal => fontdb::Style::Normal,
+            FontStyle::Italic => fontdb::Style::Italic,
+            FontStyle::Oblique => fontdb::Style::Oblique,
+        },
+    })
 }
 pub fn export_figure(figure: &Figure, path: &Path, width: u32, height: u32) -> Result<()> {
     export_figure_with_cancel(figure, path, width, height, &AtomicBool::new(false))

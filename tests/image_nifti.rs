@@ -728,3 +728,94 @@ fn oversized_volume_errors_before_its_data_is_read() {
     exec(&mut e, "v = niftiread('base.nii');");
     yes(&mut e, "isequal(v, zeros(2, 2))");
 }
+
+#[test]
+fn multi_chunk_volumes_packed_binary_and_rgba_round_trip() {
+    let (mut e, dir) = in_folder();
+    // 64x64x10 = 40,960 voxels (> 64 KiB for int16, single, double, complex128) across
+    // combined/separate, little/big endian, and plain/gzip paths.
+    exec(
+        &mut e,
+        "idx = reshape(0:40959, 64, 64, 10); \
+         A16 = int16(mod(idx * 37, 30000) - 15000); \
+         Af32 = single(idx / 128 - 100); \
+         Af64 = idx / 17 + 0.125; \
+         Ac = (idx / 32) - 1i * (mod(idx, 97) / 4);",
+    );
+    for (var, name, opts) in [
+        ("A16", "mc_i16_le", ""),
+        (
+            "A16",
+            "mc_i16_be_gz",
+            ", 'Endian', 'big', 'Compressed', true",
+        ),
+        ("Af32", "mc_f32_pair", ", 'Combined', false"),
+        (
+            "Af32",
+            "mc_f32_pair_be_gz",
+            ", 'Combined', false, 'Endian', 'big', 'Compressed', true",
+        ),
+        ("Af64", "mc_f64_be", ", 'Endian', 'big'"),
+        ("Ac", "mc_c128_le", ""),
+        (
+            "Ac",
+            "mc_c128_be_gz",
+            ", 'Endian', 'big', 'Compressed', true",
+        ),
+    ] {
+        exec(&mut e, &format!("niftiwrite({var}, '{name}'{opts});"));
+        exec(&mut e, &format!("B = niftiread('{name}');"));
+        yes(
+            &mut e,
+            &format!("isequal(B, {var}) && strcmp(class(B), class({var}))"),
+        );
+    }
+
+    // Packed DT_BINARY (bitpix == 1) with non-multiple-of-8 voxel count (19 voxels -> 3 bytes).
+    let base = fs::read(dir.path().join("mc_i16_le.nii")).unwrap();
+    let mut bin_file = base[..352].to_vec();
+    for (k, d) in [2i16, 19, 1, 1, 1, 1, 1, 1].iter().enumerate() {
+        bin_file[40 + 2 * k..42 + 2 * k].copy_from_slice(&d.to_le_bytes());
+    }
+    bin_file[70..72].copy_from_slice(&1i16.to_le_bytes()); // DT_BINARY
+    bin_file[72..74].copy_from_slice(&1i16.to_le_bytes()); // bitpix = 1
+    let packed_bytes = [0b1011_0100u8, 0b0101_1010u8, 0b0000_0101u8];
+    bin_file.extend_from_slice(&packed_bytes);
+    fs::write(dir.path().join("packed.nii"), &bin_file).unwrap();
+    exec(&mut e, "L = niftiread('packed.nii');");
+    assert_eq!(text(&mut e, "class(L)"), "logical");
+    assert_eq!(values(&mut e, "size(L)"), [19., 1.]);
+    let want_bits: Vec<f64> = (0..19)
+        .map(|i| f64::from((packed_bytes[i / 8] >> (i % 8)) & 1))
+        .collect();
+    assert_eq!(values(&mut e, "L(:)"), want_bits);
+
+    // Multi-chunk RGBA32 (> 64 KiB payload: 64x64x6 = 24,576 voxels -> 98,304 bytes).
+    let mut rgba_file = base[..352].to_vec();
+    for (k, d) in [3i16, 64, 64, 6, 1, 1, 1, 1].iter().enumerate() {
+        rgba_file[40 + 2 * k..42 + 2 * k].copy_from_slice(&d.to_le_bytes());
+    }
+    rgba_file[70..72].copy_from_slice(&2304i16.to_le_bytes()); // DT_RGBA32
+    rgba_file[72..74].copy_from_slice(&32i16.to_le_bytes());
+    let n_vox = 64 * 64 * 6usize;
+    rgba_file.reserve(n_vox * 4);
+    for i in 0..n_vox {
+        rgba_file.push((i % 251) as u8);
+        rgba_file.push(((i * 3 + 7) % 251) as u8);
+        rgba_file.push(((i * 5 + 13) % 251) as u8);
+        rgba_file.push(((i * 7 + 19) % 251) as u8);
+    }
+    fs::write(dir.path().join("rgba_big.nii"), &rgba_file).unwrap();
+    exec(&mut e, "R = niftiread('rgba_big.nii');");
+    assert_eq!(text(&mut e, "class(R)"), "uint8");
+    assert_eq!(values(&mut e, "size(R)"), [64., 64., 6., 4.]);
+    exec(
+        &mut e,
+        "iv = reshape(0:24575, 64, 64, 6); \
+         ok_rgba = isequal(R(:,:,:,1), uint8(mod(iv, 251))) && \
+                   isequal(R(:,:,:,2), uint8(mod(iv*3 + 7, 251))) && \
+                   isequal(R(:,:,:,3), uint8(mod(iv*5 + 13, 251))) && \
+                   isequal(R(:,:,:,4), uint8(mod(iv*7 + 19, 251)));",
+    );
+    yes(&mut e, "ok_rgba");
+}

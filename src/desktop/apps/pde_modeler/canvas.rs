@@ -43,12 +43,17 @@ impl DrawTool {
     }
 }
 
+/// Width and height of the plate with the name of an edge.
+const PLATE: [f32; 2] = [tokens::XL, tokens::L];
+
 /// One decomposed boundary segment decoded from `decsg` output `dl`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DecomposedEdge {
     pub id: usize,
     pub points: Vec<[f64; 2]>,
     pub label_pos: [f64; 2],
+    /// The centre of a circle or ellipse the edge is a part of.
+    pub center: Option<[f64; 2]>,
     /// Region 0 (outside) on one side (`dl` rows 6-7): an outer or hole
     /// boundary that takes a boundary condition. Interior (subdomain) edges
     /// are drawn but never take a condition or a click.
@@ -133,7 +138,31 @@ impl CanvasView {
         };
         self.center = [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5];
         let span = (max_x - min_x).max(max_y - min_y);
-        self.half_extent = (span * 0.5 * 1.25).max(0.5);
+        // A plate of a few millimetres in metres fills the view like any other.
+        self.half_extent = if span > 0.0 { span * 0.5 * 1.25 } else { 0.5 };
+    }
+
+    /// The middle of the plate with the name of an edge, on the middle of the
+    /// edge. The arcs of a small hole lie closer together than their plates are
+    /// wide, so there the plates stand around the hole.
+    fn plate_center(&self, edge: &DecomposedEdge) -> egui::Pos2 {
+        let at = self.data_to_screen(edge.label_pos);
+        let Some(center) = edge.center else {
+            return at;
+        };
+        let center = self.data_to_screen(center);
+        let from = at - center;
+        // An arc whose middle lies straight beside the centre has no neighbour
+        // on the other side of that line.
+        let apart = |own: f32, other: f32, least: f32| {
+            if own.abs() > 0.1 * other.abs() {
+                own.signum() * own.abs().max(least)
+            } else {
+                own
+            }
+        };
+        let [x, y] = PLATE.map(|side| (side + tokens::XS) / 2.0);
+        center + egui::vec2(apart(from.x, from.y, x), apart(from.y, from.x, y))
     }
 
     /// Refit the view if any shape extends outside the current visible bounds.
@@ -358,9 +387,10 @@ impl CanvasState {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, p.surface);
         self.paint_grid(&painter, p);
-        self.paint_shapes(&painter, model, p);
+        let plates = self.edge_plates();
+        self.paint_shapes(&painter, model, &plates, p);
         self.paint_draft(&painter, ui, p);
-        self.paint_decomposed_edges(&painter, hover_pos, p);
+        self.paint_decomposed_edges(&painter, hover_pos, &plates, p);
         painter.rect_stroke(
             rect,
             0.0,
@@ -380,10 +410,15 @@ impl CanvasState {
                 );
             } else if let Some(pos) = hover_pos {
                 let d = self.maybe_snap(self.view.screen_to_data(pos));
+                // Enough decimals to tell one screen point from the next.
+                let decimals = self.view.scale().log10().ceil().clamp(3.0, 9.0) as usize;
                 ui.label(
-                    egui::RichText::new(format!("x = {:.3}, y = {:.3}", d[0], d[1]))
-                        .size(tokens::SMALL_CODE)
-                        .color(p.text_muted),
+                    egui::RichText::new(format!(
+                        "x = {:.decimals$}, y = {:.decimals$}",
+                        d[0], d[1]
+                    ))
+                    .size(tokens::SMALL_CODE)
+                    .color(p.text_muted),
                 );
             } else {
                 let hint = match self.tool {
@@ -646,7 +681,7 @@ impl CanvasState {
                 grid_stroke
             };
             painter.vline(sx, self.view.rect.y_range(), stroke);
-            let label = fmt_tick(x);
+            let label = fmt_tick(x, step);
             painter.text(
                 egui::pos2(sx + 2.0, self.view.rect.bottom() - 2.0),
                 egui::Align2::LEFT_BOTTOM,
@@ -668,7 +703,7 @@ impl CanvasState {
                 grid_stroke
             };
             painter.hline(self.view.rect.x_range(), sy, stroke);
-            let label = fmt_tick(y);
+            let label = fmt_tick(y, step);
             painter.text(
                 egui::pos2(self.view.rect.left() + 4.0, sy - 2.0),
                 egui::Align2::LEFT_BOTTOM,
@@ -680,7 +715,26 @@ impl CanvasState {
         }
     }
 
-    fn paint_shapes(&mut self, painter: &egui::Painter, model: &PdeAppModel, p: &tokens::Palette) {
+    /// The plates with the names of the edges. An edge whose plate would cover
+    /// another one has none; its name comes when the pointer is on the edge.
+    fn edge_plates(&self) -> Vec<Option<egui::Rect>> {
+        let mut plates: Vec<Option<egui::Rect>> = Vec::new();
+        for edge in &self.decomposed_edges {
+            let plate =
+                egui::Rect::from_center_size(self.view.plate_center(edge), egui::Vec2::from(PLATE));
+            let free = !plates.iter().flatten().any(|other| other.intersects(plate));
+            plates.push((edge.boundary && free).then_some(plate));
+        }
+        plates
+    }
+
+    fn paint_shapes(
+        &mut self,
+        painter: &egui::Painter,
+        model: &PdeAppModel,
+        plates: &[Option<egui::Rect>],
+        p: &tokens::Palette,
+    ) {
         let fill_selected =
             egui::Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 36);
         let font = egui::FontId::proportional(tokens::BODY);
@@ -721,23 +775,29 @@ impl CanvasState {
             let anchor = shape_label_anchor(shape);
             let tl = self.view.data_to_screen(anchor);
             let galley = painter.layout_no_wrap(shape.name().to_owned(), font.clone(), p.text);
-            let size = galley.size();
-            let mut label_rect =
-                egui::Rect::from_min_size(egui::pos2(tl.x + tokens::XS, tl.y + tokens::XS), size);
-            let step_y = size.y.max(tokens::BODY);
-            for _ in 0..32 {
-                let hits_origin = label_rect.expand(2.0).contains(origin);
-                let hits_placed = placed_labels.iter().any(|r| r.intersects(label_rect));
-                if !hits_origin && !hits_placed {
-                    break;
-                }
-                let dy = if hits_origin {
-                    (origin.y + tokens::XS - label_rect.top()).max(step_y)
-                } else {
-                    step_y
-                };
-                label_rect = label_rect.translate(egui::vec2(0.0, dy));
-            }
+            let place = |by: egui::Vec2| {
+                let corner = tl + egui::vec2(tokens::XS, tokens::XS) + by;
+                egui::Rect::from_min_size(corner, galley.size())
+            };
+            let free = |by: &egui::Vec2| {
+                let line = place(*by);
+                let letters = galley.mesh_bounds.translate(line.min.to_vec2());
+                !line.expand(2.0).contains(origin)
+                    && !placed_labels.iter().any(|other| other.intersects(line))
+                    && !plates
+                        .iter()
+                        .flatten()
+                        .any(|plate| plate.expand(2.0).intersects(letters))
+            };
+            // Clear of the origin, the other names and the plates of the edges:
+            // a nudge to any side, else further down.
+            let nudges = (0..=4).flat_map(|k| {
+                let step = 2.0 * k as f32;
+                [[0.0, step], [0.0, -step], [step, 0.0], [-step, 0.0]]
+            });
+            let down = (5..=256).map(|k| [0.0, 2.0 * k as f32]);
+            let by = nudges.chain(down).map(egui::Vec2::from).find(free);
+            let label_rect = place(by.unwrap_or_default());
             painter.galley(label_rect.min, galley, p.text);
             placed_labels.push(label_rect);
             #[cfg(test)]
@@ -816,6 +876,7 @@ impl CanvasState {
         &mut self,
         painter: &egui::Painter,
         hover_pos: Option<egui::Pos2>,
+        plates: &[Option<egui::Rect>],
         p: &tokens::Palette,
     ) {
         #[cfg(test)]
@@ -824,12 +885,11 @@ impl CanvasState {
             return;
         }
         let font = egui::FontId::proportional(tokens::CAPTION);
-        let paint_badge = |edge: &DecomposedEdge, pos: egui::Pos2| {
+        let paint_badge = |edge: &DecomposedEdge, badge: egui::Rect| {
             let selected = self.selected_edge == Some(edge.id);
             let label = format!("E{}", edge.id);
             let bg = if selected { p.accent_soft } else { p.surface };
             let fg = if selected { p.accent_text } else { p.text };
-            let badge = egui::Rect::from_center_size(pos, egui::vec2(tokens::XL, tokens::L));
             painter.rect_filled(badge, tokens::CONTROL_RADIUS as f32, bg);
             painter.rect_stroke(
                 badge,
@@ -837,10 +897,15 @@ impl CanvasState {
                 egui::Stroke::new(1.0, if selected { p.accent } else { p.border }),
                 egui::StrokeKind::Inside,
             );
-            painter.text(pos, egui::Align2::CENTER_CENTER, label, font.clone(), fg);
+            painter.text(
+                badge.center(),
+                egui::Align2::CENTER_CENTER,
+                label,
+                font.clone(),
+                fg,
+            );
         };
 
-        let mut drawn_centers: Vec<egui::Pos2> = Vec::new();
         let mut skipped_indices: Vec<usize> = Vec::new();
         for (idx, edge) in self.decomposed_edges.iter().enumerate() {
             let selected = self.selected_edge == Some(edge.id);
@@ -862,14 +927,12 @@ impl CanvasState {
             if !edge.boundary {
                 continue;
             }
-            let pos = self.view.data_to_screen(edge.label_pos);
-            if drawn_centers.iter().any(|&c| c.distance(pos) < 12.0) {
-                skipped_indices.push(idx);
-            } else {
-                paint_badge(edge, pos);
-                drawn_centers.push(pos);
+            if let Some(plate) = plates[idx] {
+                paint_badge(edge, plate);
                 #[cfg(test)]
                 self.last_drawn_edge_labels.push(edge.id);
+            } else {
+                skipped_indices.push(idx);
             }
         }
 
@@ -887,8 +950,11 @@ impl CanvasState {
             }
             if let Some((idx, _)) = best {
                 let edge = &self.decomposed_edges[idx];
-                let pos = self.view.data_to_screen(edge.label_pos);
-                paint_badge(edge, pos);
+                let pos = self.view.plate_center(edge);
+                paint_badge(
+                    edge,
+                    egui::Rect::from_center_size(pos, egui::Vec2::from(PLATE)),
+                );
                 #[cfg(test)]
                 self.last_drawn_edge_labels.push(edge.id);
             }
@@ -1315,8 +1381,7 @@ fn dist_to_segment_f64(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 
 fn edge_screen_distance(edge: &DecomposedEdge, pos: egui::Pos2, view: &CanvasView) -> f32 {
-    let label_scr = view.data_to_screen(edge.label_pos);
-    let mut d_min = label_scr.distance(pos);
+    let mut d_min = view.plate_center(edge).distance(pos);
     for w in edge.points.windows(2) {
         let a = view.data_to_screen(w[0]);
         let b = view.data_to_screen(w[1]);
@@ -1361,6 +1426,8 @@ pub(crate) fn decode_dl_edges(dl: &Matrix) -> Vec<DecomposedEdge> {
         let x1 = at(2);
         let y0 = at(3);
         let y1 = at(4);
+        let round = (kind == 1.0 && rows >= 10) || (kind == 4.0 && rows >= 12);
+        let center = round.then(|| [at(7), at(8)]);
         let (points, label_pos) = if kind == 1.0 && rows >= 10 {
             let cx = at(7);
             let cy = at(8);
@@ -1417,6 +1484,7 @@ pub(crate) fn decode_dl_edges(dl: &Matrix) -> Vec<DecomposedEdge> {
             id: j + 1,
             points,
             label_pos,
+            center,
             boundary: at(5) == 0.0 || at(6) == 0.0,
         });
     }
@@ -1442,13 +1510,18 @@ fn nice_step(raw: f64) -> f64 {
     nice * base
 }
 
-fn fmt_tick(v: f64) -> String {
-    if v.abs() < 1e-12 {
-        "0".into()
-    } else if v.abs() >= 1e4 || v.abs() < 1e-3 {
+/// A number of the grid with the decimals its step needs.
+fn fmt_tick(v: f64, step: f64) -> String {
+    if v.abs() < step * 1e-4 {
+        return "0".into();
+    }
+    let decimals = (-(step * (1.0 + 1e-9)).log10().floor()).max(0.0);
+    if v.abs() >= 1e4 || decimals > 6.0 {
         format!("{v:.1e}")
+    } else if decimals > 0.0 {
+        let text = format!("{v:.*}", decimals as usize);
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
     } else {
-        let s = format!("{v:.3}");
-        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        format!("{v:.0}")
     }
 }

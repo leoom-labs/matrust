@@ -374,3 +374,41 @@ fn centered_scaled_evaluation_preserves_input_storage_and_shape() {
         assert!(e.array(a).unwrap().same_snapshot(&e.array(b).unwrap()));
     }
 }
+
+#[test]
+fn batched_queries_and_scalar_tails_keep_horner_rounding() {
+    let points = [
+        -0.,
+        0.,
+        -1.,
+        1.,
+        0.1,
+        -0.7,
+        f64::from_bits(1),
+        f64::MAX,
+        -f64::MAX,
+    ];
+    for count in [1, 2, 17, 127, 128, 129, 130, 1025, 4096] {
+        let mut coefficients: Vec<_> = (0..count).map(|i| (i % 7) as f64 / 3. - 1.).collect();
+        if count == 1 {
+            coefficients[0] = -0.;
+        }
+        let p = row(&coefficients);
+        for n in [1, 7, 8, 9, 15, 16, 17] {
+            let x = row(&points.into_iter().cycle().take(n).collect::<Vec<_>>());
+            let y = evaluate(&p, &x);
+            assert_eq!(y.len(), n);
+            for (&point, &actual) in x.data().iter().zip(y.data()) {
+                let expected = coefficients[1..]
+                    .iter()
+                    .fold(coefficients[0], |v, c| v * point + c);
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "{count} coefficients, x={point}"
+                );
+            }
+        }
+    }
+    assert!(evaluate_polynomial(&row(&[-0.]), &row(&[f64::NAN]), &AtomicBool::new(false)).is_err());
+}

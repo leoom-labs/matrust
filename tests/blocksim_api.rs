@@ -690,3 +690,82 @@ fn blocksim_api_model_workspace_help_examples() {
     }
     assert_eq!(count, 4);
 }
+
+#[test]
+fn blocksim_api_bd_is_loaded() {
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "new_system('a'); new_system('b'); add_block('simulink/Sources/Ground','a/g');",
+    );
+    // Documented: logical 1 or 0, and an array of the same size for several names.
+    holds(
+        &mut e,
+        "islogical(bdIsLoaded('a')) && bdIsLoaded('a') && bdIsLoaded(\"b\") && ~bdIsLoaded('c')",
+    );
+    holds(
+        &mut e,
+        "isequal(bdIsLoaded({'a','c';'b','a'}), logical([1 0; 1 1]))",
+    );
+    holds(
+        &mut e,
+        "isequal(bdIsLoaded([\"c\" \"b\"]), logical([0 1])) && isempty(bdIsLoaded({}))",
+    );
+    // A block is not a model, and a closed model is not loaded.
+    run(&mut e, "bdclose('b');");
+    holds(&mut e, "~bdIsLoaded('a/g') && ~bdIsLoaded('b')");
+    let msg = error(&mut e, "bdIsLoaded(3)");
+    assert!(msg.contains("bdIsLoaded"), "{msg}");
+}
+
+/// The parameters that a mask defines are set and read by their names
+/// (MathWorks, "Control Masks Programmatically").
+#[test]
+fn blocksim_api_mask_parameters_by_name() {
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "new_system('m');
+         add_block('simulink/Ports & Subsystems/Subsystem','m/Motor');
+         delete_line('m/Motor','In1/1','Out1/1');
+         add_block('simulink/Math Operations/Gain','m/Motor/G','Gain','k*load');
+         add_line('m/Motor','In1/1','G/1'); add_line('m/Motor','G/1','Out1/1');
+         add_block('simulink/Sources/Constant','m/c','Value','2');
+         add_block('simulink/Sinks/Out1','m/y');
+         add_line('m','c/1','Motor/1'); add_line('m','Motor/1','y/1');
+         set_param('m','SaveFormat','Array','StopTime','1','FixedStep','1');",
+    );
+    // Without a mask the name is unknown.
+    let msg = error(&mut e, "set_param('m/Motor','load','10')");
+    assert!(
+        msg.contains("does not have a parameter named 'load'"),
+        "{msg}"
+    );
+    run(
+        &mut e,
+        "set_param('m/Motor','Mask','on','MaskVariables','load=@1;k=@2;note=&3;');
+         set_param('m/Motor','k','0.5','Load','10');",
+    );
+    holds(
+        &mut e,
+        "isequal(get_param('m/Motor','load'), '10') && isequal(get_param('m/Motor','K'), '0.5')",
+    );
+    holds(
+        &mut e,
+        "isequal(get_param('m/Motor','MaskValueString'), '10|0.5') && isempty(get_param('m/Motor','note'))",
+    );
+    run(&mut e, "o = sim('m');");
+    holds(&mut e, "o.yout(end) == 10");
+    run(
+        &mut e,
+        "h = get_param('m/Motor','Handle'); set_param(h,'load','30'); o = sim('m');",
+    );
+    holds(&mut e, "o.yout(end) == 30");
+    let msg = error(&mut e, "set_param('m/Motor','load','1|2')");
+    assert!(msg.contains("'load'") && msg.contains("'|'"), "{msg}");
+    let msg = error(&mut e, "get_param('m/Motor','weight')");
+    assert!(
+        msg.contains("does not have a parameter named 'weight'"),
+        "{msg}"
+    );
+}

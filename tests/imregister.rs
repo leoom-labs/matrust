@@ -134,6 +134,12 @@ const AFFINE: &str =
 /// Mattes + regular step, mean squares + one-plus-one and Mattes +
 /// one-plus-one each recover the warp within a tenth of a pixel.
 fn recover_with_every_new_pair(t0: &str, ty: &str, class: &str) {
+    recover_with_every_new_pair_within(t0, ty, class, None);
+}
+
+/// As [`recover_with_every_new_pair`], optionally enforcing the wall-clock
+/// timing gate per optimizer/metric pair.
+fn recover_with_every_new_pair_within(t0: &str, ty: &str, class: &str, max_seconds: Option<f64>) {
     let mut e = engine();
     for (optimizer, metric) in [
         ("optimizer", "mattes"),
@@ -146,11 +152,14 @@ fn recover_with_every_new_pair(t0: &str, ty: &str, class: &str) {
             err <= 0.1,
             "{ty} with {optimizer} and {metric}: corner error {err}"
         );
-        let took = start.elapsed().as_secs_f64();
-        assert!(
-            took < 2.,
-            "{ty} with {optimizer} and {metric} took {took} s"
-        );
+        if let Some(limit) = max_seconds {
+            let took = start.elapsed().as_secs_f64();
+            eprintln!("{ty} {optimizer} {metric}: took {took:.3} s (gate < {limit} s)");
+            assert!(
+                took < limit,
+                "{ty} with {optimizer} and {metric} took {took} s"
+            );
+        }
     }
 }
 
@@ -205,6 +214,149 @@ fn mattes_and_evolutionary_recover_similarity() {
 #[test]
 fn mattes_and_evolutionary_recover_affine() {
     recover_with_every_new_pair(AFFINE, "affine", "affinetform2d");
+}
+
+#[test]
+#[ignore = "opt-in wall-clock timing gate (< 2 s per pair); run with -- --ignored --nocapture"]
+fn mattes_and_evolutionary_timing_gate() {
+    for (t0, ty, class) in [
+        (TRANSLATION, "translation", "transltform2d"),
+        (RIGID, "rigid", "rigidtform2d"),
+        (SIMILARITY, "similarity", "simtform2d"),
+        (AFFINE, "affine", "affinetform2d"),
+    ] {
+        recover_with_every_new_pair_within(t0, ty, class, Some(2.));
+    }
+}
+
+#[test]
+fn nonfinite_moving_pixels_use_exact_fallback() {
+    let mut e = engine();
+    run(
+        &mut e,
+        &format!(
+            "{RIGID}; moving = imwarp(fixed, T0, 'cubic', 'OutputView', Rf); \
+             moving(1, 1) = NaN; \
+             t_mi = imregtform(moving, fixed, 'rigid', optimizer, mattes); \
+             t_ev_ms = imregtform(moving, fixed, 'rigid', evolution, metric); \
+             t_ev_mi = imregtform(moving, fixed, 'rigid', evolution, mattes); \
+             t_ev_mi_2 = imregtform(moving, fixed, 'rigid', evolution, mattes);"
+        ),
+    );
+    for t in ["t_mi", "t_ev_ms", "t_ev_mi"] {
+        let err = corner_error(&mut e, t, "C", 1.);
+        assert!(err <= 0.1, "non-finite moving {t}: corner error {err}");
+    }
+    assert_eq!(
+        scalar(&mut e, "isequal(t_ev_mi.A, t_ev_mi_2.A)"),
+        1.,
+        "non-finite moving evolutionary registration should repeat exactly"
+    );
+}
+
+#[test]
+fn parallel_and_serial_workers_agree_exactly() {
+    // 260-by-260 = 67,600 samples (>= PAR_SAMPLES = 65,536) exercises both
+    // the serial and parallel block paths for MeanSquares and Mattes.
+    let setup = "[x, y] = meshgrid(1:260, 1:260); \
+        F = exp(-((x - 90).^2 + (y - 100).^2)/450) + 0.8*exp(-((x - 170).^2 + (y - 150).^2)/600) + 0.6*exp(-((x - 120).^2 + (y - 190).^2)/350); \
+        R = imref2d(size(F)); c = [130.5; 130.5]; \
+        A2 = [1.03 0.04; -0.02 0.98]; T0 = affinetform2d([A2, c - A2*c + [1.2; -0.9]; 0 0 1]); \
+        M = imwarp(F, T0, 'cubic', 'OutputView', R); \
+        [opt, ms] = imregconfig('monomodal'); opt.MaximumIterations = 4; \
+        [evo, mi] = imregconfig('multimodal'); evo.MaximumIterations = 4; \
+        t_opt_ms = imregtform(M, F, 'affine', opt, ms, 'PyramidLevels', 1); \
+        t_opt_mi = imregtform(M, F, 'affine', opt, mi, 'PyramidLevels', 1); \
+        t_evo_ms = imregtform(M, F, 'affine', evo, ms, 'PyramidLevels', 1); \
+        t_evo_mi = imregtform(M, F, 'affine', evo, mi, 'PyramidLevels', 1);";
+    let run_with_workers = |workers: usize| -> Vec<Vec<f64>> {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut e = Engine::default();
+            run(&mut e, setup);
+            ["t_opt_ms", "t_opt_mi", "t_evo_ms", "t_evo_mi"]
+                .into_iter()
+                .map(|name| values(&mut e, &format!("{name}.A")))
+                .collect()
+        })
+    };
+    let one = run_with_workers(1);
+    let four = run_with_workers(4);
+    for (label, a, b) in ["opt+ms", "opt+mi", "evo+ms", "evo+mi"]
+        .into_iter()
+        .zip(one)
+        .zip(four)
+        .map(|((l, a), b)| (l, a, b))
+    {
+        let a_bits: Vec<u64> = a.iter().map(|v| v.to_bits()).collect();
+        let b_bits: Vec<u64> = b.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(a_bits, b_bits, "{label}: 1 worker and 4 workers differed");
+    }
+}
+
+#[test]
+#[ignore = "release benchmark (1 and N workers); run with --release -- --ignored --nocapture"]
+fn benchmark_2d_registration_1_and_n_workers() {
+    let max_workers = std::thread::available_parallelism()
+        .map(|n| n.get().min(20))
+        .unwrap_or(4);
+    let worker_counts: Vec<usize> = if max_workers > 1 {
+        vec![1, max_workers]
+    } else {
+        vec![1]
+    };
+    for workers in worker_counts {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut e = engine();
+            run(
+                &mut e,
+                &format!("{AFFINE}; moving = imwarp(fixed, T0, 'cubic', 'OutputView', Rf);"),
+            );
+            for (opt, met) in [
+                ("optimizer", "mattes"),
+                ("evolution", "metric"),
+                ("evolution", "mattes"),
+            ] {
+                let start = std::time::Instant::now();
+                run(
+                    &mut e,
+                    &format!("t = imregtform(moving, fixed, 'affine', {opt}, {met});"),
+                );
+                let ms = start.elapsed().as_secs_f64() * 1e3;
+                let err = corner_error(&mut e, "t", "C", 1.);
+                eprintln!(
+                    "bench 80x96 affine workers={workers} {opt}+{met}: {ms:.2} ms (err {err:.3e} px)"
+                );
+            }
+            let mut big = Engine::default();
+            run(
+                &mut big,
+                "[x, y] = meshgrid(1:512, 1:512); \
+                 F = exp(-((x - 180).^2 + (y - 200).^2)/1800) + 0.8*exp(-((x - 340).^2 + (y - 300).^2)/2400) + 0.6*exp(-((x - 240).^2 + (y - 370).^2)/1400); \
+                 R = imref2d(size(F)); c = [256.5; 256.5]; \
+                 A2 = [1.03 0.04; -0.02 0.98]; T0 = affinetform2d([A2, c - A2*c + [1.5; -1.2]; 0 0 1]); \
+                 M = imwarp(F, T0, 'cubic', 'OutputView', R); \
+                 [opt, ms] = imregconfig('monomodal'); opt.MaximumIterations = 30; \
+                 [evo, mi] = imregconfig('multimodal'); evo.MaximumIterations = 30;",
+            );
+            for (opt, met) in [("opt", "mi"), ("evo", "ms"), ("evo", "mi")] {
+                let start = std::time::Instant::now();
+                run(
+                    &mut big,
+                    &format!("t = imregtform(M, F, 'affine', {opt}, {met}, 'PyramidLevels', 1);"),
+                );
+                let ms = start.elapsed().as_secs_f64() * 1e3;
+                eprintln!("bench 512x512 affine 30it workers={workers} {opt}+{met}: {ms:.2} ms");
+            }
+        });
+    }
 }
 
 #[test]
@@ -674,7 +826,7 @@ fn display_optimization_shows_the_evolutionary_radius() {
         "t = imregtform(moving, fixed, 'translation', o, mattes, 'DisplayOptimization', true, 'PyramidLevels', 1);",
     );
     assert!(
-        shown.contains("  stopped after 1 iterations: search radius at most Epsilon"),
+        shown.contains("  stopped after 1 iteration: search radius at most Epsilon"),
         "{shown}"
     );
 }

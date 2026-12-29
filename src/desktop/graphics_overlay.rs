@@ -421,6 +421,7 @@ fn label(value: f64) -> String {
 pub(super) fn hover_y(
     axes: &Axes,
     points: &[Vec<PlotPoint>],
+    refined: &super::figure_zoom::Refined,
     name: &str,
     position: PlotPoint,
     y: f64,
@@ -432,8 +433,9 @@ pub(super) fn hover_y(
         .series
         .iter()
         .zip(points)
-        .filter(|(s, _)| s.visible && s.label == name)
-        .map(|(s, p)| (yy.is_right(&s.identity), p))
+        .enumerate()
+        .filter(|(_, (s, _))| s.visible && s.label == name)
+        .map(|(i, (s, p))| (yy.is_right(&s.identity), refined.points(i, p)))
         .collect();
     let on_right = if candidates.iter().all(|(r, _)| *r) {
         !candidates.is_empty()
@@ -613,7 +615,21 @@ pub(super) fn paint(
             offset.x * cos - offset.y * sin,
             offset.x * sin + offset.y * cos,
         );
-        layout.paint(&painter, anchor + rotated, color, angle);
+        let mut place = anchor + rotated;
+        if text.keep_inside {
+            let area = ui.clip_rect().shrink(2.);
+            let across = egui::vec2(size.x * cos, size.x * sin);
+            let down = egui::vec2(-size.y * sin, size.y * cos);
+            let mut text_rect = egui::Rect::from_two_pos(place, place + across + down);
+            text_rect.extend_with(place + across);
+            text_rect.extend_with(place + down);
+            for i in 0..2 {
+                let low = area.min[i] - text_rect.min[i];
+                let high = area.max[i] - text_rect.max[i];
+                place[i] += if low > 0. { low } else { high.min(0.) };
+            }
+        }
+        layout.paint(&painter, place, color, angle);
     }
     if let Some(bar) = extras.colorbar.as_ref().filter(|b| b.visible) {
         let map = extras.effective_colormap();
@@ -1082,23 +1098,39 @@ mod tests {
         // axes (docked view, mapped points) report the right-axis value.
         for axes in [&display, &source] {
             let at = points[1][0];
-            let value = hover_y(axes, &points, &right.label, at, at.y);
+            let value = hover_y(axes, &points, &Default::default(), &right.label, at, at.y);
             assert!((value - 1020.).abs() < 1e-9, "{value}");
             // A left series keeps its own value.
             let at = points[0][2];
-            assert_eq!(hover_y(axes, &points, &left.label, at, at.y), 10.);
+            assert_eq!(
+                hover_y(axes, &points, &Default::default(), &left.label, at, at.y),
+                10.
+            );
         }
         // Same label on both sides: the side whose points hold the hover decides.
         let mut shared = display.clone();
         shared.series[1].label = shared.series[0].label.clone();
         let label = shared.series[0].label.clone();
-        let value = hover_y(&shared, &points, &label, points[1][2], points[1][2].y);
+        let value = hover_y(
+            &shared,
+            &points,
+            &Default::default(),
+            &label,
+            points[1][2],
+            points[1][2].y,
+        );
         assert!((value - 1010.).abs() < 1e-9, "{value}");
         let at = points[0][1];
-        assert_eq!(hover_y(&shared, &points, &label, at, at.y), 5.);
+        assert_eq!(
+            hover_y(&shared, &points, &Default::default(), &label, at, at.y),
+            5.
+        );
         // Without a right axis the left value passes through.
         let plain = matrust::plot::Axes::default();
-        assert_eq!(hover_y(&plain, &[], "data1", at, 7.), 7.);
+        assert_eq!(
+            hover_y(&plain, &[], &Default::default(), "data1", at, 7.),
+            7.
+        );
     }
 
     #[test]

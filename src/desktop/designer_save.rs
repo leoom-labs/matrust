@@ -111,7 +111,7 @@ impl Workspace {
         }
         #[cfg(not(test))]
         {
-            rfd::FileDialog::new()
+            crate::file_dialogs::FileDialog::new()
                 .add_filter("MatRust script (*.mr)", &["mr"])
                 .add_filter("MATLAB script (*.m)", &["m"])
                 .set_file_name("filter_design.mr")

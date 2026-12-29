@@ -1,0 +1,13 @@
+id,setup,op,check
+solve_rhs_128,"n=128; I=repmat((1:n)',1,n); J=repmat(1:n,n,1); A=sin(0.01*I+0.02*J)+n*eye(n); b=cos((1:n)'); c=sin((1:n)'); d=b+c; e=b-c;",x1=A\b; x2=A\c; x3=A\d; x4=A\e; y=[x1 x2 x3 x4];,sum(abs(y(:)))
+solve_alternate_128,"n=128; I=repmat((1:n)',1,n); J=repmat(1:n,n,1); A=sin(0.01*I+0.02*J)+n*eye(n); b=cos((1:n)'); C=A+eye(n);",x1=A\b; x2=C\b; y=[x1 x2];,sum(abs(y(:)))
+solve_edit_128,"n=128; I=repmat((1:n)',1,n); J=repmat(1:n,n,1); A=sin(0.01*I+0.02*J)+n*eye(n); b=cos((1:n)'); a0=A(1,1);","A(1,1)=a0+1; x1=A\b; A(1,1)=a0; x2=A\b; y=[x1 x2];",sum(abs(y(:)))
+solve_rhs_500,"n=500; I=repmat((1:n)',1,n); J=repmat(1:n,n,1); A=sin(0.01*I+0.02*J)+n*eye(n); b=cos((1:n)'); c=sin((1:n)'); d=b+c; e=b-c;",x1=A\b; x2=A\c; x3=A\d; x4=A\e; y=[x1 x2 x3 x4];,sum(abs(y(:)))
+solve_alternate_500,"n=500; I=repmat((1:n)',1,n); J=repmat(1:n,n,1); A=sin(0.01*I+0.02*J)+n*eye(n); b=cos((1:n)'); C=A+eye(n);",x1=A\b; x2=C\b; y=[x1 x2];,sum(abs(y(:)))
+solve_edit_500,"n=500; I=repmat((1:n)',1,n); J=repmat(1:n,n,1); A=sin(0.01*I+0.02*J)+n*eye(n); b=cos((1:n)'); a0=A(1,1);","A(1,1)=a0+1; x1=A\b; A(1,1)=a0; x2=A\b; y=[x1 x2];",sum(abs(y(:)))
+solve_rhs_1000,"n=1000; I=repmat((1:n)',1,n); J=repmat(1:n,n,1); A=sin(0.01*I+0.02*J)+n*eye(n); b=cos((1:n)'); c=sin((1:n)'); d=b+c; e=b-c;",x1=A\b; x2=A\c; x3=A\d; x4=A\e; y=[x1 x2 x3 x4];,sum(abs(y(:)))
+solve_alternate_1000,"n=1000; I=repmat((1:n)',1,n); J=repmat(1:n,n,1); A=sin(0.01*I+0.02*J)+n*eye(n); b=cos((1:n)'); C=A+eye(n);",x1=A\b; x2=C\b; y=[x1 x2];,sum(abs(y(:)))
+solve_edit_1000,"n=1000; I=repmat((1:n)',1,n); J=repmat(1:n,n,1); A=sin(0.01*I+0.02*J)+n*eye(n); b=cos((1:n)'); a0=A(1,1);","A(1,1)=a0+1; x1=A\b; A(1,1)=a0; x2=A\b; y=[x1 x2];",sum(abs(y(:)))
+solve_pivot_500,"n=500; I=repmat((1:n)',1,n); J=repmat(1:n,n,1); A=sin(0.01*I+0.02*J)+n*eye(n); b=cos((1:n)'); A=A(n:-1:1,:); C=A; c=sin((1:n)'); B=[c b+c b-c];",x1=A\b; x2=C\B; y=[x1 x2];,sum(abs(y(:)))
+solve_limit_1023,"n=1023; I=repmat((1:n)',1,n); J=repmat(1:n,n,1); A=sin(0.01*I+0.02*J)+n*eye(n); b=cos((1:n)');",y=A\b;,sum(abs(y(:)))
+solve_limit_1024,"n=1024; I=repmat((1:n)',1,n); J=repmat(1:n,n,1); A=sin(0.01*I+0.02*J)+n*eye(n); b=cos((1:n)');",y=A\b;,sum(abs(y(:)))

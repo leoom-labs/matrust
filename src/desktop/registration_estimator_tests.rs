@@ -802,4 +802,159 @@ mod registration_estimator_tests {
         );
         assert_eq!(AppKind::RegistrationEstimator.label(), "Registration Estimator");
     }
+
+    /// The black border that imwarp leaves around a turned picture does not
+    /// belong to either image and does not count for the quality.
+    #[test]
+    fn registration_quality_counts_only_what_both_images_cover() {
+        let ctx = egui::Context::default();
+        let (source, ws) = workspace(
+            "[x, y] = meshgrid(1:96, 1:80); \
+             fix = 100 + 40*sin(x/7).*cos(y/9) + 0.5*x; \
+             mov = 100 + 40*sin((x+3)/7).*cos(y/9) + 0.3*y; \
+             t = rigidtform2d(10, [5 -3]); \
+             a = 10*pi/180; u = x*cos(a) - y*sin(a) + 5; v = x*sin(a) + y*cos(a) - 3; \
+             exact = 100 + 40*sin(u/7).*cos(v/9) + 0.5*u;",
+        );
+        let mut h = host(&source);
+        // One step of a billionth of a pixel leaves the given transformation
+        // as it is. Expected: tool/refs/registration/covered_correlation.py,
+        // which gives 0.026424 when the empty border is counted as well.
+        select(&mut h, "mov", "fix");
+        h.app.settings.initial = "t".into();
+        h.app.settings.iterations = 1;
+        h.app.settings.levels = 1;
+        h.app.settings.step = 1e-9;
+        register(&mut h, &ws, &ctx);
+        let run = h.app.selected_run().unwrap();
+        assert!((run.matrix[0][2] - 5.).abs() < 1e-6, "{:?}", run.matrix);
+        assert!((run.quality - 0.358789).abs() < 1e-5, "{}", run.quality);
+        // The list of runs, the table and the exported value are this number.
+        let (output, _) = frame(&mut h, &ws, &ctx, vec![]);
+        let texts = crate::headless::texts(&output);
+        let shown = texts.iter().filter(|(text, _)| text.contains("0.35879"));
+        assert_eq!(shown.count(), 2, "{texts:?}");
+        export_equals_saved(&mut h, &ws, &source);
+
+        // A picture that fits exactly where it covers the fixed one: 1, up to
+        // the error of the linear interpolation.
+        select(&mut h, "exact", "fix");
+        register(&mut h, &ws, &ctx);
+        let quality = h.app.selected_run().unwrap().quality;
+        assert!(quality > 0.9995 && quality <= 1. + 1e-12, "{quality}");
+    }
+
+    /// Right after Register the results are written for the first time and the
+    /// new overlay is still being drawn.
+    #[test]
+    fn registration_results_never_overlap_and_the_caption_names_the_picture() {
+        // On a busy computer the new picture can be ready before the frame
+        // that would show the result beside the old one.
+        assert!(
+            (0..50).any(|_| old_picture_seen_beside_the_result()),
+            "the state in question was never seen"
+        );
+    }
+
+    /// One registration from the press of the button to the new picture. True
+    /// if a frame had the results of the run and still the old picture.
+    fn old_picture_seen_beside_the_result() -> bool {
+        let ctx = egui::Context::default();
+        let (source, ws) = workspace(IMAGES);
+        let mut h = host(&source);
+        select(&mut h, "mov", "fix");
+        wait(&mut h, &ws, &ctx);
+        let before = h.app.view.clone().expect("the picture before registration");
+        click(&mut h, &ws, &ctx, "Register");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut old_picture_beside_the_result = false;
+        let mut top = None;
+        let mut last = 0;
+        while last < 3 {
+            let (output, _) = frame(&mut h, &ws, &ctx, vec![]);
+            let texts = crate::headless::texts(&output);
+            let output_column: Vec<_> = texts
+                .iter()
+                .filter(|(_, rect)| rect.left() >= 1600. - 280.)
+                .collect();
+            for (i, (a, first)) in output_column.iter().enumerate() {
+                for (b, second) in &output_column[i + 1..] {
+                    let both = first.intersect(*second);
+                    assert!(
+                        both.width() < 1. || both.height() < 1.,
+                        "{a:?} at {first:?} lies over {b:?} at {second:?}"
+                    );
+                }
+            }
+            // The table does not jump either while it is new.
+            let first_row = |(text, _): &&&(String, egui::Rect)| text == "Result" || text == "Run";
+            let (_, rect) = output_column.iter().find(first_row).unwrap();
+            assert_eq!(*top.get_or_insert(rect.top()), rect.top());
+            // The picture in this very frame: the app can have a newer one.
+            let id = egui::Id::new("regest_view_image");
+            let drawn = crate::figure_images::drawn(&ctx, id, 0).unwrap();
+            let old = Arc::ptr_eq(&drawn, &before.axes.extras.images[0].data);
+            let caption = if old {
+                "Fixed and moving, before registration"
+            } else {
+                "Fixed and run 1 registered"
+            };
+            let captions: Vec<_> = texts
+                .iter()
+                .filter(|(text, _)| text.starts_with("Fixed and "))
+                .collect();
+            assert_eq!(captions.len(), 1, "{captions:?}");
+            assert!(captions[0].0.starts_with(caption), "{captions:?}");
+            old_picture_beside_the_result |=
+                old && texts.iter().any(|(text, _)| text == "Correlation");
+            if !h.running() && !h.app.view_running() && h.app.selected_run().is_some() {
+                last += 1;
+            }
+            assert!(Instant::now() < deadline, "Registration Estimator timed out");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // No cross follows the mouse over the picture.
+        let at = egui::pos2(700., 400.);
+        for _ in 0..2 {
+            let (output, _) = frame(&mut h, &ws, &ctx, vec![egui::Event::PointerMoved(at)]);
+            assert_eq!(crate::headless::lines_through(&output, at), 0);
+        }
+        old_picture_beside_the_result
+    }
+
+    /// A usual window: 1920x984 pixels at 125 %.
+    #[test]
+    fn registration_buttons_and_runs_stay_in_view_at_a_usual_window_size() {
+        let size = egui::vec2(1536., 787.);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let ctx = egui::Context::default();
+        let (source, ws) = workspace(IMAGES);
+        let mut h = host(&source);
+        let seen = |h: &mut Host<RegistrationEstimator>, state: &str| {
+            for _ in 0..3 {
+                frame_at(h, &ws, &ctx, size, vec![]);
+            }
+            let runs = h.app.runs.iter().rev().take(2);
+            let names = runs.map(|run| format!("Run {}", run.id));
+            let names = ["Register", "Cancel"].map(String::from).into_iter().chain(names);
+            names
+                .map(|name| {
+                    let rect = h.app.controls.0[&name];
+                    assert!(window.contains_rect(rect), "{state}: {name} at {rect:?}");
+                    rect
+                })
+                .collect::<Vec<_>>()
+        };
+        let empty = seen(&mut h, "nothing chosen");
+        h.app.moving.from_file = true;
+        h.app.fixed.from_file = true;
+        assert_eq!(seen(&mut h, "files")[..2], empty[..2]);
+        select(&mut h, "mov", "fix");
+        for run in 0..5 {
+            h.app.settings.transform = TransformType::Translation;
+            register(&mut h, &ws, &ctx);
+            // The buttons never move away from under the pointer.
+            assert_eq!(seen(&mut h, &format!("{run} runs"))[..2], empty[..2]);
+        }
+    }
 }

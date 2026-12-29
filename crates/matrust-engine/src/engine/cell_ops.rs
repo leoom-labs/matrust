@@ -26,6 +26,62 @@ fn cel_undefined_struct(cancel: &std::sync::atomic::AtomicBool) -> Result<Array>
     Ok(StructArray::from_slots(1, 1, Vec::new(), Vec::new(), cancel)?.into())
 }
 
+/// Replace one existing slot of the workspace cell or struct `name` in place, then echo.
+/// False, with nothing changed, when the storage is shared or a container or workspace
+/// bound needs the rebuilding path. `index` is a storage index (`StructArray::slot`).
+pub(super) fn cel_write_unique(
+    engine: &mut Engine,
+    name: &str,
+    index: usize,
+    value: &Arc<Array>,
+    quiet: bool,
+    out: &mut Execution,
+) -> Result<bool> {
+    if engine.workspace_count() > 10000
+        || Engine::validate_workspace_name(name).is_err()
+        // The public maps may hold a second binding, which publishing would clear.
+        || engine.variables.contains_key(name)
+        || engine.logical_variables.contains_key(name)
+        || engine.complex_variables.contains_key(name)
+    {
+        return Ok(false);
+    }
+    let cancel = engine.cancel.clone();
+    // Only the child's retained bytes change. Check the workspace before
+    // borrowing the container mutably so a plan never escapes its owner.
+    let previous = match engine.container_variables.get(name) {
+        Some(Array::Cell(c)) => c.get_linear(index)?,
+        Some(Array::Struct(s)) => s.slot(index)?,
+        _ => return Ok(false),
+    }
+    .retained_bytes();
+    let next = value.retained_bytes();
+    let growth = next.saturating_sub(previous);
+    if engine.workspace_bytes_upper(growth).is_none() {
+        let used = engine
+            .workspace_bytes_exact()
+            .saturating_sub(previous)
+            .saturating_add(next);
+        if used > super::limits::memory_bytes(&engine.limits) {
+            return Ok(false);
+        }
+    }
+    let written = match engine.container_variables.get_mut(name) {
+        Some(Array::Cell(c)) => c.write_unique_slot(index, value.clone(), &cancel)?,
+        Some(Array::Struct(s)) => s.write_unique_slot(index, value.clone(), &cancel)?,
+        _ => false,
+    };
+    if !written {
+        return Ok(false);
+    }
+    engine.workspace_bytes_note_growth(growth);
+    if !quiet {
+        let text = engine.display_text(name, &engine.container_variables[name])?;
+        engine.emit(out, text)?;
+    }
+    Ok(true)
+}
+
 impl Engine {
     pub fn cel_call(
         &mut self,
@@ -639,6 +695,24 @@ impl Engine {
         deletion: bool,
         out: &mut Execution,
     ) -> Result<Array> {
+        self.cel_assign_bound(old, None, field_end, args, content, value, deletion, out)?
+            .ok_or_else(|| "Container assignment produced no value".into())
+    }
+
+    /// `cel_assign_end` where `binding` is the workspace variable `old` was read from
+    /// and its quiet flag. None: the write was made in that variable and echoed.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn cel_assign_bound(
+        &mut self,
+        old: Option<Array>,
+        binding: Option<(&str, bool)>,
+        field_end: bool,
+        args: &[crate::syntax::Expr],
+        content: bool,
+        value: Array,
+        deletion: bool,
+        out: &mut Execution,
+    ) -> Result<Option<Array>> {
         if args.len() > 2 {
             let target = old.as_ref().or((!content).then_some(&value));
             return Err(match target {
@@ -762,7 +836,7 @@ impl Engine {
             } else {
                 (r, kept.len())
             };
-            return self.cel_gather(&old, shape.0, shape.1, |i| {
+            let kept = self.cel_gather(&old, shape.0, shape.1, |i| {
                 if args.len() == 1 {
                     kept[i]
                 } else if rows_removed {
@@ -770,7 +844,8 @@ impl Engine {
                 } else {
                     i % r + kept[i / r] * r
                 }
-            });
+            })?;
+            return Ok(Some(kept));
         }
         let count = first
             .len()
@@ -823,7 +898,7 @@ impl Engine {
             .into());
         }
         if count == 0 {
-            return Ok(old);
+            return Ok(Some(old));
         }
         if replacement.len() != 1
             && let Some(columns) = &second
@@ -860,9 +935,30 @@ impl Engine {
             && (rows, cols) == (r, c)
         {
             let index = first.at(0) + second.as_ref().map_or(0, |col| col.at(0) * rows);
-            return Ok(old
-                .replaced(index, source.get_linear(0)?.clone(), &self.cancel)?
-                .into());
+            return Ok(Some(
+                old.replaced(index, source.get_linear(0)?.clone(), &self.cancel)?
+                    .into(),
+            ));
+        }
+        let mut old = old;
+        // `old` was held while the right side and subscripts ran, so the variable is
+        // unchanged if it still has this storage and shape. Releasing `old` then leaves
+        // the workspace as the only owner unless the program made an alias.
+        if let Some((name, quiet)) = binding
+            && count == 1
+            && (rows, cols) == (r, c)
+            && let (Array::Cell(held), Array::Cell(source)) = (&old, &replacement)
+            && let Some(Array::Cell(bound)) = self.container_variables.get(name)
+            && bound.same_storage(held)
+            && (bound.rows(), bound.cols()) == (r, c)
+        {
+            let index = first.at(0) + second.as_ref().map_or(0, |col| col.at(0) * rows);
+            let slot = source.get_linear(0)?.clone();
+            drop(old);
+            if cel_write_unique(self, name, index, &slot, quiet, out)? {
+                return Ok(None);
+            }
+            old = self.array(name).ok_or("Undefined container variable")?;
         }
         // None denotes the canonical growth fill ([] fields/cells, char(0)).
         let mut origins = vec![None; n];
@@ -904,7 +1000,9 @@ impl Engine {
                         0
                     });
                 }
-                Ok(CharacterRow::from_column_major(rows, cols, units, &self.cancel)?.into())
+                Ok(Some(
+                    CharacterRow::from_column_major(rows, cols, units, &self.cancel)?.into(),
+                ))
             }
             Array::Graphics(_) => {
                 let mut handles = Vec::with_capacity(n);
@@ -922,7 +1020,9 @@ impl Engine {
                         placeholder.clone()
                     });
                 }
-                Ok(crate::GraphicsArray::from_shared(rows, cols, handles, &self.cancel)?.into())
+                Ok(Some(
+                    crate::GraphicsArray::from_shared(rows, cols, handles, &self.cancel)?.into(),
+                ))
             }
             Array::Cell(_) | Array::Struct(_) => {
                 let empty = Arc::new(Array::Numeric(Matrix::filled(0, 0, 0.)?));
@@ -953,18 +1053,18 @@ impl Engine {
                         });
                     }
                 }
-                if let Array::Struct(s) = &old {
-                    Ok(StructArray::from_slots(
+                Ok(Some(if let Array::Struct(s) = &old {
+                    StructArray::from_slots(
                         rows,
                         cols,
                         s.field_names().to_vec(),
                         slots,
                         &self.cancel,
                     )?
-                    .into())
+                    .into()
                 } else {
-                    Ok(CellArray::from_shared(rows, cols, slots, &self.cancel)?.into())
-                }
+                    CellArray::from_shared(rows, cols, slots, &self.cancel)?.into()
+                }))
             }
             _ => unreachable!(),
         }

@@ -797,11 +797,11 @@ fn display_is_exact() {
             &mut e,
             "T = table({'Ann';'Bob';'Cy'}, [31;45;7], 'VariableNames', {'Name','Age'})"
         ),
-        "\nT =\n\n  3x2 table\n\n    Name       Age\n    _______    ___\n\n    {'Ann'}     31\n    {'Bob'}     45\n    {'Cy'}       7\n"
+        "\nT =\n\n  3×2 table\n\n    Name       Age\n    _______    ___\n\n    {'Ann'}     31\n    {'Bob'}     45\n    {'Cy'}       7\n"
     );
     assert_eq!(
         output(&mut e, "disp(T)"),
-        "  3x2 table\n\n    Name       Age\n    _______    ___\n\n    {'Ann'}     31\n    {'Bob'}     45\n    {'Cy'}       7\n"
+        "  3×2 table\n\n    Name       Age\n    _______    ___\n\n    {'Ann'}     31\n    {'Bob'}     45\n    {'Cy'}       7\n"
     );
     // Row names: a first column without a header.
     assert_eq!(
@@ -809,7 +809,7 @@ fn display_is_exact() {
             &mut e,
             "R = table([1.5; 2], 'VariableNames', {'x'}, 'RowNames', {'r1', 'row2'})"
         ),
-        "\nR =\n\n  2x1 table\n\n            x\n            ______\n\n    r1      1.5000\n    row2         2\n"
+        "\nR =\n\n  2×1 table\n\n            x\n            ______\n\n    r1      1.5000\n    row2         2\n"
     );
     // A two-column variable under one header, logical and string values.
     assert_eq!(
@@ -817,7 +817,7 @@ fn display_is_exact() {
             &mut e,
             "M = table([1 2; 3 4], logical([1; 0]), [\"ab\"; \"c\"], 'VariableNames', {'M', 'ok', 's'})"
         ),
-        "\nM =\n\n  2x3 table\n\n    M         ok       s\n    ______    _____    ____\n\n    1    2     true    \"ab\"\n    3    4    false    \"c\"\n"
+        "\nM =\n\n  2×3 table\n\n    M         ok       s\n    ______    _____    ____\n\n    1    2     true    \"ab\"\n    3    4    false    \"c\"\n"
     );
     // A long string shows in full (no preview cut); the column widens.
     let long = "abcdefghijklmnopqrstuvwxyz0123456789ABCD";
@@ -828,18 +828,18 @@ fn display_is_exact() {
             &format!("L = table([\"{long}\"; \"x\"], 'VariableNames', {{'s'}})")
         ),
         format!(
-            "\nL =\n\n  2x1 table\n\n    s\n    {}\n\n    \"{long}\"\n    \"x\"\n",
+            "\nL =\n\n  2×1 table\n\n    s\n    {}\n\n    \"{long}\"\n    \"x\"\n",
             "_".repeat(42)
         )
     );
     assert_eq!(
         output(&mut e, "E = table()"),
-        "\nE =\n\n  0x0 empty table\n"
+        "\nE =\n\n  0×0 empty table\n"
     );
-    assert_eq!(output(&mut e, "disp(E)"), "  0x0 empty table\n");
+    assert_eq!(output(&mut e, "disp(E)"), "  0×0 empty table\n");
     assert_eq!(
         output(&mut e, "Z = table(zeros(0, 1), zeros(0, 1))"),
-        "\nZ =\n\n  0x2 empty table\n"
+        "\nZ =\n\n  0×2 empty table\n"
     );
     // datetime and duration show their text, left-aligned.
     assert_eq!(
@@ -847,7 +847,7 @@ fn display_is_exact() {
             &mut e,
             "D = table(datetime(2024, 1, [1; 2]), hours([1; 10]), 'VariableNames', {'t', 'h'})"
         ),
-        "\nD =\n\n  2x2 table\n\n    t              h\n    ___________    _____\n\n    01-Jan-2024    1 hr\n    02-Jan-2024    10 hr\n"
+        "\nD =\n\n  2×2 table\n\n    t              h\n    ___________    _____\n\n    01-Jan-2024    1 hr\n    02-Jan-2024    10 hr\n"
     );
 }
 
@@ -872,7 +872,7 @@ fn queries_class_and_whos() {
         .find(|l| l.trim_start().starts_with("T "))
         .unwrap();
     assert!(line.contains("table"), "{whos}");
-    assert!(line.contains("3 x 2"), "{whos}");
+    assert!(line.contains("3x2"), "{whos}");
 }
 
 #[test]
@@ -922,7 +922,11 @@ fn readtable_names_types_and_options() {
         "readtable('people.csv', 'Format', '%s%f')",
         "unsupported option 'Format'",
     );
-    fails_with(&mut e, "readtable('nope.csv')", "readtable: unable to open");
+    fails_with(
+        &mut e,
+        "readtable('nope.csv')",
+        "Unable to find or open 'nope.csv'",
+    );
     fails_with(
         &mut e,
         "readtable('book.xlsx')",
@@ -976,9 +980,12 @@ fn writetable_round_trip_and_row_names() {
         fs::read_to_string(dir.path().join("d.csv")).unwrap(),
         "t,m_1,m_2\n01-Jan-2024,1,2\n02-Jan-2024,3,4\n"
     );
-    // Dates stay text in part 1.
+    // The dates come back as dates.
     run(&mut e, "D2 = readtable('d.csv');");
-    check(&mut e, "iscell(D2.t) && isequal(D2.m_2, [2; 4])");
+    check(
+        &mut e,
+        "isdatetime(D2.t) && isequal(D2.t, D.t) && isequal(D2.m_2, [2; 4])",
+    );
     fails_with(
         &mut e,
         "writetable(5, 'x.csv')",
@@ -991,6 +998,124 @@ fn writetable_round_trip_and_row_names() {
     );
 }
 
+/// readtable without options makes datetime and duration variables of
+/// columns that hold only dates or only durations, so the functions on times
+/// work on the table without another step.
+#[test]
+fn readtable_reads_dates_and_durations() {
+    let (mut e, dir) = engine_in_folder();
+    fs::write(
+        dir.path().join("trip.csv"),
+        "time,mark,volts,lap\n\
+         2026-03-02 09:00:10,a,20,00:01:30\n\
+         2026-03-02 09:00:50,b,22,00:02:00\n\
+         2026-03-02 09:01:20,,30,\n\
+         2026-03-02 09:03:05,c,40,01:00:05\n",
+    )
+    .unwrap();
+    run(&mut e, "T = readtable('trip.csv');");
+    check(&mut e, "isdatetime(T.time) && isduration(T.lap)");
+    check(&mut e, "iscellstr(T.mark) && isa(T.volts, 'double')");
+    check(
+        &mut e,
+        "isequal(T.time(1), datetime(2026, 3, 2, 9, 0, 10)) && seconds(T.time(end) - T.time(1)) == 175",
+    );
+    check(&mut e, "isequaln(seconds(T.lap), [90; 120; NaN; 3605])");
+    // Means of 20, 22 and 30 and nothing and 40, one row per minute.
+    run(
+        &mut e,
+        "R = retime(table2timetable(T(:, {'time', 'volts'})), 'minutely', 'mean');",
+    );
+    check(&mut e, "isequaln(R.volts, [21; 30; NaN; 40])");
+    // One text that is no date keeps the column text.
+    fs::write(
+        dir.path().join("mixed.csv"),
+        "when,n\n2026-03-02,1\nlater,2\n",
+    )
+    .unwrap();
+    run(&mut e, "M = readtable('mixed.csv');");
+    check(&mut e, "isequal(M.when, {'2026-03-02'; 'later'})");
+    fs::write(dir.path().join("blank.csv"), "n,when\n1,\n2,\n").unwrap();
+    run(&mut e, "B = readtable('blank.csv');");
+    check(&mut e, "isa(B.when, 'double') && all(isnan(B.when))");
+}
+
+/// A written table comes back with the same classes and values.
+#[test]
+fn written_times_read_back_the_same() {
+    let (mut e, _dir) = engine_in_folder();
+    run(
+        &mut e,
+        "t = datetime(2024, 5, 6, 7, 8, [9; 10; 11]); t(2) = NaT; d = seconds([5; NaN; 3700]); \
+         A = table(t, d, [1.5; 2; NaN], {'x'; 'y'; ''}, 'VariableNames', {'t', 'd', 'v', 's'}); \
+         writetable(A, 'a.csv'); B = readtable('a.csv');",
+    );
+    check(&mut e, "isdatetime(B.t) && isequaln(B.t, A.t)");
+    check(&mut e, "isequaln(B.v, A.v) && isequal(B.s, A.s)");
+    run(
+        &mut e,
+        "d.Format = 'hh:mm:ss'; A.d = d; writetable(A, 'a.csv'); B = readtable('a.csv');",
+    );
+    check(
+        &mut e,
+        "isduration(B.d) && isequaln(seconds(B.d), [5; NaN; 3700])",
+    );
+}
+
+/// Errors a program can act on carry the identifiers that MathWorks' pages
+/// and published code test for, also when a function reports them.
+#[test]
+fn table_and_file_errors_carry_identifiers() {
+    let (mut e, _dir) = engine_in_folder();
+    run(
+        &mut e,
+        "T = table([1; 2], [3; 4], 'VariableNames', {'a', 'b'}, 'RowNames', {'x', 'y'}); \
+         read = @(name) readtable(name);",
+    );
+    let column = "MATLAB:table:UnrecognizedVarName";
+    let row = "MATLAB:table:UnrecognizedRowName";
+    let file = "MATLAB:textio:textio:FileNotFound";
+    let load = "MATLAB:load:couldNotReadFile";
+    let join = "MATLAB:catenate:dimensionMismatch";
+    for (code, identifier) in [
+        ("T.zz", column),
+        ("T{:, 'zz'}", column),
+        ("T(:, 'zz')", column),
+        ("sortrows(T, 'zz')", column),
+        ("T('q', :)", row),
+        ("table([1; 2], [1; 2; 3])", "MATLAB:table:UnequalVarLengths"),
+        ("readtable('nope.csv')", file),
+        ("readtable('nope.csv', 'TextType', 'string')", file),
+        ("readtable('nope.xlsx')", file),
+        ("readmatrix('nope.csv')", file),
+        ("readcell('nope.csv')", file),
+        ("detectImportOptions('nope.csv')", file),
+        ("read('nope.csv')", file),
+        ("load nope.mat", load),
+        ("load('nope')", load),
+        ("s = load('nope.mat')", load),
+        ("load('nope.txt')", load),
+        ("[1 2; 3]", join),
+        ("[[1; 2], [1 2 3]]", join),
+        ("horzcat([1; 2], [1 2 3])", join),
+        ("[{1; 2}, {1}]", join),
+        ("[\"a\"; \"b\" \"c\"]", join),
+        // The text of a user's own error decides nothing.
+        ("error('Unrecognized table variable name ''zz''.')", ""),
+    ] {
+        run(
+            &mut e,
+            &format!("id = 'none'; try, {code}; catch err, id = err.identifier; end"),
+        );
+        check(&mut e, &format!("strcmp(id, '{identifier}')"));
+    }
+    fails_with(
+        &mut e,
+        "load('nope.mat')",
+        "Unable to read file 'nope.mat'. No such file or directory.",
+    );
+}
+
 #[test]
 fn unsupported_and_error_cases() {
     let (mut e, _dir) = engine_in_folder();
@@ -998,12 +1123,12 @@ fn unsupported_and_error_cases() {
     fails_with(
         &mut e,
         "save('t.mat', 'T')",
-        "save: table variables cannot be saved yet",
+        "save: 'T' has the class table, which MAT files cannot hold yet; use writetable",
     );
     fails_with(
         &mut e,
         "save('t.mat', 'T', '-v7.3')",
-        "save: table variables cannot be saved yet",
+        "save: 'T' has the class table, which MAT files cannot hold yet; use writetable",
     );
     fails_with(
         &mut e,
@@ -1294,5 +1419,25 @@ fn horizontal_concatenation_aligns_row_names() {
     check(
         &mut e,
         "isequal(M.Properties.RowNames, {'c'; 'a'; 'b'}) && isequal(M.x, [3; 1; 2]) && isequal(M.y, [30; 10; 20])",
+    );
+}
+
+#[test]
+fn row_mask_deletion_and_reordered_named_gather_preserve_source_and_shape() {
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "v=reshape(1:12,6,2); b=v>4; z=v+1i*v; T=table(v,b,z,'RowNames',{'a','b','c','d','e','f'}); U=T; T([4 2 2 6],:)=[];",
+    );
+    check(
+        &mut e,
+        "isequal(T.v,v([1 3 5],:)) && isequal(T.b,b([1 3 5],:)) && isequal(T.z,z([1 3 5],:))",
+    );
+    run(&mut e, "Q=U({'f','a','e','f'},:);");
+    check(&mut e, "isequal(Q.v,v([6 1 5 6],:)) && isequal(U.v,v)");
+    assert!(
+        e.execute("U({'f','unknown','missing'},:);")
+            .unwrap_err()
+            .contains("unknown")
     );
 }

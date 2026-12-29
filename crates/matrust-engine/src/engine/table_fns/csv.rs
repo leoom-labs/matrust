@@ -1,6 +1,7 @@
 //! readtable / writetable for delimited text. readtable takes readcell's
 //! cell grid (same delimiter detection, quoting, number parsing and empty
-//! fields) and turns its columns into variables; writetable builds the cell
+//! fields) and turns its columns into variables (columns of dates or
+//! durations into datetime and duration ones); writetable builds the cell
 //! grid writecell writes (same number text and quoting rules).
 use super::super::{Engine, Value};
 use super::{text_scalar, tvalue};
@@ -156,7 +157,7 @@ impl Engine {
         };
         let height = rows - first;
         let mut columns = Vec::with_capacity(cols);
-        for c in 0..cols {
+        for (c, name) in names.iter().enumerate() {
             self.check_cancel()?;
             let items = (first..rows)
                 .map(|r| at(r, c))
@@ -166,19 +167,31 @@ impl Engine {
                 Array::Str(_) => true,
                 _ => false,
             });
-            columns.push(if numeric {
+            let texts: Vec<Option<String>> = if numeric {
+                Vec::new()
+            } else {
+                items.iter().map(|a| cell_text(a)).collect()
+            };
+            let times = if numeric {
+                None
+            } else {
+                crate::engine::import_options::time_column(self, name, &texts)?
+            };
+            columns.push(if let Some(times) = times {
+                times
+            } else if numeric {
                 let data = items
                     .iter()
                     .map(|a| a.as_numeric().map_or(f64::NAN, |m| m.data()[0]))
                     .collect();
                 Matrix::from_column_vec(height, 1, data)?.into()
             } else if strings {
-                let data = items.iter().map(|a| cell_text(a).map(Arc::from)).collect();
+                let data = texts.into_iter().map(|t| t.map(Arc::from)).collect();
                 Array::Str(StringArray::new(height, 1, data)?)
             } else {
                 let mut slots = Vec::with_capacity(height);
-                for a in &items {
-                    let text = cell_text(a).unwrap_or_default();
+                for text in texts {
+                    let text = text.unwrap_or_default();
                     slots.push(Arc::new(Array::from(if text.is_empty() {
                         CharacterRow::from_column_major(0, 0, Vec::new(), &self.cancel)?
                     } else {

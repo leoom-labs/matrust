@@ -210,13 +210,7 @@ pub fn debug_hover_lookup(engine: &Engine, expr: &str) -> Option<DebugHoverValue
         .map(usize::to_string)
         .collect::<Vec<_>>()
         .join("x");
-    let class = if current.is_complex() {
-        "double (complex)".to_owned()
-    } else if let Some(c) = super::sparse_fns::whos_class(&current) {
-        c.to_owned()
-    } else {
-        super::lang_more::lng_class(&current).into_owned()
-    };
+    let class = marked_class(&current);
     let header = format!("{expr}: {size} {class}");
     let mut truncated = false;
     let raw = if current.is_nd() {
@@ -582,6 +576,18 @@ pub fn debug_stack(engine: &Engine) -> DebugStack {
     DebugStack { frames, selected }
 }
 
+/// The class of a variable, with a mark when it is complex or sparse.
+fn marked_class(array: &crate::Array) -> String {
+    let class = super::lang_more::lng_class(array);
+    if array.is_complex() {
+        format!("{class} (complex)")
+    } else if matches!(array, crate::Array::Sparse(_)) {
+        format!("{class} (sparse)")
+    } else {
+        class.into_owned()
+    }
+}
+
 /// Read-only list of variables (name, size, class) in the selected workspace.
 pub fn debug_variables(engine: &Engine) -> Vec<DebugVariable> {
     engine
@@ -589,13 +595,7 @@ pub fn debug_variables(engine: &Engine) -> Vec<DebugVariable> {
         .into_iter()
         .map(|(name, array)| {
             let size = array.dims().into_owned();
-            let class = if array.is_complex() {
-                "double (complex)".to_owned()
-            } else if let Some(c) = super::sparse_fns::whos_class(&array) {
-                c.to_owned()
-            } else {
-                super::lang_more::lng_class(&array).into_owned()
-            };
+            let class = marked_class(&array);
             DebugVariable { name, size, class }
         })
         .collect()
@@ -1414,14 +1414,8 @@ pub(super) fn debug_error(
             format!("Error: {}", text.strip_prefix("Error: ").unwrap_or(&text)),
         )?;
     }
-    match debug_event(engine, kind, &id, at, out) {
-        Err(e) if e == QUIT && kind == "error" && !engine.debug.cancelled => {
-            engine.debug.quitting = false;
-            engine.debug.rearm();
-            Ok(())
-        }
-        result => result,
-    }
+    // The message was shown at the stop, so dbquit does not repeat it.
+    debug_event(engine, kind, &id, at, out)
 }
 
 #[cold]

@@ -1,10 +1,57 @@
 //! Shared typed navigation, with numeric leaves delegated to the rooted editor.
 use super::*;
 use crate::theme::ThemedScrollArea;
-use matrust::{Array, GraphicsKind};
+use matrust::{Array, GraphicsKind, display_format::DisplayFormat};
 
 const MAX_DEPTH: usize = 16;
 const ROW_HEIGHT: f32 = 24.;
+/// The one field an object of a user class is stored in; its content is internal.
+const OBJECT_FIELD: &str = "MatRustHandle";
+
+/// The value one step further in: the content of a cell or a field of a struct.
+fn child(value: &Array, index: usize) -> Option<&Array> {
+    match value {
+        Array::Cell(cell) => cell.get_linear(index).ok().map(|v| v.as_ref()),
+        Array::Struct(s) => s.slot(index).ok().map(|v| v.as_ref()),
+        _ => None,
+    }
+}
+/// The index of an element as it is written in code: `(3)`, or `(2,1)` in a matrix.
+fn position(rows: usize, cols: usize, element: usize) -> String {
+    if rows == 1 || cols == 1 {
+        format!("({})", element + 1)
+    } else {
+        format!("({},{})", element % rows + 1, element / rows + 1)
+    }
+}
+/// The name of that step in the breadcrumb.
+fn step_name(value: &Array, index: usize) -> Option<String> {
+    match value {
+        Array::Cell(cell) => Some(format!(
+            "Cell {{{},{}}}",
+            index % cell.rows() + 1,
+            index / cell.rows() + 1
+        )),
+        Array::Struct(s) => {
+            let element = index / s.field_count().max(1);
+            let field = s.field_names().get(index % s.field_count().max(1))?;
+            let place = if s.len() == 1 {
+                String::new()
+            } else {
+                position(s.rows(), s.cols(), element)
+            };
+            Some(format!("{place}.{field}"))
+        }
+        _ => None,
+    }
+}
+/// A struct with something in it to open.
+fn as_open_struct(value: &Array) -> Option<&matrust::StructArray> {
+    match value {
+        Array::Struct(s) if s.slot_count() != 0 && s.field_names() != [OBJECT_FIELD] => Some(s),
+        _ => None,
+    }
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -16,7 +63,7 @@ pub(super) struct State {
     changed: bool,
     action_frame: Option<u64>,
     /// `disp` text of the last text-only value (tables, structs, ...), per snapshot.
-    text: Option<(Array, String)>,
+    text: Option<(Array, DisplayFormat, Preview)>,
 }
 impl State {
     pub(super) fn reset_navigation(&mut self) {
@@ -53,10 +100,23 @@ impl State {
     fn leaf<'a>(&self, root: &'a Array) -> Option<&'a Array> {
         let mut leaf = root;
         for &index in self.path.iter().take(MAX_DEPTH) {
-            let Array::Cell(cell) = leaf else { return None };
-            leaf = cell.get_linear(index).ok()?.as_ref();
+            leaf = child(leaf, index)?;
         }
         Some(leaf)
+    }
+    /// The grid can only write to variables and cells, so a value inside a struct is shown.
+    fn inside_struct(&self, root: &Array) -> bool {
+        let mut value = root;
+        for &index in self.path.iter().take(MAX_DEPTH) {
+            if matches!(value, Array::Struct(_)) {
+                return true;
+            }
+            let Some(next) = child(value, index) else {
+                return false;
+            };
+            value = next;
+        }
+        false
     }
     fn show(
         &mut self,
@@ -64,6 +124,7 @@ impl State {
         name: &str,
         root: &Array,
         figures: &BTreeMap<u32, Figure>,
+        format: DisplayFormat,
         enabled: bool,
     ) -> Option<(Array, Vec<usize>)> {
         self.sync(name, root);
@@ -86,25 +147,15 @@ impl State {
                 }
                 let mut value = root;
                 for (depth, &index) in self.path.iter().enumerate() {
-                    let Array::Cell(cell) = value else { break };
-                    ui.label("/");
-                    if ui
-                        .add(
-                            egui::Button::new(format!(
-                                "Cell {{{},{}}}",
-                                index % cell.rows() + 1,
-                                index / cell.rows() + 1
-                            ))
-                            .frame(false),
-                        )
-                        .clicked()
-                    {
-                        truncate = Some(depth + 1);
-                    }
-                    let Ok(child) = cell.get_linear(index) else {
+                    let (Some(name), Some(next)) = (step_name(value, index), child(value, index))
+                    else {
                         break;
                     };
-                    value = child.as_ref();
+                    ui.label("/");
+                    if ui.add(egui::Button::new(name).frame(false)).clicked() {
+                        truncate = Some(depth + 1);
+                    }
+                    value = next;
                 }
             });
         });
@@ -123,6 +174,19 @@ impl State {
             self.first = 1;
             return None;
         };
+        if let Some(s) = as_open_struct(value) {
+            let enabled = enabled && self.path.len() < MAX_DEPTH;
+            if let Some(index) = struct_view(ui, s, &self.path, enabled)
+                && !ui.ctx().will_discard()
+            {
+                self.open_cell(index, frame);
+            }
+            return None;
+        }
+        if self.inside_struct(root) {
+            self.text_view(ui, value, format);
+            return None;
+        }
         if value.is_numeric_array()
             || matches!(value, Array::Character(_) | Array::Typed(_) | Array::Str(_))
             || matches!(value, Array::Table(t) if !t.is_timetable())
@@ -130,7 +194,7 @@ impl State {
             return Some((value.clone(), self.path.clone()));
         }
         if text_only(value) {
-            self.text_view(ui, value);
+            self.text_view(ui, value, format);
             return None;
         }
         if let Array::Cell(cell) = value {
@@ -359,33 +423,109 @@ fn text_only(value: &Array) -> bool {
             | Array::Duration(_)
             | Array::Sparse(_)
             | Array::Handle(_)
+            | Array::Sym(_)
     ) || matches!(value, Array::Table(t) if t.is_timetable())
 }
 /// Above this the preview would stall the UI thread; `head` shows part of it.
 const TEXT_PREVIEW_BYTES: usize = 8 << 20;
+// Long lines are split at UTF-8 boundaries so a single visible label cannot
+// make egui shape an entire multi-megabyte value.
+const LINE_BYTES: usize = 512;
+
+enum Preview {
+    Grid(TextGrid),
+    Lines {
+        text: String,
+        offsets: Vec<usize>,
+        columns: usize,
+    },
+}
+
+impl Preview {
+    fn new(value: &Array, format: &DisplayFormat) -> Self {
+        let too_large = "Too large to preview here. Inspect a smaller slice in the Command Window.";
+        let text = if value.bytes() > TEXT_PREVIEW_BYTES {
+            too_large.into()
+        } else if let Array::Sym(s) = value {
+            // Array::bytes counts only the shared handles. Limit expression
+            // work separately before printing, including repeated subtrees.
+            let budget = s
+                .data
+                .iter()
+                .try_fold(65_536usize, |left, e| left.checked_sub(e.size()));
+            if budget.is_none() {
+                too_large.into()
+            } else {
+                // This printer also supports N-D symbolic arrays.
+                let body = matrust::display_format::sym_body_with_prefs(
+                    s,
+                    &Default::default(),
+                    matsym::float::DEFAULT_DIGITS,
+                );
+                if body.len() > format.max_bytes {
+                    too_large.into()
+                } else {
+                    body
+                }
+            }
+        } else {
+            match matrust::display_format::disp(value, format) {
+                Ok(Some(text)) => text,
+                Ok(None) => "Empty value; no elements.".into(),
+                Err(e) => format!("Cannot display this value: {e}"),
+            }
+        };
+        if matches!(value, Array::Table(_))
+            && let Some(grid) = text_grid(&text)
+        {
+            return Self::Grid(grid);
+        }
+        Self::lines(text)
+    }
+
+    fn lines(text: String) -> Self {
+        let mut offsets = vec![0];
+        let mut columns = 0;
+        let mut start = 0;
+        while start < text.len() {
+            let end = text.floor_char_boundary((start + LINE_BYTES).min(text.len()));
+            let chunk = &text[start..end];
+            let line = chunk.split_once('\n').map_or(chunk, |(line, _)| line);
+            columns = columns.max(line.chars().count());
+            start += line.len();
+            if text.as_bytes().get(start) == Some(&b'\n') {
+                start += 1;
+            }
+            offsets.push(start);
+        }
+        Self::Lines {
+            text,
+            offsets,
+            columns,
+        }
+    }
+}
+
 impl State {
-    fn text_view(&mut self, ui: &mut egui::Ui, value: &Array) {
-        if !self
+    fn preview(&mut self, value: &Array, mut format: DisplayFormat) -> &Preview {
+        // The horizontal scrollbar replaces Command Window column paging.
+        // Resizing the console alone should not invalidate the cached grid.
+        format.width = 10_000;
+        format.max_bytes = format.max_bytes.min(DisplayFormat::default().max_bytes);
+        if self
             .text
             .as_ref()
-            .is_some_and(|(v, _)| v.same_snapshot(value))
+            .is_some_and(|(v, f, _)| *f != format || !v.same_snapshot(value))
         {
-            let text = if value.bytes() > TEXT_PREVIEW_BYTES {
-                "Too large to preview here. Show part of it in the Command Window, e.g. head(T)."
-                    .into()
-            } else {
-                let fmt = matrust::display_format::DisplayFormat {
-                    width: 10_000,
-                    ..Default::default()
-                };
-                match matrust::display_format::disp(value, &fmt) {
-                    Ok(Some(text)) => text,
-                    Ok(None) => "Empty value; no elements.".into(),
-                    Err(e) => format!("Cannot display this value: {e}"),
-                }
-            };
-            self.text = Some((value.clone(), text));
+            self.text = None;
         }
+        &self
+            .text
+            .get_or_insert_with(|| (value.clone(), format, Preview::new(value, &format)))
+            .2
+    }
+
+    fn text_view(&mut self, ui: &mut egui::Ui, value: &Array, format: DisplayFormat) {
         let muted = tokens::palette(ui.ctx()).text_muted;
         ui.label(
             egui::RichText::new(
@@ -393,19 +533,32 @@ impl State {
             )
             .color(muted),
         );
-        let text = self.text.as_ref().map_or("", |(_, t)| t.as_str());
-        if matches!(value, Array::Table(_))
-            && let Some(grid) = text_grid(text)
-        {
-            grid_view(ui, &grid);
-            return;
+        match self.preview(value, format) {
+            Preview::Grid(grid) => grid_view(ui, grid),
+            Preview::Lines {
+                text,
+                offsets,
+                columns,
+            } => {
+                let font = egui::TextStyle::Monospace.resolve(ui.style());
+                let width = ui.fonts_mut(|f| f.glyph_width(&font, '0')) * *columns as f32;
+                let height = ui.text_style_height(&egui::TextStyle::Monospace);
+                ui.spacing_mut().item_spacing.y = 0.;
+                egui::ScrollArea::both()
+                    .id_salt("typed_text")
+                    .auto_shrink([false, false])
+                    .show_rows_themed(ui, height, offsets.len() - 1, |ui, rows| {
+                        ui.set_min_width(width);
+                        for row in rows {
+                            let line =
+                                text[offsets[row]..offsets[row + 1]].trim_end_matches(['\r', '\n']);
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(line).monospace()).extend(),
+                            );
+                        }
+                    });
+            }
         }
-        egui::ScrollArea::both()
-            .id_salt("typed_text")
-            .auto_shrink([false, false])
-            .show_themed(ui, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(text).monospace()).extend());
-            });
     }
 }
 
@@ -422,6 +575,11 @@ pub(super) struct TextGrid {
 }
 
 pub(super) fn text_grid(text: &str) -> Option<TextGrid> {
+    // Bound parsing and cell allocations. Wide or very large timetables
+    // keep their full formatted contents in the virtualized text view.
+    if text.len() > 512 * 1024 || text.lines().any(|l| l.len() > LINE_BYTES) {
+        return None;
+    }
     let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
     let rule = |c: char| c == '_' || c == '-';
     let dash = lines
@@ -451,6 +609,9 @@ pub(super) fn text_grid(text: &str) -> Option<TextGrid> {
         .iter()
         .filter(|l| l.iter().any(|c| !c.is_whitespace()))
         .collect();
+    if body.len().saturating_mul(runs.len() + 1) > 65_536 {
+        return None;
+    }
     let first = runs[0].0;
     let names = body
         .iter()
@@ -529,6 +690,13 @@ fn grid_view(ui: &mut egui::Ui, grid: &TextGrid) {
                 let mut x = rect.left();
                 for (k, cell) in cells.iter().enumerate() {
                     let w = widths[k];
+                    if x > ui.clip_rect().right() {
+                        break;
+                    }
+                    if x + w < ui.clip_rect().left() {
+                        x += w;
+                        continue;
+                    }
                     let text = if index == 0 {
                         cell.to_uppercase()
                     } else {
@@ -557,6 +725,135 @@ fn grid_view(ui: &mut egui::Ui, grid: &TextGrid) {
                 }
             }
         });
+}
+/// A struct as a table: the fields of a single struct below each other, of an
+/// array one row per element and one column per field. Returns the slot to open.
+fn struct_view(
+    ui: &mut egui::Ui,
+    value: &matrust::StructArray,
+    path: &[usize],
+    enabled: bool,
+) -> Option<usize> {
+    const COLUMN: f32 = 144.;
+    let p = tokens::palette(ui.ctx());
+    let mono = egui::FontId::monospace(tokens::CODE);
+    let digit = ui.fonts_mut(|f| f.glyph_width(&mono, '0'));
+    let wide = |chars: usize| chars as f32 * digit + 2. * tokens::M;
+    let names = value.field_names();
+    let single = value.len() == 1;
+    let longest = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
+    ui.label(
+        egui::RichText::new(
+            "Double-click a value to open it. Change values with commands in the Command Window.",
+        )
+        .color(p.text_muted),
+    );
+    ui.add_space(tokens::XS);
+    ui.spacing_mut().item_spacing.y = 0.;
+    // The first column holds the names of the rows, the others can be opened.
+    let first = if single {
+        wide(longest.max("Field".len()))
+    } else {
+        wide(position(value.rows(), value.cols(), value.len() - 1).len())
+    };
+    let columns: Vec<f32> = if single {
+        vec![(ui.available_width() - first - tokens::L).max(COLUMN)]
+    } else {
+        names
+            .iter()
+            .map(|n| wide(n.chars().count()).max(COLUMN))
+            .collect()
+    };
+    let total = first + columns.iter().sum::<f32>();
+    let rows = if single { names.len() } else { value.len() };
+    let mut open = None;
+    egui::ScrollArea::both()
+        .id_salt(("struct_view", path))
+        .auto_shrink([false, false])
+        .show_rows_themed(ui, ROW_HEIGHT, rows + 1, |ui, range| {
+            for index in range {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(total, ROW_HEIGHT), egui::Sense::hover());
+                let text = |x: f32, width: f32, text: String, color| {
+                    let cell = egui::Rect::from_min_size(
+                        egui::pos2(x, rect.top()),
+                        egui::vec2(width - tokens::XS, ROW_HEIGHT),
+                    );
+                    ui.painter()
+                        .with_clip_rect(cell.intersect(ui.clip_rect()))
+                        .text(
+                            egui::pos2(x + tokens::M, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            text,
+                            mono.clone(),
+                            color,
+                        );
+                };
+                let head = match index.checked_sub(1) {
+                    None if single => "Field".to_owned(),
+                    None => String::new(),
+                    Some(row) if single => names[row].clone(),
+                    Some(row) => position(value.rows(), value.cols(), row),
+                };
+                text(rect.left(), first, head, p.text_muted);
+                let mut x = rect.left() + first;
+                for (k, &width) in columns.iter().enumerate() {
+                    let left = x;
+                    x += width;
+                    if left > ui.clip_rect().right() || x < ui.clip_rect().left() {
+                        continue;
+                    }
+                    let Some(row) = index.checked_sub(1) else {
+                        let name = if single { "Value" } else { &names[k] };
+                        text(left, width, name.to_owned(), p.text_muted);
+                        continue;
+                    };
+                    let slot = if single { row } else { row * names.len() + k };
+                    let Ok(content) = value.slot(slot) else {
+                        continue;
+                    };
+                    let cell = egui::Rect::from_min_size(
+                        egui::pos2(left, rect.top()),
+                        egui::vec2(width, ROW_HEIGHT),
+                    );
+                    let response = ui.interact(
+                        cell,
+                        ui.id().with(("slot", slot)),
+                        if enabled {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+                    let shown = workspace_tools::value_preview(content);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &shown)
+                    });
+                    let visuals = ui.style().interact(&response);
+                    if enabled && (response.hovered() || response.has_focus()) {
+                        ui.painter().rect_filled(
+                            cell.shrink(1.),
+                            visuals.corner_radius,
+                            visuals.weak_bg_fill,
+                        );
+                    }
+                    text(left, width, shown, p.text);
+                    if response.double_clicked()
+                        || (response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
+                        open = Some(slot);
+                    }
+                }
+                if index == 0 {
+                    ui.painter().hline(
+                        rect.x_range(),
+                        rect.bottom() - 0.5,
+                        egui::Stroke::new(1., p.hairline),
+                    );
+                }
+            }
+        });
+    open
 }
 fn graphics_kind(kind: GraphicsKind) -> &'static str {
     match kind {
@@ -598,13 +895,10 @@ impl Workspace {
             return;
         };
         let mut open = true;
-        // Plan section 9: no collapse control, 16 px padding, and never larger
-        // than the window (1024x640 keeps the bars and status line visible).
+        // Limit restored sizes too, including after changing desktop zoom.
         let screen = ctx.content_rect();
-        let size = egui::vec2(
-            900f32.min(screen.width() - 96.).max(320.),
-            440f32.min(screen.height() - 160.).max(200.),
-        );
+        let limit = (screen.size() - egui::vec2(16., 16.)).max(egui::Vec2::splat(1.));
+        let size = egui::vec2(900., 440.).min(limit);
         let title = format!("Variable Editor — {name}");
         egui::Window::new(title.as_str())
             .id(egui::Id::new("variable_editor"))
@@ -613,13 +907,16 @@ impl Workspace {
             .collapsible(false)
             .title_bar(false)
             .frame(dialog_windows::dialog_frame(ctx))
+            .min_size(egui::vec2(360., 320.).min(limit))
+            .max_size(limit)
             .default_size(size)
             .show(ctx, |ui| {
-                dialog_windows::window_chrome(ui, &title, Some(&mut open), |ui| {
+                self.numeric_editor.close_id = Some(ui.id().with("window_chrome_close"));
+                let body = |ui: &mut egui::Ui| {
                     ui.label(format!(
-                        "{} rows × {} columns · {}",
-                        matrix.rows(),
-                        matrix.cols(),
+                        "{} × {} · {}",
+                        apps::count(matrix.rows(), "row"),
+                        apps::count(matrix.cols(), "column"),
                         workspace_type_label(&matrix)
                     ));
                     let enabled = !self.busy && !self.file_action_pending() && !self.allow_close;
@@ -630,10 +927,14 @@ impl Workspace {
                     {
                         self.typed_inspector.sync(&name, &matrix);
                         self.numeric_variable_ui(ui, &name, &matrix, &matrix, vec![], enabled);
-                    } else if let Some((leaf, path)) =
-                        self.typed_inspector
-                            .show(ui, &name, &matrix, &self.all_figures, enabled)
-                    {
+                    } else if let Some((leaf, path)) = self.typed_inspector.show(
+                        ui,
+                        &name,
+                        &matrix,
+                        &self.all_figures,
+                        self.display_format,
+                        enabled && !self.numeric_editor.has_draft(),
+                    ) {
                         self.numeric_variable_ui(ui, &name, &matrix, &leaf, path, enabled);
                     } else {
                         self.numeric_editor.invalidate(false);
@@ -654,12 +955,130 @@ impl Workspace {
                             ctx.request_repaint();
                         }
                     }
+                };
+                // Keep Close accessible even when a long breadcrumb or an
+                // expanded replacement form leaves little space for the grid.
+                dialog_windows::window_chrome(ui, &title, Some(&mut open), |ui| {
+                    egui::ScrollArea::both()
+                        .id_salt("variable_editor_body")
+                        .auto_shrink([false, false])
+                        .min_scrolled_width(0.)
+                        .min_scrolled_height(0.)
+                        .scroll_source(
+                            egui::scroll_area::ScrollSource::SCROLL_BAR
+                                | egui::scroll_area::ScrollSource::MOUSE_WHEEL,
+                        )
+                        .show_themed(ui, body);
                 })
             });
-        if !open {
-            self.editing_variable = None;
-            self.numeric_editor.invalidate(false);
-            self.typed_inspector = Default::default();
+        if !ctx.will_discard() {
+            if !open {
+                self.request_variable_editor_close();
+            }
+            self.numeric_editor.edit_failed = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    fn body(preview: &Preview) -> &str {
+        let Preview::Lines { text, .. } = preview else {
+            panic!("expected plain text")
+        };
+        text
+    }
+
+    #[test]
+    fn symbolic_values_use_read_only_text_and_refresh_on_rebind() {
+        let mut state = State::default();
+        let symbol = Array::Sym(matsym::SymArray::scalar(matsym::Expr::sym("x")));
+        assert!(text_only(&symbol));
+        assert_eq!(body(state.preview(&symbol, Default::default())).trim(), "x");
+        let pair = Array::Sym(matsym::SymArray::row(vec![
+            matsym::Expr::sym("y"),
+            matsym::Expr::int(2),
+        ]));
+        assert_eq!(
+            body(state.preview(&pair, Default::default())).trim(),
+            "[y, 2]"
+        );
+    }
+
+    #[test]
+    fn read_only_preview_follows_session_precision_without_reformatting_every_frame() {
+        use matrust::sparse::{SparseMatrix, SparseValues};
+        let value = Array::Sparse(
+            SparseMatrix::from_parts(
+                1,
+                1,
+                vec![0, 1],
+                vec![0],
+                SparseValues::Double(vec![1.23456789]),
+            )
+            .unwrap(),
+        );
+        let mut state = State::default();
+        let fmt = DisplayFormat::default();
+        let short = body(state.preview(&value, fmt));
+        assert!(!short.contains("1.234567"));
+        let ptr = short.as_ptr();
+        assert_eq!(body(state.preview(&value.clone(), fmt)).as_ptr(), ptr);
+        let long = body(state.preview(&value, DisplayFormat { long: true, ..fmt }));
+        assert!(long.contains("1.234567"));
+    }
+
+    #[test]
+    fn timetable_grid_is_reused_after_command_window_resize() {
+        use matrust::{DurationArray, Matrix, TableArray, table_array::TableParts};
+        let mut parts = TableParts::new(
+            vec!["Height".into()],
+            vec![Array::Numeric(Matrix::scalar(12.))],
+            1,
+        );
+        parts.row_times = Some(Array::Duration(
+            DurationArray::new(1, 1, vec![0.], "hh:mm:ss").unwrap(),
+        ));
+        let table = Array::Table(TableArray::new(parts).unwrap());
+        assert!(text_only(&table));
+        let mut state = State::default();
+        let fmt = DisplayFormat::default();
+        let Preview::Grid(first) = state.preview(&table, fmt) else {
+            panic!("missing timetable grid")
+        };
+        assert_eq!(first.rows.len(), 1);
+        assert_eq!(first.header[1], "Height");
+        let rows = first.rows.as_ptr();
+        let Preview::Grid(next) = state.preview(&table, DisplayFormat { width: 80, ..fmt }) else {
+            panic!("lost timetable grid")
+        };
+        assert_eq!(rows, next.rows.as_ptr());
+    }
+
+    #[test]
+    fn oversized_rows_are_indexed_without_splitting_utf8_or_losing_text() {
+        let text = format!(
+            "first\n\n{}🌏{}\nlast",
+            "a".repeat(LINE_BYTES - 1),
+            "é".repeat(20_000)
+        );
+        let Preview::Lines { text, offsets, .. } = Preview::lines(text) else {
+            unreachable!()
+        };
+        let lines = offsets
+            .windows(2)
+            .map(|w| &text[w[0]..w[1]])
+            .collect::<Vec<_>>();
+        assert_eq!(&lines[..2], &["first\n", "\n"]);
+        assert_eq!(lines.last(), Some(&"last"));
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.trim_end_matches('\n').len() <= LINE_BYTES)
+        );
+        assert_eq!(lines.concat(), text);
+        assert!(text_grid(&format!("a\n_\n{text}")).is_none());
     }
 }

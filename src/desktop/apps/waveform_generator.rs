@@ -5,8 +5,9 @@ use super::ber_analysis::{
 use super::{
     App, AppKind, Host, Outputs, Request, Runner, Snapshot, field, name_field, number, short,
 };
+use crate::egui;
+use crate::response_plot::BoxZoom;
 use crate::{theme::ThemedScrollArea, toolkits::Action};
-use eframe::egui;
 use matrust::Array;
 use std::sync::{
     Arc, Mutex,
@@ -430,6 +431,7 @@ pub struct WaveformGenerator {
     pub running: bool,
     launch_pending: AtomicBool,
     pub stop_requested: bool,
+    pub generate_requested: bool,
 }
 impl Default for WaveformGenerator {
     fn default() -> Self {
@@ -445,10 +447,61 @@ impl Default for WaveformGenerator {
             running: false,
             launch_pending: AtomicBool::new(false),
             stop_requested: false,
+            generate_requested: false,
         }
     }
 }
+/// The unit in which a time of `longest` seconds has one to three digits
+/// before the point, and how many of it make a second.
+fn time_unit(longest: f64) -> (&'static str, f64) {
+    [("s", 1.), ("ms", 1e3), ("µs", 1e6), ("ns", 1e9)]
+        .into_iter()
+        // A hair below one: 1 ms must not come out as 1000 µs.
+        .find(|(_, per_second)| longest == 0. || longest * per_second >= 1. - 1e-9)
+        .unwrap_or(("ps", 1e12))
+}
+
+impl Chart {
+    /// The curves over time in a unit that fits, and the name of the axis.
+    fn over_time(&self) -> (String, Vec<Vec<[f64; 2]>>) {
+        let longest = self
+            .series
+            .iter()
+            .flatten()
+            .map(|p| p[0].abs())
+            .filter(|t| t.is_finite())
+            .fold(0., f64::max);
+        let (unit, per_second) = time_unit(longest);
+        let series = self
+            .series
+            .iter()
+            .map(|s| s.iter().map(|&[t, y]| [t * per_second, y]).collect())
+            .collect();
+        (format!("Time ({unit})"), series)
+    }
+}
+
 impl WaveformGenerator {
+    /// Generate and Stop, beside the tabs: the column of the inputs is longer
+    /// than most windows, and the button must not hide at its end.
+    fn run_buttons(&mut self, ui: &mut egui::Ui) {
+        let tall = egui::vec2(0., crate::tokens::CONTROL);
+        if ui
+            .add_enabled(
+                !self.running,
+                egui::Button::new("Generate waveform").min_size(tall),
+            )
+            .clicked()
+        {
+            self.generate_requested = true;
+        }
+        if ui
+            .add_enabled(self.running, egui::Button::new("Stop").min_size(tall))
+            .clicked()
+        {
+            self.stop_requested = true;
+        }
+    }
     pub fn start(&mut self, ws: &Snapshot) -> Result<(), String> {
         let s = self.spec.capture(ws)?;
         build_script(&s, &self.names)?;
@@ -607,21 +660,23 @@ impl App for WaveformGenerator {
                 ));
             });
         }
-        egui::ComboBox::from_id_salt("pulse")
-            .selected_text(match self.spec.pulse {
-                Pulse::None => "None",
-                Pulse::Raised => "Raised cosine",
-                Pulse::Root => "Root raised cosine",
-            })
-            .show_ui(ui, |ui| {
-                for (p, l) in [
-                    (Pulse::None, "None"),
-                    (Pulse::Raised, "Raised cosine"),
-                    (Pulse::Root, "Root raised cosine"),
-                ] {
-                    ui.selectable_value(&mut self.spec.pulse, p, l);
-                }
-            });
+        field(ui, "Pulse shape", |ui| {
+            egui::ComboBox::from_id_salt("pulse")
+                .selected_text(match self.spec.pulse {
+                    Pulse::None => "None",
+                    Pulse::Raised => "Raised cosine",
+                    Pulse::Root => "Root raised cosine",
+                })
+                .show_ui(ui, |ui| {
+                    for (p, l) in [
+                        (Pulse::None, "None"),
+                        (Pulse::Raised, "Raised cosine"),
+                        (Pulse::Root, "Root raised cosine"),
+                    ] {
+                        ui.selectable_value(&mut self.spec.pulse, p, l);
+                    }
+                });
+        });
         if self.spec.pulse != Pulse::None {
             field(ui, "Rolloff", |ui| {
                 ui.add(
@@ -667,78 +722,91 @@ impl App for WaveformGenerator {
                 ui.add(egui::DragValue::new(v).range(lo..=hi).speed(0.1));
             });
         }
-        super::expression_message(ui, self.spec.validate());
-        if ui
-            .add_enabled(!self.running, egui::Button::new("Generate waveform"))
-            .clicked()
-        {
-            self.error = self.start(ws).err();
-            if self.running {
-                ui.ctx().request_repaint();
-            }
-        }
-        if ui
-            .add_enabled(self.running, egui::Button::new("Stop"))
-            .clicked()
-        {
-            self.stop_requested = true;
-        }
-        super::expression_message(ui, self.error.clone().map_or(Ok(()), Err));
     }
     fn main_caption(&self) -> &'static str {
         "WAVEFORM"
     }
     fn main_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
+        super::tab_row(ui, |ui| {
             for (i, s) in ["Time", "Spectrum", "Constellation", "Eye"]
                 .iter()
                 .enumerate()
             {
                 ui.selectable_value(&mut self.view, i, *s);
             }
+            self.run_buttons(ui);
         });
+        // A run with a value that is not allowed ends with the same message.
+        let invalid = self.spec.validate().err();
+        let failed = self.error.clone().filter(|e| Some(e) != invalid.as_ref());
+        for error in invalid.into_iter().chain(failed) {
+            super::expression_message(ui, Err(error));
+        }
+        ui.add_space(crate::tokens::S);
         let Some(r) = &self.current else {
-            ui.label("Generate a waveform to inspect it.");
+            crate::tokens::helper(ui, "Generate a waveform to inspect it.");
             return;
         };
-        let indices: Vec<usize> = match self.view {
-            0 => vec![0],
-            1 => vec![1],
-            2 => vec![2],
-            _ => vec![3, 4],
+        // The scatter plot is one figure, the eye diagram one of two axes.
+        let mut charts: Vec<(usize, &Chart)> = match self.view {
+            3 => r.charts.iter().enumerate().skip(3).take(2).collect(),
+            view => r.charts.get(view).map(|c| (view, c)).into_iter().collect(),
         };
+        // The in-phase part first, as everywhere in the app.
+        charts.sort_by_key(|(_, c)| c.title.contains("Quadrature"));
         let accent = crate::tokens::palette(ui.ctx()).accent;
+        let part = crate::response_plot::series_color;
+        let title = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
+        let gaps = charts.len().saturating_sub(1) as f32 * ui.spacing().item_spacing.y;
+        // A point to spare: text is rounded to whole pixels, and a plot that is
+        // a fraction too high brings a scroll bar.
+        let height = ((ui.available_height() - gaps) / charts.len().max(1) as f32 - title - 1.)
+            .floor()
+            .max(220.);
         egui::ScrollArea::vertical().show_themed(ui, |ui| {
-            for i in indices {
-                if let Some(c) = r.charts.get(i) {
-                    ui.label(&c.title);
-                    egui_plot::Plot::new(("wave_plot", i))
-                        .height(220.)
-                        .x_axis_label(&c.x)
-                        .y_axis_label(&c.y)
-                        .show(ui, |p| {
-                            for (j, s) in c.series.iter().enumerate() {
-                                let label = if j == 0 { "I" } else { "Q" };
-                                if i == 2 {
-                                    p.points(
-                                        egui_plot::Points::new(label, s.clone())
-                                            .color(accent)
-                                            .radius(4.),
-                                    );
-                                } else {
-                                    p.line(
-                                        egui_plot::Line::new(label, s.clone()).color(accent).style(
-                                            if j == 0 {
-                                                egui_plot::LineStyle::Solid
-                                            } else {
-                                                egui_plot::LineStyle::dashed_dense()
-                                            },
-                                        ),
-                                    );
-                                }
-                            }
-                        });
-                }
+            for (place, (i, c)) in charts.into_iter().enumerate() {
+                ui.label(&c.title);
+                let (time, over_time) = c.over_time();
+                let legend = super::ChartLegend::new(ui, ("wave", i));
+                let mut plot = crate::response_plot::new_plot(("wave_plot", i))
+                    .height(height)
+                    // The wheel moves the page, as in the other apps.
+                    .allow_scroll(false)
+                    .y_axis_label(&c.y);
+                plot = match self.view {
+                    0 => plot.x_axis_label(time).legend(legend.place()),
+                    // One unit of I is as long as one unit of Q.
+                    2 => plot.x_axis_label(&c.x).data_aspect(1.),
+                    3 => plot.x_axis_label(time),
+                    _ => plot.x_axis_label(&c.x),
+                };
+                let shown = plot.show_box_zoom(ui, |p| match self.view {
+                    0 => {
+                        for (j, (name, s)) in ["I", "Q"].iter().zip(over_time).enumerate() {
+                            p.line(egui_plot::Line::new(*name, s).color(part(j)).width(1.5));
+                        }
+                    }
+                    2 => {
+                        for s in &c.series {
+                            p.points(
+                                egui_plot::Points::new("Symbols", s.clone())
+                                    .color(accent)
+                                    .radius(4.),
+                            );
+                        }
+                    }
+                    3 => {
+                        for s in over_time {
+                            p.line(egui_plot::Line::new(["I", "Q"][place], s).color(part(place)));
+                        }
+                    }
+                    _ => {
+                        for s in &c.series {
+                            p.line(egui_plot::Line::new(&c.title, s.clone()).color(accent));
+                        }
+                    }
+                });
+                legend.settle(ui, &shown.transform);
             }
         });
     }
@@ -748,7 +816,7 @@ impl App for WaveformGenerator {
             .map(|r| {
                 vec![
                     ("Length", r.waveform.len().to_string()),
-                    ("Sample rate (Hz)", short(r.spec.sample_rate)),
+                    ("Sample rate (Hz)", r.spec.sample_rate.to_string()),
                     ("Measured power", short(r.power)),
                     ("PAPR (dB)", short(r.papr)),
                 ]
@@ -779,6 +847,10 @@ pub(crate) fn show(
     action: &mut Option<Action>,
 ) {
     h.show(ui, ws, busy, action);
+    if std::mem::take(&mut h.app.generate_requested) {
+        h.app.error = h.app.start(ws).err();
+        ui.ctx().request_repaint();
+    }
     if std::mem::take(&mut h.app.stop_requested) {
         h.runner.stop();
         h.app.launch_pending.store(false, Ordering::Relaxed);

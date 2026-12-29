@@ -130,6 +130,7 @@ pub fn graphics_delete_lines(
             axes.extras
                 .constant_lines
                 .retain(|l| !l.identity.same_object(&h.object));
+            axes.retain_legend_members();
             continue;
         }
         if h.kind() == GraphicsKind::Rectangle {

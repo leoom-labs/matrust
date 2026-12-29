@@ -1,0 +1,218 @@
+{
+  "reasons": {
+    "files": "This example uses local files or search paths, which are unavailable in the browser console. Run it in the desktop app or CLI.",
+    "debugger": "Interactive debugging is unavailable in the browser console. Run this example in the desktop app or CLI.",
+    "dialogs": "Native dialogs require the desktop app and cannot open in the browser console.",
+    "viewer": "Interactive 3-D volume viewers require the desktop app and are unavailable in the browser console.",
+    "system": "Host shell commands are unavailable in the browser console. Run this example in the desktop app or CLI.",
+    "network": "Direct web requests and browser launches are unavailable in the browser console. Run this example in the desktop app or CLI.",
+    "host": "This example depends on the local desktop or CLI environment and is unavailable in the browser console."
+  },
+  "unavailable": {
+    "addpath": "files",
+    "audioinfo": "files",
+    "audioread": "files",
+    "audiowrite": "files",
+    "cd": "files",
+    "copyfile": "files",
+    "csvread": "files",
+    "csvwrite": "files",
+    "dbclear": "debugger",
+    "dbstatus": "debugger",
+    "dbstop": "debugger",
+    "detectImportOptions": "files",
+    "diary": "files",
+    "dir": "files",
+    "dlmread": "files",
+    "dlmwrite": "files",
+    "dos": "system",
+    "edit": "host",
+    "exportgraphics": "files",
+    "exrinfo": "files",
+    "exrread": "files",
+    "exrwrite": "files",
+    "fclose": "files",
+    "feof": "files",
+    "ferror": "files",
+    "fgetl": "files",
+    "fgets": "files",
+    "Figure.exportgraphics": "files",
+    "Figure.print": "files",
+    "Figure.saveas": "files",
+    "fileattrib": "files",
+    "fileread": "files",
+    "fopen": "files",
+    "fread": "files",
+    "frewind": "files",
+    "fscanf": "files",
+    "fseek": "files",
+    "ftell": "files",
+    "fwrite": "files",
+    "genpath": "files",
+    "getvaropts": "files",
+    "gunzip": "files",
+    "gzip": "files",
+    "h5create": "files",
+    "h5read": "files",
+    "h5write": "files",
+    "hdrread": "files",
+    "hdrwrite": "files",
+    "iccfind": "files",
+    "iccread": "files",
+    "iccwrite": "files",
+    "imageDatastore": "files",
+    "imfinfo": "files",
+    "importdata": "files",
+    "imread": "files",
+    "imwrite": "files",
+    "inputdlg": "dialogs",
+    "interfileinfo": "files",
+    "interfileread": "files",
+    "isdicom": "files",
+    "isdir": "files",
+    "isfile": "files",
+    "isfolder": "files",
+    "isnitf": "files",
+    "keyboard": "debugger",
+    "labelvolshow": "viewer",
+    "listdlg": "dialogs",
+    "load": "files",
+    "load_system": "files",
+    "ls": "files",
+    "matlabroot": "host",
+    "mkdir": "files",
+    "movefile": "files",
+    "mustBeFile": "files",
+    "mustBeFolder": "files",
+    "ncread": "files",
+    "niftiinfo": "files",
+    "niftiread": "files",
+    "niftiwrite": "files",
+    "nitfinfo": "files",
+    "nitfread": "files",
+    "open": "files",
+    "openfig": "files",
+    "path": "files",
+    "prefdir": "files",
+    "preview": "files",
+    "print": "files",
+    "pwd": "files",
+    "questdlg": "dialogs",
+    "rawinfo": "files",
+    "rawread": "files",
+    "readcell": "files",
+    "readfis": "files",
+    "readlines": "files",
+    "readmatrix": "files",
+    "readtable": "files",
+    "readtimetable": "files",
+    "restoredefaultpath": "files",
+    "rmdir": "files",
+    "rmpath": "files",
+    "rsetwrite": "files",
+    "run": "files",
+    "save": "files",
+    "save_system": "files",
+    "saveas": "files",
+    "savefig": "files",
+    "savepath": "files",
+    "setvaropts": "files",
+    "setvartype": "files",
+    "system": "system",
+    "tar": "files",
+    "tempdir": "files",
+    "tempname": "files",
+    "type": "files",
+    "uigetdir": "dialogs",
+    "uigetfile": "dialogs",
+    "uiputfile": "dialogs",
+    "unix": "system",
+    "untar": "files",
+    "unzip": "files",
+    "userpath": "files",
+    "viewer3d": "viewer",
+    "visdiff": "files",
+    "web": "network",
+    "webread": "network",
+    "websave": "network",
+    "what": "files",
+    "which": "files",
+    "writecell": "files",
+    "writefis": "files",
+    "writelines": "files",
+    "writematrix": "files",
+    "writetable": "files",
+    "writeVideo": "files",
+    "xlsread": "files",
+    "xlswrite": "files",
+    "zip": "files"
+  },
+  "skipExamples": {
+    "createCallbackFcn": {
+      "reason": "files",
+      "examples": [
+        "d = tempname; mkdir(d); addpath(d); writelines([\"classdef CbHelpApp < matlab.apps.AppBase\",\"properties\",\"UIFigure matlab.ui.Figure\",\"Btn matlab.ui.control.Button\",\"end\",\"methods (Access = private)\",\"function onPush(app, ~)\",\"end\",\"end\",\"methods\",\"function app = CbHelpApp\",\"app.UIFigure = uifigure('Visible','off');\",\"app.Btn = uibutton(app.UIFigure);\",\"app.Btn.ButtonPushedFcn = createCallbackFcn(app, @onPush, true);\",\"registerApp(app, app.UIFigure);\",\"end\",\"end\",\"end\"], fullfile(d, \"CbHelpApp.m\")); a = CbHelpApp; isa(a.Btn.ButtonPushedFcn, 'function_handle'); delete(a); rmpath(d); rmdir(d, 's')"
+      ]
+    },
+    "delete": {
+      "reason": "files",
+      "examples": [
+        "d=tempname(pwd); mkdir(d); f=fullfile(d,'a'); fclose(fopen(f,'w')); delete(f); n=exist(f,'file'); rmdir(d); n   % 0"
+      ]
+    },
+    "gcf": {
+      "reason": "files",
+      "examples": [
+        "saveas(gcf, 'plot.svg')   % saves the current figure"
+      ]
+    },
+    "matlab.apps.AppBase.createCallbackFcn": {
+      "reason": "files",
+      "examples": [
+        "d = tempname; mkdir(d); addpath(d); writelines([\"classdef CbMHelpApp < matlab.apps.AppBase\",\"properties\",\"UIFigure matlab.ui.Figure\",\"Btn matlab.ui.control.Button\",\"end\",\"methods (Access = private)\",\"function onPush(app, ~)\",\"end\",\"end\",\"methods\",\"function app = CbMHelpApp\",\"app.UIFigure = uifigure('Visible','off');\",\"app.Btn = uibutton(app.UIFigure);\",\"app.Btn.ButtonPushedFcn = createCallbackFcn(app, @onPush, true);\",\"registerApp(app, app.UIFigure);\",\"end\",\"end\",\"end\"], fullfile(d, \"CbMHelpApp.m\")); a = CbMHelpApp; isa(a.Btn.ButtonPushedFcn, 'function_handle'); delete(a); rmpath(d); rmdir(d, 's')"
+      ]
+    },
+    "matlab.apps.AppBase.registerApp": {
+      "reason": "files",
+      "examples": [
+        "d = tempname; mkdir(d); addpath(d); writelines([\"classdef RegMHelpApp < matlab.apps.AppBase\",\"properties\",\"UIFigure matlab.ui.Figure\",\"end\",\"methods\",\"function app = RegMHelpApp\",\"app.UIFigure = uifigure('Visible','off');\",\"registerApp(app, app.UIFigure);\",\"end\",\"end\",\"end\"], fullfile(d, \"RegMHelpApp.m\")); a = RegMHelpApp; close(a.UIFigure); ~isvalid(a); rmpath(d); rmdir(d, 's')"
+      ]
+    },
+    "matlab.apps.AppBase.runStartupFcn": {
+      "reason": "files",
+      "examples": [
+        "d = tempname; mkdir(d); addpath(d); writelines([\"classdef StartMHelpApp < matlab.apps.AppBase\",\"properties\",\"UIFigure matlab.ui.Figure\",\"Ready logical = false\",\"end\",\"methods (Access = private)\",\"function startupFcn(app)\",\"app.Ready = true;\",\"end\",\"end\",\"methods\",\"function app = StartMHelpApp\",\"app.UIFigure = uifigure('Visible','off');\",\"registerApp(app, app.UIFigure);\",\"runStartupFcn(app, @startupFcn);\",\"end\",\"end\",\"end\"], fullfile(d, \"StartMHelpApp.m\")); a = StartMHelpApp; a.Ready; delete(a); rmpath(d); rmdir(d, 's')"
+      ]
+    },
+    "open_system": {
+      "reason": "files",
+      "examples": [
+        "new_system('m'); d = tempname; mkdir(d); f = save_system('m', fullfile(d, 'm')); bdclose('m'); open_system(f); gcs   % 'm'"
+      ]
+    },
+    "registerApp": {
+      "reason": "files",
+      "examples": [
+        "d = tempname; mkdir(d); addpath(d); writelines([\"classdef RegHelpApp < matlab.apps.AppBase\",\"properties\",\"UIFigure matlab.ui.Figure\",\"end\",\"methods\",\"function app = RegHelpApp\",\"app.UIFigure = uifigure('Visible','off');\",\"registerApp(app, app.UIFigure);\",\"end\",\"end\",\"end\"], fullfile(d, \"RegHelpApp.m\")); a = RegHelpApp; f = a.UIFigure; close(f); ~isvalid(a); rmpath(d); rmdir(d, 's')"
+      ]
+    },
+    "runStartupFcn": {
+      "reason": "files",
+      "examples": [
+        "d = tempname; mkdir(d); addpath(d); writelines([\"classdef StartHelpApp < matlab.apps.AppBase\",\"properties\",\"UIFigure matlab.ui.Figure\",\"Ready logical = false\",\"end\",\"methods (Access = private)\",\"function startupFcn(app, flag)\",\"app.Ready = flag;\",\"end\",\"end\",\"methods\",\"function app = StartHelpApp(varargin)\",\"app.UIFigure = uifigure('Visible','off');\",\"registerApp(app, app.UIFigure);\",\"runStartupFcn(app, @(app)startupFcn(app, varargin{:}));\",\"end\",\"end\",\"end\"], fullfile(d, \"StartHelpApp.m\")); a = StartHelpApp(true); a.Ready; delete(a); rmpath(d); rmdir(d, 's')"
+      ]
+    },
+    "Tiff": {
+      "reason": "files",
+      "examples": [
+        "e=@(t,y,n,v)[typecast(uint16([t y]),'uint8') typecast(uint32([n v]),'uint8')]; b=[uint8([73 73 42 0 8 0 0 0 7 0]) e(256,3,1,2) e(257,3,1,2) e(258,3,1,8) e(262,3,1,1) e(273,4,1,98) e(278,3,1,2) e(279,4,1,4) uint8([0 0 0 0 10 20 30 40])]; f=[tempname '.tif']; h=fopen(f,'w'); fwrite(h,b); fclose(h); t=Tiff(f); A=read(t); w=getTag(t,'ImageWidth'); n=numberOfStrips(t); close(t); delete(f); [w n double(A(:)')]   % [2 1 10 30 20 40]"
+      ]
+    },
+    "VideoWriter": {
+      "reason": "files",
+      "examples": [
+        "w=VideoWriter('example.avi'); w.FrameRate   % 30"
+      ]
+    }
+  }
+}

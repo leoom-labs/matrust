@@ -5,6 +5,7 @@ use worker::text_search;
 
 pub struct State {
     pub visible: bool,
+    focus_query: bool,
     pub query: String,
     pub match_case: bool,
     pub subfolders: bool,
@@ -16,13 +17,15 @@ pub struct State {
     action: Option<(u64, u64, Action)>,
     deferred: Option<worker::SearchOpened>,
     selected: Option<Selection>,
-    reveal_selection: bool,
+    reveal_result: bool,
+    scroll_offset: f32,
     key_frame: Option<u64>,
 }
 impl Default for State {
     fn default() -> Self {
         Self {
             visible: false,
+            focus_query: false,
             query: String::new(),
             match_case: true,
             subfolders: false,
@@ -34,7 +37,8 @@ impl Default for State {
             action: None,
             deferred: None,
             selected: None,
-            reveal_selection: false,
+            reveal_result: false,
+            scroll_offset: 0.,
             key_frame: None,
         }
     }
@@ -88,7 +92,7 @@ impl State {
                 bytes: hit.bytes.clone(),
                 raw_digest: hit.raw_digest,
             });
-        self.reveal_selection = self.selected.is_some();
+        self.reveal_result = self.selected.is_some();
     }
 }
 pub(super) fn list_id() -> egui::Id {
@@ -129,6 +133,43 @@ pub(super) fn result_geometry(ctx: &egui::Context) -> Option<String> {
     ))
 }
 
+// Keep the filename and line visible when a shared directory would fill the row.
+// Only the visible rows are measured. The complete location stays in the tooltip.
+fn result_location(ui: &egui::Ui, relative: &std::path::Path, line: usize) -> (String, bool) {
+    let width = ui.available_width() - 2. * ui.spacing().button_padding.x;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let fits = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x
+            <= width
+    };
+    let location = format!("{}:{line}", crate::path_label::display(relative));
+    if location.len() <= 128 && fits(&location) {
+        return (location, false);
+    }
+    let name = relative
+        .file_name()
+        .map(std::path::Path::new)
+        .unwrap_or(relative);
+    let name = crate::path_label::display(name).to_string();
+    let short = format!("…/{name}:{line}");
+    if fits(&short) {
+        return (short, true);
+    }
+    // Prefer the distinguishing suffix of a long filename, including the extension.
+    let start = name.char_indices().rev().nth(15).map_or(0, |(i, _)| i);
+    let tail = &name[start..];
+    for (index, _) in tail.char_indices() {
+        let suffix = format!("…{}:{line}", &tail[index..]);
+        if fits(&suffix) {
+            return (suffix, true);
+        }
+    }
+    (format!("…:{line}"), true)
+}
+
 enum Action {
     Show(bool),
     Search,
@@ -158,7 +199,7 @@ impl Workspace {
         self.folder_search.action = None;
         self.folder_search.deferred = None;
         self.folder_search.selected = None;
-        self.folder_search.reveal_selection = false;
+        self.folder_search.reveal_result = false;
         self.folder_search.key_frame = None;
         self.folder_search.notice =
             "Search invalidated; choose Search to read current files".into();
@@ -198,15 +239,19 @@ impl Workspace {
         if ui.small_button("Back to files").clicked() {
             self.queue_search_action(ui.ctx(), Action::Show(false));
         }
-        let mut changed = ui
-            .add(
-                egui::TextEdit::singleline(&mut self.folder_search.query)
-                    .id(egui::Id::new("folder_text_query"))
-                    .hint_text("Literal text in .m / .txt")
-                    .char_limit(256)
-                    .desired_width(ui.available_width()),
-            )
-            .changed();
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.folder_search.query)
+                .id(egui::Id::new("folder_text_query"))
+                .hint_text("Literal text in .mr, .m, .txt")
+                .char_limit(256)
+                .desired_width(ui.available_width()),
+        );
+        if std::mem::take(&mut self.folder_search.focus_query) {
+            field.request_focus();
+        }
+        let enter = field.lost_focus()
+            && ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Enter));
+        let mut changed = field.changed();
         ui.horizontal_wrapped(|ui| {
             changed |= ui
                 .checkbox(&mut self.folder_search.match_case, "Match case")
@@ -217,15 +262,12 @@ impl Workspace {
         });
         if changed {
             self.cancel_folder_search();
+            self.folder_search.notice.clear();
         }
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    !self.busy && !self.folder_search.query.is_empty(),
-                    egui::Button::new("Search"),
-                )
-                .clicked()
-            {
+            let enabled = !self.busy && !self.folder_search.query.is_empty();
+            let search = ui.add_enabled(enabled, egui::Button::new("Search"));
+            if search.clicked() || (search.enabled() && enter) {
                 self.queue_search_action(ui.ctx(), Action::Search);
             }
             if self.folder_search.pending && ui.button("Stop search").clicked() {
@@ -261,26 +303,24 @@ impl Workspace {
             .min_scrolled_height(0.)
             .max_height(height)
             .auto_shrink([false, false]);
-        if self.folder_search.reveal_selection {
-            if let Some(selection) = self.folder_search.valid_selection() {
-                area = area.vertical_scroll_offset(selection.index as f32 * stride);
-            }
-            self.folder_search.reveal_selection = false;
+        if self.folder_search.reveal_result {
+            // A new result set starts at the top without selecting a match.
+            let index = self.folder_search.valid_selection().map_or(0, |s| s.index);
+            let top = index as f32 * stride;
+            let offset = self.folder_search.scroll_offset;
+            area = area.vertical_scroll_offset(offset.clamp((top + row - height).min(top), top));
+            self.folder_search.reveal_result = false;
         }
         let mut chosen = None;
         #[cfg(test)]
         let mut selected_geometry = None;
         if let Some(results) = &self.folder_search.results {
-            let _shown = area.show_rows_themed(ui, row, results.hits.len(), |ui, rows| {
+            let shown = area.show_rows_themed(ui, row, results.hits.len(), |ui, rows| {
                 for index in rows {
                     let hit = &results.hits[index];
                     let relative = hit.path.strip_prefix(&*hit.root).unwrap_or(&hit.path);
-                    let label = format!(
-                        "{}:{}  {}",
-                        crate::path_label::display(relative),
-                        hit.line,
-                        hit.context
-                    );
+                    let (location, shortened) = result_location(ui, relative, hit.line);
+                    let label = format!("{location}  {}", hit.context);
                     let selected = self
                         .folder_search
                         .valid_selection()
@@ -292,6 +332,19 @@ impl Workspace {
                             .min_size(egui::vec2(0., row))
                             .sense(egui::Sense::CLICK),
                     );
+                    let details = |ui: &mut egui::Ui| {
+                        ui.label(format!(
+                            "{}:{}",
+                            crate::path_label::display(relative),
+                            hit.line
+                        ));
+                        ui.label(&hit.context);
+                    };
+                    if shortened && selected && ui.memory(|m| m.has_focus(list_id())) {
+                        egui::Tooltip::for_widget(&response).show(details);
+                    } else {
+                        egui::Tooltip::for_enabled(&response).show(details);
+                    }
                     #[cfg(test)]
                     if selected {
                         selected_geometry = Some((index, response.rect, ui.clip_rect()));
@@ -301,6 +354,7 @@ impl Workspace {
                     }
                 }
             });
+            self.folder_search.scroll_offset = shown.state.offset.y;
             #[cfg(test)]
             {
                 let geometry = ResultGeometry {
@@ -311,10 +365,10 @@ impl Workspace {
                     row,
                     stride,
                     selected: selected_geometry,
-                    scroll_id: _shown.id,
-                    scroll_offset: _shown.state.offset,
-                    content_size: _shown.content_size,
-                    inner_rect: _shown.inner_rect,
+                    scroll_id: shown.id,
+                    scroll_offset: shown.state.offset,
+                    content_size: shown.content_size,
+                    inner_rect: shown.inner_rect,
                 };
                 ui.ctx().data_mut(|data| {
                     data.insert_temp(egui::Id::new("folder_search_geometry_diagnostic"), geometry)
@@ -419,6 +473,8 @@ impl Workspace {
             Action::Show(show) => {
                 self.cancel_folder_search();
                 self.folder_search.visible = show;
+                self.folder_search.focus_query = show;
+                self.folder_search.notice.clear();
             }
             Action::Stop => {}
             Action::Search if !self.busy => {
@@ -492,11 +548,20 @@ impl Workspace {
         match reply.result {
             Ok(results) => {
                 let c = &results.counts;
+                let hits = results.hits.len();
                 self.folder_search.notice = format!(
-                    "{} matches · {} files · {} bytes. Skipped: {} unsupported, {} binary/encoding, {} oversized, {} links, {} unreadable, {} too deep.{}",
-                    results.hits.len(),
+                    "{}{} {} · {} file{} · {} byte{}. Skipped: {} unsupported, {} binary/encoding, {} oversized, {} links, {} unreadable, {} too deep.{}",
+                    if results.truncated.is_some() {
+                        "Partial results · "
+                    } else {
+                        ""
+                    },
+                    hits,
+                    if hits == 1 { "match" } else { "matches" },
                     c.files,
+                    if c.files == 1 { "" } else { "s" },
                     c.read_bytes,
+                    if c.read_bytes == 1 { "" } else { "s" },
                     c.unsupported,
                     c.binary,
                     c.oversized,
@@ -504,10 +569,11 @@ impl Workspace {
                     c.unreadable,
                     c.depth,
                     results.truncated.map_or(String::new(), |limit| format!(
-                        " Partial results: {limit}; narrow the folder/query."
+                        " Reached {limit}. Narrow the folder or query."
                     ))
                 );
                 self.folder_search.results = Some(results);
+                self.folder_search.reveal_result = true;
             }
             Err(error) => self.folder_search.notice = error,
         }

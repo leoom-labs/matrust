@@ -366,3 +366,143 @@ fn cancellation_applies_to_empty_scalar_shared_and_allocating_paths() {
     assert!(L::predicate(A::Numeric(&n), P::IsFinite, &flag).is_err());
     assert_eq!(a.data(), &[0, 1, 1, 0]);
 }
+
+#[test]
+fn packed_selection_handles_every_word_tail_and_cancellation_before_gather() {
+    use matrust::logical::select_scalar;
+
+    let flag = cancel();
+    for n in 8192..8192 + 64 {
+        let x = M::from_column_vec(n, 1, (0..n).map(|i| ((i * 83) % 97) as f64).collect()).unwrap();
+        // Zero would pass the comparison, so any unmasked padding is visible.
+        let expected: Vec<_> = x.data().iter().copied().filter(|&v| v < 51.).collect();
+        let result = select_scalar(&x, C::Less, 51., &flag, |count| {
+            assert_eq!(count, expected.len());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(result.data(), expected);
+        let interrupted = select_scalar(&x, C::Less, 51., &flag, |_| {
+            flag.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+        assert_eq!(interrupted.unwrap_err(), "Calculation cancelled");
+        flag.store(false, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn packed_selection_compresses_irregular_masks_exactly() {
+    use matrust::logical::select_scalar;
+    let flag = cancel();
+    // Densities on both sides of the per-word and dense-run cutoffs. Lengths
+    // cover partial words, and one input large enough to split over workers.
+    for workers in [1, 4] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(|| {
+                for n in [8192usize, 8193, 8255, 3 * 8192 + 37, 64 * 8192 + 201] {
+                    for percent in [1u64, 15, 22, 50, 80, 92, 97, 99] {
+                        let mut state = 0x9e37_79b9_7f4a_7c15 ^ (n as u64 * 100 + percent);
+                        let data: Vec<f64> = (0..n)
+                            .map(|i| {
+                                state ^= state << 13;
+                                state ^= state >> 7;
+                                state ^= state << 17;
+                                // Hits carry distinct bits, some as NaN payloads.
+                                if (state >> 32) % 100 >= percent {
+                                    0.
+                                } else if i % 5 == 0 {
+                                    f64::from_bits(0x7ff8_0000_0000_0000 | i as u64)
+                                } else {
+                                    -(i as f64) - 1.
+                                }
+                            })
+                            .collect();
+                        let expected: Vec<_> = data
+                            .iter()
+                            .filter(|v| **v != 0.)
+                            .map(|v| v.to_bits())
+                            .collect();
+                        let x = M::from_column_vec(n, 1, data).unwrap();
+                        let got = select_scalar(&x, C::NotEqual, 0., &flag, |count| {
+                            assert_eq!(count, expected.len());
+                            Ok(())
+                        })
+                        .unwrap();
+                        assert_eq!((got.rows(), got.cols()), (expected.len(), 1));
+                        assert!(
+                            got.data().iter().map(|v| v.to_bits()).eq(expected),
+                            "{n} values, {percent}%, {workers} workers"
+                        );
+                    }
+                }
+            });
+    }
+}
+
+#[test]
+fn packed_selection_copies_dense_runs_and_mixed_chunks_exactly() {
+    use matrust::logical::select_scalar;
+    let flag = cancel();
+    for workers in [1, 4] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(|| {
+                // Include full, empty and alternating chunks, holes straddling
+                // word/chunk boundaries, and both sides of the 1/12 cutoff.
+                let n = 64 * 8192 + 201;
+                let mut data: Vec<_> = (0..n)
+                    .map(|i| {
+                        let j = i % 8192;
+                        let skip = match (i / 8192) % 8 {
+                            0 => matches!(j, 0 | 62 | 63 | 64 | 65 | 128 | 8191),
+                            1 => j % 12 == 0,
+                            2 => j % 13 == 0,
+                            3 => true,
+                            4 => false,
+                            5 => j % 2 == 1,
+                            6 => j != 405,
+                            _ => j % 127 == 0,
+                        };
+                        if skip { 0. } else { i as f64 + 1. }
+                    })
+                    .collect();
+                data[64] = f64::from_bits(0x7ff8_0000_0000_0137);
+                data[8192] = -0.;
+                data[n - 2] = f64::NEG_INFINITY;
+                data[n - 1] = -0.;
+                let x = M::from_column_vec(1, n, data).unwrap();
+                for op in [
+                    C::Less,
+                    C::LessEqual,
+                    C::Greater,
+                    C::GreaterEqual,
+                    C::Equal,
+                    C::NotEqual,
+                ] {
+                    let expected: Vec<_> = x
+                        .data()
+                        .iter()
+                        .copied()
+                        .filter(|v| op.matches(v.partial_cmp(&0.)))
+                        .map(f64::to_bits)
+                        .collect();
+                    let got = select_scalar(&x, op, 0., &flag, |count| {
+                        assert_eq!(count, expected.len());
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert_eq!((got.rows(), got.cols()), (1, expected.len()));
+                    assert!(
+                        got.data().iter().map(|v| v.to_bits()).eq(expected),
+                        "{op:?}, {workers} workers"
+                    );
+                }
+            });
+    }
+}

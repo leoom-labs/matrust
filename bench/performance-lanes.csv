@@ -1,0 +1,9 @@
+id,setup,op,check
+sort_boundary,"x=mod((1:262144)'*3571,262147);",y=sort(x);,y(65536)+y(131072)
+sort_columns,"x=reshape(mod((1:900009)*1223,1000003),300003,3);",y=sort(x);,"sum(y(100000,:))"
+sort_mixed,"x=sin((1:800003)'*0.0037)+cos((1:800003)'*0.1823);",y=sort(x);,y(200000)+y(600000)
+sort_repeated,"x=mod((1:600001)'*1223,7);",y=sort(x);,sum(y)
+sort_ordered,"x=(1:600001)';",y=sort(x);,sum(y)
+loop_size,"A=ones(31,13);","y=0; for k=1:10000; y=y+size(A,1)*size(A,2); end;",y
+loop_nested,"f=@(v) v+1;","y=0; for k=1:10000; y=y+f(f(k)); end;",y
+loop_subscript,"f=@(v) v+1;","y=zeros(1,10001); for k=1:10000; y(f(k))=k+k+k+k+k; end;",sum(y)

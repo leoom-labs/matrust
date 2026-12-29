@@ -50,6 +50,11 @@ impl Workspace {
         }
         if self.single_export.in_flight {
             self.worker.cancel.store(true, Ordering::Relaxed);
+            // A replacement preview retires the ticket, so its reply cannot
+            // publish a completion message or change newer feedback.
+            if self.status == chrome::RUNNING {
+                self.status = "Export cancellation requested".into();
+            }
         }
         self.single_export.ticket = self.single_export.ticket.wrapping_add(1);
         self.single_export.owner = None;
@@ -113,6 +118,7 @@ impl Workspace {
                     path_label::display(&path)
                 );
                 self.status = message.clone();
+                self.refresh_folder();
                 if figure {
                     self.figure_export = None;
                 } else if notify_preview && let Some(viewer) = &mut self.image_view {

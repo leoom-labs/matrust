@@ -44,6 +44,14 @@ fn graphics_text_lines(
                         }
                         lines.push(line);
                     }
+                    Array::Str(a) if a.len() == 1 => {
+                        let line = a.data()[0].as_deref().unwrap_or("").to_owned();
+                        bytes = bytes.saturating_add(line.len() + 1);
+                        if bytes > crate::plot::MAX_TEXT_BYTES + 1 {
+                            return Err("Text exceeds 4096 bytes".into());
+                        }
+                        lines.push(line);
+                    }
                     _ => return Err("Text cells must contain character rows".into()),
                 }
             }
@@ -241,12 +249,15 @@ pub mod profiler;
 pub mod quadrature;
 pub mod random;
 mod rate_conversion;
+mod real_elementwise;
+mod real_fft_product;
 #[cfg(test)]
 mod real_singular_tests;
 pub mod reductions;
 mod repmat;
 mod scalar_loops;
 pub mod sci_more;
+mod script_cache;
 mod script_paths;
 pub mod shape_arguments;
 mod shape_queries;
@@ -257,6 +268,7 @@ mod slot_loops;
 pub use slot_loops::compile_count as slot_loop_compile_count;
 pub use slot_loops::flush_trace as flush_slot_trace;
 pub mod sparse_fns;
+mod sparse_grids;
 mod sparse_order;
 mod sparse_precond;
 mod sparse_random;
@@ -267,6 +279,7 @@ mod stopwatch;
 pub mod sym;
 #[cfg(test)]
 mod tests;
+mod top_k;
 pub mod trig_more;
 #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
 pub use audio::audio_output_sample;
@@ -274,6 +287,7 @@ mod xcorr;
 pub use figure_files::FigureFileEvent;
 pub mod graphics;
 pub mod graphics_handles;
+pub mod graphics_pictures;
 pub mod graphics_ticks;
 mod handles;
 mod help_command;
@@ -281,8 +295,8 @@ pub mod host_io;
 pub use dialogs::{DialogReply, DialogRequest, FileFilter, MessageIcon};
 pub use host_io::{GraphicsFrame, HostIo};
 pub use ui_components::snapshot::{
-    UiEvent, UiNodeSnapshot, UiSnapshot, UiTableCell, UiWidgetSnapshot, UiWindowSnapshot,
-    capture_ui_snapshot, dispatch_ui_event,
+    UiEvent, UiLiveValue, UiNodeSnapshot, UiSnapshot, UiTableCell, UiWidgetSnapshot,
+    UiWindowSnapshot, capture_ui_snapshot, dispatch_ui_event,
 };
 pub use ui_components::{GridSpan, GridTrack, UiKind, UiLayout, dispatch_ui_event_or_warn};
 pub mod digital_filter;
@@ -291,10 +305,13 @@ mod indexed_assignment;
 pub mod indexing;
 mod ismember;
 mod logarithms;
+mod logical_selection;
 mod logical_values;
 pub mod parallel;
 mod parfor;
+mod parfor_calls;
 mod parfor_classify;
+mod prefix_difference;
 #[doc(hidden)]
 pub use parfor::{
     ParforCutoffGuard, ParforCutoffOverride, ParforPath, parfor_last_path,
@@ -309,8 +326,11 @@ pub mod set_operations;
 mod sort;
 mod sort_rows;
 pub mod wavelet;
+mod weighted;
 
 mod stored_array;
+mod string_arrays;
+mod string_calls;
 pub mod string_class;
 pub mod strings;
 mod strings2;
@@ -323,107 +343,11 @@ mod typed_values;
 mod unique;
 pub mod user_functions;
 pub mod value_equality;
+mod whos_table;
 mod workspace_assignment;
 // jsondecode/jsonencode, readcell/writecell, xlsread and spreadsheet readmatrix.
 
-pub const HELP: &str = concat!(
-    "Matrices: A = [1 2; 3 4]; b = [5; 6]; A*b; A\\b; A'; A.^2\n",
-    "Vectors: x = 0:0.1:10; y = sin(x); plot(x,y)\n",
-    "Indexing: A(1,2), A(:,2), A(1:end), A(:)  (one-based)\n",
-    "Indexed writes: A(:,2)=x; A(end+1,:)=row; A(1:10,:)=[]; A(3)=7.\n",
-    "Functions: zeros, ones, eye, linspace, reshape, size, numel, length,\n",
-    "diag, tril, triu, flip, flipud, fliplr, cumsum, cumprod (real 2-D arrays),\n",
-    "Sets: union/intersect/setdiff/setxor(A,B,order); real/logical vectors and shaped empties; sorted/stable and first indices. Other classes, nonempty matrices, rows/legacy flags unsupported.\n",
-    "Membership: [Lia,Locb]=ismember(A,B); real/logical vectors and shaped empties, first B indices, NaNs never match. Nonempty matrices, flags and other classes unsupported.\n",
-    "Unique: [C,ia,ic]=unique(A[,'sorted'/'stable']); real/logical 2-D, first occurrences, distinct NaNs. Rows/occurrence/legacy/missing options and other data classes unsupported.\n",
-    "Row sorting: [B,I]=sortrows(A[,signedColumns][,direction][,'MissingPlacement',value]); real/logical 2-D.\n",
-    "Sorting: [B,I]=sort(A[,dim][,'ascend'/'descend'][,'MissingPlacement',value]); real/logical 2-D.\n",
-    "Calculus: diff(A[,n[,dim]]) uses the fixed first axis policy of MATLAB R2025a+; dim 1/2 only.\n",
-    "trapz/cumtrapz(Y[,dim]) or (X,Y[,dim]): real 2-D data, scalar spacing/vector X.\n",
-    "sin, cos, tan, exp, log, sqrt, abs, floor, ceil, round, sum, mean,\n",
-    "Powers of two: nextpow2(X), pow2(X), pow2(F,E); real double 2-D only, one output. Binary pow2 admits equal shapes/either scalar and finite exponents truncated toward zero; other broadcasting/storage classes are unsupported.\n",
-    "Near-zero functions: log1p/expm1(X); real double 2-D, one output. log1p rejects values below -1; complex and other storage classes are unsupported.\n",
-    "Logarithms: log10/log2(X), floating real/complex 2-D; negative real values promote. [F,E]=log2(X) dissects real storage only; complex storage (even empty/zero imaginary) rejects.\n",
-    "Statistics: std/var(A[,0|1|[][,dim|'all']][,'omitnan'|'includenan']); real f64, one output. Vector weights not implemented.\n",
-    "Median: median(A[,dim|'all'][,'omitnan'|'includenan']); real f64. Weights pending.\n",
-    "Reductions: sum/mean/any/all(A[,dim]); [M,I]=min/max(A[,[],dim]) first index, NaN ignored, complex by abs then angle; min/max(A,B); [r,c,v]=find(A[,n[,'first'|'last']]). det, inv, norm, transpose, disp, plot, title, xlabel, ylabel\n",
-    "Text: sprintf/fprintf(fmt,...), num2str, int2str, mat2str, strcat, strsplit, strjoin, strrep, strtrim, deblank, upper, lower, strcmp(i), strncmp(i), strfind, num2cell, iscellstr, blanks; cells and character rows only, no string arrays.\n",
-    "Elementwise: mod/rem(x,y), hypot, atan2(y,x), fix, sign; equal shapes or a scalar operand. mod(x,0)=x, rem(x,0)=NaN.\n",
-    "Arrays: prod(A[,dim]), dot/cross(A,B[,dim]), kron(A,B), circshift(A,n[,dim]) (first non-singleton dim by default), trace(A), logspace(a,b[,n]), [X,Y]=meshgrid(x[,y]), [X,Y]=ndgrid(x[,y]); 2-D only.\n",
-    "Linear algebra: eig(A), [V,D]=eig(A) (V,D: real symmetric or complex Hermitian A), svd(A[,'econ'|0]), [U,S,V]=svd(A), rank(A[,tol]), p=polyfit(x,y,n) (QR least squares); other complex input not yet.\n",
-    "Random: rand/randn(n | m,n | [m n]), randi(imax | [lo hi], ...), s=rng, rng(s|seed|gen|'default'|'shuffle'); 'twister' (default, rng(0) rand matches MATLAB), 'philox', 'combRecursive'.\n",
-    "Timing: tic; toc; t=toc; id=tic; toc(id).\n",
-    "Array emptiness: isempty(A); logical scalar true if any dimension is zero.\n",
-    "Array shapes: isscalar/isvector/isrow/iscolumn/ismatrix(A) return logical scalars; ndims(A) returns 2 for admitted 2-D arrays.\n",
-    "Containers: C=cell(1,3); C{1}=A; D=C(1); [x,y]=C{1:2}; character rows use single quotes or char(UTF16).\n",
-    "Character arrays preserve 2-D UTF16 shapes; string-array storage and cell growth/multi-slot writes are pending.\n",
-    "MAT persistence supports real/logical/complex arrays, character arrays and bounded nested cells.\n",
-    "Commands: clear, clear A B, clear('A','B'), clc, whos, help. Clear removes current-workspace variables only; all/cache/regexp modes unsupported.\n",
-    "clear()/clear variables clear current variables; a variable named variables/all takes precedence. Semicolons suppress output. % comments\n",
-    "Files: save('data.mat','A','-v7.3'), load('data.mat','A'); command forms save data.mat A and load data.mat A.\n",
-    "MAT save/load default to matlab.mat; save versions -v6/-v7/-v7.3; -v7 -nocompression. No output assignment.\n",
-    "File commands use Current Folder; structures, ASCII, append, wildcard/regexp and string variables remain pending.\n",
-    "Script paths: mfilename(), mfilename('fullpath'), fileparts(path) (folder output), fullfile(part,...).\n",
-    "Named Run uses current editor text and its saved filename; path functions do not change Current Folder.\n",
-    "Plots: figure(n), subplot(rows,cols,index), close, clf, plot(x,y,style), scatter, bar, stairs, stem, hold on/off,\n",
-    "Figure appearance: Theme light/dark, ThemeMode auto/manual, ColorMode auto/manual; explicit Color stays fixed. Host context is captured per request (CLI Light). Legacy and manually specified series colors stay fixed; newly automatic palette colors follow the resolved figure theme.\n",
-    "Plot export: saveas(gcf,'plot.png'); saveas(gcf,'plot','svg'); optional plot-export enables raster/PDF and explicit color EPS saveas(gcf,'plot','epsc').\n",
-    "exportgraphics(gcf,'plot.png','Resolution',300): tight figure or live Axes export; plot-export required.\n",
-    "Exportgraphics uses a 96 DPI MatRust physical canvas and 2-unit crop margin; Append/custom BackgroundColor values pending.\n",
-    "Figure files: f=figure; gcf; savefig('plot.fig'); openfig('plot.fig'); .mrfig is the MatRust native extension (.mfig still works).\n",
-    "legend (labels and trailing Location/value): eight compass locations, outside variants, bounded best, vertical bestoutside.\n",
-    "grid on/off, xlim, ylim, axis. Up to 16 figures with bounded plot storage.\n",
-    "Plot properties: plot(x,y,'LineWidth',2,'Color','red'); trailing pairs affect new series.\n",
-    "Layouts: tiledlayout(rows,cols), tiledlayout('flow'), nexttile, nexttile(index,[rows cols]), sgtitle.\n",
-    "Shared title: sgtitle([figure_handle,] text, 'Interpreter', 'none'); output Text handles/properties other than Interpreter are unsupported.\n",
-    "Positioned axes: subplot('Position',[left bottom width height]); optional OuterPosition and PositionConstraint ('innerposition'/'outerposition'), normalized coordinates.\n",
-    "Log plots: semilogx, semilogy, loglog; xscale/yscale('linear' or 'log').\n",
-    "Complex line plots: plot/semilogx/semilogy/loglog(Z) use real(Z) vs imag(Z); explicit X,Y use real parts. Other plot kinds require real coordinates.\n",
-    "Scripts: if/elseif/else/end, for, while, break, continue and return.\n",
-    "Structs: s.a=1; s.b.c='x'; s(2).a=5; s.(name); struct('a',{1,2}); fieldnames, isfield, isstruct, rmfield, getfield, setfield. Struct arrays are 2-D; MAT save/load of structs is pending.\n",
-    "Equality: isequal(A,B,...) compares array shapes and values, including structs, cells and function handles; NaN is unequal to itself.\n",
-    "Errors: try ... catch err ... end; err.message, err.identifier; error('Pkg:id','fmt %d',n); rethrow(err). Cancellation and run limits are not catchable.\n",
-    "Switch: switch x, case 1, ..., case {'a','b'}, ..., otherwise, ..., end; numbers compare by value, text exactly, a cell case matches any element; no fall-through.\n",
-    "Function handles: f=@sin; g=@(x,y) x+y*a (captures a when created); f(1), g(1,2), g(); func2str(g), str2func('@(x) x+1'), feval(f,x). Handles cannot be saved to MAT files yet.\n",
-    "Mapping: arrayfun(f,A,...) and cellfun(f,C,...) with optional 'UniformOutput',false; cellfun('isempty'|'length'|'numel'|'ndims'|'prodofsize'|'isreal'|'islogical',C). ErrorHandler is not supported yet.\n",
-    "Signal toolkit: fir1(order,Wn[,type][,window][,scaleopt]), butter_sos(order,Wn[,type]), filter(b,a,x),\n",
-    "Chebyshev-I: b=cheby1(n,Rp,Wp[,type]), [b,a] or [z,p,k]; real digital parameters, order 1..20.\n",
-    "cheby1_sos returns bounded SOS; prefer SOS for high orders. Analog/state-space/CTF options pending.\n",
-    "Butterworth SOS: one cutoff low/high; two increasing edges bandpass(default)/stop. Band order is 2*order.\n",
-    "sosfilt(sos,x), freqz(b,a,n), sosfreqz(sos,n), freqzmag(b,a,n).\n",
-    "Zero-phase: filtfilt(b,a,x) or filtfilt(sos,g,x); real rows/columns, SOS (6 columns, several rows, or one row with 4th element 1 and numel(g)<=2) needs 1..64 sections; no options.\n",
-    "Streaming: [y,zf]=filter(b,a,x,zi,dim). zi=[] starts from zero; dim=1 or 2.\n",
-    "Initial state: filtic(b,a,y[,x]); real vectors, a(1)=1, newest-first histories, column output. Nonunit a(1), other classes and matrix histories unsupported.\n",
-    "Fourier: fft/ifft(X[,n[,dim]]); real/logical/complex 2-D, dim 1 or 2, length <=1048576; symmetry flags pending.\n",
-    "Text matrices: readmatrix('file.csv'); writematrix(A,'file.csv'); strict numeric comma/semicolon/tab text.\n",
-    "Polynomials: polyval(p,x); finite real coefficient vector (1..4096), finite real 2-D queries; ordinary Horner, one output, no scaling/error estimates.\n",
-    "Interpolation: interp1(x,v,xq[,'linear'/'nearest'[,fill]]); finite real vectors x/v, distinct x; query-shaped output. Extrapolation/implicit x/matrix samples unsupported.\n",
-    "Signals: sinc(x), square(t[,duty_percent]), sawtooth(t[,width]); real 2-D arrays.\n",
-    "Rates: upsample/downsample(x,n[,phase]); upfirdn(x,h[,p[,q]]); numeric 2-D, FIR finite-only.\n",
-    "Chirp: chirp(t[,f0,t1,f1,method,phase,shape]); real linear/quadratic/logarithmic sweeps.\n",
-    "Windows: hann/hamming/blackman(n[,'symmetric'/'periodic']); bartlett/triang/rectwin(n).\n",
-    "Cosine windows: blackmanharris/nuttallwin/flattopwin(n[,'symmetric'/'periodic']); double only.\n",
-    "Kaiser: kaiser(n[,beta[,'double']]); default beta 0.5, symmetric column output.\n",
-    "Pass zf as the next call's zi. State vectors broadcast across channels.\n",
-    "Outputs: [rows,cols]=size(A); [~,zf]=filter(b,a,x). Up to 32 targets.\n",
-    "Analysis: phasez(b,a,n), grpdelay(b,a,n), impz(b,a,n), stepz(b,a,n).\n",
-    "Assignment returns samples; a bare call plots. impz/stepz require n.\n",
-    "SOS extensions: sosphasez, sosgrpdelay, sosimpz, sosstepz, sosfreqzmag.\n",
-    "Analysis points 1..65536; undefined group delay is NaN.\n",
-    "Repetition: repmat(A,n), repmat(A,[r c]) or repmat(A,r,c); real/logical/complex, bounded 2-D output.\n",
-    "Shapes: reshape(A,[r c]) or reshape(A,r,c), with one [] inferred dimension; trailing ones supported.\n",
-    "zeros/ones accept size vectors (including size(A)); finite negative integer sizes become zero. Two-dimensional output only.\n",
-    "Writes support real numeric 1-D/2-D indices, scalar expansion, growth and literal [] deletion.\n",
-    "Logical arrays: true, false, logical, double; < <= > >= == ~= & | ~ && ||.\n",
-    "Select/update with A(A>0); any, all, nnz, find, isnan, isinf, isfinite.\n",
-    "Loops reuse parsed code and stop cooperatively. Browser: 1,000,000 execution steps per run. Desktop/CLI: no step limit; Stop / Ctrl+C ends a run.\n",
-    "Browser output: 2,000 entries / 2 MiB per run and 2 MiB per displayed value. Desktop/CLI: no per-run output limit; 32 MiB per displayed value. Use semicolons.\n",
-    "Functions: function [y,z]=name(x), local helpers and Current Folder .mr (or .m) files.\n",
-    "Private function workspaces, nargin/nargout, return; at most 32 call levels.\n",
-    "Complex values support i/j literals, +, -, .*, ./, matrix *, component functions, indexing and both transposes. Array operations allow equal shapes/scalars; complex solves, powers and full toolbox coverage remain pending. Dense complex-double MAT save/load supports -v6/-v7/-v7.3.\n",
-    "Tables: T=table(a,b), T.a, T(rows,vars), T{rows,vars}, T.Properties, sortrows(T,vars), [T1;T2], readtable/writetable (CSV); see help table.\n",
-    "Type help <name> for a function, for example help plot."
-);
+pub use crate::help::overview::HELP;
 
 #[derive(Clone, Debug)]
 pub enum Value {
@@ -1038,7 +962,8 @@ pub struct Engine {
     pub other_figures: BTreeMap<u32, Figure>,
     pub linked_axes: Vec<crate::plot::AxisLink>,
     closed_figures: std::collections::BTreeSet<u32>,
-    figure_file_events: BTreeMap<u32, FigureFileEvent>,
+    /// Files a script saved or opened, per figure, in order.
+    figure_file_events: BTreeMap<u32, Vec<FigureFileEvent>>,
     pub current_figure: u32,
     graphics_theme_context: crate::plot::BaseTheme,
     pub diagnostic: Option<syntax::Diagnostic>,
@@ -1071,6 +996,7 @@ pub struct Engine {
     /// Worker-count limit `M` from `parfor (k = r, M)` for the next `ParFor`.
     parfor_worker_limit: Option<usize>,
     slot_plans: slot_loops::Cache,
+    last_script: Option<Arc<script_cache::Script>>,
     pub file_directory: Option<std::path::PathBuf>,
     document_path: Option<std::path::PathBuf>,
     /// The error in flight, for `catch` to recover its identifier and raw message.
@@ -1171,6 +1097,7 @@ impl Default for Engine {
             parfor_record: None,
             parfor_worker_limit: None,
             slot_plans: Default::default(),
+            last_script: None,
             file_directory: std::env::current_dir().ok(),
             document_path: None,
             raised: None,
@@ -1260,6 +1187,9 @@ fn shared_read(engine: &Engine, e: &Expr) -> bool {
         _ => false,
     }
 }
+/// A ':' whose call turned out to be no indexing.
+const COLON_OUTSIDE_INDEX: &str = "Standalone ':' is only valid inside indexing";
+
 impl Engine {
     /// Host context captured before execution; it is not document metadata.
     pub fn set_graphics_theme_context(&mut self, theme: crate::plot::BaseTheme) {
@@ -1289,6 +1219,9 @@ impl Engine {
         engine
     }
     pub fn limits_set(&mut self, limits: Limits) {
+        if limits.memory_bytes < self.limits.memory_bytes {
+            self.ext.remove::<Arc<linalg_more::DenseLu>>();
+        }
         self.limits = limits;
         self.display.max_bytes = limits.display_bytes;
     }
@@ -1363,10 +1296,10 @@ impl Engine {
         // Command Window and -batch text: workspace names are variables for
         // command syntax (`x -1` subtracts when x exists). A document is a
         // script: lexical, like `run('name')`.
-        let parsed = if document {
-            syntax::parse_detailed(source)
+        let parsed = if selection.is_some() {
+            syntax::parse_detailed(source).map(script_cache::Parsed::Owned)
         } else {
-            syntax::parse_in_workspace(source, &|n| self.contains_array(n))
+            script_cache::parse(self, source, document)
         };
         let statements = match parsed {
             Ok(s) => s,
@@ -1382,23 +1315,29 @@ impl Engine {
         };
         let mut byte = 0;
         let offset = selection.as_ref().map_or(0, |range| range.start);
-        let result = if let Some(range) = selection {
-            match syntax::parse_in_workspace(&source[range], &|n| self.contains_array(n)) {
-                Ok(selected) => self.execute_selected_program(
-                    source,
-                    offset,
-                    statements,
-                    &selected,
-                    &mut byte,
-                    &mut execution,
-                ),
-                Err(error) => {
-                    byte = error.byte;
-                    Err(error.message)
+        let result = match (statements, selection) {
+            (script_cache::Parsed::Script(script), _) => {
+                script.execute(self, &mut byte, &mut execution)
+            }
+            (script_cache::Parsed::Owned(statements), Some(range)) => {
+                match syntax::parse_in_workspace(&source[range], &|n| self.contains_array(n)) {
+                    Ok(selected) => self.execute_selected_program(
+                        source,
+                        offset,
+                        statements,
+                        &selected,
+                        &mut byte,
+                        &mut execution,
+                    ),
+                    Err(error) => {
+                        byte = error.byte;
+                        Err(error.message)
+                    }
                 }
             }
-        } else {
-            self.execute_program(source, statements, &mut byte, &mut execution)
+            (script_cache::Parsed::Owned(statements), None) => {
+                self.execute_program(source, statements, &mut byte, &mut execution)
+            }
         };
         let byte = self
             .functions
@@ -1421,6 +1360,7 @@ impl Engine {
         }
         self.debug.reset_run();
         self.obj_collect_at_statement(true);
+        linalg_more::prune_lu(&mut self.ext);
         let flushed = if self.pending_line.is_empty() {
             Ok(())
         } else {
@@ -1818,6 +1758,9 @@ impl Engine {
                 && self.resolve_function(name)?.is_none()
             {
                 let values = string_class::arguments(self, name, args, execution)?;
+                if string_calls::outputs(self, name, &values, 0, execution)?.is_some() {
+                    return Ok(());
+                }
                 profiler::dispatch(self, name, |engine| {
                     plots_2d_more::call(engine, name, &values, 0, execution)
                 })?;
@@ -1873,6 +1816,9 @@ impl Engine {
                     "fprintf"
                         | "axes"
                         | "patch"
+                        | "xline"
+                        | "yline"
+                        | "rectangle"
                         | "annotation"
                         | "legend"
                         | "plot"
@@ -1967,7 +1913,12 @@ impl Engine {
                 && name == "writematrix"
                 && !self.contains_array(name)
             {
-                let values = string_class::arguments(self, name, args, execution)?;
+                let mut values = string_class::arguments(self, name, args, execution)?;
+                if values.first().is_some_and(string_class::is_string) {
+                    values[0] = string_calls::written_cells(self, &values[0])?;
+                    return (hooks::hooks().rdx_writecell)(self, &values)
+                        .map_err(|error| error.replace("writecell", "writematrix"));
+                }
                 return self.write_matrix_command(self.text_arguments(values)?);
             }
             if let Some((name, args)) = call
@@ -2238,10 +2189,15 @@ impl Engine {
         self.logical_variables.remove(name);
         self.complex_variables.remove(name);
         self.container_variables.remove(name);
+        linalg_more::prune_lu(&mut self.ext);
         // Assignment can still own the replacement in a Rust local. Defer
         // collection to a statement boundary or the byte-limit slow path.
     }
     pub fn clear_arrays(&mut self) {
+        self.ext.remove::<Arc<linalg_more::DenseLu>>();
+        self.lng_clear_locals();
+    }
+    fn lng_clear_locals(&mut self) {
         self.reset_ws_bytes_hint();
         self.variables.clear();
         self.logical_variables.clear();
@@ -2385,7 +2341,7 @@ impl Engine {
     pub fn publish_array(&mut self, name: String, array: Array) {
         self.reset_ws_bytes_hint();
         self.container_variables.remove(&name);
-        match array {
+        let previous = match array {
             a @ (Array::Str(_)
             | Array::Character(_)
             | Array::Cell(_)
@@ -2402,26 +2358,32 @@ impl Engine {
                 if matches!(a, Array::Sparse(_)) {
                     self.sparse.seen = true;
                 }
-                self.variables.remove(&name);
                 self.logical_variables.remove(&name);
                 self.complex_variables.remove(&name);
+                let previous = self.variables.remove(&name);
                 self.container_variables.insert(name, a);
+                previous
             }
             Array::Numeric(a) => {
                 self.logical_variables.remove(&name);
                 self.complex_variables.remove(&name);
-                self.variables.insert(name, a);
+                self.variables.insert(name, a)
             }
             Array::Logical(a) => {
-                self.variables.remove(&name);
                 self.complex_variables.remove(&name);
+                let previous = self.variables.remove(&name);
                 self.logical_variables.insert(name, a);
+                previous
             }
             Array::Complex(a) => {
-                self.variables.remove(&name);
                 self.logical_variables.remove(&name);
+                let previous = self.variables.remove(&name);
                 self.complex_variables.insert(name, a);
+                previous
             }
+        };
+        if let Some(previous) = previous {
+            linalg_more::release_lu_for_write(&mut self.ext, &previous);
         }
     }
     pub fn merge_workspace(&mut self, mut updates: BTreeMap<String, Array>) -> Result<()> {
@@ -2493,6 +2455,22 @@ impl Engine {
         Ok(())
     }
     fn eval_outputs(
+        &mut self,
+        expression: &Expr,
+        targets: &[Option<String>],
+        out: &mut Execution,
+    ) -> Result<Vec<Value>> {
+        match (self.eval_outputs_of(expression, targets, out), expression) {
+            (Err(error), Expr::Call(name, args))
+                if error == COLON_OUTSIDE_INDEX
+                    && args.iter().any(|arg| matches!(arg, Expr::All)) =>
+            {
+                Err(user_functions::refused_call(self, name, &[], error))
+            }
+            (outputs, _) => outputs,
+        }
+    }
+    fn eval_outputs_of(
         &mut self,
         expression: &Expr,
         targets: &[Option<String>],
@@ -2663,6 +2641,10 @@ impl Engine {
         ) && !self.contains_array(name)
         {
             let values = string_class::arguments(self, name, args, out)?;
+            if let Some(outputs) = string_arrays::outputs(self, name, &values, count, out)? {
+                self.charge_function_outputs(&outputs)?;
+                return Ok(outputs);
+            }
             if name == "shiftdim"
                 && let Some(mut outputs) = nd_shape::shiftdim(self, &values)?
             {
@@ -2685,6 +2667,10 @@ impl Engine {
                 return Err(format!("{name} does not support {count} outputs"));
             }
             let values = string_class::arguments(self, name, args, out)?;
+            if let Some(outputs) = string_arrays::outputs(self, name, &values, count, out)? {
+                self.charge_function_outputs(&outputs)?;
+                return Ok(outputs);
+            }
             let mask = std::array::from_fn(|i| targets.get(i).is_some_and(Option::is_some));
             let mut outputs = profiler::dispatch(self, name, |engine| {
                 engine.set_operation_call(operation, &values, mask)
@@ -2703,6 +2689,10 @@ impl Engine {
                 return Err(format!("ismember does not support {count} outputs"));
             }
             let values = string_class::arguments(self, name, args, out)?;
+            if let Some(outputs) = string_arrays::outputs(self, name, &values, count, out)? {
+                self.charge_function_outputs(&outputs)?;
+                return Ok(outputs);
+            }
             let mask = std::array::from_fn(|i| targets.get(i).is_some_and(Option::is_some));
             if let Some(outputs) = categorical_fns::outputs(self, name, &values, count)? {
                 self.charge_function_outputs(&outputs)?;
@@ -2724,6 +2714,10 @@ impl Engine {
                 return Err(format!("unique does not support {count} outputs"));
             }
             let values = string_class::arguments(self, name, args, out)?;
+            if let Some(outputs) = string_arrays::outputs(self, name, &values, count, out)? {
+                self.charge_function_outputs(&outputs)?;
+                return Ok(outputs);
+            }
             if let Some(outputs) = categorical_fns::outputs(self, name, &values, count)? {
                 self.charge_function_outputs(&outputs)?;
                 return Ok(outputs);
@@ -2792,6 +2786,16 @@ impl Engine {
                 typed_functions::restore_first(&mut outputs, class)?;
             }
             return Ok(outputs);
+        }
+        if let Expr::Call(name, args) = expression
+            && top_k::handles(name)
+            && !self.contains_array(name)
+        {
+            let values = string_class::arguments(self, name, args, out)?;
+            if let Some(outputs) = top_k::outputs(self, name, &values, count, out)? {
+                self.charge_function_outputs(&outputs)?;
+                return Ok(outputs);
+            }
         }
         if let Expr::Call(name, args) = expression
             && matches!(name.as_str(), "predict" | "kfoldPredict")
@@ -2924,10 +2928,14 @@ impl Engine {
                 return Ok(values);
             }
         }
-        if name == "gradient" {
+        if name == "gradient" || name == "orderfields" {
             let values = string_class::arguments(self, name, args, out)?;
             let outputs = profiler::dispatch(self, name, |engine| {
-                engine.core_more_gradient(&values, count)
+                if name == "orderfields" {
+                    core_more::orderfields(engine, &values, count)
+                } else {
+                    engine.core_more_gradient(&values, count)
+                }
             })?;
             self.charge_function_outputs(&outputs)?;
             return Ok(outputs);
@@ -3031,6 +3039,14 @@ impl Engine {
         // effects; builtins then share the same bounded CSL expansion as calls.
         let values = string_class::arguments(self, name, args, out)?;
         if let Some(outputs) = self.tbl_outputs(name, &values, &[], count, out)? {
+            self.charge_function_outputs(&outputs)?;
+            return Ok(outputs);
+        }
+        if let Some(outputs) = string_arrays::outputs(self, name, &values, count, out)? {
+            self.charge_function_outputs(&outputs)?;
+            return Ok(outputs);
+        }
+        if let Some(outputs) = top_k::outputs(self, name, &values, count, out)? {
             self.charge_function_outputs(&outputs)?;
             return Ok(outputs);
         }
@@ -3352,7 +3368,7 @@ impl Engine {
                     }
                 }
             },
-            Expr::All => return Err("Standalone ':' is only valid inside indexing".into()),
+            Expr::All => return Err(COLON_OUTSIDE_INDEX.into()),
             Expr::Unary(negative, x) => {
                 let value = self.eval(x, end, out)?;
                 if sym::is_sym(&value) {
@@ -3491,6 +3507,11 @@ impl Engine {
                 return self.logical_operator(op, a, b, end, out);
             }
             Expr::Binary(op, a, b) => {
+                if matches!(op, Token::Plus | Token::Minus | Token::DotStar)
+                    && let Some(matrix) = real_elementwise::evaluate(self, e)?
+                {
+                    return Ok(Value::Matrix(matrix));
+                }
                 return self.arith_chain(e, op, a, b, end, out);
             }
             Expr::Range(start, step, stop) => {
@@ -3518,7 +3539,7 @@ impl Engine {
                 if args.iter().any(|arg| matches!(arg, Expr::NameValue(_))) {
                     return Err("Name=Value syntax is not supported for indexing".into());
                 }
-                let a = self.array(name).ok_or("Unknown cell variable")?;
+                let a = self.cell_variable(name)?;
                 return self.index_container(&a, args, true, out);
             }
             Expr::Matrix(rows) => {
@@ -3644,8 +3665,16 @@ impl Engine {
                     if m.is_nd() || args.len() > 2 {
                         return nd::index(self, Value::Matrix(m), args, out);
                     }
+                    if let Some(selected) = logical_selection::try_select(self, name, &m, args)? {
+                        return Ok(Value::Matrix(selected));
+                    }
                     self.index_array(&m, args, out, false)?
                 } else {
+                    if name == "diff"
+                        && let Some(result) = prefix_difference::evaluate(self, args)?
+                    {
+                        return Ok(Value::Matrix(result));
+                    }
                     if name == "clear" && self.resolve_function(name)?.is_none() {
                         return Err(
                             "clear requires a standalone statement without output assignment"
@@ -3677,6 +3706,9 @@ impl Engine {
                                     user_functions::spath_unknown_function(self, name),
                                     "MATLAB:UndefinedFunction".into(),
                                 ));
+                            }
+                            Err(error) if matches!(arg, Expr::All) => {
+                                return Err(user_functions::refused_call(self, name, &[], error));
                             }
                             result => result?,
                         }) else {
@@ -4113,6 +4145,16 @@ impl Engine {
         out: &mut Execution,
         primitive_line: bool,
     ) -> Result<Value> {
+        let mut args = args;
+        if string_calls::concerns(name, &args) {
+            string_calls::admit(self, name, &mut args)?;
+            if let Some(mut values) = trace.opt(
+                "call:string_calls",
+                string_calls::outputs(self, name, &args, 1, out),
+            )? {
+                return Ok(values.remove(0));
+            }
+        }
         if core_fast_enabled() {
             if let [Value::Matrix(input)] = args.as_slice()
                 && !input.is_nd()
@@ -4122,6 +4164,25 @@ impl Engine {
                 )?
             {
                 return Ok(value);
+            }
+            // Name resolution is complete. Plain real conv needs neither
+            // toolbox overloads nor character argument conversion.
+            if name == "conv"
+                && let [Value::Matrix(a), Value::Matrix(b)] = args.as_slice()
+                && !a.is_nd()
+                && !b.is_nd()
+                && !a.is_gpu()
+                && !b.is_gpu()
+                && !self.profiler.enabled
+                && !self.debug.armed
+                && !self.debug.event_naninf
+                && !self.debug.paused
+                && !self.probe_mode
+                && !dispatch_trace::enabled()
+            {
+                self.functions.lng.call_names = names;
+                self.check_cancel()?;
+                return self.polyopt_conv(&args);
             }
             if matches!(name, "rand" | "randn" | "randi") {
                 if let Some(value) =
@@ -4331,7 +4392,21 @@ impl Engine {
         if name != "dicominfo"
             && !(name == "circshift" && args.first().is_some_and(string_class::is_string))
         {
-            trace.on("guard:string_class", string_class::guard(name, &args))?;
+            let checked = trace.on("guard:string_class", string_class::guard(name, &args));
+            if let Err(error) = checked {
+                return Err(user_functions::refused_call(self, name, &args, error));
+            }
+        }
+        if let Some(mut values) = trace.opt(
+            "call:string_arrays",
+            string_arrays::outputs(self, name, &args, 1, out),
+        )? {
+            return Ok(values.remove(0));
+        }
+        if let Some(mut values) =
+            trace.opt("call:top_k", top_k::outputs(self, name, &args, 1, out))?
+        {
+            return Ok(values.remove(0));
         }
         // string_class, then image_basic (H-by-W-by-C arrays: before the N-D guard).
         for entry in hooks::hooks().families_run_7 {
@@ -4364,12 +4439,7 @@ impl Engine {
         if nd::needs_dispatch(name, &args) {
             if let Err(err) = nd::guard(name, &args) {
                 trace.hit("guard:nd");
-                if !crate::help::is_supported(name)
-                    && let Some(msg) = user_functions::spath_case_mismatch_error(self, name)
-                {
-                    return Err(self.raise(msg, "MATLAB:UndefinedFunction".into()));
-                }
-                return Err(err);
+                return Err(user_functions::refused_call(self, name, &args, err));
             }
             for entry in hooks::hooks().families_nd_run {
                 if let Some(value) =
@@ -4736,7 +4806,21 @@ impl Engine {
                 return Ok(value);
             }
         }
-        let raw_args = args;
+        self.builtin_dispatch_text_tail(trace, claims, name, args, out, primitive_line)
+    }
+
+    // Keep the large text and numeric dispatch frame off the stack while
+    // earlier families (including arrayfun) run recursive callbacks.
+    #[inline(never)]
+    fn builtin_dispatch_text_tail(
+        &mut self,
+        trace: dispatch_trace::Tracer,
+        claims: builtin_claims::Claims,
+        name: &str,
+        raw_args: Vec<Value>,
+        out: &mut Execution,
+        primitive_line: bool,
+    ) -> Result<Value> {
         let args = trace.on("guard:text_arguments", self.call_text_arguments(&raw_args))?;
         if name == "repmat" {
             trace.hit("name:repmat");
@@ -5466,7 +5550,16 @@ impl Engine {
                 } else {
                     input.first_nonsingleton_dimension()
                 };
-                input.difference(order, dim, &self.cancel)?
+                // The argument list owns temporary matrices. A converted
+                // character argument still borrows its numeric conversion.
+                if matches!(raw_args.first(), Some(Value::Matrix(_))) {
+                    let Some(Value::Matrix(owned)) = raw_args.into_iter().next() else {
+                        unreachable!()
+                    };
+                    owned.into_difference(order, dim, &self.cancel)?
+                } else {
+                    input.difference(order, dim, &self.cancel)?
+                }
             }
             "trapz" | "cumtrapz" => {
                 arity(&[1, 2, 3])?;
@@ -5557,20 +5650,34 @@ impl Engine {
                 }
                 if !(1..=3).contains(&count) {
                     return Err(format!(
-                        "Use {name}(A[, 0|1|[] [, dim|'all']][, 'omitnan'|'includenan']); vector weights are not implemented"
+                        "Use {name}(A[, 0|1|[]|weights [, dim|'all']][, 'omitnan'|'includenan'])"
                     ));
                 }
                 let input = m(0)?;
                 let population = if count < 2 || m(1)?.is_empty() {
                     false
+                } else if m(1)?.len() != 1 {
+                    let dim = match (count, args.get(2)) {
+                        (3, Some(Value::Matrix(_))) => Some(dimension(2)?),
+                        (3, _) => {
+                            return Err(format!(
+                                "{name}: a vector of weights needs a dimension, not 'all'"
+                            ));
+                        }
+                        _ => None,
+                    };
+                    return self
+                        .weighted_dispersion(name, input, m(1)?, dim, omit_nan)
+                        .map(Value::Matrix);
                 } else {
-                    if m(1)?.len() != 1 {
-                        return Err("Statistics vector weights are not implemented; use scalar normalization 0 or 1".into());
-                    }
                     match scalar(1)? {
                         0. => false,
                         1. => true,
-                        _ => return Err("Statistics supports scalar normalization 0 or 1; vector weights are not implemented".into()),
+                        _ => {
+                            return Err(format!(
+                                "{name}: the second argument must be 0, 1 or a vector of weights"
+                            ));
+                        }
                     }
                 };
                 let axis = if count < 3 {
@@ -5950,8 +6057,10 @@ impl Engine {
                             ..crate::plot::Axes::default()
                         },
                         layout: self.figure.as_ref().and_then(|f| f.layout.clone()),
-                        // Labels a chart placed on the replaced axes go with it.
-                        textboxes: plots_2d_more::p2_kept_textboxes(self),
+                        textboxes: self
+                            .figure
+                            .as_ref()
+                            .map_or_else(Vec::new, |f| f.textboxes.clone()),
                         annotations: self
                             .figure
                             .as_ref()
@@ -6032,6 +6141,7 @@ impl Engine {
                 graphics_handles::plot_apply_color_order(&mut figure, first);
                 plot_properties::refresh_scatter_clim(&mut figure.axes);
                 let axes_id = figure.axes.identity.clone();
+                self.leave_picture(&mut figure)?;
                 figure.sync_linked_axes(&axes_id, true, true);
                 figure.validate()?;
                 figure.refresh_append_cache();

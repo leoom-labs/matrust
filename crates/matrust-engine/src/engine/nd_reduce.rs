@@ -110,6 +110,11 @@ pub(super) fn is_empty_placeholder(value: &Value) -> bool {
         || matches!(value, Value::Container(Array::Typed(a)) if a.is_empty())
 }
 
+/// Where the option 'Weights' of `median` stands.
+pub(super) fn weights_at(args: &[Value]) -> Option<usize> {
+    (1..args.len()).find(|&at| text_option(&args[at]).as_deref() == Some("weights"))
+}
+
 pub(super) fn missing_flag(text: &str) -> Option<bool> {
     match text {
         "omitnan" | "omitmissing" => Some(true),
@@ -131,6 +136,16 @@ pub(super) fn needs_dispatch(name: &str, args: &[Value]) -> bool {
         || matches!(name, "cummax" | "cummin")
     {
         return true;
+    }
+    if name == "median" && weights_at(args).is_some() {
+        return false;
+    }
+    if matches!(name, "std" | "var")
+        && args.get(1).is_some_and(|weight| {
+            text_option(weight).is_none() && weight.dims().iter().product::<usize>() > 1
+        })
+    {
+        return false;
     }
     let extras = match name {
         "max" | "min" => match args.get(1) {

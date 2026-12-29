@@ -91,10 +91,16 @@ fn evaluate_polynomial_inner(
     output
         .try_reserve_exact(x.len())
         .map_err(|_| "Cannot allocate polyval output")?;
-    // Initializing the only result buffer is bounded and cancellable.
+    // A constant needs only the fill. Keep the coefficient's sign bit,
+    // including for -0. All queries were checked for finiteness above.
+    let initial = if p.len() == 1 { p.data()[0] } else { 0. };
     while output.len() < x.len() {
         checkpoint(cancel, Phase::Allocate)?;
-        output.resize((output.len() + CHUNK).min(x.len()), 0.);
+        output.resize((output.len() + CHUNK).min(x.len()), initial);
+    }
+    if p.len() == 1 {
+        checkpoint(cancel, Phase::Evaluate)?;
+        return Matrix::from_column_vec(x.rows(), x.cols(), output);
     }
     if parallel_for(p.len(), x.len()) {
         // Identical coarse partition to the measured candidate; no nested pool.
@@ -139,23 +145,41 @@ fn evaluate_queries(
     #[cfg(test)] probe: WorkProbe<'_>,
     #[cfg(test)] parallel: bool,
 ) -> Result<()> {
-    // At most 1024 coefficient steps between checks for short polynomials.
-    // Long polynomials additionally check each 1024-coefficient block.
-    let queries_per_chunk = (CHUNK / coefficients.len()).max(1);
-    for (chunk_index, values) in output.chunks_mut(queries_per_chunk).enumerate() {
+    // Advance several independent Horner recurrences together. This keeps
+    // each point's multiply/add order, including signed zero, and lets the
+    // compiler vectorize across points without target-specific instructions.
+    const LANES: usize = 8;
+    const BLOCK: usize = CHUNK / LANES;
+    let batch = (BLOCK / coefficients.len()).max(1) * LANES;
+    for (xs, values) in queries.chunks(batch).zip(output.chunks_mut(batch)) {
         checkpoint(cancel, Phase::Evaluate)?;
-        for (offset, result) in values.iter_mut().enumerate() {
-            let query = queries[chunk_index * queries_per_chunk + offset];
-            let mut value = coefficients[0];
-            for block in coefficients[1..].chunks(CHUNK) {
-                if coefficients.len() > CHUNK {
+        let (points, tail) = xs.as_chunks::<LANES>();
+        let (groups, remainder) = values.as_chunks_mut::<LANES>();
+        for (x, dst) in points.iter().zip(groups) {
+            let mut v = [coefficients[0]; LANES];
+            for block in coefficients[1..].chunks(BLOCK) {
+                if coefficients.len() > BLOCK {
                     checkpoint(cancel, Phase::Evaluate)?;
                 }
                 for &coefficient in block {
-                    value = value * query + coefficient;
+                    for k in 0..LANES {
+                        v[k] = v[k] * x[k] + coefficient;
+                    }
                 }
             }
-            *result = value;
+            *dst = v;
+        }
+        for (&x, dst) in tail.iter().zip(remainder) {
+            let mut v = coefficients[0];
+            for block in coefficients[1..].chunks(CHUNK) {
+                if coefficients.len() > BLOCK {
+                    checkpoint(cancel, Phase::Evaluate)?;
+                }
+                for &coefficient in block {
+                    v = v * x + coefficient;
+                }
+            }
+            *dst = v;
         }
         #[cfg(test)]
         if let Some(probe) = probe {

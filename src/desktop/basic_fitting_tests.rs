@@ -159,15 +159,28 @@ mod basic_fitting_app_tests {
             host.app.range_max = "8".into();
             fit(&mut host, &ws).unwrap();
             let script = host.app.script(&ws).unwrap();
+            // Export brings the numbers only; the figure stays as it is.
             let Some(toolkits::Action::ExportScript(action)) = host.export(&ws) else {
                 panic!("script action")
+            };
+            let mut exported = e.clone();
+            let before = e.figures().find(|(n, _)| *n == 7).unwrap().1.clone();
+            apps::execute_export(&mut exported, &action)
+                .unwrap_or_else(|err| panic!("{err}\n{action}"));
+            assert!(exported.contains_array(&host.app.exported(&ws)[0]));
+            assert!(!exported.contains_array("matrust_basic_fitting"));
+            assert_eq!(exported.figures().count(), e.figures().count());
+            assert!(before.same_snapshot(exported.figures().find(|(n, _)| *n == 7).unwrap().1));
+            let Some(toolkits::Action::ApplyAppScript(action)) =
+                apps::basic_fitting::apply(&mut host, &ws)
+            else {
+                panic!("apply action")
             };
             assert_eq!(
                 action,
                 apps::all_or_nothing(&script, &host.app.exported(&ws))
             );
-            e.execute(&action)
-                .unwrap_or_else(|err| panic!("{err}\n{action}"));
+            apps::execute_apply(&mut e, &action).unwrap_or_else(|err| panic!("{err}\n{action}"));
             let f = e.figures().find(|(n, _)| *n == 7).unwrap().1;
             assert_eq!(f.all_axes().count(), 2);
             let top = f
@@ -188,6 +201,20 @@ mod basic_fitting_app_tests {
             assert_eq!(source.points.len(), 31);
             assert!(!top.hold);
         }
+    }
+    #[test]
+    fn basic_fitting_preview_shows_evaluated_points_outside_the_data() {
+        let (_, ws, mut host) = setup(DATA);
+        host.app.enabled = [false; 11];
+        host.app.enabled[1] = true;
+        host.app.evaluate = "[3 9]".into();
+        fit(&mut host, &ws).unwrap();
+        let current = host.app.current.as_ref().unwrap();
+        assert_eq!(current.fits[0].evaluated.last().unwrap()[0], 9.);
+        // Data from 0 to 6: the point at 9 is only in the picture when it is drawn.
+        let range = |evaluated| apps::basic_fitting::shown_x_range(current, evaluated);
+        close(&[*range(false).start(), *range(false).end()], &[-0.18, 6.18], 1e-12);
+        close(&[*range(true).start(), *range(true).end()], &[-0.27, 9.27], 1e-12);
     }
     #[test]
     fn basic_fitting_picks_second_line_and_tracks_figure_updates() {
@@ -445,6 +472,106 @@ mod basic_fitting_app_tests {
                 .iter()
                 .any(|s| text_position(&s.shape, "INPUTS").is_some())
         );
+    }
+    /// All fits share one text in the corner with the fewest readings, the split
+    /// axes keep room for the numbers between them, and only the results stay.
+    #[test]
+    fn basic_fitting_apply_writes_one_text_and_only_its_results() {
+        for (line, bottom) in [("x.^3", false), ("-x.^3", true)] {
+            let (mut e, ws, mut host) = setup(&format!(
+                "x=(0:0.25:10)';y={line};figure(7);h=plot(x,y,'DisplayName','samples');"
+            ));
+            host.app.enabled = [false; 11];
+            for i in 0..3 {
+                host.app.enabled[i + 1] = true;
+            }
+            host.app.equations = true;
+            host.app.show_norm = true;
+            fit(&mut host, &ws).unwrap();
+            let Some(toolkits::Action::ApplyAppScript(action)) =
+                apps::basic_fitting::apply(&mut host, &ws)
+            else {
+                panic!("script action")
+            };
+            e.execute(&action).unwrap();
+            let mut after = Snapshot::default();
+            after.sync(&e.workspace());
+            let added: Vec<&str> = after
+                .variables()
+                .map(|(name, _)| name)
+                .filter(|name| !ws.contains(name))
+                .collect();
+            let mut results = host.app.output_names(&ws).unwrap();
+            results.sort();
+            assert_eq!(added, results);
+
+            let f = e.figures().find(|(n, _)| *n == 7).unwrap().1;
+            let (_, top) = f
+                .all_axes()
+                .find(|(_, a)| a.series.iter().any(|s| s.label == "samples"))
+                .unwrap();
+            let [text] = &top.extras.texts[..] else {
+                panic!("one text, not {}", top.extras.texts.len())
+            };
+            for name in ["pchip", "linear", "quadratic"] {
+                assert!(text.string.contains(name), "{name}: {}", text.string);
+            }
+            assert_eq!(text.string.matches("norm(resid)").count(), 3);
+            let (x, y) = top.bounds();
+            assert!(
+                text.position[0] < x[0] + 0.1 * (x[1] - x[0]),
+                "{:?} in {x:?}: {}",
+                text.position,
+                text.string
+            );
+            assert_eq!(text.position[1] < y[0] + 0.5 * (y[1] - y[0]), bottom);
+            let mut boxes: Vec<_> = f.normalized_axes_positions().iter().map(|p| p.1).collect();
+            boxes.sort_by(|a, b| a[1].total_cmp(&b[1]));
+            let gap = boxes[1][1] - boxes[0][1] - boxes[0][3];
+            assert!(gap > 0.15, "room between the axes: {gap}");
+            // The residuals have the colours of their fits.
+            let (_, lower) = f
+                .all_axes()
+                .find(|(_, a)| a.series.iter().any(|s| s.label == "linear residuals"))
+                .unwrap();
+            let colors = f.resolve_appearance(matrust::plot::BaseTheme::Light);
+            for name in ["pchip", "linear", "quadratic"] {
+                let find = |axes: &matrust::plot::Axes, label: &str| {
+                    let mut series = axes.series.iter();
+                    series.find(|s| s.label == label).unwrap().clone()
+                };
+                assert_eq!(
+                    find(lower, &format!("{name} residuals")).marker_edge_color,
+                    matrust::plot::MarkerColor::Rgb(colors.series_color(&find(top, name))),
+                    "{name}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn basic_fitting_text_keeps_clear_of_the_legend() {
+        for (place, top_left) in [("northeast", true), ("northwest", false)] {
+            let (mut e, ws, mut host) = setup(&format!(
+                "x=(0:0.25:10)';y=x.^3;figure(7);h=plot(x,y,'DisplayName','samples');legend('Location','{place}');"
+            ));
+            host.app.enabled = [false; 11];
+            host.app.enabled[2] = true;
+            host.app.equations = true;
+            host.app.show_norm = true;
+            fit(&mut host, &ws).unwrap();
+            e.execute(&host.app.script(&ws).unwrap()).unwrap();
+            let f = e.figures().find(|(n, _)| *n == 7).unwrap().1;
+            let (_, axes) = f.all_axes().find(|(_, a)| !a.extras.texts.is_empty()).unwrap();
+            let text = &axes.extras.texts[0];
+            let (x, y) = axes.bounds();
+            let left = text.position[0] < x[0] + 0.5 * (x[1] - x[0]);
+            let top = text.position[1] > y[0] + 0.5 * (y[1] - y[0]);
+            assert_eq!(left && top, top_left, "{place}: {:?}", text.position);
+            // One line in the form of the app: "x", not "x^1", and no "x^0".
+            assert!(text.string.starts_with("linear: y = ("), "{}", text.string);
+            assert!(text.string.contains(")*x + "), "{}", text.string);
+            assert!(text.string.contains("; norm(resid) = "), "{}", text.string);
+        }
     }
     #[test]
     fn basic_fitting_rejects_evaluation_statement_injection() {

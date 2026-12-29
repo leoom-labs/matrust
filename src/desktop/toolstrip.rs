@@ -352,10 +352,10 @@ impl Action {
                 w.new_document(include_str!("../../examples/streaming_filter.m"))
             }
             Self::PlottingExample => w.new_document(include_str!("../../examples/tiled_layout.m")),
-            Self::CommandOnly => w.set_mode(modes::Mode::Command),
+            Self::CommandOnly => w.choose_layout_preset(None),
             Self::Split => w.select_document_layout(layout::PaneMode::Split),
             Self::EditorOnly => {
-                w.select_document_layout(layout::PaneMode::Editor);
+                w.choose_layout_preset(Some(layout::PaneMode::Editor));
                 w.document_save.activate(document_save::Pane::Script);
             }
             Self::FigureOnly => {
@@ -481,6 +481,7 @@ impl Workspace {
     }
 
     pub(super) fn show_plot_pane(&mut self) {
+        self.figure_hidden = false;
         if self.layout.center.is_some() {
             if self.docked_tool().is_none()
                 && (self.central_command() || self.layout.mode == layout::PaneMode::Editor)
@@ -647,7 +648,7 @@ impl Workspace {
                             self.debug_ui.paused
                         } else {
                             *a == Action::SaveScript
-                                || a.enabled(self)
+                                || self.action_enabled(*a)
                                 || (self.main_busy() && a.enabled_when_idle(self, pending))
                         }
                     })
@@ -809,7 +810,7 @@ impl Workspace {
             .selectable_label(current == Some(None), "Command Window only")
             .clicked()
         {
-            self.set_mode(modes::Mode::Command);
+            self.choose_layout_preset(None);
             ui.close();
         }
         for (mode, name) in [
@@ -821,7 +822,7 @@ impl Workspace {
                 .selectable_label(current == Some(Some(mode)), name)
                 .clicked()
             {
-                self.select_document_layout(mode);
+                self.choose_layout_preset(Some(mode));
                 ui.close();
             }
         }
@@ -846,6 +847,16 @@ impl Workspace {
     fn app_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, expanded: bool) {
         ui.menu_button("Menu", |ui| {
             ui.menu_button("File", |ui| {
+                // Up to 15 rows with Block Diagram open. Keep the last
+                // actions reachable at the scaled minimum (480 × 325).
+                let height = ui.ctx().content_rect().height();
+                if height < 440. {
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    if height < 380. {
+                        ui.spacing_mut().interact_size.y = 20.;
+                        ui.spacing_mut().button_padding.y = 1.;
+                    }
+                }
                 if ui.button("New script").clicked() {
                     self.new_document("");
                 }
@@ -1003,9 +1014,15 @@ impl Workspace {
                     });
             });
             ui.menu_button("Layout", |ui| {
-                // 24 px rows already separate the entries; keep this long
-                // menu inside short and scaled windows.
+                // The full sheet layout has 18 rows, five separators and
+                // the popup frame. Match File's compact rows first, then
+                // move the five presets into a submenu on shorter screens.
+                let height = ui.ctx().content_rect().height();
                 ui.spacing_mut().item_spacing.y = 0.;
+                if height < 490. {
+                    ui.spacing_mut().interact_size.y = 20.;
+                    ui.spacing_mut().button_padding.y = 1.;
+                }
                 self.named_layout_menu(ui);
                 ui.separator();
                 self.pane_focus_menu(ui);
@@ -1014,7 +1031,11 @@ impl Workspace {
                 self.desktop_theme_menu(ui);
                 self.workspace_position_menu(ui);
                 ui.separator();
-                self.layout_presets_menu(ui);
+                if height < 420. {
+                    ui.menu_button("Layout presets", |ui| self.layout_presets_menu(ui));
+                } else {
+                    self.layout_presets_menu(ui);
+                }
                 ui.separator();
                 if ui
                     .button(if expanded { "Hide tools" } else { "Show tools" })
@@ -1082,8 +1103,8 @@ impl Workspace {
                 |ui| {
                     ui.add(
                         egui::Label::new(format!(
-                            "{} files waiting · Ctrl+Shift+X to clear",
-                            self.open_queue.len()
+                            "{} waiting · Ctrl+Shift+X to clear",
+                            super::apps::count(self.open_queue.len(), "file")
                         ))
                         .truncate(),
                     )
@@ -1397,7 +1418,7 @@ fn workspace_save_path(folder: &std::path::Path) -> Option<PathBuf> {
     }) {
         return choice;
     }
-    rfd::FileDialog::new()
+    crate::file_dialogs::FileDialog::new()
         .set_directory(folder)
         .add_filter("MAT workspace", &["mat"])
         .set_file_name("workspace.mat")
@@ -1454,10 +1475,15 @@ mod complex_save_policy_tests {
         let before = app.variables["Z"].clone();
         let status = app.status.clone();
         let choice = workspace_save_choice_for_test(None);
-        crate::headless::run(&ctx, egui::RawInput::default(), |root| {
-            Action::SaveWorkspaceV73.invoke(&mut app, root.ctx());
-            app.finish_workspace_mat_save(root.ctx());
-        });
+        for frame in 0..=MENU_CLOSE_FRAMES {
+            assert_eq!(choice.calls(), 0);
+            crate::headless::run(&ctx, egui::RawInput::default(), |root| {
+                if frame == 0 {
+                    Action::SaveWorkspaceV73.invoke(&mut app, root.ctx());
+                }
+                app.finish_workspace_mat_save(root.ctx());
+            });
+        }
         assert_eq!(choice.calls(), 1);
         assert_eq!(app.status, status);
         assert!(!app.busy && before.same_snapshot(&app.variables["Z"]));
@@ -1477,14 +1503,26 @@ pub(super) struct WorkspaceMatSave {
     #[cfg(test)]
     pub(super) picker_calls: usize,
 }
+// The system dialog holds the interface thread. The frame of the click still
+// shows the format menu and the next one replaces it on the screen, so the
+// dialog opens in the frame after that.
+pub(super) const MENU_CLOSE_FRAMES: u8 = 2;
 struct WorkspaceMatSaveAction {
     stamp: (egui::ViewportId, u64),
+    closing: u8,
     generation: u64,
     format: Action,
     document: u64,
     interaction: u64,
     focus: Option<egui::Id>,
     folder: PathBuf,
+}
+impl WorkspaceMatSaveAction {
+    /// True when an earlier pass of this frame has already counted it: egui lays
+    /// a frame out again when something asks for it.
+    fn waits_for_next_frame(&self, ctx: &egui::Context) -> bool {
+        self.stamp == (ctx.viewport_id(), ctx.cumulative_frame_nr() + 1)
+    }
 }
 impl Workspace {
     fn workspace_mat_save_context(&self, ctx: &egui::Context) -> bool {
@@ -1506,11 +1544,16 @@ impl Workspace {
     ) -> bool {
         self.workspace_mat_save_context(ctx)
             && !egui::Popup::is_any_open(ctx)
-            && action.stamp == (ctx.viewport_id(), ctx.cumulative_frame_nr())
+            && (action.stamp == (ctx.viewport_id(), ctx.cumulative_frame_nr())
+                || action.waits_for_next_frame(ctx))
             && action.generation == self.workspace_mat_save.generation
             && action.document == self.documents[self.active].id
             && action.interaction == self.document_save.interaction_generation()
-            && action.focus == ctx.memory(|memory| memory.focused())
+            && ctx.memory(|memory| {
+                // A closing menu takes the focus of its own item with it.
+                let focused = memory.focused();
+                action.focus == focused || focused.is_none()
+            })
             && action.folder == self.folder
     }
     fn queue_workspace_mat_save(&mut self, ctx: &egui::Context, format: Action) {
@@ -1526,6 +1569,7 @@ impl Workspace {
         }
         self.workspace_mat_save.action = Some(WorkspaceMatSaveAction {
             stamp,
+            closing: MENU_CLOSE_FRAMES,
             generation: self.workspace_mat_save.generation,
             format,
             document: self.documents[self.active].id,
@@ -1563,9 +1607,20 @@ impl Workspace {
         if ctx.will_discard() {
             return;
         }
-        let Some(action) = self.workspace_mat_save.action.take() else {
+        let Some(mut action) = self.workspace_mat_save.action.take() else {
             return;
         };
+        if action.waits_for_next_frame(ctx) && self.valid_workspace_mat_save(ctx, &action) {
+            self.workspace_mat_save.action = Some(action);
+            return;
+        }
+        if action.closing > 0 && self.valid_workspace_mat_save(ctx, &action) {
+            action.closing -= 1;
+            action.stamp.1 += 1;
+            self.workspace_mat_save.action = Some(action);
+            ctx.request_repaint();
+            return;
+        }
         // Consume before the picker, including Cancel and any later discarded pass.
         self.workspace_mat_save.finished = Some(action.stamp);
         if !self.valid_workspace_mat_save(ctx, &action) {

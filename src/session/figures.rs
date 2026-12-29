@@ -10,8 +10,10 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-const MAX_FIGURE_BYTES: usize = 17_000_000;
+const MAX_FIGURE_BYTES: usize = files::NATIVE_FILE_LIMIT;
 const MAX_GENERATION_BYTES: u64 = 256 * 1024 * 1024;
+/// Largest figure without its images.
+const PLAIN_FIGURE_BYTES: u64 = 17_000_000;
 
 /// Mirrors the leaves `workspace_graph::plan` accepts; anything else would fail the
 /// whole checkpoint (layout, scripts and figures included), so it is left out instead.
@@ -19,7 +21,9 @@ const MAX_GENERATION_BYTES: u64 = 256 * 1024 * 1024;
 fn blocks_recovery(value: &crate::Array) -> bool {
     use crate::Array as A;
     match value {
-        A::Numeric(_) | A::Logical(_) | A::Complex(_) | A::Character(_) | A::Typed(_) => false,
+        A::Numeric(_) | A::Logical(_) | A::Complex(_) | A::Typed(_) => false,
+        // Long command output or web text is over the recovery format's row limit.
+        A::Character(c) => c.is_oversized(),
         A::Graphics(_) => false,
         A::Cell(c) => (0..c.len()).any(|i| c.get_linear(i).is_ok_and(|v| blocks_recovery(v))),
         A::Struct(_)
@@ -117,6 +121,9 @@ pub struct FigureReference {
     pub source_version: Option<files::figure_version::Version>,
     pub dirty: bool,
     pub view: Option<FigureView>,
+    /// What this copy lacks; shown when the session is opened again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 pub(super) fn recover_manifest<'de, D: Deserializer<'de>>(
     d: D,
@@ -293,6 +300,12 @@ pub fn restore_figures(
                         .placement_notes
                         .push(format!("Figure {} window placement was reset", entry.id));
                 }
+                if let Some(note) = &entry.note {
+                    let note: String = note.chars().take(200).collect();
+                    result
+                        .placement_notes
+                        .push(format!("Figure {}: {note}", entry.id));
+                }
                 result.figures.figures.push(doc);
             }
             Err(e) => result.warnings.push(format!("Figure {}: {e}", entry.id)),
@@ -399,7 +412,8 @@ impl SessionStore {
         let context = figures
             .as_ref()
             .zip(staged_figures.as_ref().map(|p| &p.manifest));
-        // Structs and strings cannot be recovered yet; neither may block the checkpoint.
+        // Structs, strings and very long text cannot be recovered yet; none may block the
+        // checkpoint.
         // Their names travel in the manifest so restoring can say what was left out.
         let pending = session
             .workspace
@@ -468,7 +482,8 @@ impl SessionStore {
         };
         let mut entries = Vec::new();
         let mut cache = BTreeMap::new();
-        for doc in &figures.figures {
+        let mut used = 0u64;
+        for (index, doc) in figures.figures.iter().enumerate() {
             crate::dsp::check_cancel(cancel)?;
             let existing = self.cache.get(&doc.id).filter(|c| {
                 c.matches(&doc.figure)
@@ -478,7 +493,11 @@ impl SessionStore {
             let mut reference = if let Some(cached) = existing {
                 cached.reference.clone()
             } else {
-                let bytes = files::encode_native_figure(&doc.figure)?;
+                let after = (figures.figures.len() - index - 1) as u64;
+                let room = MAX_GENERATION_BYTES
+                    .saturating_sub(used)
+                    .saturating_sub(after * PLAIN_FIGURE_BYTES);
+                let (bytes, note) = recovery_copy(&doc.figure, room)?;
                 let mut file = tempfile::Builder::new()
                     .prefix("figure-")
                     .suffix(".mrfig")
@@ -507,8 +526,10 @@ impl SessionStore {
                     source_version: None,
                     dirty: false,
                     view: None,
+                    note,
                 }
             };
+            used += reference.bytes;
             reference.path = doc.path.clone();
             reference.source_version = doc.source_version;
             reference.dirty = doc.dirty;
@@ -532,6 +553,29 @@ impl SessionStore {
             cache,
         })
     }
+}
+/// The bytes of one figure for the checkpoint and what they lack. Images are left
+/// out of a figure that is too large for the `room` that remains: the other
+/// figures, the scripts and the layout still have to be kept.
+fn recovery_copy(figure: &Figure, room: u64) -> Result<(Vec<u8>, Option<String>)> {
+    let error = match files::encode_native_figure(figure) {
+        Ok(bytes) if bytes.len() as u64 <= room => return Ok((bytes, None)),
+        Ok(_) => "Figure recovery exceeds 256 MB".to_owned(),
+        Err(error) => error,
+    };
+    let mut plain = figure.clone();
+    let mut removed = 0;
+    for axes in plain.all_axes_mut() {
+        removed += std::mem::take(&mut axes.extras.images).len();
+    }
+    if removed == 0 {
+        return Err(error);
+    }
+    let bytes = files::encode_native_figure(&plain)?;
+    Ok((
+        bytes,
+        Some("its images were too large for the session copy; run its script again".into()),
+    ))
 }
 fn cleanup(dir: &Path, keep: &BTreeSet<String>) -> Result<()> {
     cleanup_cancel(dir, keep, &AtomicBool::new(false))

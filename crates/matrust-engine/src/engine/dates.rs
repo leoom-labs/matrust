@@ -546,6 +546,16 @@ impl Engine {
                         .collect(),
                 )
             }
+            // One text per row of a list: missing strings and cells without
+            // text make it no date text.
+            Value::Container(Array::Str(_) | Array::Cell(_)) => {
+                let texts = self.str_convert(value).ok()?;
+                texts
+                    .data()
+                    .iter()
+                    .map(|text| text.as_deref().map(str::to_owned))
+                    .collect()
+            }
             _ => None,
         }
     }
@@ -808,6 +818,8 @@ impl Engine {
             Value::Container(Array::Character(c)) => c.rows(),
             Value::Matrix(m) => m.len(),
             Value::Logical(m) => m.len(),
+            Value::Container(Array::Str(list)) => list.len(),
+            Value::Container(Array::Cell(list)) => list.len(),
             value => self.datex_real(value, who)?.len(),
         };
         Matrix::checked_len(n, 6)?;

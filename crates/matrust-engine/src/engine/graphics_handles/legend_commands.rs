@@ -45,10 +45,13 @@ impl Engine {
                 let mut labels = Vec::new();
                 for i in 0..cell.len() {
                     self.check_cancel()?;
-                    let Array::Character(row) = cell.get_linear(i)?.as_ref() else {
-                        return Err("Each legend label must be a character row".into());
+                    let label = match cell.get_linear(i)?.as_ref() {
+                        Array::Character(row) => row.to_utf8(&self.cancel)?,
+                        Array::Str(s) if s.len() == 1 => {
+                            s.data()[0].as_deref().unwrap_or_default().to_owned()
+                        }
+                        _ => return Err("Each legend label must be a character row".into()),
                     };
-                    let label = row.to_utf8(&self.cancel)?;
                     if label.len() > 4096 {
                         return Err("Legend label exceeds 4096 UTF-8 bytes".into());
                     }
@@ -57,6 +60,11 @@ impl Engine {
                 labels
             }
             Value::Text(label) | Value::QuotedString(label) => vec![label.clone()],
+            Value::Container(Array::Str(labels)) => labels
+                .data()
+                .iter()
+                .map(|label| label.as_deref().unwrap_or_default().to_owned())
+                .collect(),
             _ => {
                 return Err(
                     "Legend labels require character text or a cell vector of character rows"
@@ -76,7 +84,7 @@ impl Engine {
         }
         for (index, label) in indices.into_iter().zip(labels) {
             self.check_cancel()?;
-            axes.series[index].label = label;
+            axes.set_legend_label(index, label);
         }
         Ok(())
     }
@@ -206,8 +214,10 @@ impl Engine {
             for i in 0..handles.len() {
                 self.check_cancel()?;
                 let h = handles.get_linear(i)?;
-                if h.kind() != GraphicsKind::Series {
-                    return Err("Legend subset accepts only series handles".into());
+                if !matches!(h.kind(), GraphicsKind::Series | GraphicsKind::ConstantLine) {
+                    return Err(
+                        "Legend subset accepts only series and constant line handles".into(),
+                    );
                 }
                 let located = self.locate_graphics(h)?;
                 if target.is_some_and(|t: Located| {
@@ -321,32 +331,22 @@ impl Engine {
         if figure.axes.legend_state.is_none() {
             figure.axes.legend_state = Some(LegendState {
                 identity: ObjectIdentity::default(),
-                members: figure
-                    .axes
-                    .series
-                    .iter()
-                    .filter(|s| !s.legend_hidden)
-                    .map(|s| s.identity.clone())
-                    .collect(),
+                members: figure.axes.default_legend_members(),
                 auto_update: true,
             });
+            figure.axes.name_constant_lines_in_legend();
         }
         figure.axes.extras.legend_title.get_or_insert_with(|| {
             let mut title = crate::plot::TextObject::new(0., 0., String::new());
             title.bold = true;
             title
         });
+        let every = figure.axes.default_legend_members();
         let state = figure.axes.legend_state.as_mut().unwrap();
         if let Some(members) = subset {
             state.members = members;
         } else if command.is_none() && labels_end != 0 {
-            state.members = figure
-                .axes
-                .series
-                .iter()
-                .filter(|s| !s.legend_hidden)
-                .map(|s| s.identity.clone())
-                .collect();
+            state.members = every;
         }
         let mut ignore_extra = false;
         if command.is_none() && labels_end != 0 {

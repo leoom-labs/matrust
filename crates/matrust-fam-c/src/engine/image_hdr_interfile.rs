@@ -3,10 +3,13 @@
 //! imformats (session-scoped format registry). References: the Radiance file-format notes
 //! and Walter's rgbe.c pixel convention (NumPy + OpenCV in tool/refs/image/image_hdr_interfile.py),
 //! the Interfile 3.3 paper (header keys, number formats, byte order). No new crates.
+use std::sync::Arc;
+
 use super::image_basic as basic;
 use super::{Engine, Execution, Value};
 use crate::syntax::Expr;
-use crate::{Array, NumericClass, Result, TypedArray};
+use crate::typed_array::TypedData;
+use crate::{Array, Result, TypedArray};
 
 mod formats;
 mod interfile;
@@ -77,20 +80,16 @@ fn hdr_read(e: &Engine, a: &[Value]) -> Result<Value> {
     }
     let bytes = super::files_more::fl2_read_limited(&path, MAX_FILE)
         .map_err(|err| format!("hdrread: {err}"))?;
-    let (rows, cols) = rgbe::size(&bytes)?;
+    let header = rgbe::parse_header(&bytes)?;
+    let (rows, cols) = header.dims();
     basic::admit("hdrread", rows, cols, 3)?;
-    // The f32 image plus the f64 copy made for the typed array.
+    // Preserve the workspace bound before allocating the f32 image.
     super::image_color::bounded(e, "hdrread", rows * cols * 3, 2)?;
     let mut check = || e.check_cancel();
-    let d = rgbe::decode(&bytes, &mut check)?;
+    let d = rgbe::decode_with_header(&bytes, &header, &mut check)?;
     Ok(Value::Container(Array::Typed(
-        TypedArray::from_reals(
-            NumericClass::Single,
-            d.rows,
-            d.cols * 3,
-            d.data.iter().map(|&x| f64::from(x)),
-        )?
-        .with_dims(&[d.rows, d.cols, 3])?,
+        TypedArray::checked(d.rows, d.cols * 3, TypedData::Single(Arc::new(d.data)))?
+            .with_dims(&[d.rows, d.cols, 3])?,
     )))
 }
 
@@ -98,11 +97,19 @@ fn hdr_write(e: &Engine, a: &[Value]) -> Result<()> {
     let [hdr, file] = a else {
         return Err("hdrwrite: expected two input arguments, hdrwrite(hdr, filename)".into());
     };
-    let floating = matches!(hdr, Value::Matrix(_) | Value::Container(Array::Numeric(_)))
-        || matches!(hdr, Value::Container(Array::Typed(t)) if t.class() == NumericClass::Single);
-    if !floating {
-        return Err("hdrwrite: HDR must be a single or double array".into());
+    #[derive(Clone, Copy)]
+    enum Planes<'a> {
+        F64(&'a [f64]),
+        F32(&'a [f32]),
     }
+    let planes = match hdr {
+        Value::Matrix(m) | Value::Container(Array::Numeric(m)) => Planes::F64(m.data()),
+        Value::Container(Array::Typed(t)) => match t.data() {
+            TypedData::Single(s) => Planes::F32(s.as_slice()),
+            _ => return Err("hdrwrite: HDR must be a single or double array".into()),
+        },
+        _ => return Err("hdrwrite: HDR must be a single or double array".into()),
+    };
     let dims = hdr.dims();
     let [rows, cols, 3] = *dims else {
         return Err("hdrwrite: HDR must be an M-by-N-by-3 array".into());
@@ -113,30 +120,47 @@ fn hdr_write(e: &Engine, a: &[Value]) -> Result<()> {
     let name = basic::text(e, file)
         .ok_or("hdrwrite: FILENAME must be a character vector or string scalar")?;
     super::image_color::bounded(e, "hdrwrite", rows * cols * 3, 2)?;
-    let img = basic::image(e, "hdrwrite", hdr)?;
-    for (i, &x) in img.data.iter().enumerate() {
-        if i % 65_536 == 0 {
-            e.check_cancel()?;
+    match planes {
+        Planes::F64(d) => {
+            for (i, &x) in d.iter().enumerate() {
+                if i.is_multiple_of(65_536) {
+                    e.check_cancel()?;
+                }
+                if x < 0. || !x.is_finite() {
+                    return Err("hdrwrite: HDR values must be finite and nonnegative".into());
+                }
+                if x >= rgbe::MAX_VALUE {
+                    return Err(
+                        "hdrwrite: HDR values must be below 2^127 (about 1.7e38), the largest RGBE value"
+                            .into(),
+                    );
+                }
+            }
         }
-        if x < 0. || !x.is_finite() {
-            return Err("hdrwrite: HDR values must be finite and nonnegative".into());
-        }
-        if x >= rgbe::MAX_VALUE {
-            return Err(
-                "hdrwrite: HDR values must be below 2^127 (about 1.7e38), the largest RGBE value"
-                    .into(),
-            );
+        Planes::F32(d) => {
+            const MAX_F32: f32 = f32::from_bits(0x7f00_0000); // exact 2^127
+            for (i, &x) in d.iter().enumerate() {
+                if i.is_multiple_of(65_536) {
+                    e.check_cancel()?;
+                }
+                if x < 0. || !x.is_finite() {
+                    return Err("hdrwrite: HDR values must be finite and nonnegative".into());
+                }
+                if x >= MAX_F32 {
+                    return Err(
+                        "hdrwrite: HDR values must be below 2^127 (about 1.7e38), the largest RGBE value"
+                            .into(),
+                    );
+                }
+            }
         }
     }
     let path = e.file_path(&name, "")?;
-    let n = rows * cols;
-    let d = &img.data;
-    let pixel = |r: usize, c: usize| {
-        let at = c * rows + r;
-        [d[at], d[n + at], d[2 * n + at]]
-    };
     let mut check = || e.check_cancel();
-    let bytes = rgbe::encode(rows, cols, &pixel, &mut check)?;
+    let bytes = match planes {
+        Planes::F64(d) => rgbe::encode_col_major(rows, cols, d, &mut check)?,
+        Planes::F32(d) => rgbe::encode_col_major(rows, cols, d, &mut check)?,
+    };
     crate::files::atomic_write_with_cancel(&path, &bytes, &e.cancel)
         .map_err(|err| format!("hdrwrite: {err}"))
 }

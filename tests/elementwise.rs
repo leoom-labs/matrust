@@ -151,6 +151,44 @@ fn elementwise_special_values_tails_and_threads_preserve_semantics() {
 }
 
 #[test]
+fn vector_groups_keep_scalar_fallback_and_tails_after_reshape() {
+    // At 0.87 the scalar and vector kernels can round differently. Check
+    // adjacent groups, including one where only the last lane is exceptional.
+    let (rows, cols) = (257, 259);
+    let mut values = vec![0.87; rows * cols];
+    for group in values.as_chunks_mut::<8>().0 {
+        group[7] = 8192_f64.next_up();
+    }
+    let original = Matrix::from_column_vec(1, values.len(), values).unwrap();
+    let input = original.reshape(rows, cols).unwrap();
+    let vector = wide::f64x4::splat(0.87);
+    for (output, fast, scalar) in [
+        (input.sin(), vector.sin(), libm::sin(0.87)),
+        (input.exp(), vector.exp(), libm::exp(0.87)),
+    ] {
+        assert_eq!((output.rows(), output.cols()), (rows, cols));
+        let (groups, tail) = output.data().as_chunks::<8>();
+        for group in groups {
+            assert_eq!(group[0].to_bits(), fast.to_array()[0].to_bits());
+            assert_eq!(group[4].to_bits(), scalar.to_bits());
+        }
+        for &value in tail {
+            assert_eq!(value.to_bits(), scalar.to_bits());
+        }
+    }
+    let negated = input.map(|x| -x);
+    let scalar = Matrix::scalar(3.);
+    let left = scalar.zip(&input, |a, b| a - b).unwrap();
+    let right = input.zip(&scalar, |a, b| a - b).unwrap();
+    assert_eq!((negated.rows(), negated.cols()), (rows, cols));
+    for (i, &x) in original.data().iter().enumerate() {
+        assert_eq!(negated.data()[i].to_bits(), (-x).to_bits());
+        assert_eq!(left.data()[i].to_bits(), (3. - x).to_bits());
+        assert_eq!(right.data()[i].to_bits(), (x - 3.).to_bits());
+    }
+}
+
+#[test]
 fn script_math_dispatch_preserves_rounding_and_large_angle_behavior() {
     let mut engine = Engine::default();
     engine.execute("x=[-1.5 -0.5 0.5 1.5]; r=round(x); t=tan(1e20); e=exp(710); l=log(0); s=sqrt(4); a=abs(-2); f=floor(-0.5); c=ceil(-0.5);").unwrap();
@@ -400,4 +438,104 @@ fn dot_power_non_special_exponents_bit_identical_to_powf() {
             }
         }
     }
+}
+
+#[test]
+fn compound_real_expressions_match_separate_kernels_bit_for_bit() {
+    for workers in [1, 8] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(|| {
+                let mut engine = Engine::default();
+                // Last chunk has complete SIMD groups plus a 1-3 lane tail.
+                // The outlier forces fallback for its group only, even where
+                // a column ends or the next worker starts.
+                for (rows, cols) in [(1, 65541), (2, 32771), (257, 259)] {
+                    let mut values = vec![0.87; rows * cols];
+                    for group in values.as_chunks_mut::<8>().0 {
+                        group[7] = 8192_f64.next_up();
+                    }
+                    values[0] = -0.;
+                    values[1024] = f64::from_bits(1);
+                    let x = Matrix::from_column_vec(rows, cols, values).unwrap();
+                    engine.variables.insert("x".into(), x.clone());
+                    engine
+                        .execute("y=exp(-x).*sin(3*x)+sqrt(x); z=cos(x)-(abs(2-x).*(x+sin(x)));")
+                        .unwrap();
+                    let y = x
+                        .map(|v| -v)
+                        .exp()
+                        .coordinate_multiply(&x.map(|v| 3. * v).sin())
+                        .unwrap()
+                        .coordinate_add(&x.sqrt())
+                        .unwrap();
+                    let z = x
+                        .cos()
+                        .coordinate_subtract(
+                            &x.map(|v| 2. - v)
+                                .abs()
+                                .coordinate_multiply(&x.coordinate_add(&x.sin()).unwrap())
+                                .unwrap(),
+                        )
+                        .unwrap();
+                    for (name, expected) in [("y", y), ("z", z), ("x", x)] {
+                        let actual = &engine.variables[name];
+                        assert_eq!((actual.rows(), actual.cols()), (rows, cols));
+                        for (i, (got, want)) in
+                            actual.data().iter().zip(expected.data()).enumerate()
+                        {
+                            assert_eq!(got.to_bits(), want.to_bits(), "{name} at {i}");
+                        }
+                    }
+                }
+            });
+    }
+}
+
+#[test]
+fn compound_real_expressions_preserve_shadowing_and_complex_promotion() {
+    let mut engine = Engine::default();
+    engine
+        .execute(
+            "x=ones(1,65539); sin=@(v) v+2; a=sin(x)+exp(-x); clear sin; \
+         cos=[7 8]; b=cos(x)+abs(x); x(end)=-4; c=sqrt(x)+abs(x);",
+        )
+        .unwrap();
+    assert_eq!(
+        engine.variables["a"].data()[0],
+        3. + Matrix::filled(1, 32, -1.).unwrap().exp().data()[0]
+    );
+    assert!(engine.variables["b"].data().iter().all(|&v| v == 8.));
+    let c = engine.complex_variables["c"].data();
+    assert_eq!((c[0].re, c[0].im), (2., 0.));
+    assert_eq!((c[65538].re, c[65538].im), (4., 2.));
+
+    let mut local = Engine::default();
+    local
+        .execute("x=ones(1,65539); a=cos(x)+sin(x);\nfunction y=sin(x)\ny=x+4;\nend")
+        .unwrap();
+    let expected = local.variables["x"].cos();
+    for (&got, &v) in local.variables["a"].data().iter().zip(expected.data()) {
+        assert_eq!(got, v + 5.);
+    }
+}
+
+#[test]
+fn compound_real_expressions_charge_each_intermediate() {
+    let mut engine = Engine::default();
+    let len = 65537;
+    engine
+        .variables
+        .insert("x".into(), Matrix::filled(1, len, 0.87).unwrap());
+    let statement = "y=cos(2*x)-exp(-x);";
+    // Scalar literal, scale, cos, negation, exp, difference. Reads of x are shared.
+    let units = 1 + 5 * len;
+    engine.limits.evaluation_units = Some(units);
+    engine.execute(statement).unwrap();
+    assert_eq!(engine.evaluated_elements, units);
+    engine.limits.evaluation_units = Some(units - 1);
+    let error = engine.execute(statement).unwrap_err();
+    assert!(error.contains("evaluation budget"), "{error}");
 }

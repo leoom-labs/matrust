@@ -90,7 +90,8 @@ fn script_file_commands_reject_side_effecting_output_forms_options_and_missing_n
     let before = std::fs::read(&path).unwrap();
     for script in [
         "save existing.mat missing",
-        "save existing.mat A -append",
+        "save existing.mat A -append -v7",
+        "save new.mat A -append",
         "save existing.mat A -v7.3 -nocompression",
         "save existing.mat A -v7 -v6",
         "save existing.mat A*",
@@ -116,6 +117,39 @@ fn script_file_commands_reject_side_effecting_output_forms_options_and_missing_n
         assert!(e.execute(script).is_err(), "{script}");
         assert_eq!(scalar(&e, "A"), 99.);
     }
+}
+
+#[test]
+fn save_append_adds_replaces_and_keeps_the_other_variables() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path());
+    for option in ["-v6", "-v7", "-v7.3"] {
+        e.execute(&format!(
+            "A=1; B='text'; C={{1,[2 3]}}; save data.mat A B C {option}; clear;\
+             A=5; D=[7 8]; save('data.mat','A','D','-append'); clear; load data.mat;\
+             ok=isequal(A,5) && isequal(B,'text') && isequal(C,{{1,[2 3]}}) && isequal(D,[7 8]);"
+        ))
+        .unwrap();
+        assert_eq!(scalar(&e, "ok"), 1., "{option}");
+        let header = std::fs::read(dir.path().join("data.mat")).unwrap();
+        assert_eq!(
+            header.starts_with(b"MATLAB 7.3"),
+            option == "-v7.3",
+            "{option} keeps its format"
+        );
+        e.execute("clear").unwrap();
+    }
+    // A structure's fields can be added too, and a missing file is an error.
+    e.execute(
+        "s.x=1; s.y=2; save('data.mat','-struct','s','-append'); clear; load data.mat; n=x+y+A;",
+    )
+    .unwrap();
+    assert_eq!(scalar(&e, "n"), 8.);
+    let error = e.execute("save absent.mat n -append").unwrap_err();
+    assert!(error.contains("needs an existing file"), "{error}");
+    assert!(!dir.path().join("absent.mat").exists());
+    let error = e.execute("save table.txt n -ascii -append").unwrap_err();
+    assert!(error.contains("MAT files only"), "{error}");
 }
 
 #[test]

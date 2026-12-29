@@ -237,14 +237,13 @@ fn edits<T: Eq>(a: &[T], b: &[T], work: &mut Work<'_>) -> Result<Vec<Edit>> {
     Ok(result)
 }
 
-// Preserve original scalar positions through whitespace/case normalization.
+// The characters that count, each with its place in the original line.
 fn normalized(
     line: &str,
     opts: TextDiffOptions<'_>,
     work: &mut Work<'_>,
 ) -> Result<Vec<(char, Range<usize>)>> {
     let mut out = Vec::new();
-    let mut space: Option<Range<usize>> = None;
     let cr = opts.ignore_crlf && line.ends_with("\r\n");
     let count = line.chars().count();
     if count > 65_536 {
@@ -256,18 +255,7 @@ fn normalized(
             continue;
         }
         if opts.ignore_whitespace && c != '\n' && c.is_whitespace() {
-            if let Some(r) = &mut space {
-                r.end = i + 1;
-            } else {
-                space = Some(i..i + 1);
-            }
             continue;
-        }
-        if let Some(r) = space.take()
-            && !out.is_empty()
-            && c != '\n'
-        {
-            out.push((' ', r));
         }
         if opts.ignore_case {
             out.extend(c.to_lowercase().map(|c| (c, i..i + 1)));

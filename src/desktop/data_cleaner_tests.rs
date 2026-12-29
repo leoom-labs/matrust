@@ -8,8 +8,8 @@
 mod data_cleaner_tests {
     use super::*;
     use apps::data_cleaner::{
-        Cleaned, Column, DataCleaner, Mark, NormMethod, Op, RetimeMethod, StepKind, TimeStep,
-        TimeUnit,
+        Cleaned, Column, DataCleaner, FindMethod, Mark, NormMethod, Op, OutlierStep, RetimeMethod,
+        Runs, StepKind, TimeStep, TimeUnit, runs,
     };
     use apps::{App, AppKind, Host, Snapshot};
     use toolkits::Tool;
@@ -176,8 +176,9 @@ mod data_cleaner_tests {
         let spread = 3. * 1.482_602_218_505_601_8 * 3.5;
         assert_eq!((r.thresholds[0].0, x, center), (1, 0., 6.));
         assert!((lower - (6. - spread)).abs() < 1e-12 && (upper - (6. + spread)).abs() < 1e-12);
-        assert_eq!(r.original.len(), 10, "NaN points are not drawn");
-        assert_eq!(r.cleaned.len(), 12);
+        let lengths = |runs: &Runs| runs.iter().map(Vec::len).collect::<Vec<_>>();
+        assert_eq!(lengths(&r.original), [2, 5, 3], "a gap at rows 3 and 9");
+        assert_eq!(lengths(&r.cleaned), [12], "both gaps are filled");
         // Summary of a before: 12 values, 2 missing, 2 outliers; min -40,
         // median 6, max 50, mean 5.8 and the sample std of the ten values.
         let before = r.before["a"];
@@ -306,8 +307,8 @@ mod data_cleaner_tests {
         let r = result(&host);
         assert_eq!(r.cell(1, 1), "b");
         assert!(!r.time_axis);
-        assert_eq!(r.cleaned, [[1., 1.], [3., 3.], [4., 4.]]);
-        assert_eq!(r.original, [[1., 1.], [3., 3.], [4., 4.]]);
+        assert_eq!(r.cleaned, [[[1., 1.], [3., 3.], [4., 4.]]]);
+        assert_eq!(r.original, [vec![[1., 1.]], vec![[3., 3.], [4., 4.]]]);
         reproduces(
             setup,
             &host.app.script(&ws).unwrap(),
@@ -622,8 +623,9 @@ mod data_cleaner_tests {
                 .contains("not a valid variable name")
         );
         host.app.output_edited = false;
-        // An engine error (a fill method the engine lacks) reaches the
-        // status line through the runner; the last good table stays.
+        // An engine error (a curve through text) reaches the status line
+        // through the runner; the last good table stays.
+        host.app.steps[0].vars.push("s".into());
         set(&mut host, 0, |op| {
             if let Op::Missing(m) = op {
                 m.fill = apps::data_cleaner::MissingFill::Spline;
@@ -646,6 +648,7 @@ mod data_cleaner_tests {
             "{text}"
         );
         assert!(result(&host).table.same_snapshot(&good));
+        host.app.steps[0].vars.pop();
         // Renaming to a taken or invalid name.
         set(&mut host, 0, |op| {
             if let Op::Missing(m) = op {
@@ -672,6 +675,226 @@ mod data_cleaner_tests {
                 .unwrap_err()
                 .contains("not a valid variable name")
         );
+    }
+
+    /// Whatever the lists of the app offer, the engine knows.
+    #[test]
+    fn data_cleaner_every_choice_of_the_lists_runs() {
+        use apps::data_cleaner::{MissingFill, OutlierFill, ScaleBy, Smoother};
+        let ws = workspace(&format!("{SETUP} numbers = TT(:, {{'a', 'b'}});"));
+        let mut steps: Vec<Op> = Vec::new();
+        for fill in MissingFill::ALL {
+            let mut op = StepKind::Missing.op();
+            if let Op::Missing(m) = &mut op {
+                m.fill = fill;
+            }
+            steps.push(op);
+        }
+        for (k, find) in FindMethod::ALL.into_iter().enumerate() {
+            for (n, fill) in OutlierFill::ALL.into_iter().enumerate() {
+                // Every way to find, and every replacement once.
+                if n > 0 && k > 0 {
+                    continue;
+                }
+                let mut op = StepKind::Outliers.op();
+                if let Op::Outliers(o) = &mut op {
+                    (o.find, o.fill) = (find, fill);
+                    o.threshold = find.default_threshold();
+                    (o.timed, o.unit) = (true, TimeUnit::Hours);
+                }
+                steps.push(op);
+            }
+        }
+        for method in Smoother::ALL {
+            let mut op = StepKind::Smooth.op();
+            if let Op::Smooth(s) = &mut op {
+                s.method = method;
+            }
+            steps.push(op);
+        }
+        for method in NormMethod::ALL {
+            for scale in ScaleBy::ALL {
+                let mut op = StepKind::Normalize.op();
+                if let Op::Normalize(n) = &mut op {
+                    (n.method, n.scale) = (method, scale);
+                }
+                steps.push(op);
+            }
+        }
+        for method in RetimeMethod::ALL {
+            for step in TimeStep::ALL {
+                let mut op = StepKind::Retime.op();
+                if let Op::Retime(r) = &mut op {
+                    r.method = method;
+                    // Second by second only once: it makes 40000 rows.
+                    r.step = match step {
+                        TimeStep::Secondly if method != RetimeMethod::Linear => continue,
+                        step => step,
+                    };
+                }
+                steps.push(op);
+            }
+        }
+        let mut refused = Vec::new();
+        for op in steps {
+            // Text has no value between two rows.
+            let data = match op {
+                Op::Retime(_) => "numbers",
+                _ => "TT",
+            };
+            let mut host = cleaner(data, &ws);
+            host.app.ticks = vec!["a".into(), "b".into()];
+            // Gaps are filled first; not every method takes them.
+            host.app.add(StepKind::Missing);
+            if !matches!(op, Op::Missing(_)) {
+                host.app.add(StepKind::Smooth);
+            }
+            host.app.steps.last_mut().unwrap().op = op.clone();
+            if let Err(error) = clean(&mut host, &ws) {
+                refused.push(format!("{op:?}: {error}"));
+            }
+        }
+        assert!(refused.is_empty(), "{}", refused.join("\n"));
+    }
+
+    #[test]
+    fn data_cleaner_missing_values_break_the_plotted_line() {
+        let nan = f64::NAN;
+        let x: Vec<f64> = (0..6).map(f64::from).collect();
+        assert_eq!(
+            runs(&x, &[nan, 1., 2., nan, nan, 5.]),
+            [vec![[1., 1.], [2., 2.]], vec![[5., 5.]]]
+        );
+        // The line follows x, whatever order the rows are in.
+        assert_eq!(runs(&[2., 0., 1.], &[5., 3., 4.]), [[[0., 3.], [1., 4.], [2., 5.]]]);
+        assert!(runs(&x, &[nan; 6]).is_empty());
+        assert!(runs(&[], &[]).is_empty());
+        // Thinned (50000 rows, every third drawn): the long gap stays where
+        // it is and a single missing value takes no point away.
+        let x: Vec<f64> = (0..50_000).map(f64::from).collect();
+        let mut y = x.clone();
+        y[20_000..21_000].fill(nan);
+        y[30_000] = nan;
+        let r = runs(&x, &y);
+        assert_eq!(r.len(), 2);
+        assert!((r[0].last().unwrap()[0] - 19_999.).abs() < 3.);
+        assert!((r[1][0][0] - 21_000.).abs() < 3.);
+        assert_eq!(r[1].last().unwrap()[0], 49_998.);
+        assert!(r[1].windows(2).all(|w| w[1][0] - w[0][0] <= 4.));
+    }
+
+    /// The outlier step at `k`.
+    fn outliers(host: &mut Host<DataCleaner>, k: usize) -> &mut OutlierStep {
+        match &mut host.app.steps[k].op {
+            Op::Outliers(o) => o,
+            _ => panic!("step {k} is no outlier step"),
+        }
+    }
+    /// n rows of a ramp with a spike at row 20, `step` apart.
+    fn ramp(n: usize, step: &str) -> String {
+        format!("n = {n}; v = (1:n)'; v(20) = 500; TT = timetable({step}*(0:n-1)', v);")
+    }
+
+    #[test]
+    fn data_cleaner_first_window_fits_the_time_step_of_the_data() {
+        for (step, window, unit) in [
+            ("seconds(2)", 10., TimeUnit::Seconds),
+            ("seconds(0.1)", 0.5, TimeUnit::Seconds),
+            ("minutes(1)", 5., TimeUnit::Minutes),
+            ("minutes(15)", 1.25, TimeUnit::Hours),
+            ("hours(1)", 5., TimeUnit::Hours),
+            ("days(1)", 5., TimeUnit::Days),
+        ] {
+            let ws = workspace(&ramp(40, step));
+            let mut host = cleaner("TT", &ws);
+            host.app.add(StepKind::Outliers);
+            outliers(&mut host, 0).find = FindMethod::MovMedian;
+            host.app.prepare(&ws);
+            let o = outliers(&mut host, 0).clone();
+            assert_eq!((o.window, o.unit, o.timed), (window, unit, true), "{step}");
+            let script = host.app.script(&ws).unwrap();
+            let call = format!("'movmedian', {}({})", unit.name(), apps::number(window));
+            assert!(script.contains(&call), "{step}: {script}");
+            // Five rows around the spike see it as an outlier.
+            clean(&mut host, &ws).unwrap();
+            let marks = &result(&host).marks;
+            assert!(
+                marks.iter().any(|m| m.1 == Mark::Outlier && m.2[1] == 500.),
+                "{step}: {marks:?}"
+            );
+        }
+        // A pause in the recording is not the time step.
+        let ws = workspace("TT = timetable(seconds([0 2 4 900 902 904 906])', (1:7)');");
+        assert_eq!(
+            apps::data_cleaner::time_step(ws.get("TT").unwrap()),
+            Some(2.)
+        );
+        // Dates count as well, in any row order.
+        let ws = workspace("TT = timetable(datetime(2024,1,1) + minutes([10 5 0])', (1:3)');");
+        assert_eq!(
+            apps::data_cleaner::time_step(ws.get("TT").unwrap()),
+            Some(300.)
+        );
+    }
+
+    #[test]
+    fn data_cleaner_window_keeps_its_samples_when_a_table_becomes_a_timetable() {
+        const TABLE: &str = "D = table(v);";
+        const TIMETABLE: &str = "D = timetable(seconds(2)*(0:39)', v);";
+        let mut engine = matrust::Engine::default();
+        engine.execute("v = (1:40)';").unwrap();
+        let mut ws = Snapshot::default();
+        // The same name with other data, as a command changes it.
+        let mut becomes = |host: &mut Host<DataCleaner>, code: &str| -> String {
+            engine.execute(code).unwrap();
+            ws.sync(&engine.workspace());
+            host.app.prepare(&ws);
+            host.app.script(&ws).unwrap()
+        };
+        let mut host = Host::new(DataCleaner::default());
+        host.app.data = "D".into();
+        becomes(&mut host, TABLE);
+        host.app.add(StepKind::Outliers);
+        outliers(&mut host, 0).find = FindMethod::MovMedian;
+        outliers(&mut host, 0).window = 15.;
+        let script = becomes(&mut host, TABLE);
+        assert!(script.contains("'movmedian', 15)"), "{script}");
+        // 15 samples of 2 s are 30 s, not 15 hours.
+        let script = becomes(&mut host, TIMETABLE);
+        assert!(script.contains("'movmedian', seconds(30))"), "{script}");
+        // And back.
+        let script = becomes(&mut host, TABLE);
+        assert!(script.contains("'movmedian', 15)"), "{script}");
+        // Slower data: a window somebody set stays, an untouched one follows.
+        becomes(&mut host, TIMETABLE);
+        host.app.add(StepKind::Outliers);
+        becomes(&mut host, TIMETABLE);
+        assert_eq!(outliers(&mut host, 1).window, 10.);
+        becomes(&mut host, "D = timetable(minutes(1)*(0:39)', v);");
+        let o = outliers(&mut host, 0).clone();
+        assert_eq!((o.window, o.unit), (30., TimeUnit::Seconds));
+        let o = outliers(&mut host, 1).clone();
+        assert_eq!((o.window, o.unit), (5., TimeUnit::Minutes));
+    }
+
+    #[test]
+    fn data_cleaner_retime_starts_no_finer_than_the_data() {
+        for (step, expected) in [
+            ("seconds(2)", TimeStep::Minutely),
+            ("seconds(1)", TimeStep::Secondly),
+            ("minutes(1)", TimeStep::Minutely),
+            ("hours(1)", TimeStep::Hourly),
+            ("hours(6)", TimeStep::Daily),
+            ("days(1)", TimeStep::Daily),
+        ] {
+            let ws = workspace(&ramp(40, step));
+            let mut host = cleaner("TT", &ws);
+            host.app.add(StepKind::Retime);
+            let Op::Retime(retime) = &host.app.steps[0].op else {
+                panic!("a Retime step");
+            };
+            assert_eq!(retime.step, expected, "{step}");
+        }
     }
 
     fn open_cleaner(
@@ -889,5 +1112,176 @@ mod data_cleaner_tests {
         // a descending: 50 (b 12), 11 (b 22), 10 (b 20).
         close(&numbers(r, "b")[..3], &[12., 22., 20.]);
         reproduces(SETUP, &saved, "cleanedData", &r.table);
+    }
+
+    /// A drive as in a real recording: two seconds between rows, a gap of a
+    /// quarter of the time and spikes in every corner of the plot.
+    const DRIVE: &str = "n = 400; k = (1:n)'; \
+        current = 2 + sin(k/9); current([5 60 340 396]) = [40; -40; 40; -40]; \
+        current(150:249) = NaN; \
+        motor_temperature_front_left_sensor = 20 + k/20; \
+        raw = timetable(seconds(2)*(0:n-1)', current, motor_temperature_front_left_sensor); \
+        clear n k current motor_temperature_front_left_sensor";
+    /// The straight pieces a plotted line of this colour is made of.
+    fn pieces(output: &egui::FullOutput, color: egui::Color32) -> Vec<[egui::Pos2; 2]> {
+        fn walk(shape: &egui::Shape, color: egui::Color32, out: &mut Vec<[egui::Pos2; 2]>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, color, out)),
+                egui::Shape::Path(path)
+                    if matches!(&path.stroke.color,
+                        egui::epaint::ColorMode::Solid(c) if *c == color) =>
+                {
+                    out.extend(path.points.windows(2).map(|w| [w[0], w[1]]));
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for shape in &output.shapes {
+            walk(&shape.shape, color, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn data_cleaner_plot_shows_gaps_and_its_legend_hides_no_data() {
+        let size = egui::vec2(1536., 787.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run(DRIVE.into());
+        finish(&mut app);
+        open_cleaner(&mut app, &ctx, size);
+        app.toolkits.apps.cleaner.app.view = apps::data_cleaner::View::Plot;
+        app.toolkits.apps.cleaner.app.ticks = vec!["current".into()];
+        app.toolkits.apps.cleaner.app.add(StepKind::Outliers);
+        settle(&mut app, &ctx, size);
+        let blue = {
+            let [r, g, b] = matrust::plot::COLORS[0];
+            egui::Color32::from_rgb(r, g, b)
+        };
+        let widest = |output: &egui::FullOutput| {
+            pieces(output, blue)
+                .iter()
+                .map(|[a, b]| (b.x - a.x).abs())
+                .fold(0., f32::max)
+        };
+        // 100 of 400 rows are missing: a straight line over them would be
+        // about 230 points long. Neighbours are two or three points apart.
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        let gap = widest(&output);
+        assert!(gap > 0. && gap < 20., "a line over the gap: {gap}");
+        // Filled: no gap any more, and the filled values have their own entry.
+        app.toolkits.apps.cleaner.app.add(StepKind::Missing);
+        settle(&mut app, &ctx, size);
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        let texts = clear_panes_texts(&output);
+        let entry = |label: &str| texts.iter().find(|t| t.text == label);
+        let filled = result(&app.toolkits.apps.cleaner)
+            .marks
+            .iter()
+            .filter(|m| m.1 == Mark::Filled)
+            .count();
+        // A filled outlier has two marks: found where it was, filled where it is.
+        assert_eq!(filled, 104, "100 missing values and four outliers");
+        // The legend stands above the plot, so it covers none of the spikes.
+        // The plot is where the rings are that do not belong to the legend.
+        let legend = entry("Outliers found").expect("the outliers' entry").clip;
+        let plot = output
+            .shapes
+            .iter()
+            .find(|s| {
+                matches!(&s.shape, egui::Shape::Circle(c)
+                    if c.stroke.color == tokens::palette(&ctx).error)
+                    && s.clip_rect != legend
+            })
+            .expect("the outliers are marked")
+            .clip_rect;
+        for label in [
+            "Original",
+            "Cleaned",
+            "Outlier thresholds",
+            "Center",
+            "Outliers found",
+            "Filled values",
+        ] {
+            let rect = entry(label).unwrap_or_else(|| panic!("no {label}")).rect;
+            assert!(!rect.intersects(plot), "{label} {rect:?} covers {plot:?}");
+        }
+        assert!(entry("Removed rows").is_none(), "nothing was removed");
+        // A click hides a series, the next one shows it again.
+        let drawn = |output: &egui::FullOutput| !pieces(output, blue).is_empty();
+        assert!(drawn(&output));
+        click_label_at(&mut app, &ctx, size, "Cleaned");
+        assert!(!drawn(&frame_at(&mut app, &ctx, size, vec![])));
+        click_label_at(&mut app, &ctx, size, "Cleaned");
+        assert!(drawn(&frame_at(&mut app, &ctx, size, vec![])));
+    }
+
+    #[test]
+    fn data_cleaner_inputs_stay_inside_their_column() {
+        let size = egui::vec2(1536., 787.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run(DRIVE.into());
+        finish(&mut app);
+        open_cleaner(&mut app, &ctx, size);
+        app.toolkits.apps.cleaner.app.add(StepKind::Outliers);
+        outliers(&mut app.toolkits.apps.cleaner, 0).find = FindMethod::MovMedian;
+        settle(&mut app, &ctx, size);
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        // Whatever scrolls in the column ends left of the scroll bar: frames
+        // of buttons and list boxes as well as texts.
+        let bar = theme::scroll_style().allocated_width();
+        let texts = clear_panes_texts(&output);
+        let caption = texts.iter().find(|t| t.text == "INPUTS").unwrap();
+        // The list of apps stands left of the column.
+        let left = caption.rect.left() - tokens::L;
+        let edge = left + apps::COLUMN - tokens::L - bar;
+        let mut seen = 0;
+        for shape in &output.shapes {
+            // The bar and the panel itself have the wider clip of the panel.
+            let clip = shape.clip_rect;
+            if clip.left() < left - 1. || clip.right() > left + apps::COLUMN - bar + 1. {
+                continue;
+            }
+            let rect = shape.shape.visual_bounding_rect();
+            if rect.is_positive() {
+                seen += 1;
+                assert!(rect.right() <= edge, "{rect:?} {:?}", shape.shape);
+            }
+        }
+        assert!(seen > 20, "{seen}");
+        // The counts are readable in full beside a name that is cut.
+        for detail in ["100 missing · ", "0 missing · "] {
+            let text = texts.iter().find(|t| t.text.starts_with(detail));
+            let text = text.unwrap_or_else(|| panic!("no {detail}"));
+            assert!(text.clip.contains_rect(text.rect), "{}", text.text);
+        }
+    }
+
+    #[test]
+    fn data_cleaner_tabs_keep_apart() {
+        let size = egui::vec2(1536., 787.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run(SETUP.into());
+        finish(&mut app);
+        let output = open_cleaner(&mut app, &ctx, size);
+        let texts = clear_panes_texts(&output);
+        let tab = |label: &str| {
+            let left = apps::COLUMN;
+            texts
+                .iter()
+                .find(|t| t.text == label && t.rect.left() > left)
+                .unwrap_or_else(|| panic!("no {label}"))
+                .rect
+        };
+        for (a, b) in [("Data", "Plot"), ("Plot", "Summary")] {
+            let gap = tab(b).left() - tab(a).right();
+            assert!(gap > tokens::L - 1., "{a} and {b}: {gap}");
+        }
     }
 }

@@ -547,6 +547,88 @@ fn pidtune_reaches_unit_gain_and_sixty_degree_margin() {
     e.execute("C=pidtune(tf(1,[1 3 3 1]),'PI');").unwrap();
 }
 
+/// A first-order plant has more than 60 degrees of margin at every frequency
+/// where it needs an integral gain: the derivative gain is 0, not negative.
+#[test]
+fn pidtune_leaves_the_derivative_out_where_no_lead_is_needed() {
+    let mut e = Engine::default();
+    e.execute("G=tf(0.0522,[0.197 1]);").unwrap();
+    // |G(j w)| = 0.0522/sqrt(1+(0.197 w)^2) at the fallback of 1 rad/s.
+    let gain = (1. + 0.197_f64.powi(2)).sqrt() / 0.0522;
+    for (kind, kp) in [
+        ("P", gain),
+        ("PD", gain),
+        ("PDF", gain),
+        ("PI", gain / 1.01_f64.sqrt()),
+        ("PID", gain / 1.01_f64.sqrt()),
+        ("PIDF", gain / 1.01_f64.sqrt()),
+    ] {
+        e.execute(&format!(
+            "[C,info]=pidtune(G,'{kind}'); wc=info.CrossoverFrequency; pm=info.PhaseMargin; \
+             kp=C.Kp; ki=C.Ki; kd=C.Kd; tfv=C.Tf;"
+        ))
+        .unwrap_or_else(|err| panic!("{kind}: {err}"));
+        assert_eq!(number(&e, "wc"), 1., "{kind}");
+        assert!((number(&e, "kp") / kp - 1.).abs() < 1e-12, "{kind}");
+        let ki = if kind.contains('I') { kp / 10. } else { 0. };
+        assert!((number(&e, "ki") - ki).abs() < 1e-12 * kp, "{kind}");
+        assert_eq!((number(&e, "kd"), number(&e, "tfv")), (0., 0.), "{kind}");
+        // The phase left over: 180 - atan(0.197), less atan(0.1) with I.
+        let lag = 0.197_f64.atan() + if ki > 0. { 0.1_f64.atan() } else { 0. };
+        assert!((number(&e, "pm") - (180. - lag.to_degrees())).abs() < 1e-9);
+    }
+    // With a given wc the integral gain takes the margin down to the target:
+    // PID and PI are the same controller, Kp - j Ki/wc = exp(-2/3 pi j)/G(j wc).
+    e.execute(
+        "a=pidtune(G,'PI',10); [C,info]=pidtune(G,'PID',10); pm=info.PhaseMargin; \
+         d=[C.Kp-a.Kp C.Ki-a.Ki C.Kd]; kp=C.Kp; ki=C.Ki;",
+    )
+    .unwrap();
+    assert_eq!(real(&e, "d").2, [0., 0., 0.]);
+    assert!((number(&e, "pm") - 60.).abs() < 1e-9);
+    let c = matrust::Complex64::from_polar(1., (-120_f64).to_radians())
+        * matrust::Complex64::new(1., 1.97)
+        / 0.0522;
+    assert!(
+        (number(&e, "kp") - c.re).abs() < 1e-10 && (number(&e, "ki") + 10. * c.im).abs() < 1e-9
+    );
+    // A lead of more than 90 degrees is still out of reach.
+    let message = error(&mut e, "pidtune(tf(1,[1 3 3 1]),'PID',50);");
+    assert!(message.contains("nonnegative gains"), "{message}");
+}
+
+/// A motor with a slow mechanical and a fast electrical pole reaches 120
+/// degrees of lag only near the fast one. The first proposal stays within ten
+/// bandwidths of the plant.
+#[test]
+fn pidtune_first_crossover_is_at_most_ten_bandwidths() {
+    let mut e = Engine::default();
+    let motor = "K=0.115; R=4.5; L=4.5e-3; J=5.8e-4; motor=tf(0.06/(K*10),[L*J/K^2,R*J/K^2,1]);";
+    e.execute(motor).unwrap();
+    // |G| = |G(0)|/sqrt(2): (1-a w^2)^2 + (b w)^2 = 2 for a s^2 + b s + 1.
+    let (a, b): (f64, f64) = (4.5e-3 * 5.8e-4 / 0.013225, 4.5 * 5.8e-4 / 0.013225);
+    let p = b * b - 2. * a;
+    let band = (((p * p + 4. * a * a).sqrt() - p) / (2. * a * a)).sqrt();
+    assert!((band - 5.09).abs() < 0.01, "{band}");
+    for kind in ["P", "PI", "PID", "PIDF"] {
+        e.execute(&format!(
+            "[C,info]=pidtune(motor,'{kind}'); wc=info.CrossoverFrequency; \
+             pm=info.PhaseMargin; mg=abs(freqresp(C*motor,wc));"
+        ))
+        .unwrap_or_else(|err| panic!("{kind}: {err}"));
+        assert!(
+            (number(&e, "wc") / (10. * band) - 1.).abs() < 1e-9,
+            "{kind}"
+        );
+        assert!((number(&e, "mg") - 1.).abs() < 1e-9, "{kind}");
+        assert!(number(&e, "pm") > 60., "{kind}");
+    }
+    // A given wc is taken as it is.
+    e.execute("[C,info]=pidtune(motor,'PI',400); wc=info.CrossoverFrequency;")
+        .unwrap();
+    assert_eq!(number(&e, "wc"), 400.);
+}
+
 #[test]
 fn pidtune_reports_unstable_and_invalid_requests() {
     let mut e = Engine::default();

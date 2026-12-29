@@ -4,12 +4,13 @@
 //! byte order. Data comes back in file order (x fastest), unscaled, as the doc says.
 //! References for the tests: nibabel-written fixtures (tool/refs/image/image_nifti.py).
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::image_basic as basic;
 use super::{Engine, Execution, Value};
+use crate::typed_array::TypedData;
 use crate::{
     Array, CharacterRow, Complex64, ComplexMatrix, LogicalMatrix, Matrix, NumericClass, Result,
     StructArray, TypedArray,
@@ -115,32 +116,75 @@ fn find_image(f: &str, hdr: &Path) -> Result<PathBuf> {
     ))
 }
 
-/// A stream over the file's bytes, gunzipped when it starts with the gzip magic.
-fn open(f: &str, path: &Path) -> Result<Box<dyn Read>> {
-    let mut file = fs::File::open(path).map_err(|err| {
-        format!(
-            "{f}: unable to open \"{}\": {err}",
-            clip(&path.to_string_lossy())
-        )
-    })?;
-    let mut magic = [0u8; 2];
-    let n = file.read(&mut magic).map_err(|err| format!("{f}: {err}"))?;
-    let head = std::io::Cursor::new(magic[..n].to_vec());
-    let stream = head.chain(file);
-    Ok(if n == 2 && magic == [0x1f, 0x8b] {
-        Box::new(flate2::read::MultiGzDecoder::new(stream).take(MAX_FILE))
-    } else {
-        Box::new(stream.take(MAX_FILE))
-    })
+/// Stack-allocated prefix bytes chained ahead of a file for gzip detection without seeking.
+struct HeadPrefix {
+    buf: [u8; header::V2_OFFSET],
+    pos: usize,
+    len: usize,
 }
 
-/// Whether the file starts with the gzip magic (the test `open` uses).
-fn is_gzip(path: &Path) -> bool {
-    let mut magic = [0u8; 2];
-    fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut magic))
-        .is_ok()
-        && magic == [0x1f, 0x8b]
+impl Read for HeadPrefix {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let avail = self.len - self.pos;
+        if avail == 0 {
+            return Ok(0);
+        }
+        let n = avail.min(out.len());
+        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+/// A stream over a NIfTI file's bytes, preserving plain `fs::File` for direct seeks and reads.
+enum Stream {
+    Plain(fs::File),
+    Gzip(Box<flate2::bufread::MultiGzDecoder<BufReader<std::io::Chain<HeadPrefix, fs::File>>>>),
+}
+
+impl Stream {
+    fn is_gzip(&self) -> bool {
+        matches!(self, Self::Gzip(_))
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(file) => file.read(buf),
+            Self::Gzip(gz) => gz.read(buf),
+        }
+    }
+}
+
+/// Positioned voxel payload stream: yields any buffered prefix bytes, then reads from `stream`.
+struct PayloadReader {
+    prefix: [u8; header::V2_OFFSET],
+    prefix_pos: usize,
+    prefix_len: usize,
+    stream: Stream,
+}
+
+impl PayloadReader {
+    fn read_some(&mut self, e: &Engine, f: &str, dst: &mut [u8]) -> Result<usize> {
+        let mut got = 0;
+        if self.prefix_pos < self.prefix_len {
+            let take = (self.prefix_len - self.prefix_pos).min(dst.len());
+            dst[..take].copy_from_slice(&self.prefix[self.prefix_pos..self.prefix_pos + take]);
+            self.prefix_pos += take;
+            got += take;
+        }
+        while got < dst.len() {
+            e.check_cancel()?;
+            let piece = (dst.len() - got).min(1 << 20);
+            let k = fill(f, &mut self.stream, &mut dst[got..got + piece])?;
+            got += k;
+            if k < piece {
+                break;
+            }
+        }
+        Ok(got)
+    }
 }
 
 /// Read until `buf` is full or the stream ends; the byte count read.
@@ -158,14 +202,82 @@ fn fill(f: &str, r: &mut dyn Read, buf: &mut [u8]) -> Result<usize> {
 }
 
 /// Parse the header at the start of `path`; the stream stays open after the
-/// bytes already read (`head`).
-fn load_header(f: &str, path: &Path) -> Result<(Header, Box<dyn Read>, Vec<u8>)> {
-    let mut r = open(f, path)?;
-    let mut head = vec![0u8; header::V2_OFFSET];
-    let n = fill(f, &mut r, &mut head)?;
-    head.truncate(n);
-    let h = header::parse(&head).map_err(|err| format!("{f}: {err}"))?;
-    Ok((h, r, head))
+/// `head_len` bytes already read into `head`.
+fn load_header(f: &str, path: &Path) -> Result<(Header, Stream, [u8; header::V2_OFFSET], usize)> {
+    let mut file = fs::File::open(path).map_err(|err| {
+        format!(
+            "{f}: unable to open \"{}\": {err}",
+            clip(&path.to_string_lossy())
+        )
+    })?;
+    let mut raw = [0u8; header::V2_OFFSET];
+    let n = fill(f, &mut file, &mut raw)?;
+    if n >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+        let prefix = HeadPrefix {
+            buf: raw,
+            pos: 0,
+            len: n,
+        };
+        let br = BufReader::with_capacity(64 * 1024, prefix.chain(file));
+        let mut stream = Stream::Gzip(Box::new(flate2::bufread::MultiGzDecoder::new(br)));
+        let mut head = [0u8; header::V2_OFFSET];
+        let head_len = fill(f, &mut stream, &mut head)?;
+        let h = header::parse(&head[..head_len]).map_err(|err| format!("{f}: {err}"))?;
+        Ok((h, stream, head, head_len))
+    } else {
+        let h = header::parse(&raw[..n]).map_err(|err| format!("{f}: {err}"))?;
+        Ok((h, Stream::Plain(file), raw, n))
+    }
+}
+
+fn open_separate_image(e: &Engine, f: &str, path: &Path, offset_u64: u64) -> Result<PayloadReader> {
+    let mut file = fs::File::open(path).map_err(|err| {
+        format!(
+            "{f}: unable to open \"{}\": {err}",
+            clip(&path.to_string_lossy())
+        )
+    })?;
+    let mut raw = [0u8; header::V2_OFFSET];
+    let n = fill(f, &mut file, &mut raw[..2])?;
+    if n == 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+        if offset_u64 > MAX_VOX_OFFSET {
+            return Err(format!(
+                "{f}: vox_offset {offset_u64} exceeds the maximum header and extension budget"
+            ));
+        }
+        let prefix = HeadPrefix {
+            buf: raw,
+            pos: 0,
+            len: 2,
+        };
+        let br = BufReader::with_capacity(64 * 1024, prefix.chain(file));
+        let mut stream = Stream::Gzip(Box::new(flate2::bufread::MultiGzDecoder::new(br)));
+        skip(e, f, &mut stream, offset_u64)?;
+        Ok(PayloadReader {
+            prefix: [0u8; header::V2_OFFSET],
+            prefix_pos: 0,
+            prefix_len: 0,
+            stream,
+        })
+    } else if offset_u64 < n as u64 {
+        Ok(PayloadReader {
+            prefix: raw,
+            prefix_pos: offset_u64 as usize,
+            prefix_len: n,
+            stream: Stream::Plain(file),
+        })
+    } else {
+        if offset_u64 > n as u64 {
+            file.seek(SeekFrom::Start(offset_u64))
+                .map_err(|err| format!("{f}: {err}"))?;
+        }
+        Ok(PayloadReader {
+            prefix: [0u8; header::V2_OFFSET],
+            prefix_pos: 0,
+            prefix_len: 0,
+            stream: Stream::Plain(file),
+        })
+    }
 }
 
 // ---- niftiinfo ---------------------------------------------------------------------
@@ -346,7 +458,7 @@ fn info(e: &mut Engine, a: &[Value], out: &mut Execution) -> Result<Value> {
     };
     let name = filename(e, F, file)?;
     let path = find_header(e, F, &name)?;
-    let (h, _, _) = load_header(F, &path)?;
+    let (h, _, _, _) = load_header(F, &path)?;
     let Some((_, class, _, _)) = header::datatype(h.datatype) else {
         return Err(format!(
             "{F}: NIfTI datatype {} is not supported",
@@ -463,7 +575,7 @@ fn read(e: &Engine, a: &[Value]) -> Result<Value> {
             );
         }
     };
-    let (h, stream, head) = load_header(F, &hdr_path)?;
+    let (h, mut stream, head, head_len) = load_header(F, &hdr_path)?;
     let Some((kind, _, bytes, _)) = header::datatype(h.datatype) else {
         return Err(format!(
             "{F}: NIfTI datatype {} is not supported (supported: 1 2 4 8 16 32 64 128 256 512 768 1024 1280 1792 2304)",
@@ -510,63 +622,70 @@ fn read(e: &Engine, a: &[Value]) -> Result<Value> {
         (true, Some(p)) => Some(p),
         (true, None) => Some(find_image(F, &hdr_path)?),
     };
-    // Skipping a large offset in a plain file only reads what the file holds; inside gzip it
+    // Skipping a large offset in a plain file only seeks to it; inside gzip it
     // inflates every byte, so the 64 MiB header/extension budget applies to gzip data only.
-    let gz = is_gzip(img.as_deref().unwrap_or(&hdr_path));
-    if (gz && offset_u64 > MAX_VOX_OFFSET) || offset_u64.saturating_add(need as u64) > MAX_FILE {
+    if offset_u64.saturating_add(need as u64) > MAX_FILE {
         return Err(format!(
             "{F}: vox_offset {offset_u64} exceeds the maximum header and extension budget"
         ));
     }
-    let offset = offset_u64 as usize;
-    let mut raw = Vec::new();
-    raw.try_reserve_exact(need)
-        .map_err(|_| format!("{F}: unable to allocate the image buffer"))?;
-    if let Some(img) = img {
-        let mut r = open(F, &img)?;
-        skip(e, F, &mut r, offset as u64)?;
-        append(e, F, &mut r, &mut raw, need)?;
+    let offset = usize::try_from(offset_u64).map_err(|_| {
+        format!("{F}: vox_offset {offset_u64} exceeds the maximum header and extension budget")
+    })?;
+    let mut payload = if let Some(img) = img {
+        open_separate_image(e, F, &img, offset_u64)?
     } else {
+        if stream.is_gzip() && offset_u64 > MAX_VOX_OFFSET {
+            return Err(format!(
+                "{F}: vox_offset {offset_u64} exceeds the maximum header and extension budget"
+            ));
+        }
         if offset < h.size() {
             return Err(format!(
                 "{F}: vox_offset {offset} lies inside the {}-byte header",
                 h.size()
             ));
         }
-        let mut r = stream;
-        if offset < head.len() {
-            raw.extend_from_slice(&head[offset..head.len().min(offset + need)]);
+        if offset < head_len {
+            PayloadReader {
+                prefix: head,
+                prefix_pos: offset,
+                prefix_len: head_len,
+                stream,
+            }
         } else {
-            skip(e, F, &mut r, (offset - head.len()) as u64)?;
+            match &mut stream {
+                Stream::Plain(file) => {
+                    if offset > head_len {
+                        file.seek(SeekFrom::Start(offset_u64))
+                            .map_err(|err| format!("{F}: {err}"))?;
+                    }
+                }
+                Stream::Gzip(gz) => {
+                    skip(e, F, gz.as_mut(), (offset - head_len) as u64)?;
+                }
+            }
+            PayloadReader {
+                prefix: [0u8; header::V2_OFFSET],
+                prefix_pos: 0,
+                prefix_len: 0,
+                stream,
+            }
         }
-        let rest = need - raw.len();
-        append(e, F, &mut r, &mut raw, rest)?;
-    }
-    if raw.len() < need {
-        return Err(format!(
-            "{F}: the image data is truncated: {need} bytes needed from byte {offset}, {} found",
-            raw.len()
-        ));
-    }
-    e.check_cancel()?;
-    decode(e, kind, bytes, packed, h.big, &dims, n, raw)
-}
-
-/// Appends up to `k` bytes of `r` to `raw` (fewer when the data ends), looking
-/// at the cancel flag between 1 MiB pieces: gzip data inflates as it is read.
-fn append(e: &Engine, f: &str, r: &mut dyn Read, raw: &mut Vec<u8>, k: usize) -> Result<()> {
-    let end = raw.len() + k;
-    while raw.len() < end {
-        e.check_cancel()?;
-        let piece = (end - raw.len()).min(1 << 20);
-        let got = Read::take(&mut *r, piece as u64)
-            .read_to_end(raw)
-            .map_err(|err| format!("{f}: {err}"))?;
-        if got < piece {
-            break;
-        }
-    }
-    Ok(())
+    };
+    read_and_decode(
+        e,
+        F,
+        kind,
+        bytes,
+        packed,
+        h.big,
+        &dims,
+        n,
+        need,
+        offset,
+        &mut payload,
+    )
 }
 
 fn skip(e: &Engine, f: &str, r: &mut dyn Read, mut k: u64) -> Result<()> {
@@ -593,83 +712,277 @@ fn shape(dims: &[usize]) -> Vec<usize> {
     d
 }
 
+fn alloc_zeroed<T: bytemuck::Zeroable + Clone>(f: &str, n: usize) -> Result<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n)
+        .map_err(|_| format!("{f}: unable to allocate the image buffer"))?;
+    v.resize(n, T::zeroed());
+    Ok(v)
+}
+
+fn swap_2(e: &Engine, slice: &mut [u16]) -> Result<()> {
+    for chunk in slice.chunks_mut(1 << 19) {
+        e.check_cancel()?;
+        for x in chunk {
+            *x = x.swap_bytes();
+        }
+    }
+    Ok(())
+}
+
+fn swap_4(e: &Engine, slice: &mut [u32]) -> Result<()> {
+    for chunk in slice.chunks_mut(1 << 18) {
+        e.check_cancel()?;
+        for x in chunk {
+            *x = x.swap_bytes();
+        }
+    }
+    Ok(())
+}
+
+fn swap_8(e: &Engine, slice: &mut [u64]) -> Result<()> {
+    for chunk in slice.chunks_mut(1 << 17) {
+        e.check_cancel()?;
+        for x in chunk {
+            *x = x.swap_bytes();
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
-fn decode(
+fn read_and_decode(
     e: &Engine,
+    f: &str,
     kind: Kind,
     bytes: usize,
     packed: bool,
     big: bool,
     dims: &[usize],
     n: usize,
-    mut raw: Vec<u8>,
+    need: usize,
+    offset: usize,
+    payload: &mut PayloadReader,
 ) -> Result<Value> {
-    let swap = |raw: &mut Vec<u8>, w: usize| {
-        if big && w > 1 {
-            for c in raw.chunks_exact_mut(w) {
-                c.reverse();
-            }
-        }
-    };
     let rows = dims[0];
     let cols = n / rows;
     let shape = shape(dims);
+    let need_swap = big != cfg!(target_endian = "big");
+    let truncated = |got: usize| {
+        format!(
+            "{f}: the image data is truncated: {need} bytes needed from byte {offset}, {got} found"
+        )
+    };
     Ok(match kind {
         Kind::Logical => {
-            let data: Vec<u8> = if packed {
-                (0..n).map(|i| (raw[i / 8] >> (i % 8)) & 1).collect()
+            let data = if packed {
+                let mut raw = alloc_zeroed::<u8>(f, need)?;
+                let got = payload.read_some(e, f, &mut raw)?;
+                if got < need {
+                    return Err(truncated(got));
+                }
+                e.check_cancel()?;
+                let mut out = Vec::new();
+                out.try_reserve_exact(n)
+                    .map_err(|_| format!("{f}: unable to allocate the image buffer"))?;
+                let full = n / 8;
+                for &byte in &raw[..full] {
+                    out.extend_from_slice(&[
+                        byte & 1,
+                        (byte >> 1) & 1,
+                        (byte >> 2) & 1,
+                        (byte >> 3) & 1,
+                        (byte >> 4) & 1,
+                        (byte >> 5) & 1,
+                        (byte >> 6) & 1,
+                        (byte >> 7) & 1,
+                    ]);
+                }
+                let rem = n % 8;
+                if rem > 0 {
+                    let byte = raw[full];
+                    for bit in 0..rem {
+                        out.push((byte >> bit) & 1);
+                    }
+                }
+                out
             } else {
-                raw.iter().map(|&b| u8::from(b != 0)).collect()
+                let mut raw = alloc_zeroed::<u8>(f, need)?;
+                let got = payload.read_some(e, f, &mut raw)?;
+                if got < need {
+                    return Err(truncated(got));
+                }
+                e.check_cancel()?;
+                for b in &mut raw {
+                    *b = u8::from(*b != 0);
+                }
+                raw
             };
             Value::Logical(
                 LogicalMatrix::from_column_vec(rows, cols, data, &e.cancel)?.with_dims(&shape)?,
             )
         }
         Kind::Real(Some(class)) => {
-            swap(&mut raw, bytes);
+            macro_rules! read_typed {
+                ($variant:ident, $t:ty) => {{
+                    let mut values = alloc_zeroed::<$t>(f, n)?;
+                    let got = payload.read_some(e, f, bytemuck::cast_slice_mut(&mut values))?;
+                    if got < need {
+                        return Err(truncated(got));
+                    }
+                    e.check_cancel()?;
+                    TypedData::$variant(Arc::new(values))
+                }};
+                ($variant:ident, $t:ty, $swap:ident) => {{
+                    let mut values = alloc_zeroed::<$t>(f, n)?;
+                    let got = payload.read_some(e, f, bytemuck::cast_slice_mut(&mut values))?;
+                    if got < need {
+                        return Err(truncated(got));
+                    }
+                    e.check_cancel()?;
+                    if need_swap {
+                        $swap(e, bytemuck::cast_slice_mut(&mut values))?;
+                    }
+                    TypedData::$variant(Arc::new(values))
+                }};
+            }
+            let data = match class {
+                NumericClass::Int8 => read_typed!(Int8, i8),
+                NumericClass::Uint8 => read_typed!(Uint8, u8),
+                NumericClass::Int16 => read_typed!(Int16, i16, swap_2),
+                NumericClass::Uint16 => read_typed!(Uint16, u16, swap_2),
+                NumericClass::Int32 => read_typed!(Int32, i32, swap_4),
+                NumericClass::Uint32 => read_typed!(Uint32, u32, swap_4),
+                NumericClass::Int64 => read_typed!(Int64, i64, swap_8),
+                NumericClass::Uint64 => read_typed!(Uint64, u64, swap_8),
+                NumericClass::Single => read_typed!(Single, f32, swap_4),
+            };
             Value::Container(Array::Typed(
-                TypedArray::from_le_bytes(class, rows, cols, &raw)?.with_dims(&shape)?,
+                TypedArray::checked(rows, cols, data)?.with_dims(&shape)?,
             ))
         }
         Kind::Real(None) => {
-            swap(&mut raw, 8);
-            let v: Vec<f64> = raw
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|c| f64::from_le_bytes(*c))
-                .collect();
-            Value::Matrix(Matrix::from_column_vec(rows, cols, v)?.with_dims(&shape)?)
+            let mut values = alloc_zeroed::<f64>(f, n)?;
+            let got = payload.read_some(e, f, bytemuck::cast_slice_mut(&mut values))?;
+            if got < need {
+                return Err(truncated(got));
+            }
+            e.check_cancel()?;
+            if need_swap {
+                swap_8(e, bytemuck::cast_slice_mut(&mut values))?;
+            }
+            Value::Matrix(Matrix::from_column_vec(rows, cols, values)?.with_dims(&shape)?)
         }
-        Kind::Complex64 | Kind::Complex128 => {
-            let w = bytes / 2;
-            swap(&mut raw, w);
-            let part = |c: &[u8]| {
-                if w == 4 {
-                    f64::from(f32::from_le_bytes(c.try_into().unwrap_or_default()))
-                } else {
-                    f64::from_le_bytes(c.try_into().unwrap_or_default())
+        Kind::Complex64 => {
+            let mut v = Vec::new();
+            v.try_reserve_exact(n)
+                .map_err(|_| format!("{f}: unable to allocate the image buffer"))?;
+            let mut buf = [0u8; 65536];
+            let mut total = 0usize;
+            while total < need {
+                let want = (need - total).min(buf.len());
+                let k = payload.read_some(e, f, &mut buf[..want])?;
+                total += k;
+                if k < want {
+                    return Err(truncated(total));
                 }
-            };
-            let v: Vec<Complex64> = raw
-                .chunks_exact(bytes)
-                .map(|c| Complex64::new(part(&c[..w]), part(&c[w..])))
-                .collect();
+                for c in buf[..want].as_chunks::<8>().0 {
+                    let re_b: [u8; 4] = c[..4].try_into().unwrap_or_default();
+                    let im_b: [u8; 4] = c[4..8].try_into().unwrap_or_default();
+                    let (re, im) = if big {
+                        (f32::from_be_bytes(re_b), f32::from_be_bytes(im_b))
+                    } else {
+                        (f32::from_le_bytes(re_b), f32::from_le_bytes(im_b))
+                    };
+                    v.push(Complex64::new(f64::from(re), f64::from(im)));
+                }
+            }
+            e.check_cancel()?;
+            Value::Complex(
+                ComplexMatrix::from_column_vec(rows, cols, v, &e.cancel)?.with_dims(&shape)?,
+            )
+        }
+        Kind::Complex128 => {
+            let mut v = Vec::new();
+            v.try_reserve_exact(n)
+                .map_err(|_| format!("{f}: unable to allocate the image buffer"))?;
+            let mut buf = [0u8; 65536];
+            let mut total = 0usize;
+            while total < need {
+                let want = (need - total).min(buf.len());
+                let k = payload.read_some(e, f, &mut buf[..want])?;
+                total += k;
+                if k < want {
+                    return Err(truncated(total));
+                }
+                for c in buf[..want].as_chunks::<16>().0 {
+                    let re_b: [u8; 8] = c[..8].try_into().unwrap_or_default();
+                    let im_b: [u8; 8] = c[8..16].try_into().unwrap_or_default();
+                    let (re, im) = if big {
+                        (f64::from_be_bytes(re_b), f64::from_be_bytes(im_b))
+                    } else {
+                        (f64::from_le_bytes(re_b), f64::from_le_bytes(im_b))
+                    };
+                    v.push(Complex64::new(re, im));
+                }
+            }
+            e.check_cancel()?;
             Value::Complex(
                 ComplexMatrix::from_column_vec(rows, cols, v, &e.cancel)?.with_dims(&shape)?,
             )
         }
         Kind::Rgb | Kind::Rgba => {
-            // Voxel-interleaved channels become a trailing dimension.
+            // Voxel-interleaved channels become a trailing dimension; de-interleave in one pass.
             let k = bytes;
-            let mut v = Vec::with_capacity(n * k);
-            for c in 0..k {
-                v.extend((0..n).map(|i| raw[i * k + c]));
+            let mut v = alloc_zeroed::<u8>(f, n * k)?;
+            let mut buf = [0u8; 65536];
+            let chunk_cap = if k == 3 { 65532 } else { 65536 };
+            let mut total = 0usize;
+            let mut base = 0usize;
+            if k == 3 {
+                let (p0, rest) = v.split_at_mut(n);
+                let (p1, p2) = rest.split_at_mut(n);
+                while total < need {
+                    let want = (need - total).min(chunk_cap);
+                    let got = payload.read_some(e, f, &mut buf[..want])?;
+                    total += got;
+                    if got < want {
+                        return Err(truncated(total));
+                    }
+                    let count = want / 3;
+                    for (j, px) in buf[..want].as_chunks::<3>().0.iter().enumerate() {
+                        p0[base + j] = px[0];
+                        p1[base + j] = px[1];
+                        p2[base + j] = px[2];
+                    }
+                    base += count;
+                }
+            } else {
+                let (p0, rest) = v.split_at_mut(n);
+                let (p1, rest) = rest.split_at_mut(n);
+                let (p2, p3) = rest.split_at_mut(n);
+                while total < need {
+                    let want = (need - total).min(chunk_cap);
+                    let got = payload.read_some(e, f, &mut buf[..want])?;
+                    total += got;
+                    if got < want {
+                        return Err(truncated(total));
+                    }
+                    let count = want / 4;
+                    for (j, px) in buf[..want].as_chunks::<4>().0.iter().enumerate() {
+                        p0[base + j] = px[0];
+                        p1[base + j] = px[1];
+                        p2[base + j] = px[2];
+                        p3[base + j] = px[3];
+                    }
+                    base += count;
+                }
             }
+            e.check_cancel()?;
             let mut d = dims.to_vec();
             d.push(k);
             Value::Container(Array::Typed(
-                TypedArray::from_le_bytes(NumericClass::Uint8, rows, cols * k, &v)?
+                TypedArray::checked(rows, cols * k, TypedData::Uint8(Arc::new(v)))?
                     .with_dims(&d)?,
             ))
         }
@@ -747,38 +1060,147 @@ fn options(e: &Engine, a: &[Value]) -> Result<Options> {
     Ok(o)
 }
 
-/// The class name of V and its little-endian voxel bytes.
-fn voxels(e: &Engine, v: &Value) -> Result<(&'static str, bool, Vec<u8>, usize)> {
+/// The class name, complexity and serialized byte length of V without copying its storage.
+fn voxel_meta(v: &Value) -> Result<(&'static str, bool, usize)> {
     const BAD: &str = "niftiwrite: V must be a nonempty numeric or logical array";
-    let (class, complex, bytes, width): (&'static str, bool, Vec<u8>, usize) = match v {
+    let (class, complex, byte_len) = match v {
         Value::Matrix(m) | Value::Container(Array::Numeric(m)) => (
             "double",
             false,
-            m.data().iter().flat_map(|x| x.to_le_bytes()).collect(),
-            8,
+            m.len()
+                .checked_mul(8)
+                .ok_or("niftiwrite: unable to allocate the file buffer")?,
         ),
-        Value::Logical(l) | Value::Container(Array::Logical(l)) => {
-            ("logical", false, l.data().to_vec(), 1)
-        }
+        Value::Logical(l) | Value::Container(Array::Logical(l)) => ("logical", false, l.len()),
         Value::Complex(c) | Value::Container(Array::Complex(c)) => (
             "double",
             true,
-            c.data()
-                .iter()
-                .flat_map(|z| z.re.to_le_bytes().into_iter().chain(z.im.to_le_bytes()))
-                .collect(),
-            8,
+            c.len()
+                .checked_mul(16)
+                .ok_or("niftiwrite: unable to allocate the file buffer")?,
         ),
-        Value::Container(Array::Typed(t)) => {
-            (t.class().name(), false, t.to_le_bytes(), t.class().size())
-        }
+        Value::Container(Array::Typed(t)) => (t.class().name(), false, t.bytes()),
         _ => return Err(BAD.into()),
     };
-    if bytes.is_empty() {
+    if byte_len == 0 {
         return Err(BAD.into());
     }
-    let _ = e;
-    Ok((class, complex, bytes, width))
+    Ok((class, complex, byte_len))
+}
+
+fn borrow_native_bytes(v: &Value) -> Option<&[u8]> {
+    match v {
+        Value::Matrix(m) | Value::Container(Array::Numeric(m)) => {
+            Some(bytemuck::cast_slice(m.data()))
+        }
+        Value::Logical(l) | Value::Container(Array::Logical(l)) => Some(l.data()),
+        Value::Container(Array::Typed(t)) => Some(match t.data() {
+            TypedData::Int8(d) => bytemuck::cast_slice(d.as_slice()),
+            TypedData::Uint8(d) => d.as_slice(),
+            TypedData::Int16(d) => bytemuck::cast_slice(d.as_slice()),
+            TypedData::Uint16(d) => bytemuck::cast_slice(d.as_slice()),
+            TypedData::Int32(d) => bytemuck::cast_slice(d.as_slice()),
+            TypedData::Uint32(d) => bytemuck::cast_slice(d.as_slice()),
+            TypedData::Int64(d) => bytemuck::cast_slice(d.as_slice()),
+            TypedData::Uint64(d) => bytemuck::cast_slice(d.as_slice()),
+            TypedData::Single(d) => bytemuck::cast_slice(d.as_slice()),
+        }),
+        _ => None,
+    }
+}
+
+fn write_raw_chunks(e: &Engine, f: &str, raw: &[u8], out: &mut impl Write) -> Result<()> {
+    for chunk in raw.chunks(65536) {
+        e.check_cancel()?;
+        out.write_all(chunk).map_err(|err| format!("{f}: {err}"))?;
+    }
+    Ok(())
+}
+
+fn write_swapped_2(e: &Engine, f: &str, data: &[u16], out: &mut impl Write) -> Result<()> {
+    let mut buf = [0u16; 32768];
+    for chunk in data.chunks(buf.len()) {
+        e.check_cancel()?;
+        for (d, &s) in buf.iter_mut().zip(chunk) {
+            *d = s.swap_bytes();
+        }
+        out.write_all(bytemuck::cast_slice(&buf[..chunk.len()]))
+            .map_err(|err| format!("{f}: {err}"))?;
+    }
+    Ok(())
+}
+
+fn write_swapped_4(e: &Engine, f: &str, data: &[u32], out: &mut impl Write) -> Result<()> {
+    let mut buf = [0u32; 16384];
+    for chunk in data.chunks(buf.len()) {
+        e.check_cancel()?;
+        for (d, &s) in buf.iter_mut().zip(chunk) {
+            *d = s.swap_bytes();
+        }
+        out.write_all(bytemuck::cast_slice(&buf[..chunk.len()]))
+            .map_err(|err| format!("{f}: {err}"))?;
+    }
+    Ok(())
+}
+
+fn write_swapped_8(e: &Engine, f: &str, data: &[u64], out: &mut impl Write) -> Result<()> {
+    let mut buf = [0u64; 8192];
+    for chunk in data.chunks(buf.len()) {
+        e.check_cancel()?;
+        for (d, &s) in buf.iter_mut().zip(chunk) {
+            *d = s.swap_bytes();
+        }
+        out.write_all(bytemuck::cast_slice(&buf[..chunk.len()]))
+            .map_err(|err| format!("{f}: {err}"))?;
+    }
+    Ok(())
+}
+
+fn write_voxels(e: &Engine, f: &str, v: &Value, big: bool, out: &mut impl Write) -> Result<()> {
+    let need_swap = big != cfg!(target_endian = "big");
+    if !need_swap && let Some(raw) = borrow_native_bytes(v) {
+        return write_raw_chunks(e, f, raw, out);
+    }
+    match v {
+        Value::Matrix(m) | Value::Container(Array::Numeric(m)) => {
+            write_swapped_8(e, f, bytemuck::cast_slice(m.data()), out)
+        }
+        Value::Logical(l) | Value::Container(Array::Logical(l)) => {
+            write_raw_chunks(e, f, l.data(), out)
+        }
+        Value::Complex(c) | Value::Container(Array::Complex(c)) => {
+            let mut buf = [0u8; 65536];
+            for chunk in c.data().chunks(buf.len() / 16) {
+                e.check_cancel()?;
+                let mut pos = 0;
+                for z in chunk {
+                    let (re, im) = if big {
+                        (z.re.to_be_bytes(), z.im.to_be_bytes())
+                    } else {
+                        (z.re.to_le_bytes(), z.im.to_le_bytes())
+                    };
+                    buf[pos..pos + 8].copy_from_slice(&re);
+                    buf[pos + 8..pos + 16].copy_from_slice(&im);
+                    pos += 16;
+                }
+                out.write_all(&buf[..pos])
+                    .map_err(|err| format!("{f}: {err}"))?;
+            }
+            Ok(())
+        }
+        Value::Container(Array::Typed(t)) => match t.data() {
+            TypedData::Int8(d) => write_raw_chunks(e, f, bytemuck::cast_slice(d.as_slice()), out),
+            TypedData::Uint8(d) => write_raw_chunks(e, f, d.as_slice(), out),
+            TypedData::Int16(d) => write_swapped_2(e, f, bytemuck::cast_slice(d.as_slice()), out),
+            TypedData::Uint16(d) => write_swapped_2(e, f, d.as_slice(), out),
+            TypedData::Int32(d) => write_swapped_4(e, f, bytemuck::cast_slice(d.as_slice()), out),
+            TypedData::Uint32(d) => write_swapped_4(e, f, d.as_slice(), out),
+            TypedData::Int64(d) => write_swapped_8(e, f, bytemuck::cast_slice(d.as_slice()), out),
+            TypedData::Uint64(d) => write_swapped_8(e, f, d.as_slice(), out),
+            TypedData::Single(d) => write_swapped_4(e, f, bytemuck::cast_slice(d.as_slice()), out),
+        },
+        _ => Err("niftiwrite: V must be a nonempty numeric or logical array".into()),
+    }
 }
 
 fn info_num(e: &Engine, s: &StructArray, name: &str) -> Result<Option<Vec<f64>>> {
@@ -1099,7 +1521,7 @@ fn write(e: &Engine, a: &[Value]) -> Result<()> {
     if a.len() < 2 {
         return Err("niftiwrite: expected niftiwrite(V, filename), niftiwrite(V, filename, info) or name-value options".into());
     }
-    let (class, complex, mut data, width) = voxels(e, &a[0])?;
+    let (class, complex, byte_len) = voxel_meta(&a[0])?;
     let name = filename(e, F, &a[1])?;
     let (info, rest) = match a.get(2) {
         Some(Value::Container(Array::Struct(s))) => (Some(s), &a[3..]),
@@ -1151,18 +1573,12 @@ fn write(e: &Engine, a: &[Value]) -> Result<()> {
     let compressed = o.compressed.unwrap_or(false);
     h.big = big;
     h.pair = !combined;
-    if big && width > 1 {
-        for c in data.chunks_exact_mut(width) {
-            c.reverse();
-        }
-    }
     e.check_cancel()?;
     let base = strip_ext(&name).to_owned();
     let gz = if compressed { ".gz" } else { "" };
-    let save = |path: &str, bytes: Vec<u8>| -> Result<()> {
-        let bytes = if compressed { gzip(F, &bytes)? } else { bytes };
+    let save_bytes = |path: &str, bytes: &[u8]| -> Result<()> {
         let p = e.file_path(path, "")?;
-        crate::files::atomic_write_with_cancel(&p, &bytes, &e.cancel)
+        crate::files::atomic_write_with_cancel(&p, bytes, &e.cancel)
             .map_err(|err| format!("{F}: {err}"))
     };
     if combined {
@@ -1171,15 +1587,48 @@ fn write(e: &Engine, a: &[Value]) -> Result<()> {
         } else {
             header::V2_OFFSET
         }) as f64;
-        let mut bytes = header::encode(&h);
-        bytes
-            .try_reserve_exact(data.len())
-            .map_err(|_| format!("{F}: unable to allocate the file buffer"))?;
-        bytes.extend_from_slice(&data);
-        save(&format!("{base}.nii{gz}"), bytes)
+        let head = header::encode(&h);
+        if compressed {
+            let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            z.write_all(&head).map_err(|err| format!("{F}: {err}"))?;
+            write_voxels(e, F, &a[0], big, &mut z)?;
+            let out = z.finish().map_err(|err| format!("{F}: {err}"))?;
+            save_bytes(&format!("{base}.nii{gz}"), &out)
+        } else {
+            let total = head
+                .len()
+                .checked_add(byte_len)
+                .ok_or_else(|| format!("{F}: unable to allocate the file buffer"))?;
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(total)
+                .map_err(|_| format!("{F}: unable to allocate the file buffer"))?;
+            bytes.extend_from_slice(&head);
+            write_voxels(e, F, &a[0], big, &mut bytes)?;
+            save_bytes(&format!("{base}.nii"), &bytes)
+        }
     } else {
         h.vox_offset = 0.;
-        save(&format!("{base}.hdr{gz}"), header::encode(&h))?;
-        save(&format!("{base}.img{gz}"), data)
+        let head = header::encode(&h);
+        if compressed {
+            save_bytes(&format!("{base}.hdr{gz}"), &gzip(F, &head)?)?;
+            let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            write_voxels(e, F, &a[0], big, &mut z)?;
+            let out = z.finish().map_err(|err| format!("{F}: {err}"))?;
+            save_bytes(&format!("{base}.img{gz}"), &out)
+        } else {
+            save_bytes(&format!("{base}.hdr"), &head)?;
+            let need_swap = big != cfg!(target_endian = "big");
+            if !need_swap && let Some(raw) = borrow_native_bytes(&a[0]) {
+                save_bytes(&format!("{base}.img"), raw)
+            } else {
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(byte_len)
+                    .map_err(|_| format!("{F}: unable to allocate the file buffer"))?;
+                write_voxels(e, F, &a[0], big, &mut bytes)?;
+                save_bytes(&format!("{base}.img"), &bytes)
+            }
+        }
     }
 }

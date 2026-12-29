@@ -409,6 +409,11 @@ BinWidth	()	none!err
 BinWidth	(1)	none!err
 BinWidth	(1, 2)	none!err
 BinWidth	(ones(3))	none!err
+BinaryLearners	('abc')	none!err
+BinaryLearners	()	none!err
+BinaryLearners	(1)	none!err
+BinaryLearners	(1, 2)	none!err
+BinaryLearners	(ones(3))	none!err
 BitDepth	('abc')	none!err
 BitDepth	()	none!err
 BitDepth	(1)	none!err
@@ -2149,6 +2154,11 @@ GrowthFactor	()	none!err
 GrowthFactor	(1)	none!err
 GrowthFactor	(1, 2)	none!err
 GrowthFactor	(ones(3))	none!err
+H	('abc')	none!err
+H	()	none!err
+H	(1)	none!err
+H	(1, 2)	none!err
+H	(ones(3))	none!err
 HH	('abc')	none!err
 HH	()	none!err
 HH	(1)	none!err
@@ -2484,6 +2494,11 @@ InitTrustRegionRadius	()	none!err
 InitTrustRegionRadius	(1)	none!err
 InitTrustRegionRadius	(1, 2)	none!err
 InitTrustRegionRadius	(ones(3))	none!err
+InitialCondition	('abc')	none!err
+InitialCondition	()	none!err
+InitialCondition	(1)	none!err
+InitialCondition	(1, 2)	none!err
+InitialCondition	(ones(3))	none!err
 InitialConditions	('abc')	none!err
 InitialConditions	()	none!err
 InitialConditions	(1)	none!err
@@ -4249,6 +4264,11 @@ OrientationAxes	()	none!err
 OrientationAxes	(1)	none!err
 OrientationAxes	(1, 2)	none!err
 OrientationAxes	(ones(3))	none!err
+OrthosliceViewer	('abc')	none!err
+OrthosliceViewer	()	none!err
+OrthosliceViewer	(1)	none!err
+OrthosliceViewer	(1, 2)	none!err
+OrthosliceViewer	(ones(3))	none!err
 OtherExecute	('abc')	none!err
 OtherExecute	()	none!err
 OtherExecute	(1)	none!err
@@ -5794,6 +5814,11 @@ SlantedEdgeROIs	()	none!err
 SlantedEdgeROIs	(1)	none!err
 SlantedEdgeROIs	(1, 2)	none!err
 SlantedEdgeROIs	(ones(3))	none!err
+SliceViewer	('abc')	none!err
+SliceViewer	()	none!err
+SliceViewer	(1)	none!err
+SliceViewer	(1, 2)	none!err
+SliceViewer	(ones(3))	none!err
 SmoothEdges	('abc')	none!err
 SmoothEdges	()	none!err
 SmoothEdges	(1)	none!err
@@ -6264,6 +6289,11 @@ TimeInfo	()	none!err
 TimeInfo	(1)	none!err
 TimeInfo	(1, 2)	none!err
 TimeInfo	(ones(3))	none!err
+TimeUnit	('abc')	none!err
+TimeUnit	()	none!err
+TimeUnit	(1)	none!err
+TimeUnit	(1, 2)	none!err
+TimeUnit	(ones(3))	none!err
 TimeZone	('abc')	none!err
 TimeZone	()	none!err
 TimeZone	(1)	none!err
@@ -7079,6 +7109,11 @@ XLimMode	()	none!err
 XLimMode	(1)	none!err
 XLimMode	(1, 2)	none!err
 XLimMode	(ones(3))	none!err
+XLimitMethod	('abc')	none!err
+XLimitMethod	()	none!err
+XLimitMethod	(1)	none!err
+XLimitMethod	(1, 2)	none!err
+XLimitMethod	(ones(3))	none!err
 XMP	('abc')	none!err
 XMP	()	none!err
 XMP	(1)	none!err
@@ -7254,6 +7289,11 @@ YLimMode	()	none!err
 YLimMode	(1)	none!err
 YLimMode	(1, 2)	none!err
 YLimMode	(ones(3))	none!err
+YLimitMethod	('abc')	none!err
+YLimitMethod	()	none!err
+YLimitMethod	(1)	none!err
+YLimitMethod	(1, 2)	none!err
+YLimitMethod	(ones(3))	none!err
 YMinorGrid	('abc')	none!err
 YMinorGrid	()	none!err
 YMinorGrid	(1)	none!err
@@ -7364,6 +7404,11 @@ ZLimMode	()	none!err
 ZLimMode	(1)	none!err
 ZLimMode	(1, 2)	none!err
 ZLimMode	(ones(3))	none!err
+ZLimitMethod	('abc')	none!err
+ZLimitMethod	()	none!err
+ZLimitMethod	(1)	none!err
+ZLimitMethod	(1, 2)	none!err
+ZLimitMethod	(ones(3))	none!err
 ZMinorGrid	('abc')	none!err
 ZMinorGrid	()	none!err
 ZMinorGrid	(1)	none!err
@@ -7940,7 +7985,7 @@ appdesigner	()	family:env_files!err
 appdesigner	(1)	family:env_files!err
 appdesigner	(1, 2)	family:env_files!err
 appdesigner	(ones(3))	family:env_files!err
-append	('abc')	family:control_lti!err
+append	('abc')	call:string_calls
 append	()	family:control_lti!err
 append	(1)	family:control_lti!err
 append	(1, 2)	family:control_lti!err
@@ -8536,6 +8581,11 @@ bayes	()	none!err
 bayes	(1)	none!err
 bayes	(1, 2)	none!err
 bayes	(ones(3))	none!err
+bdIsLoaded	('abc')	family:blocksim
+bdIsLoaded	()	family:blocksim!err
+bdIsLoaded	(1)	family:blocksim!err
+bdIsLoaded	(1, 2)	family:blocksim!err
+bdIsLoaded	(ones(3))	family:blocksim!err
 bdclose	('abc')	family:blocksim!err
 bdclose	()	family:blocksim
 bdclose	(1)	family:blocksim!err
@@ -9521,6 +9571,11 @@ canny	()	none!err
 canny	(1)	none!err
 canny	(1, 2)	none!err
 canny	(ones(3))	none!err
+canon	('abc')	claims:CONTROL_REDUCE!err
+canon	()	claims:CONTROL_REDUCE!err
+canon	(1)	claims:CONTROL_REDUCE!err
+canon	(1, 2)	claims:CONTROL_REDUCE!err
+canon	(ones(3))	claims:CONTROL_REDUCE!err
 capsize	('abc')	none!err
 capsize	()	none!err
 capsize	(1)	none!err
@@ -9786,7 +9841,7 @@ channels	(ones(3))	none!err
 char	('abc')	family:container_values
 char	()	family:container_values!err
 char	(1)	family:container_values
-char	(1, 2)	family:container_values!err
+char	(1, 2)	family:container_values
 char	(ones(3))	family:container_values
 characterencoding	('abc')	none!err
 characterencoding	()	none!err
@@ -9953,6 +10008,11 @@ cielab	()	none!err
 cielab	(1)	none!err
 cielab	(1, 2)	none!err
 cielab	(ones(3))	none!err
+circleg	('abc')	claims:PDE_GEOMETRY!err
+circleg	()	claims:PDE_GEOMETRY
+circleg	(1)	claims:PDE_GEOMETRY
+circleg	(1, 2)	claims:PDE_GEOMETRY
+circleg	(ones(3))	claims:PDE_GEOMETRY
 circshift	('abc')	claims:CHARACTER_VALUES_KEEPS_CHARACTER_CLASS!err,~name:circshift_string
 circshift	()	family:elementary!err,~name:circshift_string,~claims:CHARACTER_VALUES_KEEPS_CHARACTER_CLASS
 circshift	(1)	family:elementary!err,~name:circshift_string,~claims:CHARACTER_VALUES_KEEPS_CHARACTER_CLASS
@@ -10418,6 +10478,11 @@ compan	()	family:matrix_build!err
 compan	(1)	family:matrix_build
 compan	(1, 2)	family:matrix_build!err
 compan	(ones(3))	family:matrix_build!err
+companion	('abc')	none!err
+companion	()	none!err
+companion	(1)	none!err
+companion	(1, 2)	none!err
+companion	(ones(3))	none!err
 compare	('abc')	prehook:sysid!err
 compare	()	prehook:sysid!err
 compare	(1)	prehook:sysid!err
@@ -10803,6 +10868,11 @@ covariance	()	none!err
 covariance	(1)	none!err
 covariance	(1, 2)	none!err
 covariance	(ones(3))	none!err
+cp1252	('abc')	none!err
+cp1252	()	none!err
+cp1252	(1)	none!err
+cp1252	(1, 2)	none!err
+cp1252	(ones(3))	none!err
 cp2tform	('abc')	prehook:registration!err
 cp2tform	()	prehook:registration!err
 cp2tform	(1)	prehook:registration!err
@@ -10923,6 +10993,11 @@ crossoverfraction	()	none!err
 crossoverfraction	(1)	none!err
 crossoverfraction	(1, 2)	none!err
 crossoverfraction	(ones(3))	none!err
+crosstab	('abc')	claims:STATS_TESTS!err
+crosstab	()	claims:STATS_TESTS!err
+crosstab	(1)	claims:STATS_TESTS!err
+crosstab	(1, 2)	claims:STATS_TESTS
+crosstab	(ones(3))	claims:STATS_TESTS!err
 crossval	('abc')	claims:STATS_MODELS!err
 crossval	()	claims:STATS_MODELS!err
 crossval	(1)	claims:STATS_MODELS!err
@@ -11743,6 +11818,11 @@ delimiter	()	none!err
 delimiter	(1)	none!err
 delimiter	(1, 2)	none!err
 delimiter	(ones(3))	none!err
+delsq	('abc')	family:sparse_fns!err
+delsq	()	family:sparse_fns!err
+delsq	(1)	family:sparse_fns
+delsq	(1, 2)	family:sparse_fns!err
+delsq	(ones(3))	family:sparse_fns!err
 deltaE	('abc')	family:image_color_diff!err
 deltaE	()	family:image_color_diff!err
 deltaE	(1)	family:image_color_diff!err
@@ -12203,6 +12283,11 @@ distance	()	none!err
 distance	(1)	none!err
 distance	(1, 2)	none!err
 distance	(ones(3))	none!err
+distanceweight	('abc')	none!err
+distanceweight	()	none!err
+distanceweight	(1)	none!err
+distanceweight	(1, 2)	none!err
+distanceweight	(ones(3))	none!err
 distributed	('abc')	none!err
 distributed	()	none!err
 distributed	(1)	none!err
@@ -15141,6 +15226,11 @@ graphic	()	none!err
 graphic	(1)	none!err
 graphic	(1, 2)	none!err
 graphic	(ones(3))	none!err
+graphical	('abc')	none!err
+graphical	()	none!err
+graphical	(1)	none!err
+graphical	(1, 2)	none!err
+graphical	(ones(3))	none!err
 gray	('abc')	family:graphics_handles!err
 gray	()	family:graphics_handles
 gray	(1)	family:graphics_handles
@@ -17523,6 +17613,11 @@ isdir	()	family:env_files!err
 isdir	(1)	family:env_files!err
 isdir	(1, 2)	family:env_files!err
 isdir	(ones(3))	family:env_files!err
+isdistributed	('abc')	none!err
+isdistributed	()	none!err
+isdistributed	(1)	none!err
+isdistributed	(1, 2)	none!err
+isdistributed	(ones(3))	none!err
 isduration	('abc')	family:datetime_fns
 isduration	()	family:datetime_fns!err
 isduration	(1)	family:datetime_fns
@@ -17533,6 +17628,11 @@ isempty	()	name:isempty!err
 isempty	(1)	name:isempty
 isempty	(1, 2)	name:isempty!err
 isempty	(ones(3))	name:isempty
+isenum	('abc')	none!err
+isenum	()	none!err
+isenum	(1)	none!err
+isenum	(1, 2)	none!err
+isenum	(ones(3))	none!err
 isequal	('abc')	name:isequal!err
 isequal	()	name:isequal!err
 isequal	(1)	name:isequal!err
@@ -17628,6 +17728,11 @@ isinteger	()	family:typed_functions!err
 isinteger	(1)	family:typed_functions
 isinteger	(1, 2)	family:typed_functions!err
 isinteger	(ones(3))	family:typed_functions
+isjava	('abc')	none!err
+isjava	()	none!err
+isjava	(1)	none!err
+isjava	(1, 2)	none!err
+isjava	(ones(3))	none!err
 iskeyword	('abc')	family:lang_extra
 iskeyword	()	family:lang_extra
 iskeyword	(1)	family:lang_extra
@@ -17676,7 +17781,7 @@ ismethod	(ones(3))	family:lang_extra!err
 ismissing	('abc')	family:string_class!err
 ismissing	()	family:string_class!err
 ismissing	(1)	family:string_class
-ismissing	(1, 2)	family:string_class!err
+ismissing	(1, 2)	family:string_class
 ismissing	(ones(3))	family:string_class
 isnan	('abc')	family:logical_values
 isnan	()	family:logical_values!err
@@ -17806,7 +17911,7 @@ issquare	(ones(3))	none!err
 isstable	('abc')	family:control_lti!err
 isstable	()	family:control_lti!err
 isstable	(1)	family:control_lti!err
-isstable	(1, 2)	family:control_lti!err
+isstable	(1, 2)	family:control_lti
 isstable	(ones(3))	family:control_lti!err
 isstr	('abc')	family:lang_more
 isstr	()	family:lang_more!err
@@ -19413,6 +19518,26 @@ matlab	()	none!err
 matlab	(1)	none!err
 matlab	(1, 2)	none!err
 matlab	(ones(3))	none!err
+matlab.graphics.axis.decorator.CategoricalRuler	('abc')	prechain!err
+matlab.graphics.axis.decorator.CategoricalRuler	()	prechain!err
+matlab.graphics.axis.decorator.CategoricalRuler	(1)	prechain!err
+matlab.graphics.axis.decorator.CategoricalRuler	(1, 2)	prechain!err
+matlab.graphics.axis.decorator.CategoricalRuler	(ones(3))	prechain!err
+matlab.graphics.axis.decorator.DatetimeRuler	('abc')	prechain!err
+matlab.graphics.axis.decorator.DatetimeRuler	()	prechain!err
+matlab.graphics.axis.decorator.DatetimeRuler	(1)	prechain!err
+matlab.graphics.axis.decorator.DatetimeRuler	(1, 2)	prechain!err
+matlab.graphics.axis.decorator.DatetimeRuler	(ones(3))	prechain!err
+matlab.graphics.axis.decorator.DurationRuler	('abc')	prechain!err
+matlab.graphics.axis.decorator.DurationRuler	()	prechain!err
+matlab.graphics.axis.decorator.DurationRuler	(1)	prechain!err
+matlab.graphics.axis.decorator.DurationRuler	(1, 2)	prechain!err
+matlab.graphics.axis.decorator.DurationRuler	(ones(3))	prechain!err
+matlab.graphics.axis.decorator.NumericRuler	('abc')	prechain!err
+matlab.graphics.axis.decorator.NumericRuler	()	prechain!err
+matlab.graphics.axis.decorator.NumericRuler	(1)	prechain!err
+matlab.graphics.axis.decorator.NumericRuler	(1, 2)	prechain!err
+matlab.graphics.axis.decorator.NumericRuler	(ones(3))	prechain!err
 matlab.io.CategoricalVariableImportOptions	('abc')	prechain!err
 matlab.io.CategoricalVariableImportOptions	()	prechain!err
 matlab.io.CategoricalVariableImportOptions	(1)	prechain!err
@@ -19693,6 +19818,11 @@ maxiterations	()	none!err
 maxiterations	(1)	none!err
 maxiterations	(1, 2)	none!err
 maxiterations	(ones(3))	none!err
+maxk	('abc')	call:top_k!err
+maxk	()	call:top_k!err
+maxk	(1)	call:top_k!err
+maxk	(1, 2)	call:top_k
+maxk	(ones(3))	call:top_k!err
 maxnodes	('abc')	none!err
 maxnodes	()	none!err
 maxnodes	(1)	none!err
@@ -19968,6 +20098,11 @@ michol	()	none!err
 michol	(1)	none!err
 michol	(1, 2)	none!err
 michol	(ones(3))	none!err
+microseconds	('abc')	none!err
+microseconds	()	none!err
+microseconds	(1)	none!err
+microseconds	(1, 2)	none!err
+microseconds	(ones(3))	none!err
 millimeter	('abc')	none!err
 millimeter	()	none!err
 millimeter	(1)	none!err
@@ -20038,6 +20173,11 @@ minimumlimit	()	none!err
 minimumlimit	(1)	none!err
 minimumlimit	(1, 2)	none!err
 minimumlimit	(ones(3))	none!err
+mink	('abc')	call:top_k!err
+mink	()	call:top_k!err
+mink	(1)	call:top_k!err
+mink	(1, 2)	call:top_k
+mink	(ones(3))	call:top_k!err
 minkowski	('abc')	none!err
 minkowski	()	none!err
 minkowski	(1)	none!err
@@ -20723,6 +20863,11 @@ naninf	()	none!err
 naninf	(1)	none!err
 naninf	(1, 2)	none!err
 naninf	(ones(3))	none!err
+nanoseconds	('abc')	none!err
+nanoseconds	()	none!err
+nanoseconds	(1)	none!err
+nanoseconds	(1, 2)	none!err
+nanoseconds	(ones(3))	none!err
 nargchk	('abc')	family:lang_more!err
 nargchk	()	family:lang_more!err
 nargchk	(1)	family:lang_more!err
@@ -21478,6 +21623,11 @@ numfrequencybins	()	none!err
 numfrequencybins	(1)	none!err
 numfrequencybins	(1, 2)	none!err
 numfrequencybins	(ones(3))	none!err
+numgrid	('abc')	family:sparse_fns!err
+numgrid	()	family:sparse_fns!err
+numgrid	(1)	family:sparse_fns!err
+numgrid	(1, 2)	family:sparse_fns!err
+numgrid	(ones(3))	family:sparse_fns!err
 numheaderlines	('abc')	none!err
 numheaderlines	()	none!err
 numheaderlines	(1)	none!err
@@ -22128,6 +22278,11 @@ padarray	()	claims:IMAGE_DEBLUR!err
 padarray	(1)	claims:IMAGE_DEBLUR!err
 padarray	(1, 2)	claims:IMAGE_DEBLUR
 padarray	(ones(3))	claims:IMAGE_DEBLUR!err
+padded	('abc')	none!err
+padded	()	none!err
+padded	(1)	none!err
+padded	(1, 2)	none!err
+padded	(ones(3))	none!err
 padding	('abc')	none!err
 padding	()	none!err
 padding	(1)	none!err
@@ -25554,6 +25709,11 @@ sheet	()	none!err
 sheet	(1)	none!err
 sheet	(1, 2)	none!err
 sheet	(ones(3))	none!err
+sheetnames	('abc')	family:readers!err
+sheetnames	()	family:readers!err
+sheetnames	(1)	family:readers!err
+sheetnames	(1, 2)	family:readers!err
+sheetnames	(ones(3))	family:readers!err
 shiftdim	('abc')	family:misc_more,~family:nd
 shiftdim	()	family:misc_more!err,~family:nd
 shiftdim	(1)	family:misc_more,~family:nd
@@ -26232,7 +26392,7 @@ speckle	(1, 2)	none!err
 speckle	(ones(3))	none!err
 spectrogram	('abc')	claims:SIGNAL_SPECTRAL!err
 spectrogram	()	claims:SIGNAL_SPECTRAL!err
-spectrogram	(1)	claims:SIGNAL_SPECTRAL!err
+spectrogram	(1)	claims:SIGNAL_SPECTRAL
 spectrogram	(1, 2)	claims:SIGNAL_SPECTRAL!err
 spectrogram	(ones(3))	claims:SIGNAL_SPECTRAL!err
 specularcolorreflectance	('abc')	none!err
@@ -26405,6 +26565,11 @@ squareform	()	claims:STATS_MODELS!err
 squareform	(1)	claims:STATS_MODELS
 squareform	(1, 2)	claims:STATS_MODELS!err
 squareform	(ones(3))	claims:STATS_MODELS!err
+squareg	('abc')	claims:PDE_GEOMETRY!err
+squareg	()	claims:PDE_GEOMETRY
+squareg	(1)	claims:PDE_GEOMETRY
+squareg	(1, 2)	claims:PDE_GEOMETRY
+squareg	(ones(3))	claims:PDE_GEOMETRY
 squeeze	('abc')	family:matrix_build
 squeeze	()	family:matrix_build!err
 squeeze	(1)	family:matrix_build
@@ -27526,6 +27691,11 @@ tf2zp	()	claims:IIR!err
 tf2zp	(1)	claims:IIR!err
 tf2zp	(1, 2)	claims:IIR
 tf2zp	(ones(3))	claims:IIR!err
+tf2zpk	('abc')	claims:IIR!err
+tf2zpk	()	claims:IIR!err
+tf2zpk	(1)	claims:IIR!err
+tf2zpk	(1, 2)	claims:IIR
+tf2zpk	(ones(3))	claims:IIR!err
 tfdata	('abc')	family:control_lti!err
 tfdata	()	family:control_lti!err
 tfdata	(1)	family:control_lti!err
@@ -27671,6 +27841,11 @@ tic	()	family:elementary
 tic	(1)	family:elementary!err
 tic	(1, 2)	family:elementary!err
 tic	(ones(3))	family:elementary!err
+tickaligned	('abc')	none!err
+tickaligned	()	none!err
+tickaligned	(1)	none!err
+tickaligned	(1, 2)	none!err
+tickaligned	(ones(3))	none!err
 tickdir	('abc')	none!err
 tickdir	()	none!err
 tickdir	(1)	none!err
@@ -28311,6 +28486,11 @@ tukeywin	()	core:builtin_match!err
 tukeywin	(1)	core:builtin_match
 tukeywin	(1, 2)	core:builtin_match
 tukeywin	(ones(3))	core:builtin_match!err
+turbo	('abc')	family:graphics_handles!err
+turbo	()	family:graphics_handles
+turbo	(1)	family:graphics_handles
+turbo	(1, 2)	family:graphics_handles!err
+turbo	(ones(3))	family:graphics_handles!err
 tustin	('abc')	none!err
 tustin	()	none!err
 tustin	(1)	none!err
@@ -28981,6 +29161,11 @@ variable	()	none!err
 variable	(1)	none!err
 variable	(1, 2)	none!err
 variable	(ones(3))	none!err
+variabledescriptionsline	('abc')	none!err
+variabledescriptionsline	()	none!err
+variabledescriptionsline	(1)	none!err
+variabledescriptionsline	(1, 2)	none!err
+variabledescriptionsline	(ones(3))	none!err
 variablenames	('abc')	none!err
 variablenames	()	none!err
 variablenames	(1)	none!err
@@ -29457,6 +29642,11 @@ weekday	()	family:dates!err
 weekday	(1)	family:dates
 weekday	(1, 2)	family:dates!err
 weekday	(ones(3))	family:dates
+weeks	('abc')	none!err
+weeks	()	none!err
+weeks	(1)	none!err
+weeks	(1, 2)	none!err
+weeks	(ones(3))	none!err
 weibull	('abc')	none!err
 weibull	()	none!err
 weibull	(1)	none!err
@@ -29662,11 +29852,6 @@ worldToSubscript	()	prehook:registration!err
 worldToSubscript	(1)	prehook:registration!err
 worldToSubscript	(1, 2)	prehook:registration!err
 worldToSubscript	(ones(3))	prehook:registration!err
-wrap	('abc')	none!err
-wrap	()	none!err
-wrap	(1)	none!err
-wrap	(1, 2)	none!err
-wrap	(ones(3))	none!err
 wrcoef	('abc')	claims:WAVELET!err
 wrcoef	()	claims:WAVELET!err
 wrcoef	(1)	claims:WAVELET!err
@@ -29853,6 +30038,16 @@ xlim	()	name:graphics_command
 xlim	(1)	name:graphics_command!err
 xlim	(1, 2)	name:graphics_command!err
 xlim	(ones(3))	name:graphics_command!err
+xlimitmethod	('abc')	none!err
+xlimitmethod	()	none!err
+xlimitmethod	(1)	none!err
+xlimitmethod	(1, 2)	none!err
+xlimitmethod	(ones(3))	none!err
+xlimmode	('abc')	none!err
+xlimmode	()	none!err
+xlimmode	(1)	none!err
+xlimmode	(1, 2)	none!err
+xlimmode	(ones(3))	none!err
 xline	('abc')	family:graphics_handles!err
 xline	()	family:graphics_handles!err
 xline	(1)	family:graphics_handles
@@ -30128,6 +30323,16 @@ ylim	()	name:graphics_command
 ylim	(1)	name:graphics_command!err
 ylim	(1, 2)	name:graphics_command!err
 ylim	(ones(3))	name:graphics_command!err
+ylimitmethod	('abc')	none!err
+ylimitmethod	()	none!err
+ylimitmethod	(1)	none!err
+ylimitmethod	(1, 2)	none!err
+ylimitmethod	(ones(3))	none!err
+ylimmode	('abc')	none!err
+ylimmode	()	none!err
+ylimmode	(1)	none!err
+ylimmode	(1, 2)	none!err
+ylimmode	(ones(3))	none!err
 yline	('abc')	family:graphics_handles!err
 yline	()	family:graphics_handles!err
 yline	(1)	family:graphics_handles
@@ -30303,6 +30508,11 @@ zlim	()	name:graphics_command
 zlim	(1)	name:graphics_command!err
 zlim	(1, 2)	name:graphics_command!err
 zlim	(ones(3))	name:graphics_command!err
+zlimitmethod	('abc')	none!err
+zlimitmethod	()	none!err
+zlimitmethod	(1)	none!err
+zlimitmethod	(1, 2)	none!err
+zlimitmethod	(ones(3))	none!err
 zlimmode	('abc')	none!err
 zlimmode	()	none!err
 zlimmode	(1)	none!err

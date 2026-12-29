@@ -2,9 +2,10 @@
 // (tool/refs/multires_analyzer/reference.py) and the real app host.
 mod multires_analyzer_tests {
     use super::*;
-    use apps::multires_analyzer::{BUCKETS, Method, MultiresAnalyzer, decimate};
+    use apps::multires_analyzer::{Method, MultiresAnalyzer};
     use apps::{App, AppKind, Host, Snapshot};
     use toolkits::Tool;
+    use wave_plots_frames as drawn;
 
     fn reference() -> serde_json::Value {
         serde_json::from_str(include_str!(
@@ -384,19 +385,6 @@ mod multires_analyzer_tests {
     }
 
     #[test]
-    fn multires_analyzer_decimation_keeps_extremes() {
-        let y: Vec<f64> = (0..100_000).map(|k| ((k as f64) * 0.01).sin()).collect();
-        let line = decimate(&y, 0.5);
-        assert!(line.len() <= 2 * BUCKETS);
-        let max = line.iter().map(|p| p[1]).fold(f64::MIN, f64::max);
-        let min = line.iter().map(|p| p[1]).fold(f64::MAX, f64::min);
-        assert_eq!(max, y.iter().copied().fold(f64::MIN, f64::max));
-        assert_eq!(min, y.iter().copied().fold(f64::MAX, f64::min));
-        assert!(line.windows(2).all(|w| w[0][0] < w[1][0]));
-        assert_eq!(decimate(&[1., 2.], 0.5), [[0., 1.], [0.5, 2.]]);
-    }
-
-    #[test]
     fn multires_analyzer_tool_tab_headless_empty_32_and_1e5_samples() {
         let kind = AppKind::MultiresAnalyzer;
         let tab = kind.tab();
@@ -431,7 +419,7 @@ mod multires_analyzer_tests {
                     );
                     let d = host.app.current.as_ref().unwrap();
                     assert_eq!(d.samples, samples);
-                    assert!(d.signal_line.len() <= (2 * BUCKETS).max(32));
+                    assert_eq!(d.signal.len(), samples);
                     assert!(d.error < 1e-9);
                 }
                 let output = frame_at(&mut desktop, &ctx, egui::vec2(width, 950.), vec![]);
@@ -503,5 +491,67 @@ mod multires_analyzer_tests {
         host.app.set_method(Method::Emd);
         let emd = host.app.script(&ws).unwrap();
         assert!(!emd.contains("rng("), "{emd}");
+    }
+
+    /// Faults 202 and 203: the plots in view are whole and have numbers,
+    /// a moment stands at the same place in the signal and its components, and
+    /// both curves of the upper plot have their names.
+    #[test]
+    fn multires_analyzer_plots_line_up_with_numbers_and_names() {
+        let ws = workspace("t = (0:4095)'/1000; x = sin(2*pi*50*t) + 0.3*sin(2*pi*120*t);");
+        for (size, spectra) in [
+            ([1008., 860.], false),
+            ([1008., 860.], true),
+            ([420., 560.], false),
+            ([420., 560.], true),
+        ] {
+            let mut host = Host::new(MultiresAnalyzer::default());
+            host.app.source = "x".into();
+            host.app.fs = "1000".into();
+            host.app.level = "4".into();
+            host.app.spectra = spectra;
+            compute(&mut host, &ws).unwrap();
+            let ctx = egui::Context::default();
+            let mut paint = || drawn::frame(&ctx, size, vec![], |ui| host.app.main_ui(ui));
+            for _ in 0..3 {
+                paint();
+            }
+            let output = paint();
+            let signal = drawn::plot(&ctx, "mra_signal");
+            drawn::assert_names_above(&output, ["Signal", "Reconstruction"], *signal.frame());
+            assert!(drawn::numbers(&output, *signal.frame()).len() >= 3);
+            let rows = clear_panes_texts(&output)
+                .into_iter()
+                .find(|t| t.text == "D1")
+                .unwrap()
+                .clip;
+            let first = spectra.then(|| drawn::plot(&ctx, ("mra_spectrum", 0)));
+            let top = drawn::plot(&ctx, ("mra_component", 0));
+            drawn::assert_caption(&output, "D1", *top.frame());
+            let mut whole = 0;
+            for k in 0..5 {
+                let component = drawn::plot(&ctx, ("mra_component", k));
+                drawn::assert_over_each_other(&signal, &component);
+                let mut plots = vec![component];
+                if let Some(first) = &first {
+                    let spectrum = drawn::plot(&ctx, ("mra_spectrum", k));
+                    drawn::assert_over_each_other(first, &spectrum);
+                    plots.push(spectrum);
+                }
+                for (plot, least) in plots.into_iter().zip([3, 2]) {
+                    let frame = *plot.frame();
+                    if rows.expand(0.5).contains_rect(frame) {
+                        let numbers = drawn::numbers(&output, frame);
+                        assert!(numbers.len() >= least, "{size:?} {k}: {numbers:?}");
+                        whole += 1;
+                    } else {
+                        // Spectra under their components are taller than a small window.
+                        let cut = rows.intersects(frame);
+                        assert!(!cut || spectra && size[0] < 480., "{size:?} {k} is cut");
+                    }
+                }
+            }
+            assert!(whole > 0, "{size:?}");
+        }
     }
 }

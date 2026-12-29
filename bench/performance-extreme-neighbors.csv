@@ -1,0 +1,5 @@
+id,setup,op,check
+neighbors_large,"X=1e200*[9 0;3 4;-3 -4]; q=[0 0];","[k,d]=dsearchn(X,q);",k+d/1e200
+neighbors_small,"X=1e-200*[9 0;3 4;-3 -4]; q=[0 0];","[k,d]=dsearchn(X,q);",k+d/1e-200
+neighbors_large_index,"X=1e200*repmat([9 0;3 4;-3 -4],256,1); q=zeros(256,2);","[k,d]=dsearchn(X,q);",sum(k)+sum(d/1e200)
+neighbors_small_index,"X=1e-200*repmat([9 0;3 4;-3 -4],256,1); q=zeros(256,2);","[k,d]=dsearchn(X,q);",sum(k)+sum(d/1e-200)

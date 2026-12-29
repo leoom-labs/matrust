@@ -979,6 +979,54 @@ impl AxisArtwork {
     }
 }
 
+/// Distance from the left edge of a tile to its data frame that its own
+/// numbers and y label need. The tiles of one column share the largest one, so
+/// their frames line up; see [`share_column_gutters`].
+fn own_gutter_id(plot_id: egui::Id) -> egui::Id {
+    plot_id.with("own_gutter")
+}
+fn column_gutter_id(plot_id: egui::Id) -> egui::Id {
+    plot_id.with("column_gutter")
+}
+/// Gives the tiles that start at the same left edge one common gutter for the
+/// next frame. `tiles` holds the plot id and the left edge of each tile.
+pub(super) fn share_column_gutters(ctx: &egui::Context, tiles: &[(egui::Id, f32)]) {
+    let own: Vec<Option<f32>> = tiles
+        .iter()
+        .map(|(id, _)| ctx.data(|d| d.get_temp(own_gutter_id(*id))))
+        .collect();
+    let mut changed = false;
+    for (id, left) in tiles {
+        let same: Vec<f32> = tiles
+            .iter()
+            .zip(&own)
+            .filter(|((_, other), _)| (other - left).abs() < 1.)
+            .filter_map(|(_, own)| *own)
+            .collect();
+        let next = (same.len() > 1).then(|| same.into_iter().fold(0., f32::max));
+        ctx.data_mut(|d| {
+            let key = column_gutter_id(*id);
+            let previous = d.get_temp::<f32>(key);
+            if previous.is_none() != next.is_none()
+                || previous.zip(next).is_some_and(|(a, b)| (a - b).abs() > 0.5)
+            {
+                changed = true;
+                match next {
+                    Some(next) => {
+                        d.insert_temp(key, next);
+                    }
+                    None => {
+                        d.remove::<f32>(key);
+                    }
+                }
+            }
+        });
+    }
+    if changed {
+        ctx.request_repaint();
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct TickGutters {
     // Both arrays are in x-axis, y-axis order (bottom, left).
@@ -1169,6 +1217,16 @@ fn show_document_axes(
             }
         })
     });
+    // A manual or explicit x range thins only its own samples of long curves.
+    let shown_x = manual_view
+        .filter(|view| !view.auto_bounds[0])
+        .map(|view| {
+            let bounds = view.bounds();
+            [bounds.min()[0], bounds.max()[0]].map(|x| axes[0].inverse(x))
+        })
+        .or(figure.xlim)
+        .filter(|x| x.iter().all(|value| value.is_finite()));
+    let refined = &super::figure_zoom::Refined::new(figure, points, axes, shown_x);
     let label_colors = [rgb(colors.xlabel), rgb(colors.ylabel)];
     let tick_colors = [rgb(colors.x), rgb(colors.y)];
     let font = super::theme::figure_body(ui.ctx());
@@ -1215,9 +1273,14 @@ fn show_document_axes(
             source,
             figure.extras.label_interpreters[axis + 1],
         );
-        let date = date_ranges
-            .filter(|_| date_axes[axis])
-            .and_then(|ranges| matrust::plot::time_axes::secondary_date_label(ranges[axis]));
+        let date = date_ranges.filter(|_| date_axes[axis]).and_then(|ranges| {
+            match &figure.extras.rulers[axis].kind {
+                matrust::plot::RulerKind::Datetime { format, .. } => {
+                    matrust::plot::time_axes::secondary_date_label(ranges[axis], format)
+                }
+                _ => None,
+            }
+        });
         let mut label = show_axes
             .then(|| {
                 graphics_overlay::layout_structured_markup_styled(
@@ -1283,6 +1346,16 @@ fn show_document_axes(
     let artwork_reserve = [x_artwork.reserve(), y_artwork.reserve()];
     plot_rect.max.y -= artwork_reserve[0];
     plot_rect.min.x += artwork_reserve[1];
+    let number_font = egui::TextStyle::Body.resolve(ui.style()).size;
+    if ordinary_title
+        && !fixed
+        && show_axes
+        && figure.title.is_empty()
+        && figure.extras.subtitle.string.is_empty()
+    {
+        // No title above: keep half of the highest number clear of the edge.
+        plot_rect.min.y += (number_font * 0.7).min(plot_rect.height().max(0.) * 0.1);
+    }
     // Leave room at the right edge for the last tick label.
     plot_rect.max = plot_rect.min
         + egui::vec2(
@@ -1303,7 +1376,7 @@ fn show_document_axes(
         }
         memory.store(ui.ctx(), plot_id);
     }
-    let pba = figure.extras.effective_plot_box_aspect_ratio();
+    let pba = figure.plot_box_aspect();
     let square = pba.is_some();
     let mut plot = Plot::new("figure")
         .id(plot_id)
@@ -1342,6 +1415,22 @@ fn show_document_axes(
         // Layer 'top' repaints egui's grid after the children instead.
         plot = plot.show_grid(false);
     }
+    // Axes with a plain 2-D frame show the limits the figure reports and an
+    // export draws. Charts that place their own frame keep the plot's margin.
+    let limits = frame_limits(figure, axes, prepared_bounds);
+    if let Some([x, y]) = limits {
+        plot = if figure.extras.equal_aspect {
+            // Equal units widen one of the limits to the shape of the frame.
+            plot.include_x(x[0])
+                .include_x(x[1])
+                .include_y(y[0])
+                .include_y(y[1])
+                .set_margin_fraction(egui::Vec2::ZERO)
+        } else {
+            plot.default_x_bounds(x[0], x[1])
+                .default_y_bounds(y[0], y[1])
+        };
+    }
     if figure.extras.equal_aspect {
         plot = plot.data_aspect(1.);
     }
@@ -1377,7 +1466,8 @@ fn show_document_axes(
             .allow_double_click_reset(false);
     }
     for baseline in &figure.baselines {
-        if baseline.style.visible
+        if limits.is_none()
+            && baseline.style.visible
             && baseline.style.pattern != LinePattern::None
             && let Ok(value) = baseline.value.resolve(axes[1])
         {
@@ -1385,8 +1475,8 @@ fn show_document_axes(
         }
     }
     plot = plot
-        .x_grid_spacer(move |input| axes_style::marks(axes[0], input))
-        .y_grid_spacer(move |input| axes_style::marks(axes[1], input));
+        .x_grid_spacer(move |input| axes_style::marks(axes[0], 0, number_font, input))
+        .y_grid_spacer(move |input| axes_style::marks(axes[1], 1, number_font, input));
     const MIN_ARTWORK_TICK_GUTTER: f32 = 16.;
     // egui_plot allocates axis space before resolving bounds and interactions.
     // Feed the measured thickness from the last frame back into that allocation.
@@ -1410,6 +1500,15 @@ fn show_document_axes(
     };
     let mut painted_ticks: [Option<Vec<(f64, String)>>; 2] = [None, None];
     let mut custom_grid: [Option<(Vec<f64>, f64)>; 2] = [None, None];
+    // Tiles of one column share the room left of their frames.
+    let alignable = show_axes && !square && outside.is_none() && artwork_reserve[1] == 0.;
+    let label_room = ui
+        .data(|d| d.get_temp::<f32>(column_gutter_id(plot_id)))
+        .filter(|_| alignable)
+        .map_or(14., |gutter| {
+            (gutter - (plot_rect.left() - panel.left()))
+                .clamp(14., (plot_rect.width() * 0.4).max(14.))
+        });
     for axis in 0..2 {
         let ruler = &figure.extras.rulers[axis];
         let custom = ruler.ticks.is_some()
@@ -1425,20 +1524,13 @@ fn show_document_axes(
                 && let matrust::plot::RulerKind::Datetime { format, .. } = &ruler.kind
             {
                 // Match the model's calendar tick and format selection for the shown range.
-                let (ticks, step, auto_format) =
-                    matrust::plot::time_axes::datetime_ticks(ranges[axis]);
+                let (ticks, step, _) = matrust::plot::time_axes::datetime_ticks(ranges[axis]);
                 let (ticks, step) = if ruler.ticks.is_some() {
                     figure.effective_ticks(axis)
                 } else {
                     (ticks, step)
                 };
-                let format = if auto_format == matrust::datetime_array::DEFAULT_DATE_FORMAT
-                    && !format.is_empty()
-                {
-                    format
-                } else {
-                    auto_format
-                };
+                let format = matrust::plot::time_axes::date_tick_format(ranges[axis], format);
                 let labels = ticks
                     .iter()
                     .map(|&tick| matrust::plot::time_axes::format_datetime_tick(tick, format))
@@ -1476,6 +1568,7 @@ fn show_document_axes(
                 let labels_data = labels_data.clone();
                 let interpreter = figure.extras.tick_label_interpreter;
                 hints
+                    .min_thickness(if axis == 1 { label_room } else { 14. })
                     .tick_label_color(Color32::TRANSPARENT)
                     .formatter(move |mark, _| {
                         labels_data
@@ -1502,16 +1595,33 @@ fn show_document_axes(
                     .custom_y_axes(vec![hints.label(y_label.clone())])
                     .y_grid_spacer(spacer);
             }
-        } else if axis == 0 {
-            if axes[0].scale == AxisScale::Log {
-                plot = plot.x_axis_formatter(move |mark, _| axes[0].label(mark.value));
-            } else {
-                plot = plot.x_axis_formatter(|mark, _| linear_tick(mark));
-            }
-        } else if axes[1].scale == AxisScale::Log {
-            plot = plot.y_axis_formatter(move |mark, _| axes[1].label(mark.value));
         } else {
-            plot = plot.y_axis_formatter(|mark, _| linear_tick(mark));
+            // The marks already leave room for every number, so none of them
+            // may be dropped or faded by the distance to its neighbour.
+            let transform = axes[axis];
+            let mut hints = if axis == 0 {
+                egui_plot::AxisHints::new_x().label(x_label.clone())
+            } else {
+                egui_plot::AxisHints::new_y().label(y_label.clone())
+            }
+            .min_thickness(if axis == 1 { label_room } else { 14. })
+            .label_spacing(1.0..=1.0)
+            .formatter(move |mark, _| {
+                if transform.scale == AxisScale::Log {
+                    transform.label(mark.value)
+                } else {
+                    linear_tick(mark)
+                }
+            });
+            let (chosen, color) = [(intent.x, colors.x), (intent.y, colors.y)][axis];
+            if chosen.is_some() {
+                hints = hints.tick_label_color(rgb(color));
+            }
+            plot = if axis == 0 {
+                plot.custom_x_axes(vec![hints])
+            } else {
+                plot.custom_y_axes(vec![hints])
+            };
         }
     }
     let decoration = axes_style::Decoration::new(
@@ -1533,6 +1643,7 @@ fn show_document_axes(
         colors,
         ui.visuals().widgets.noninteractive.bg_stroke,
         &painted_ticks,
+        number_font,
     );
     // Layer 'bottom' paints the inside part of the ticks under the children;
     // the outside part, and every part for 'top', is painted after the plot.
@@ -1575,12 +1686,13 @@ fn show_document_axes(
         let y = axes[1].inverse(point.y);
         // A yyaxis right series reports its own value, not the left-axis one.
         let y = if near {
-            super::graphics_overlay::hover_y(figure, points, name, point, y)
+            super::graphics_overlay::hover_y(figure, points, refined, name, point, y)
         } else {
             y
         };
+        let line = if name.is_empty() { "" } else { "\n" };
         Some(format!(
-            "{name}\nx = {}\ny = {}",
+            "{name}{line}x = {}\ny = {}",
             hover_number(axes[0].inverse(point.x)),
             hover_number(y)
         ))
@@ -1624,6 +1736,7 @@ fn show_document_axes(
             {
                 host.visuals_mut().widgets.noninteractive.bg_stroke = egui::Stroke::NONE;
             }
+            let series_clip = host.clip_rect();
             plot.show(host, |ui| {
                 if let Some(decoration) = decoration {
                     ui.add(decoration);
@@ -1633,7 +1746,17 @@ fn show_document_axes(
                 {
                     ui.add(ticks.clone());
                 }
-                if reset {
+                // Equal units widen one limit to the shape of the frame. A new
+                // shape starts from the limits again: widening the widened view
+                // makes a wide picture smaller with every change of its window.
+                let refit = !reset
+                    && figure.extras.equal_aspect
+                    && limits.is_some_and(|limits| only_widened(ui.transform(), limits));
+                if reset || refit {
+                    if reset && limits.is_some() {
+                        // Follow the limits of the figure until a pan or zoom.
+                        ui.set_auto_bounds(true);
+                    }
                     let (x, y) = prepared_bounds.unwrap_or_else(|| figure.bounds());
                     let (effective_x, effective_y) = figure.bounds();
                     let x = if figure.xlim.is_some() {
@@ -1662,7 +1785,12 @@ fn show_document_axes(
                     .into_iter()
                     .peekable();
                 super::figure_images::add(ui, figure, plot_id);
+                // Behind the series: their own painter comes before the list
+                // of shapes that the plot paints at the end.
+                ui.add(PaintNow::default());
+                let on_frame = Unclipped(series_clip);
                 for (i, (s, points)) in figure.series.iter().zip(points).enumerate() {
+                    let points = refined.points(i, points);
                     let color = rgb(appearance.series_color(s));
                     let id = egui::Id::new(("series", i));
                     if !s.visible {
@@ -1677,16 +1805,16 @@ fn show_document_axes(
                     };
                     match s.kind {
                         PlotKind::Line | PlotKind::Stairs | PlotKind::Stem => {
-                            let line = Line::new(&s.label, PlotPoints::from(points.as_slice()))
+                            let line = Line::new(&s.label, PlotPoints::Borrowed(points))
                                 .id(id)
                                 .color(color)
                                 .width(s.stroke_width(1.7));
-                            ui.add(StyledLine {
+                            ui.add(on_frame.wrap(StyledLine {
                                 line,
                                 width: s.stroke_width(1.7),
                                 pattern: s.pattern,
                                 dash_budget: 200000. / figure.series.len().max(1) as f64,
-                            });
+                            }));
                             if s.markers {
                                 let markers = if let Some(indices) = &s.marker_indices {
                                     PlotPoints::Owned(
@@ -1712,7 +1840,7 @@ fn show_document_axes(
                                         PlotKind::Stem => PlotPoints::Owned(
                                             points.iter().skip(1).step_by(3).copied().collect(),
                                         ),
-                                        _ => PlotPoints::from(points.as_slice()),
+                                        _ => PlotPoints::Borrowed(points),
                                     }
                                 };
                                 if s.marker_face_color != matrust::plot::MarkerColor::Default
@@ -1765,7 +1893,7 @@ fn show_document_axes(
                                             PlotKind::Stem => {
                                                 points.iter().skip(1).step_by(3).copied().collect()
                                             }
-                                            _ => points.clone(),
+                                            _ => points.to_vec(),
                                         }
                                     };
                                     let items: Vec<ScatterPoint> = marker_pts
@@ -1778,25 +1906,32 @@ fn show_document_axes(
                                             stroke_color,
                                         })
                                         .collect();
-                                    ui.add(ScatterPoints {
-                                        base: Points::new(&s.label, PlotPoints::Owned(marker_pts))
+                                    ui.add(
+                                        on_frame.wrap(ScatterPoints {
+                                            base: Points::new(
+                                                &s.label,
+                                                PlotPoints::Owned(marker_pts),
+                                            )
                                             .id(id)
                                             .color(color),
-                                        shape: s.effective_marker(),
-                                        stroke_width: s.stroke_width(1.),
-                                        items,
-                                    });
+                                            shape: s.effective_marker(),
+                                            stroke_width: s.stroke_width(1.),
+                                            items,
+                                        }),
+                                    );
                                 } else {
-                                    ui.add(StyledPoints {
-                                        width: (s.line_width.is_some() || s.has_marker_style())
-                                            .then(|| s.stroke_width(1.)),
-                                        points: Points::new(&s.label, markers)
-                                            .id(id)
-                                            .color(color)
-                                            .filled(s.marker_is_filled())
-                                            .shape(native_marker(s.effective_marker()))
-                                            .radius(s.marker_radius()),
-                                    });
+                                    ui.add(
+                                        on_frame.wrap(StyledPoints {
+                                            width: (s.line_width.is_some() || s.has_marker_style())
+                                                .then(|| s.stroke_width(1.)),
+                                            points: Points::new(&s.label, markers)
+                                                .id(id)
+                                                .color(color)
+                                                .filled(s.marker_is_filled())
+                                                .shape(native_marker(s.effective_marker()))
+                                                .radius(s.marker_radius()),
+                                        }),
+                                    );
                                 }
                             }
                         }
@@ -1807,9 +1942,7 @@ fn show_document_axes(
                             let base_rgb = appearance.series_color(s);
                             let face_alpha = s.marker_face_alpha.unwrap_or(1.);
                             let edge_alpha = s.marker_edge_alpha.unwrap_or(1.);
-                            let decimated_indices = point_indices
-                                .and_then(|all| all.get(i))
-                                .and_then(|v| v.as_deref());
+                            let decimated_indices = refined.indices(i, point_indices);
                             let mut items = Vec::with_capacity(points.len());
                             for (idx, p) in points.iter().enumerate() {
                                 if !p.x.is_finite() || !p.y.is_finite() {
@@ -1853,25 +1986,29 @@ fn show_document_axes(
                                     stroke_color,
                                 });
                             }
-                            ui.add(ScatterPoints {
-                                base: Points::new(&s.label, PlotPoints::from(points.as_slice()))
-                                    .id(id)
-                                    .color(color),
-                                shape: s.effective_marker(),
-                                stroke_width: s.stroke_width(1.),
-                                items,
-                            });
+                            ui.add(
+                                on_frame.wrap(ScatterPoints {
+                                    base: Points::new(&s.label, PlotPoints::Borrowed(points))
+                                        .id(id)
+                                        .color(color),
+                                    shape: s.effective_marker(),
+                                    stroke_width: s.stroke_width(1.),
+                                    items,
+                                }),
+                            );
                         }
-                        PlotKind::Scatter => ui.add(StyledPoints {
-                            width: (s.line_width.is_some() || s.has_marker_style())
-                                .then(|| s.stroke_width(1.)),
-                            points: Points::new(&s.label, PlotPoints::from(points.as_slice()))
-                                .id(id)
-                                .color(color)
-                                .filled(s.marker_is_filled())
-                                .shape(native_marker(s.effective_marker()))
-                                .radius(s.marker_radius()),
-                        }),
+                        PlotKind::Scatter => ui.add(
+                            on_frame.wrap(StyledPoints {
+                                width: (s.line_width.is_some() || s.has_marker_style())
+                                    .then(|| s.stroke_width(1.)),
+                                points: Points::new(&s.label, PlotPoints::Borrowed(points))
+                                    .id(id)
+                                    .color(color)
+                                    .filled(s.marker_is_filled())
+                                    .shape(native_marker(s.effective_marker()))
+                                    .radius(s.marker_radius()),
+                            }),
+                        ),
                         PlotKind::Patch => {
                             let patch_color = if s.face_color_mode
                                 == matrust::plot::FaceColorMode::Flat
@@ -1885,23 +2022,25 @@ fn show_document_axes(
                             } else {
                                 color
                             };
-                            ui.add(StyledPatch {
-                                line: Line::new(&s.label, PlotPoints::from(points.as_slice()))
-                                    .id(id)
-                                    .color(patch_color),
-                                width: s.patch.map_or(0, |p| p.vertices_per_face()),
-                                edge: s
-                                    .face_edge_color
-                                    .map(|c| with_alpha(c, s.edge_alpha.unwrap_or(1.))),
-                                stroke_width: s.face_edge_width(),
-                                pattern: s.pattern,
-                                dash_budget: 200000. / figure.series.len().max(1) as f64,
-                                bar: None,
-                                fill: !s.face_color_none,
-                                surface: SurfaceStyle::of(s),
-                                interp: InterpFill::of(s, figure, points.len()),
-                                follow_inversion: !figure.frame_hidden,
-                            });
+                            ui.add(
+                                on_frame.wrap(StyledPatch {
+                                    line: Line::new(&s.label, PlotPoints::Borrowed(points))
+                                        .id(id)
+                                        .color(patch_color),
+                                    width: s.patch.map_or(0, |p| p.vertices_per_face()),
+                                    edge: s
+                                        .face_edge_color
+                                        .map(|c| with_alpha(c, s.edge_alpha.unwrap_or(1.))),
+                                    stroke_width: s.face_edge_width(),
+                                    pattern: s.pattern,
+                                    dash_budget: 200000. / figure.series.len().max(1) as f64,
+                                    bar: None,
+                                    fill: !s.face_color_none,
+                                    surface: SurfaceStyle::of(s),
+                                    interp: InterpFill::of(s, figure, points.len()),
+                                    follow_inversion: !figure.frame_hidden,
+                                }),
+                            );
                         }
                         PlotKind::Bar => {
                             let base_rgb = appearance.series_color(s);
@@ -1917,78 +2056,68 @@ fn show_document_axes(
                                     )
                                 })
                                 .unwrap_or(egui::Stroke::NONE);
-                            ui.bar_chart(
-                                BarChart::new(
-                                    &s.label,
-                                    points
-                                        .iter()
-                                        .enumerate()
-                                        .filter(|(_, p)| {
-                                            axes[0].accepts(p.x) && axes[1].accepts(p.y)
-                                        })
-                                        .filter_map(|(pt_idx, p)| {
-                                            let (base_val, top_val) = if s.bar_layout
-                                                == matrust::plot::BarLayout::Stacked
-                                            {
-                                                let [b, t] = figure
-                                                    .bar_y_span(i, pt_idx, axes[1])
-                                                    .ok()
-                                                    .flatten()?;
-                                                (b, t)
-                                            } else {
-                                                (series_base, p.y)
-                                            };
-                                            let l = axes[0]
-                                                .forward(p.x + s.bar_offset - s.bar_width / 2.);
-                                            let r = axes[0]
-                                                .forward(p.x + s.bar_offset + s.bar_width / 2.);
-                                            let l = if l.is_finite() {
-                                                l
-                                            } else {
-                                                ui.plot_bounds().min()[0]
-                                            };
-                                            let r = if r.is_finite() {
-                                                r
-                                            } else {
-                                                ui.plot_bounds().max()[0]
-                                            };
-                                            let baseline = axes[1].forward(base_val);
-                                            let top = axes[1].forward(top_val);
-                                            let fill = match s.face_color_mode {
-                                                matrust::plot::FaceColorMode::None => {
-                                                    Color32::TRANSPARENT
-                                                }
-                                                matrust::plot::FaceColorMode::Flat => {
-                                                    let rgb = s
-                                                        .face_colors
-                                                        .as_ref()
-                                                        .and_then(|c| c.get(pt_idx).copied())
-                                                        .unwrap_or(base_rgb);
-                                                    with_alpha(rgb, alpha)
-                                                }
-                                                matrust::plot::FaceColorMode::Color => {
-                                                    with_alpha(base_rgb, alpha)
-                                                }
-                                            };
-                                            Some(
-                                                Bar::new((l + r) * 0.5, top - baseline)
-                                                    .base_offset(baseline)
-                                                    .width((r - l).max(0.))
-                                                    .fill(fill)
-                                                    .stroke(stacked_edge),
-                                            )
-                                        })
-                                        .collect(),
-                                )
-                                .id(id)
-                                .color(color),
-                            );
+                            let bars: Vec<Bar> = points
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, p)| axes[0].accepts(p.x) && axes[1].accepts(p.y))
+                                .filter_map(|(pt_idx, p)| {
+                                    let (base_val, top_val) = if s.bar_layout
+                                        == matrust::plot::BarLayout::Stacked
+                                    {
+                                        let [b, t] =
+                                            figure.bar_y_span(i, pt_idx, axes[1]).ok().flatten()?;
+                                        (b, t)
+                                    } else {
+                                        (series_base, p.y)
+                                    };
+                                    let l = axes[0].forward(p.x + s.bar_offset - s.bar_width / 2.);
+                                    let r = axes[0].forward(p.x + s.bar_offset + s.bar_width / 2.);
+                                    let l = if l.is_finite() {
+                                        l
+                                    } else {
+                                        ui.plot_bounds().min()[0]
+                                    };
+                                    let r = if r.is_finite() {
+                                        r
+                                    } else {
+                                        ui.plot_bounds().max()[0]
+                                    };
+                                    let baseline = axes[1].forward(base_val);
+                                    let top = axes[1].forward(top_val);
+                                    let fill = match s.face_color_mode {
+                                        matrust::plot::FaceColorMode::None => Color32::TRANSPARENT,
+                                        matrust::plot::FaceColorMode::Flat => {
+                                            let rgb = s
+                                                .face_colors
+                                                .as_ref()
+                                                .and_then(|c| c.get(pt_idx).copied())
+                                                .unwrap_or(base_rgb);
+                                            with_alpha(rgb, alpha)
+                                        }
+                                        matrust::plot::FaceColorMode::Color => {
+                                            with_alpha(base_rgb, alpha)
+                                        }
+                                    };
+                                    Some(
+                                        Bar::new((l + r) * 0.5, top - baseline)
+                                            .base_offset(baseline)
+                                            .width((r - l).max(0.))
+                                            .fill(fill)
+                                            .stroke(stacked_edge),
+                                    )
+                                })
+                                .collect();
+                            if !bars.is_empty() {
+                                ui.add(
+                                    on_frame
+                                        .wrap(BarChart::new(&s.label, bars).id(id).color(color)),
+                                );
+                            }
                             if s.bar_layout != matrust::plot::BarLayout::Stacked
                                 && let Some(edge) = s.face_edge_color
                             {
-                                ui.add(StyledPatch {
-                                    line: Line::new("", PlotPoints::from(points.as_slice()))
-                                        .color(color),
+                                ui.add(on_frame.wrap(StyledPatch {
+                                    line: Line::new("", PlotPoints::Borrowed(points)).color(color),
                                     width: 1,
                                     edge: Some(Color32::from_rgb(edge[0], edge[1], edge[2])),
                                     stroke_width: s.face_edge_width(),
@@ -1999,12 +2128,12 @@ fn show_document_axes(
                                     surface: None,
                                     interp: None,
                                     follow_inversion: !figure.frame_hidden,
-                                });
+                                }));
                             }
                         }
                     }
                     while let Some((_, image)) = volumes.next_if(|(after, _)| *after == i + 1) {
-                        ui.add(image);
+                        ui.add(on_frame.wrap(image));
                     }
                 }
                 let mut baselines = Vec::new();
@@ -2140,6 +2269,62 @@ fn show_document_axes(
             }
         }
     }
+    if alignable {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let labels: Vec<String> = match &painted_ticks[1] {
+            Some(labels) => labels
+                .iter()
+                .filter(|(value, _)| (min[1]..=max[1]).contains(value))
+                .map(|(_, label)| {
+                    matrust::plot::text_markup::parse(label, figure.extras.tick_label_interpreter)
+                        .into_iter()
+                        .map(|run| run.text)
+                        .collect()
+                })
+                .collect(),
+            None => {
+                let input = egui_plot::GridInput {
+                    bounds: (min[1], max[1]),
+                    base_step_size: response.transform.dvalue_dpos()[1].abs() * 8.,
+                };
+                axes_style::marks(axes[1], 1, number_font, input)
+                    .into_iter()
+                    .map(|mark| {
+                        if axes[1].scale == AxisScale::Log {
+                            axes[1].label(mark.value)
+                        } else {
+                            linear_tick(mark)
+                        }
+                    })
+                    .collect()
+            }
+        };
+        let numbers = labels
+            .into_iter()
+            .map(|text| {
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(text, font.clone(), Color32::BLACK);
+                galley.size().x + 8.
+            })
+            .fold(0., f32::max);
+        // The same sum as egui_plot: numbers, then the rotated label.
+        let label = if figure.ylabel.is_empty() {
+            0.
+        } else {
+            let galley = egui::WidgetText::from(y_label.clone()).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            );
+            galley.size().y * 1.25
+        };
+        let own = plot_rect.left() - panel.left() + (numbers + label).max(14.);
+        ui.data_mut(|d| d.insert_temp(own_gutter_id(plot_id), own));
+    } else {
+        ui.data_mut(|d| d.remove::<f32>(own_gutter_id(plot_id)));
+    }
     let mut measured_gutters = TickGutters {
         artwork: default_gutters,
         ..stored_gutters
@@ -2252,6 +2437,19 @@ fn show_document_axes(
                         measured_gutters.artwork[axis].max(extent + 2.);
                 }
                 shape.pos += edge.to_vec2();
+                if axis == 0 && rotation == 0. {
+                    // Dates and words are wide: at the ends of the axis they would
+                    // run into the lowest number of the y axis or off the panel.
+                    let words = !figure.extras.rulers[0].kind.is_numeric();
+                    let first = if words {
+                        frame.left() - 2.
+                    } else {
+                        panel.left() + 1.
+                    };
+                    let ink = shape.visual_bounding_rect();
+                    shape.pos.x += (first - ink.left()).max(0.);
+                    shape.pos.x -= (ink.right() - panel.right() + 1.).max(0.);
+                }
                 painter.add(shape);
             }
         }
@@ -2324,6 +2522,14 @@ fn show_document_axes(
     }
     let mut memory = egui_plot::PlotMemory::load(ui.ctx(), plot_id);
     if let Some(memory) = &mut memory {
+        // The view moved in this frame: draw its own samples in the next one.
+        let moved = !memory.auto_bounds[0]
+            && shown_x != Some([axes[0].inverse(min[0]), axes[0].inverse(max[0])])
+            && previous_transform
+                .is_none_or(|t| [t.bounds().min()[0], t.bounds().max()[0]] != [min[0], max[0]]);
+        if moved {
+            ui.ctx().request_repaint();
+        }
         if let Some(ranges) = date_ranges
             && (0..2).any(|axis| {
                 let manual = !memory.auto_bounds[axis];
@@ -2354,17 +2560,60 @@ fn show_document_axes(
     .map(|d| [f64::from(d.x), f64::from(d.y)]);
     View {
         bounds: model_bounds(figure, axes, min, max),
-        auto: if figure.frame_hidden {
-            [true; 2]
-        } else {
-            memory.map_or([true; 2], |m| [m.auto_bounds.x, m.auto_bounds.y])
-        },
+        auto: memory.map_or([true; 2], |memory| automatic(figure, limits, &memory)),
         visibility,
         pick: pick.filter(|_| !figure.frame_hidden),
         projected: figure.frame_hidden,
         rotate,
         slice_number: None,
     }
+}
+/// The limits, in plot coordinates, of an axes with a plain 2-D frame.
+fn frame_limits(
+    figure: &Axes,
+    axes: [AxisTransform; 2],
+    prepared_bounds: Option<([f64; 2], [f64; 2])>,
+) -> Option<[[f64; 2]; 2]> {
+    (!figure.frame_hidden && !figure.ticks_hidden)
+        .then(|| prepared_bounds.unwrap_or_else(|| figure.bounds()))
+        .map(|(x, y)| [x.map(|v| axes[0].forward(v)), y.map(|v| axes[1].forward(v))])
+        .filter(|limits| {
+            limits
+                .iter()
+                .all(|[low, high]| low.is_finite() && high.is_finite() && low < high)
+        })
+}
+/// Which axes of a view follow the figure. A view that only took the shape of
+/// its frame does: kept as one moved by hand, it would come back after a resize
+/// and be widened again.
+fn automatic(
+    figure: &Axes,
+    limits: Option<[[f64; 2]; 2]>,
+    memory: &egui_plot::PlotMemory,
+) -> [bool; 2] {
+    let widened = figure.extras.equal_aspect
+        && limits.is_some_and(|limits| only_widened(&memory.transform(), limits));
+    if figure.frame_hidden || widened {
+        [true; 2]
+    } else {
+        [memory.auto_bounds.x, memory.auto_bounds.y]
+    }
+}
+/// Whether an equal-units view shows exactly these limits, widened along one
+/// axis to the shape of its frame. A zoomed or moved view does not.
+fn only_widened(view: &egui_plot::PlotTransform, limits: [[f64; 2]; 2]) -> bool {
+    let frame = view.frame().size();
+    let frame = [f64::from(frame.x), f64::from(frame.y)];
+    let bounds = view.bounds();
+    let unit = (0..2)
+        .map(|axis| (limits[axis][1] - limits[axis][0]) / frame[axis])
+        .fold(0., f64::max);
+    (0..2).all(|axis| {
+        let center = f64::midpoint(limits[axis][0], limits[axis][1]);
+        let half = 0.5 * unit * frame[axis];
+        let near = |shown: f64, wanted: f64| (shown - wanted).abs() <= 1e-3 * half;
+        near(bounds.min()[axis], center - half) && near(bounds.max()[axis], center + half)
+    })
 }
 // A fixed log view is stored in data coordinates. Its forward/inverse pair
 // need not round-trip bit-for-bit. Preserve the exact model limit while the
@@ -2415,13 +2664,13 @@ fn unavailable_layout_prepared(
     );
     View {
         bounds,
-        auto: if figure.frame_hidden {
-            [true; 2]
-        } else {
-            memory.map_or([figure.xlim.is_none(), figure.ylim.is_none()], |m| {
-                [m.auto_bounds.x, m.auto_bounds.y]
-            })
-        },
+        auto: memory.map_or_else(
+            || [figure.xlim, figure.ylim].map(|limits| figure.frame_hidden || limits.is_none()),
+            |memory| {
+                let limits = frame_limits(figure, axes, prepared_bounds);
+                automatic(figure, limits, &memory)
+            },
+        ),
         visibility: None,
         pick: None,
         projected: figure.frame_hidden,
@@ -2556,6 +2805,117 @@ impl PlotItem for StyledPoints<'_> {
 fn with_alpha(rgb: [u8; 3], alpha: f64) -> Color32 {
     let a = (alpha.clamp(0., 1.) * 255.).round() as u8;
     Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], a)
+}
+/// Paints the shapes of the items before it.
+struct PaintNow(PlotItemBase);
+impl Default for PaintNow {
+    fn default() -> Self {
+        Self(PlotItemBase::new(String::new()))
+    }
+}
+impl PlotItem for PaintNow {
+    fn shapes(&self, ui: &egui::Ui, _: &PlotTransform, shapes: &mut Vec<egui::Shape>) {
+        ui.painter().extend(shapes.drain(..));
+    }
+    fn initialize(&mut self, _: std::ops::RangeInclusive<f64>) {}
+    fn color(&self) -> Color32 {
+        Color32::TRANSPARENT
+    }
+    fn geometry(&self) -> PlotGeometry<'_> {
+        PlotGeometry::None
+    }
+    fn bounds(&self) -> PlotBounds {
+        PlotBounds::NOTHING
+    }
+    fn base(&self) -> &PlotItemBase {
+        &self.0
+    }
+    fn base_mut(&mut self) -> &mut PlotItemBase {
+        &mut self.0
+    }
+}
+
+/// The plot cuts everything at its frame. Automatic limits often end at a data
+/// point, so half of its marker would be missing: a series that does not go on
+/// beyond the frame is cut at this wider area instead.
+#[derive(Clone, Copy)]
+struct Unclipped(egui::Rect);
+impl Unclipped {
+    fn wrap<T: PlotItem>(self, item: T) -> OnFrame<T> {
+        OnFrame { item, area: self.0 }
+    }
+}
+struct OnFrame<T> {
+    item: T,
+    area: egui::Rect,
+}
+impl<T: PlotItem> PlotItem for OnFrame<T> {
+    fn shapes(&self, ui: &egui::Ui, transform: &PlotTransform, _: &mut Vec<egui::Shape>) {
+        let (data, shown) = (self.item.bounds(), transform.bounds());
+        let fits = (0..2).all(|i| {
+            let slack = (shown.max()[i] - shown.min()[i]) * 1e-9;
+            data.min()[i] >= shown.min()[i] - slack && data.max()[i] <= shown.max()[i] + slack
+        });
+        let mut shapes = Vec::new();
+        self.item.shapes(ui, transform, &mut shapes);
+        let mut painter = ui.painter().clone();
+        if fits {
+            painter.set_clip_rect(self.area);
+        }
+        painter.extend(shapes);
+    }
+    fn initialize(&mut self, range: std::ops::RangeInclusive<f64>) {
+        self.item.initialize(range);
+    }
+    fn name(&self) -> &str {
+        self.item.name()
+    }
+    fn color(&self) -> Color32 {
+        self.item.color()
+    }
+    fn highlight(&mut self) {
+        self.item.highlight();
+    }
+    fn highlighted(&self) -> bool {
+        self.item.highlighted()
+    }
+    fn allow_hover(&self) -> bool {
+        self.item.allow_hover()
+    }
+    fn geometry(&self) -> PlotGeometry<'_> {
+        self.item.geometry()
+    }
+    fn bounds(&self) -> PlotBounds {
+        self.item.bounds()
+    }
+    fn base(&self) -> &PlotItemBase {
+        self.item.base()
+    }
+    fn base_mut(&mut self) -> &mut PlotItemBase {
+        self.item.base_mut()
+    }
+    fn id(&self) -> egui::Id {
+        self.item.id()
+    }
+    fn find_closest(
+        &self,
+        point: egui::Pos2,
+        transform: &PlotTransform,
+    ) -> Option<egui_plot::ClosestElem> {
+        self.item.find_closest(point, transform)
+    }
+    fn on_hover(
+        &self,
+        plot_area: &egui::Response,
+        element: egui_plot::ClosestElem,
+        shapes: &mut Vec<egui::Shape>,
+        cursors: &mut Vec<egui_plot::Cursor>,
+        plot: &egui_plot::PlotConfig<'_>,
+        label: Option<&egui_plot::LabelFormatterFn<'_>>,
+    ) {
+        self.item
+            .on_hover(plot_area, element, shapes, cursors, plot, label);
+    }
 }
 struct ScatterPoint {
     point: PlotPoint,
@@ -2864,6 +3224,48 @@ mod tests {
             .filter(|p| !allowed.contains(*p))
             .collect();
         assert!(outside.is_empty(), "spike vertices {outside:?}");
+    }
+    /// A stripe of background stayed above and below the picture.
+    #[test]
+    fn an_image_fills_its_box_beside_a_colorbar() {
+        let mut engine = matrust::Engine::default();
+        engine
+            .execute("imagesc(peaks(30));axis image;colorbar;title('Image');")
+            .unwrap();
+        let figure = engine.figure.as_ref().unwrap();
+        for size in [egui::vec2(470., 230.), egui::vec2(900., 500.)] {
+            let ctx = egui::Context::default();
+            let id = egui::Id::new("image_box");
+            for _ in 0..6 {
+                crate::headless::run(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |root| {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            show_axes(
+                                ui,
+                                &figure.axes,
+                                &[],
+                                figure.axis_transforms(),
+                                false,
+                                id,
+                                PanelContext::default(),
+                            );
+                        });
+                    },
+                );
+            }
+            let memory = egui_plot::PlotMemory::load(&ctx, id).unwrap();
+            let frame = *memory.transform().frame();
+            assert!(
+                (frame.width() - frame.height()).abs() < 0.5,
+                "{size:?}: {frame:?} {:?}",
+                memory.transform().bounds()
+            );
+        }
     }
     #[test]
     fn square_plot_box_fits_the_actual_desktop_data_frame() {
@@ -3599,7 +4001,7 @@ mod tests {
                 .collect();
         }
         assert!(
-            text.iter().any(|s| s == "1.5"),
+            text.iter().any(|s| s == "1.6"),
             "Horizontal fractional tick missing: {text:?}"
         );
     }
@@ -4400,11 +4802,26 @@ impl PlotItem for StyledPatch<'_> {
                         egui::pos2(x as f32, y as f32)
                     })
                     .collect();
-                shapes.push(egui::Shape::convex_polygon(
-                    pixels,
-                    PlotItem::color(&self.line),
-                    egui::Stroke::NONE,
-                ));
+                let color = PlotItem::color(&self.line);
+                if self.bar.is_none() && points.len() > self.width {
+                    // Faces that share edges (area, contourf): epaint softens
+                    // the outline of each polygon, which leaves pale seams
+                    // between neighbours and long spikes on narrow faces.
+                    let mut mesh = egui::Mesh::default();
+                    for &pixel in &pixels {
+                        mesh.colored_vertex(pixel, color);
+                    }
+                    for i in 1..pixels.len() as u32 - 1 {
+                        mesh.add_triangle(0, i, i + 1);
+                    }
+                    shapes.push(egui::Shape::mesh(mesh));
+                } else {
+                    shapes.push(egui::Shape::convex_polygon(
+                        pixels,
+                        color,
+                        egui::Stroke::NONE,
+                    ));
+                }
             }
             let edge = match surface.and_then(|s| s.edges.as_ref()) {
                 _ if own.is_some_and(|f| !f.outline) => None,
@@ -5048,11 +5465,14 @@ pub(super) fn forget_prepared(ctx: &egui::Context, id: egui::Id) {
     ctx.data_mut(|d| {
         d.remove::<egui_plot::PlotMemory>(id);
         d.remove::<TickGutters>(id.with("artwork_tick_gutters"));
+        d.remove::<f32>(own_gutter_id(id));
+        d.remove::<f32>(column_gutter_id(id));
         d.remove::<matrust::plot::LegendBestCache>(id.with("legend_best"));
         d.remove::<Option<egui::Rect>>(id.with("legend_rect"));
     });
     legend::forget(ctx, id);
     super::figure_volumes::forget(ctx, id);
+    super::figure_images::forget(ctx, id);
 }
 
 #[cfg(test)]
@@ -5769,6 +6189,9 @@ mod explicit_baseline_render_tests {
         fn has_fill(shape: &egui::Shape, color: Color32) -> bool {
             match shape {
                 egui::Shape::Path(path) => path.closed && path.fill == color,
+                egui::Shape::Mesh(mesh) => {
+                    !mesh.is_empty() && mesh.vertices.iter().all(|v| v.color == color)
+                }
                 egui::Shape::Vec(v) => v.iter().any(|s| has_fill(s, color)),
                 _ => false,
             }
@@ -5953,7 +6376,18 @@ mod explicit_baseline_render_tests {
         fn has_fill(figure: &matrust::plot::Figure, color: Color32) -> bool {
             render_shapes(figure).iter().any(|s| match s {
                 egui::Shape::Path(path) => path.closed && path.fill == color,
+                egui::Shape::Mesh(mesh) => {
+                    !mesh.is_empty() && mesh.vertices.iter().all(|v| v.color == color)
+                }
                 _ => false,
+            })
+        }
+        /// Does a face change its colour from corner to corner?
+        fn shaded(figure: &matrust::plot::Figure) -> bool {
+            render_meshes(figure).iter().any(|mesh| {
+                mesh.vertices
+                    .iter()
+                    .any(|v| v.color != mesh.vertices[0].color)
             })
         }
         /// Colour of the mesh triangle under each data point; the box of
@@ -6044,12 +6478,12 @@ mod explicit_baseline_render_tests {
             .unwrap();
         let pink = Color32::from_rgb(255, 0, 128);
         assert!(has_fill(engine.figure.as_ref().unwrap(), pink));
-        assert!(render_meshes(engine.figure.as_ref().unwrap()).is_empty());
+        assert!(!shaded(engine.figure.as_ref().unwrap()));
         engine
             .execute("colormap([linspace(0,1,256)' ones(256,1) zeros(256,1)]);")
             .unwrap();
         assert!(has_fill(engine.figure.as_ref().unwrap(), pink));
-        assert!(render_meshes(engine.figure.as_ref().unwrap()).is_empty());
+        assert!(!shaded(engine.figure.as_ref().unwrap()));
     }
     #[test]
     fn prepared_subplots_invalidate_on_baseline_edit_without_replacing_sample_storage() {
@@ -6491,6 +6925,10 @@ mod volume_tests;
 #[path = "figure_axes_color_tests.rs"]
 mod axes_color_tests;
 
+#[cfg(test)]
+#[path = "figure_window_fixes_tests.rs"]
+mod window_fixes_tests;
+
 /// Hover coordinates like C's `%g` with five significant digits: `5.524`,
 /// `77.03`, `1.2346e+05`, `1e-05`.
 pub(super) fn hover_number(value: f64) -> String {
@@ -6628,7 +7066,7 @@ mod slice_viewer_desktop_tests {
         assert_eq!(figure.slice_viewers[0].slice_number, 2);
 
         let ctx = egui::Context::default();
-        let tex_id = egui::Id::new("workspace_figure").with(("matrust_image", 0usize));
+        let texture = || crate::figure_images::texture(&ctx, egui::Id::new("workspace_figure"), 0);
 
         let transforms = figure.axes.axis_transforms();
         let raw0 = egui::RawInput {
@@ -6641,9 +7079,7 @@ mod slice_viewer_desktop_tests {
         let _ = ctx.run_ui(raw0, |ui| {
             show_interactive(ui, &figure, &[], transforms, true, None);
         });
-        let (key_before, _) = ctx
-            .data(|d| d.get_temp::<(u64, egui::TextureHandle)>(tex_id))
-            .expect("sliceViewer image texture should be cached");
+        let before = texture().expect("sliceViewer image texture should be cached");
 
         // Hover over the plot area and press Right arrow to step SliceNumber from 2 to 3.
         let raw_step = egui::RawInput {
@@ -6685,13 +7121,8 @@ mod slice_viewer_desktop_tests {
         let _ = ctx.run_ui(raw_after, |ui| {
             show_interactive(ui, &figure, &[], transforms, false, None);
         });
-        let (key_after, _) = ctx
-            .data(|d| d.get_temp::<(u64, egui::TextureHandle)>(tex_id))
-            .expect("updated sliceViewer image texture should be cached");
-        assert_ne!(
-            key_before, key_after,
-            "drawn texture must update after slice step"
-        );
+        let after = texture().expect("updated sliceViewer image texture should be cached");
+        assert_ne!(before, after, "drawn texture must update after slice step");
     }
 
     fn finish_workspace(app: &mut crate::Workspace) {

@@ -3,7 +3,7 @@
 //! contourf and clabel (module `contour`).
 //!
 //! Every chart is composed from the existing series kinds (Line, Patch) and
-//! figure textboxes, so the desktop and SVG renderers draw them unchanged.
+//! data-anchored text objects, so the desktop and SVG renderers draw them unchanged.
 //! Chart-level properties (BinEdges, CapSize, ...) live in `P2State`, keyed by
 //! the identity of the chart's primary series, whose handle the call returns.
 //! Helper series (error-bar segments, outlines, polar grid) carry empty
@@ -18,8 +18,8 @@ use super::poly_interp::hist_bins::{
 use super::poly_interp::real_matrix;
 use super::{Engine, Execution, Value};
 use crate::plot::{
-    AutoPalette, Axes, BaseTheme, FaceColorMode, Figure, LinePattern, PaletteCycle, PaletteVersion,
-    PatchFaces, PlotKind, Series, TextAlign, TextBox, colormap,
+    AutoPalette, Axes, BaseTheme, FaceColorMode, Figure, LinePattern, MAX_TEXTS, PaletteCycle,
+    PaletteVersion, PatchFaces, PlotKind, Series, TextAlign, TextObject, colormap,
 };
 use crate::{Array, GraphicsArray, GraphicsHandle, GraphicsKind, Matrix, ObjectIdentity, Result};
 use geom::*;
@@ -57,7 +57,7 @@ pub(super) fn statement(name: &str) -> bool {
 #[derive(Clone, Default)]
 pub(crate) struct P2State {
     charts: Vec<P2Chart>,
-    /// (axes, textbox) pairs: labels a chart owns, removed when its axes is replaced.
+    /// (axes, text) pairs: the labels a polar grid owns, replaced with the grid.
     texts: Vec<(ObjectIdentity, ObjectIdentity)>,
     polar: Vec<P2Polar>,
 }
@@ -353,16 +353,14 @@ fn p2_line_style(e: &Engine, value: &Value) -> Result<LinePattern> {
     })
 }
 
-/// Plot-box geometry (normalized figure coordinates and nominal pixels) and
-/// automatic colours of the axes a chart draws into.
+/// Plot-box size in nominal pixels and automatic colours of the axes a chart
+/// draws into.
 struct P2Ctx {
-    norm: [f64; 4],
     px: [f64; 2],
     palette: Option<PaletteCycle>,
     used: u8,
     base_index: usize,
     grid: [u8; 3],
-    text: [u8; 3],
 }
 impl P2Ctx {
     fn of(figure: &Figure, theme: BaseTheme) -> Self {
@@ -382,13 +380,11 @@ impl P2Ctx {
                 .round() as u8
         });
         Self {
-            norm,
             px: [norm[2] * 960., norm[3] * 560.],
             palette: figure.axes.palette_cycle,
             used: 0,
             base_index: figure.axes.series.len(),
             grid,
-            text: appearance.text,
         }
     }
     /// Next automatic colour: its palette slot (for line-like series) and RGB.
@@ -419,39 +415,22 @@ impl P2Ctx {
         let (hx, hy) = (unit * self.px[0], unit * self.px[1]);
         ([-hx, hx], [-hy, hy])
     }
-    /// A label centred (or aligned) on a data point, in normalized figure units.
-    #[allow(clippy::too_many_arguments)]
-    fn label(
-        &self,
-        text: &str,
-        at: [f64; 2],
-        xlim: [f64; 2],
-        ylim: [f64; 2],
-        align: TextAlign,
-        color: [u8; 3],
-        size: f64,
-    ) -> Result<TextBox> {
-        let font = size * 4. / 3.;
-        let chars = text.chars().count().max(1) as f64;
-        let w = (chars * 0.62 * font + 8.) / 960.;
-        let h = font * 1.45 / 560.;
-        let nx = self.norm[0] + self.norm[2] * (at[0] - xlim[0]) / (xlim[1] - xlim[0]);
-        let ny = self.norm[1] + self.norm[3] * (at[1] - ylim[0]) / (ylim[1] - ylim[0]);
-        let left = match align {
-            TextAlign::Left => nx - 4. / 960.,
-            TextAlign::Center => nx - w / 2.,
-            TextAlign::Right => nx - w + 4. / 960.,
-        };
-        // The first baseline sits one em below the box top; centre the glyphs.
-        let bottom = ny + 0.35 * font / 560. + font / 560. - h;
-        let left = left.clamp(0., 1. - w.min(1.));
-        let bottom = bottom.clamp(0., 1. - h.min(1.));
-        let mut tb = TextBox::new([left, bottom, w.min(1.), h.min(1.)], text.into())?;
-        tb.horizontal = align;
-        tb.color = color;
-        tb.font_size = size;
-        Ok(tb)
-    }
+}
+
+/// A chart label tied to a data point, so it stays there in every window size,
+/// tile and export. Without a colour it follows the text colour of the theme.
+fn p2_label(
+    text: &str,
+    at: [f64; 2],
+    align: TextAlign,
+    color: Option<[u8; 3]>,
+    size: f64,
+) -> TextObject {
+    let mut label = TextObject::new(at[0], at[1], text.into());
+    label.horizontal = align;
+    label.color = color.map(|c| c.map(|v| f64::from(v) / 255.));
+    label.font_size = size;
+    label
 }
 
 fn p2_patch(points: Vec<[f64; 2]>, vertices: usize, color: [u8; 3]) -> Result<Series> {
@@ -495,7 +474,7 @@ struct P2New {
 struct P2Draw {
     charts: Vec<P2New>,
     decor: Vec<Series>,
-    texts: Vec<TextBox>,
+    texts: Vec<TextObject>,
     /// Chart i's handle is followed by text handle `text_after[i]`, if any (pie).
     text_after: Vec<Option<usize>>,
     xlim: Option<[f64; 2]>,
@@ -526,7 +505,7 @@ impl Engine {
                 ..Axes::default()
             },
             layout: old.and_then(|f| f.layout.clone()),
-            textboxes: p2_kept_textboxes(self),
+            textboxes: old.map_or_else(Vec::new, |f| f.textboxes.clone()),
             annotations: old.map_or_else(Vec::new, |f| f.annotations.clone()),
             name: old.map_or_else(String::new, |f| f.name.clone()),
             color: old.map_or([255; 3], |f| f.color),
@@ -601,11 +580,13 @@ impl Engine {
         if let Some(t) = draw.ylabel {
             figure.axes.ylabel = t;
         }
-        if figure.textboxes.len() + draw.texts.len() > crate::plot::MAX_TEXTBOXES {
-            return Err("Chart labels exceed the figure's 64 textboxes".into());
+        if figure.axes.extras.texts.len() + draw.texts.len() > MAX_TEXTS {
+            return Err(format!(
+                "Chart labels exceed the axes' {MAX_TEXTS} text objects"
+            ));
         }
         let text_ids: Vec<ObjectIdentity> = draw.texts.iter().map(|t| t.identity.clone()).collect();
-        figure.textboxes.extend(draw.texts);
+        figure.axes.extras.texts.extend(draw.texts);
         super::plot_properties::refresh_scatter_clim(&mut figure.axes);
         super::plot_properties::refresh_scalar_patch_colors(&mut figure.axes);
         figure.validate()?;
@@ -625,9 +606,11 @@ impl Engine {
                 &ids[0],
             )));
             if let Some(Some(t)) = draw.text_after.get(i) {
-                handles.push(Arc::new(GraphicsHandle::textbox(
+                handles.push(Arc::new(GraphicsHandle::axes_object(
                     &figure.identity,
+                    &axes_id,
                     &text_ids[*t],
+                    GraphicsKind::Text,
                 )));
             }
             if let Some(kind) = chart.kind {
@@ -641,9 +624,6 @@ impl Engine {
         self.check_cancel()?;
         self.figure = Some(figure);
         self.p2.charts.extend(records);
-        self.p2
-            .texts
-            .extend(text_ids.into_iter().map(|t| (axes_id.clone(), t)));
         self.p2_prune();
         let count = handles.len();
         Ok(Value::Container(
@@ -658,7 +638,8 @@ impl Engine {
             .map(|s| s.identity.clone())
             .collect();
         let live_texts: Vec<ObjectIdentity> = p2_all_figures(self)
-            .flat_map(|(_, f)| f.textboxes.iter().map(|t| t.identity.clone()))
+            .flat_map(|(_, f)| f.all_axes().flat_map(|(_, a)| a.extras.texts.iter()))
+            .map(|t| t.identity.clone())
             .collect();
         let has =
             |list: &[ObjectIdentity], id: &ObjectIdentity| list.iter().any(|x| x.same_object(id));
@@ -686,8 +667,6 @@ fn p2_all_figures(e: &Engine) -> impl Iterator<Item = (u32, &Figure)> {
         .chain(e.ui.held_classic.iter().map(|(id, f)| (*id, f)))
 }
 
-/// Figure textboxes to keep when the current axes is replaced by a new plot:
-/// every textbox except the labels a chart placed on that axes.
 /// Whether `id` is a series of a contour chart: contourf bands are not
 /// low-level `patch` objects and do not count against their face bound.
 pub(super) fn p2_contour_series(e: &Engine, id: &ObjectIdentity) -> bool {
@@ -695,22 +674,6 @@ pub(super) fn p2_contour_series(e: &Engine, id: &ObjectIdentity) -> bool {
         matches!(c.kind, P2Kind::Contour(_))
             && (c.primary.same_object(id) || c.helpers.iter().any(|h| h.same_object(id)))
     })
-}
-
-pub(super) fn p2_kept_textboxes(e: &Engine) -> Vec<TextBox> {
-    let Some(f) = e.figure.as_ref() else {
-        return Vec::new();
-    };
-    f.textboxes
-        .iter()
-        .filter(|t| {
-            !e.p2
-                .texts
-                .iter()
-                .any(|(a, id)| a.same_object(&f.axes.identity) && id.same_object(&t.identity))
-        })
-        .cloned()
-        .collect()
 }
 
 // ---------------------------------------------------------------- dispatch
@@ -1437,17 +1400,16 @@ impl Engine {
             let r = if inside { 0.62 } else { 1.12 };
             let at = [slice.center[0] + r * dir[0], slice.center[1] + r * dir[1]];
             let (align, color) = if inside {
-                (TextAlign::Center, p2_text_on(rgb))
+                (TextAlign::Center, Some(p2_text_on(rgb)))
             } else if dir[0] > 0.2 {
-                (TextAlign::Left, ctx.text)
+                (TextAlign::Left, None)
             } else if dir[0] < -0.2 {
-                (TextAlign::Right, ctx.text)
+                (TextAlign::Right, None)
             } else {
-                (TextAlign::Center, ctx.text)
+                (TextAlign::Center, None)
             };
             draw.text_after.push(Some(draw.texts.len()));
-            draw.texts
-                .push(ctx.label(&text, at, xlim, ylim, align, color, 10.)?);
+            draw.texts.push(p2_label(&text, at, align, color, 10.));
             draw.charts.push(P2New {
                 series: vec![s],
                 kind: None,
@@ -1739,7 +1701,9 @@ impl Engine {
             .map(|(_, t)| t.clone())
             .collect();
         figure
-            .textboxes
+            .axes
+            .extras
+            .texts
             .retain(|t| !owned.iter().any(|o| o.same_object(&t.identity)));
         self.p2.texts.retain(|(a, _)| !a.same_object(&axes_id));
         let lines: Vec<(usize, Vec<f64>, Vec<f64>)> = figure
@@ -1796,32 +1760,32 @@ impl Engine {
             } else {
                 TextAlign::Center
             };
-            texts.push(ctx.label(&format!("{deg}°"), at, xlim, ylim, align, ctx.text, 9.)?);
+            texts.push(p2_label(&format!("{deg}°"), at, align, None, 9.));
         }
         let label_angle = orient.zero + orient.dir * 75f64.to_radians();
         for &r in &ticks {
             let rr = r - rlim[0];
             let at = [rr * label_angle.cos(), rr * label_angle.sin()];
-            texts.push(ctx.label(&p2_short(r), at, xlim, ylim, TextAlign::Left, ctx.text, 9.)?);
+            texts.push(p2_label(&p2_short(r), at, TextAlign::Left, None, 9.));
         }
         if rlim[0] != 0. {
-            texts.push(ctx.label(
+            texts.push(p2_label(
                 &p2_short(rlim[0]),
                 [0., 0.],
-                xlim,
-                ylim,
                 TextAlign::Left,
-                ctx.text,
+                None,
                 9.,
-            )?);
+            ));
         }
-        if figure.textboxes.len() + texts.len() > crate::plot::MAX_TEXTBOXES {
-            return Err("Polar labels exceed the figure's 64 textboxes".into());
+        if figure.axes.extras.texts.len() + texts.len() > MAX_TEXTS {
+            return Err(format!(
+                "Polar labels exceed the axes' {MAX_TEXTS} text objects"
+            ));
         }
         for t in &texts {
             self.p2.texts.push((axes_id.clone(), t.identity.clone()));
         }
-        figure.textboxes.extend(texts);
+        figure.axes.extras.texts.extend(texts);
         figure.validate()?;
         self.p2.polar[index].grid = Some(grid_id);
         Ok(())
@@ -2280,7 +2244,13 @@ impl Engine {
             let Some(v) = v else {
                 return Ok((1..=n).map(|i| i.to_string()).collect());
             };
-            let labels = match p2_cell_texts(self, v) {
+            let one =
+                matches!(v, Value::QuotedString(_) | Value::Text(_)).then(|| p2_text(self, v));
+            let labels = match one
+                .flatten()
+                .map(|t| vec![t])
+                .or_else(|| p2_cell_texts(self, v))
+            {
                 Some(t) => t,
                 None => p2_vec(v, "heatmap")?.iter().map(|&x| p2_short(x)).collect(),
             };
@@ -2386,57 +2356,48 @@ impl Engine {
             lines.extend([[0.5, i as f64 + 0.5], [c0, i as f64 + 0.5], [f64::NAN; 2]]);
         }
         let mut texts = Vec::new();
-        let budget =
-            crate::plot::MAX_TEXTBOXES - figure.textboxes.len().min(crate::plot::MAX_TEXTBOXES);
+        let budget = MAX_TEXTS.saturating_sub(figure.axes.extras.texts.len());
         let axis_labels = cols + rows + if colorbar { 2 } else { 0 };
         let ticks_hidden = axis_labels <= budget;
         if ticks_hidden {
             for (j, t) in xlabels.iter().enumerate() {
-                texts.push(ctx.label(
+                texts.push(p2_label(
                     t,
                     [j as f64 + 1., 0.5 - 0.035 * (c1 - 0.5) - 0.02],
-                    xlim,
-                    ylim,
                     TextAlign::Center,
-                    ctx.text,
+                    None,
                     9.,
-                )?);
+                ));
             }
             for (i, t) in ylabels.iter().enumerate() {
-                texts.push(ctx.label(
+                texts.push(p2_label(
                     t,
                     [0.5 - 0.01 * cols as f64 - 0.02, (rows - i) as f64],
-                    xlim,
-                    ylim,
                     TextAlign::Right,
-                    ctx.text,
+                    None,
                     9.,
-                )?);
+                ));
             }
             if colorbar {
-                texts.push(ctx.label(
+                texts.push(p2_label(
                     &p2_short(limits[0]),
                     [bar[1] + 0.05, 0.5 + 0.02 * c1],
-                    xlim,
-                    ylim,
                     TextAlign::Left,
-                    ctx.text,
+                    None,
                     9.,
-                )?);
-                texts.push(ctx.label(
+                ));
+                texts.push(p2_label(
                     &p2_short(limits[1]),
                     [bar[1] + 0.05, c1 - 0.02 * c1],
-                    xlim,
-                    ylim,
                     TextAlign::Left,
-                    ctx.text,
+                    None,
                     9.,
-                )?);
+                ));
             }
         }
         if show_labels && texts.len() + cell_text.len() <= budget {
             for (t, at, color) in &cell_text {
-                texts.push(ctx.label(t, *at, xlim, ylim, TextAlign::Center, *color, 9.)?);
+                texts.push(p2_label(t, *at, TextAlign::Center, Some(*color), 9.));
             }
         }
         let primary_rest = series.split_off(1);

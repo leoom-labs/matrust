@@ -246,7 +246,7 @@ pub fn legend_geometry(
         ]),
     };
     let legend = anchored(available, [width, height], anchor)?;
-    if !outer.contains(legend) {
+    if !outer.expand([ROUNDING; 4]).contains(legend) {
         return Err(
             "Outside legend exceeds the held bounds; use outerposition or enlarge the allocation"
                 .into(),
@@ -259,6 +259,10 @@ pub fn legend_geometry(
     })
 }
 
+/// Callers cut the allocation out of a larger box, so its size can come back
+/// smaller than the legend by a rounding error.
+const ROUNDING: f64 = 1e-6;
+
 pub fn anchored(
     available: LegendRect,
     extent: [f64; 2],
@@ -266,15 +270,24 @@ pub fn anchored(
 ) -> Result<LegendRect> {
     if !available.valid()
         || extent.iter().any(|v| !v.is_finite() || *v <= 0.)
-        || extent[0] > available.width()
-        || extent[1] > available.height()
+        || extent[0] > available.width() + ROUNDING
+        || extent[1] > available.height() + ROUNDING
     {
         return Err("Legend cannot fit its allocation".into());
     }
+    let extent = [
+        extent[0].min(available.width()),
+        extent[1].min(available.height()),
+    ];
     let [x, y] = anchor.alignment();
     let l = available.left + (available.width() - extent[0]) * x;
     let t = available.top + (available.height() - extent[1]) * y;
-    let result = LegendRect::new([l, t, l + extent[0], t + extent[1]]);
+    let result = LegendRect::new([
+        l,
+        t,
+        (l + extent[0]).min(available.right),
+        (t + extent[1]).min(available.bottom),
+    ]);
     if !result.valid() || !available.contains(result) {
         return Err("Legend bounds are not representable".into());
     }

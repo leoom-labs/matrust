@@ -527,6 +527,76 @@ fn arrayfun_collects_uniform_and_cell_results() {
 }
 
 #[test]
+fn arrayfun_arithmetic_preserves_snapshot_shape_and_scalar_order() {
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "k=3; f=@(a,b) -(a .* a + k * b) ./ (b + 1) + (b .\\ a); k=99;
+         x=reshape(1:387,3,129); z=reshape(387:-1:1,3,129);
+         y=arrayfun(f,x,z); s=arrayfun(@(a) a.*a+1,x);",
+    );
+    let y = &e.variables["y"];
+    assert_eq!((y.rows(), y.cols()), (3, 129));
+    for (i, &v) in y.data().iter().enumerate() {
+        let (a, b) = ((i + 1) as f64, (387 - i) as f64);
+        assert_eq!(v, -(a * a + 3. * b) / (b + 1.) + a / b);
+        assert_eq!(e.variables["s"].data()[i], a * a + 1.);
+    }
+    run(&mut e, "r=arrayfun(@(x) 1/x, [0 -0 Inf -Inf NaN]);");
+    let r = row(&e, "r");
+    assert_eq!(r[0], f64::INFINITY);
+    assert_eq!(r[1], f64::NEG_INFINITY);
+    assert_eq!(r[2].to_bits(), 0f64.to_bits());
+    assert_eq!(r[3].to_bits(), (-0f64).to_bits());
+    assert!(r[4].is_nan());
+}
+
+#[test]
+fn arithmetic_maps_keep_nested_right_operands_in_order_across_blocks() {
+    // Compare borrowed array and packed cell arguments with the regular
+    // evaluator. The final block has only one element.
+    let mut fast = Engine::default();
+    let mut framed = Engine::default();
+    run(&mut framed, "global marker; marker=1;");
+    for engine in [&mut fast, &mut framed] {
+        run(
+            engine,
+            "a=1:257; b=257:-1:1; c=2*a;
+             f=@(x,y,z) (x-y-z)./(2+y.*z) - (x-(-z)) + (y.\\x);
+             u=arrayfun(f,a,b,c); v=cellfun(f,num2cell(a),num2cell(b),num2cell(c));",
+        );
+    }
+    for name in ["u", "v"] {
+        assert_eq!(row(&fast, name), row(&framed, name));
+        assert_eq!(row(&fast, name), row(&fast, "u"));
+    }
+}
+
+#[test]
+fn arrayfun_arithmetic_keeps_callback_and_result_charges() {
+    // A live global requires normal anonymous frames. Compare evaluation
+    // charges and the exact budget boundary with that independent path.
+    let mut plain = Engine::default();
+    let mut framed = Engine::default();
+    run(&mut framed, "global marker; marker=1;");
+    let source = "r=arrayfun(@(v) v.*v-2*v+1, 1:257);";
+    for engine in [&mut plain, &mut framed] {
+        run(engine, source);
+    }
+    assert_eq!(row(&plain, "r"), row(&framed, "r"));
+    let required = framed.evaluated_elements;
+    assert_eq!(plain.evaluated_elements, required);
+    assert!(required >= 257);
+    for engine in [&mut plain, &mut framed] {
+        engine.limits.evaluation_units = Some(required);
+        run(engine, source);
+        engine.limits.evaluation_units = Some(required - 1);
+        let error = fails(engine, source);
+        assert!(error.contains("evaluation budget"), "{error}");
+    }
+}
+
+#[test]
 fn arrayfun_reports_matlab_style_errors() {
     let mut e = Engine::default();
     let error = fails(&mut e, "arrayfun(@(k) [k k], 1:3)");
@@ -544,11 +614,8 @@ fn arrayfun_reports_matlab_style_errors() {
         "{error}"
     );
     assert!(error.contains("Input #3"), "{error}");
-    let error = fails(&mut e, "arrayfun(@(k) k, 1:3, 'ErrorHandler', @(s, k) 0)");
-    assert!(
-        error.contains("ErrorHandler is not supported yet"),
-        "{error}"
-    );
+    let error = fails(&mut e, "arrayfun(@(k) 1:k, 1:3, 'ErrorHandler', @(s, k) 0)");
+    assert!(error.contains("Non-scalar in Uniform output"), "{error}");
     let error = fails(&mut e, "arrayfun(@(k) {1, k}, 1:2)");
     assert!(error.contains("Set 'UniformOutput' to false"), "{error}");
     assert!(fails(&mut e, "arrayfun(@(k) k)").contains("Not enough input arguments"));
@@ -564,6 +631,60 @@ fn arrayfun_reports_matlab_style_errors() {
         ),
         "{error}"
     );
+}
+
+#[test]
+fn cellfun_arithmetic_preserves_shape_snapshots_and_late_fallbacks() {
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "k=3; f=@(a,b) k*a - b.*b; k=99;
+         c=num2cell(reshape(1:387,3,129)); d=num2cell(reshape(387:-1:1,3,129));
+         y=cellfun(f,c,d); z=cellfun(@(v) 2*v,c);",
+    );
+    let y = &e.variables["y"];
+    assert_eq!((y.rows(), y.cols()), (3, 129));
+    for (i, &actual) in y.data().iter().enumerate() {
+        let (a, b) = ((i + 1) as f64, (387 - i) as f64);
+        assert_eq!(actual, 3. * a - b * b);
+        assert_eq!(e.variables["z"].data()[i], 2. * a);
+    }
+    // A late nonscalar input must preserve the ordinary callback diagnostic.
+    run(&mut e, "c{385}=[1 2];");
+    let message = fails(&mut e, "q=cellfun(@(v) 2*v,c);");
+    assert!(
+        message.contains("Non-scalar in Uniform output, at index 385"),
+        "{message}"
+    );
+    run(&mut e, "r=cellfun(@(x) 1/x,{0,-0,Inf,-Inf,NaN});");
+    let r = row(&e, "r");
+    assert_eq!(&r[..2], &[f64::INFINITY, f64::NEG_INFINITY]);
+    assert_eq!(r[2].to_bits(), 0f64.to_bits());
+    assert_eq!(r[3].to_bits(), (-0f64).to_bits());
+    assert!(r[4].is_nan());
+}
+
+#[test]
+fn cellfun_arithmetic_keeps_callback_and_result_charges() {
+    let mut plain = Engine::default();
+    let mut framed = Engine::default();
+    run(&mut framed, "global marker; marker=1;");
+    let source = "r=cellfun(@(v) 2*v, c);";
+    for engine in [&mut plain, &mut framed] {
+        run(engine, "c=num2cell(1:257);");
+        run(engine, source);
+    }
+    assert_eq!(row(&plain, "r"), row(&framed, "r"));
+    let required = framed.evaluated_elements;
+    assert_eq!(plain.evaluated_elements, required);
+    assert!(required >= 257);
+    for engine in [&mut plain, &mut framed] {
+        engine.limits.evaluation_units = Some(required);
+        run(engine, source);
+        engine.limits.evaluation_units = Some(required - 1);
+        let error = fails(engine, source);
+        assert!(error.contains("evaluation budget"), "{error}");
+    }
 }
 
 #[test]
@@ -632,8 +753,40 @@ fn cellfun_uniform_nonuniform_and_legacy_names() {
     assert!(error.contains("same size and shape"), "{error}");
     let error = fails(&mut e, "cellfun('size', {1, 2}, 1)");
     assert!(error.contains("not supported yet"), "{error}");
-    let error = fails(&mut e, "cellfun(@numel, {1}, 'ErrorHandler', @(s, x) 0)");
-    assert!(error.contains("not supported yet"), "{error}");
+}
+
+#[test]
+fn cellfun_and_arrayfun_error_handlers_replace_failed_results() {
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "x = cellfun(@(v) check(v), {1, -1, 3, -4}, 'ErrorHandler', @(err, v) 100*err.index + v);\nfunction y = check(v)\nif v < 0\nerror('my:id', 'negative');\nend\ny = v;\nend",
+    );
+    assert_eq!(row(&e, "x"), vec![1., 199., 3., 396.]);
+    // The struct has the message and the identifier; two outputs reach the handler.
+    run(
+        &mut e,
+        "[a, b] = arrayfun(@bad, 1:2, 'ErrorHandler', @given, 'UniformOutput', false);\nfunction [a, b] = bad(v)\nerror('my:id', 'bad %d', v);\nend\nfunction [a, b] = given(err, v)\na = err.message;\nb = err.identifier;\nend",
+    );
+    run(
+        &mut e,
+        "t = isequal(a, {'bad 1', 'bad 2'}) && isequal(b, {'my:id', 'my:id'});",
+    );
+    assert_eq!(e.array("t").unwrap().class(), "logical");
+    run(&mut e, "assert(t)");
+    // An error in the handler itself is an error; a function without errors never calls it.
+    assert!(
+        fails(
+            &mut e,
+            "cellfun(@(v) error('a'), {1}, 'ErrorHandler', @(s, v) error('second'))"
+        )
+        .contains("second")
+    );
+    run(
+        &mut e,
+        "y = arrayfun(@(k) k^2, 1:3, 'ErrorHandler', @(s, k) error('never'));",
+    );
+    assert_eq!(row(&e, "y"), vec![1., 4., 9.]);
 }
 
 #[test]
@@ -706,7 +859,7 @@ fn saving_handles_is_not_supported_yet() {
             &format!("h = @(x) x + 1; save('{path}', 'h', '{version}');"),
         );
         assert!(
-            error.contains("function handles are not supported yet"),
+            error.contains("function_handle, which MAT files cannot hold yet"),
             "{version}: {error}"
         );
         let error = fails(
@@ -714,7 +867,7 @@ fn saving_handles_is_not_supported_yet() {
             &format!("c = {{1, @sin}}; save('{path}', 'c', '{version}');"),
         );
         assert!(
-            error.contains("function handles are not supported yet"),
+            error.contains("function_handle, which MAT files cannot hold yet"),
             "{version}: {error}"
         );
     }
@@ -831,7 +984,10 @@ fn new_names_are_completable_and_documented() {
     for word in [
         "switch", "func2str", "str2func", "feval", "arrayfun", "cellfun",
     ] {
-        assert!(matrust::engine::HELP.contains(word), "{word}");
+        assert!(
+            Engine::default().execute(&format!("help {word}")).is_ok(),
+            "{word}"
+        );
     }
 }
 
@@ -1339,12 +1495,12 @@ fn equality_class_and_whos_cover_structs_and_handles() {
     assert!(
         output
             .lines()
-            .any(|line| line.starts_with("s ") && line.ends_with("struct"))
+            .any(|line| line.starts_with("  s ") && line.ends_with("struct"))
     );
     assert!(
         output
             .lines()
-            .any(|line| line.starts_with("h ") && line.ends_with("function_handle"))
+            .any(|line| line.starts_with("  h ") && line.ends_with("function_handle"))
     );
     let display = run(&mut e, "shown=s").join("\n");
     assert!(display.contains("f:"), "{display}");
@@ -1377,7 +1533,7 @@ fn struct_handle_persistence_rejects_before_replacing_files() {
                 &mut e,
                 &format!("save('{quoted}','{variable}','{version}')"),
             );
-            assert!(error.contains("function handles"), "{error}");
+            assert!(error.contains("function_handle"), "{error}");
             assert_eq!(std::fs::read(&path).unwrap(), b"keep existing file");
         }
     }

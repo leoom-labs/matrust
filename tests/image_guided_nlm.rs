@@ -99,3 +99,12 @@ fn nlm_immerkaer_estimate_and_errors() {
         );
     }
 }
+
+#[test]
+fn integer_patch_sums_match_direct_differences() {
+    let mut e = Engine::default();
+    for channels in [1, 3] {
+        e.execute(&format!("A=reshape(mod((1:{})*13,251),11,13,{channels}); B=imnlmfilt(uint8(A),'SearchWindowSize',7,'ComparisonWindowSize',5,'DegreeOfSmoothing',37); C=imnlmfilt(A,'SearchWindowSize',7,'ComparisonWindowSize',5,'DegreeOfSmoothing',37); ok=double(isequal(B,uint8(C)));",143*channels)).unwrap();
+        assert_eq!(e.variables["ok"].data(), &[1.]);
+    }
+}

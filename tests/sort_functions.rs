@@ -316,3 +316,65 @@ fn sort_preserves_variable_and_user_function_shadowing() {
     assert_eq!(e.variables["B"].data(), &[10.]);
     assert_eq!(e.variables["I"].data(), &[77.]);
 }
+
+#[test]
+fn sort_values_only_matches_the_stable_indexed_sort_bit_for_bit() {
+    let c = AtomicBool::new(false);
+    let value = |i: usize| match i % 97 {
+        0 => 0.,
+        1 | 5 => -0.,
+        2 => f64::from_bits(0x7ff8_0000_0000_0000 + i as u64),
+        3 => f64::from_bits(0xfff8_0000_0000_0000 + i as u64),
+        4 => f64::INFINITY,
+        6 => f64::NEG_INFINITY,
+        7 => f64::from_bits(i as u64),
+        _ => ((i * 7919) % 100_003) as f64 - 50_000.,
+    };
+    for threads in [1, 8] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                for (rows, cols) in [
+                    (2, 1),
+                    (1, 300),
+                    (37, 13),
+                    (32_768, 1),
+                    (32_769, 1),
+                    (1, 65_537),
+                    (40_000, 5),
+                    (140_000, 2),
+                    (300_001, 1),
+                ] {
+                    let data: Vec<f64> = (0..rows * cols).map(value).collect();
+                    let a = numeric(rows, cols, &data);
+                    let dim = if rows == 1 { 2 } else { 1 };
+                    for order in [O::Ascend, O::Descend] {
+                        for missing in [M::Auto, M::First, M::Last] {
+                            let (plain, none) =
+                                a.sort_dimension(dim, order, missing, false, &c).unwrap();
+                            let (indexed, _) =
+                                a.sort_dimension(dim, order, missing, true, &c).unwrap();
+                            assert!(none.is_none());
+                            assert_eq!((plain.rows(), plain.cols()), (rows, cols));
+                            let bits = |a: &Array| -> Vec<u64> {
+                                let a = a.as_numeric().unwrap();
+                                a.data().iter().map(|v| v.to_bits()).collect()
+                            };
+                            assert!(
+                                bits(&plain) == bits(&indexed),
+                                "{rows}x{cols} {order:?} {missing:?} {threads} workers"
+                            );
+                        }
+                    }
+                    let kept = a.as_numeric().unwrap().data();
+                    assert!(
+                        kept.iter()
+                            .zip(&data)
+                            .all(|(x, y)| x.to_bits() == y.to_bits())
+                    );
+                }
+            });
+    }
+}

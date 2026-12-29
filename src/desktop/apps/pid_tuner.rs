@@ -4,7 +4,7 @@
 //! margin through `pidtuneOptions`. Every number shown comes from engine
 //! builtins (`pidtune`, `step`, `bode`, `stepinfo`, `margin`, `isstable`).
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, short, unused_name};
-use eframe::egui;
+use crate::egui;
 
 /// Controller types, named as pidtune's type argument.
 #[allow(clippy::upper_case_acronyms)]
@@ -435,6 +435,9 @@ impl App for PidTuner {
         (code, PROBE.iter().map(|s| (*s).to_owned()).collect())
     }
     fn prepare(&mut self, ws: &Snapshot) {
+        if self.use_variable {
+            super::keep_model(&mut self.variable, ws);
+        }
         let identity = self.identity(ws);
         if self.identity.as_ref() != Some(&identity) {
             self.identity = Some(identity);
@@ -469,11 +472,6 @@ impl App for PidTuner {
                 .lti_models()
                 .map(|(name, class)| (name.to_owned(), class))
                 .collect();
-            if self.variable.is_empty()
-                && let Some((name, _)) = models.first()
-            {
-                self.variable = name.clone();
-            }
             field(ui, "Model variable", |ui| {
                 let shown = if self.variable.is_empty() {
                     "Choose a model".to_owned()
@@ -581,8 +579,7 @@ impl App for PidTuner {
         "RESPONSE"
     }
     fn main_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(crate::tokens::XS, crate::tokens::XS);
+        super::tab_row(ui, |ui| {
             for view in View::ALL {
                 let tab = crate::tokens::tab(ui, self.view == view, view.label());
                 if view == View::Reference {
@@ -620,7 +617,7 @@ impl App for PidTuner {
                 ("Time (s)", "Output"),
                 &design.reference,
                 previous.map(|p| p.reference.as_slice()),
-                false,
+                None,
             ),
             View::Disturbance => plot(
                 ui,
@@ -629,10 +626,11 @@ impl App for PidTuner {
                 ("Time (s)", "Output"),
                 &design.disturbance,
                 previous.map(|p| p.disturbance.as_slice()),
-                false,
+                None,
             ),
             View::Bode => {
                 let half = ((height - crate::tokens::S) / 2.).max(80.);
+                let mut column = crate::response_plot::Column::new(ui, "pid_bode");
                 plot(
                     ui,
                     "pid_bode_magnitude",
@@ -640,7 +638,7 @@ impl App for PidTuner {
                     ("Frequency (rad/s)", "Magnitude (dB)"),
                     &design.magnitude,
                     previous.map(|p| p.magnitude.as_slice()),
-                    true,
+                    Some(&mut column),
                 );
                 ui.add_space(crate::tokens::S);
                 plot(
@@ -650,8 +648,9 @@ impl App for PidTuner {
                     ("Frequency (rad/s)", "Phase (deg)"),
                     &design.phase,
                     previous.map(|p| p.phase.as_slice()),
-                    true,
+                    Some(&mut column),
                 );
+                column.finish(ui);
             }
             View::Effort => match &design.effort {
                 Some(effort) => plot(
@@ -661,7 +660,7 @@ impl App for PidTuner {
                     ("Time (s)", "Controller output"),
                     effort,
                     previous.and_then(|p| p.effort.as_deref()),
-                    false,
+                    None,
                 ),
                 None => {
                     crate::tokens::helper(
@@ -744,7 +743,8 @@ impl App for PidTuner {
     }
 }
 
-/// One response plot; the previous design is dashed and muted.
+/// One response plot; the previous design is dashed and muted. The two over a
+/// logarithmic frequency axis share a `bode` column.
 fn plot(
     ui: &mut egui::Ui,
     id: &str,
@@ -752,12 +752,13 @@ fn plot(
     (x_label, y_label): (&str, &str),
     current: &[[f64; 2]],
     previous: Option<&[[f64; 2]]>,
-    log_x: bool,
+    bode: Option<&mut crate::response_plot::Column>,
 ) {
+    let left = ui.available_rect_before_wrap().left();
     let p = crate::tokens::palette(ui.ctx());
     let [r, g, b] = matrust::plot::COLORS[0];
     let trace = egui::Color32::from_rgb(r, g, b);
-    let mut chart = egui_plot::Plot::new(id.to_owned())
+    let mut chart = crate::response_plot::new_plot(id.to_owned())
         .height(height)
         .allow_scroll(false)
         .allow_drag(false)
@@ -769,11 +770,11 @@ fn plot(
         .x_axis_label(x_label.to_owned())
         .y_axis_label(y_label.to_owned())
         .show_background(false);
-    if log_x {
+    if let Some(column) = &bode {
         // x is log10(w); the marks read in rad/s.
-        chart = chart.x_axis_formatter(|mark, _| short(10_f64.powf(mark.value)));
+        chart = crate::response_plot::log_x(column.align(chart));
     }
-    chart.show(ui, |plot_ui| {
+    let shown = chart.show(ui, |plot_ui| {
         if let Some(previous) = previous {
             plot_ui.line(
                 egui_plot::Line::new("Previous design", previous.to_vec())
@@ -788,4 +789,7 @@ fn plot(
                 .width(1.5),
         );
     });
+    if let Some(column) = bode {
+        column.settle(left, &shown.transform);
+    }
 }

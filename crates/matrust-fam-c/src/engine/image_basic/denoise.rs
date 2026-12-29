@@ -234,6 +234,72 @@ pub(super) fn guided(e: &Engine, args: &[Value]) -> Result<Value> {
 fn clamp(i: isize, n: usize) -> usize {
     i.clamp(0, n as isize - 1) as usize
 }
+/// For each search displacement, slide the squared differences across the
+/// replicated patch. Only use this for integer pixels with exact patch sums.
+/// The weight and weighted-pixel reductions retain dx,dy order.
+fn nlm_integer(e: &Engine, a: &Img, s: usize, c: usize, dos: f64) -> Result<Vec<f64>> {
+    let (h, w) = (a.h, a.w);
+    let n = h * w;
+    let mut out = vec![0.; a.data.len()];
+    let mut weights = vec![0.; n];
+    let mut horizontal = vec![0.; h + c - 1];
+    let sr = (s / 2) as isize;
+    let cr = (c / 2) as isize;
+    let denom = (c * c * a.c) as f64 * dos * dos;
+    for dx in -sr..=sr {
+        for dy in -sr..=sr {
+            e.check_cancel()?;
+            let (x0, x1) = ((-dx).max(0), w as isize - dx.max(0));
+            let (y0, y1) = ((-dy).max(0), h as isize - dy.max(0));
+            let difference = |x: isize, y: isize| {
+                let i = clamp(x, w) * h + clamp(y, h);
+                let j = clamp(x + dx, w) * h + clamp(y + dy, h);
+                let mut d = 0.;
+                for z in 0..a.c {
+                    d += (a.data[z * n + i] - a.data[z * n + j]).powi(2);
+                }
+                d
+            };
+            for x in x0..x1 {
+                super::poll_column(e, (x - x0) as usize, h * c * a.c)?;
+                for r in y0..y1 + c as isize - 1 {
+                    let row = &mut horizontal[r as usize];
+                    let y = r - cr;
+                    if x == x0 {
+                        *row = (x - cr..=x + cr).map(|p| difference(p, y)).sum();
+                    } else {
+                        *row += difference(x + cr, y) - difference(x - cr - 1, y);
+                    }
+                }
+                let mut dist: f64 = horizontal[y0 as usize..y0 as usize + c].iter().sum();
+                for y in y0..y1 {
+                    if y > y0 {
+                        dist += horizontal[y as usize + c - 1] - horizontal[y as usize - 1];
+                    }
+                    let wt = if dos == 0. {
+                        if dist == 0. { 1. } else { 0. }
+                    } else {
+                        (-dist / denom).exp()
+                    };
+                    let i = x as usize * h + y as usize;
+                    let j = (x + dx) as usize * h + (y + dy) as usize;
+                    weights[i] += wt;
+                    for z in 0..a.c {
+                        out[z * n + i] += wt * a.data[z * n + j];
+                    }
+                }
+            }
+        }
+    }
+    for plane in out.chunks_mut(n) {
+        for (i, (v, w)) in plane.iter_mut().zip(&weights).enumerate() {
+            poll(e, i)?;
+            *v /= w;
+        }
+    }
+    Ok(out)
+}
+
 // index drives kernel k[dx][dy] with pixel offsets; sums[z] with plane offsets
 #[allow(clippy::needless_range_loop)]
 pub(in crate::engine) fn nlm(e: &Engine, args: &[Value], count: usize) -> Result<Vec<Value>> {
@@ -316,51 +382,67 @@ pub(in crate::engine) fn nlm(e: &Engine, args: &[Value], count: usize) -> Result
             Ok(total / a.c as f64)
         })()?
     };
-    let mut out = vec![0.; a.data.len()];
-    let mut steps = 0usize;
-    let sr = (s / 2) as isize;
-    let cr = (c / 2) as isize;
-    for x in 0..a.w {
-        for y in 0..a.h {
-            let mut sums = [0.; 3];
-            let mut weight = 0.;
-            for dx in -sr..=sr {
-                for dy in -sr..=sr {
-                    let qx = x as isize + dx;
-                    let qy = y as isize + dy;
-                    if qx < 0 || qy < 0 || qx >= a.w as isize || qy >= a.h as isize {
-                        continue;
-                    }
-                    let mut dist = 0.;
-                    for cx in -cr..=cr {
-                        for cy in -cr..=cr {
-                            for z in 0..a.c {
-                                poll(e, steps)?;
-                                steps += 1;
-                                let i = z * n
-                                    + clamp(x as isize + cx, a.w) * a.h
-                                    + clamp(y as isize + cy, a.h);
-                                let j = z * n + clamp(qx + cx, a.w) * a.h + clamp(qy + cy, a.h);
-                                dist += (a.data[i] - a.data[j]).powi(2);
+    let exact = c >= 5
+        && matches!(
+            a.kind,
+            Kind::Typed(
+                NumericClass::Uint8
+                    | NumericClass::Uint16
+                    | NumericClass::Int8
+                    | NumericClass::Int16
+            )
+        )
+        && (c * c * a.c) as f64 * 65535f64.powi(2) < (1u64 << 52) as f64;
+    let out = if exact {
+        nlm_integer(e, &a, s, c, dos)?
+    } else {
+        let mut out = vec![0.; a.data.len()];
+        let mut steps = 0usize;
+        let sr = (s / 2) as isize;
+        let cr = (c / 2) as isize;
+        for x in 0..a.w {
+            for y in 0..a.h {
+                let mut sums = [0.; 3];
+                let mut weight = 0.;
+                for dx in -sr..=sr {
+                    for dy in -sr..=sr {
+                        let qx = x as isize + dx;
+                        let qy = y as isize + dy;
+                        if qx < 0 || qy < 0 || qx >= a.w as isize || qy >= a.h as isize {
+                            continue;
+                        }
+                        let mut dist = 0.;
+                        for cx in -cr..=cr {
+                            for cy in -cr..=cr {
+                                for z in 0..a.c {
+                                    poll(e, steps)?;
+                                    steps += 1;
+                                    let i = z * n
+                                        + clamp(x as isize + cx, a.w) * a.h
+                                        + clamp(y as isize + cy, a.h);
+                                    let j = z * n + clamp(qx + cx, a.w) * a.h + clamp(qy + cy, a.h);
+                                    dist += (a.data[i] - a.data[j]).powi(2);
+                                }
                             }
                         }
-                    }
-                    let wt = if dos == 0. {
-                        if dist == 0. { 1. } else { 0. }
-                    } else {
-                        (-dist / ((c * c * a.c) as f64 * dos * dos)).exp()
-                    };
-                    weight += wt;
-                    for z in 0..a.c {
-                        sums[z] += wt * a.data[z * n + qx as usize * a.h + qy as usize];
+                        let wt = if dos == 0. {
+                            if dist == 0. { 1. } else { 0. }
+                        } else {
+                            (-dist / ((c * c * a.c) as f64 * dos * dos)).exp()
+                        };
+                        weight += wt;
+                        for z in 0..a.c {
+                            sums[z] += wt * a.data[z * n + qx as usize * a.h + qy as usize];
+                        }
                     }
                 }
-            }
-            for z in 0..a.c {
-                out[z * n + x * a.h + y] = sums[z] / weight;
+                for z in 0..a.c {
+                    out[z * n + x * a.h + y] = sums[z] / weight;
+                }
             }
         }
-    }
+        out
+    };
     let mut result = vec![to_value(e, Img { data: out, ..a })?];
     if count > 1 {
         result.push(Value::Matrix(Matrix::scalar(dos)));

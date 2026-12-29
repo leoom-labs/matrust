@@ -1,0 +1,5 @@
+id,setup,op,check
+mtimes_edit_500,"n=500; I=repmat((1:n)',1,n); J=repmat(1:n,n,1); A=sin(0.01*I+0.02*J); B=cos(0.03*I-0.01*J);","for p=1:8; A(p,2)=p; B(3,p)=1/p; y=A*B; A(p,2)=-p; B(3,p)=-1/p; end;",sum(abs(y(:)))
+mtimes_tail,"m=514; k=513; n=577; A=reshape(sin((1:m*k)/53),m,k); B=reshape(cos((1:n*k)/23),k,n);",y=A*B;,sum(abs(y(:)))
+mtimes_rect,"m=128; k=96; n=1024; A=reshape(sin((1:m*k)/53),m,k); B=reshape(cos((1:n*k)/23),k,n);",y=A*B;,sum(abs(y(:)))
+mtimes_narrow,"m=64; k=2048; n=2; A=reshape(sin((1:m*k)/53),m,k); B=reshape(cos((1:n*k)/23),k,n);",y=A*B;,sum(abs(y(:)))

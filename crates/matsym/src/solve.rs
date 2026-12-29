@@ -938,11 +938,9 @@ fn trig_rewrite(f: &Expr, gens: &[Expr], ctx: &Context) -> R<Option<Expr>> {
     if a0 == a1 && f0 != f1 {
         let mut g = Gens::with(gens);
         let p = to_poly(f, &mut g, ctx)?;
-        let linear = p
-            .terms
-            .keys()
-            .all(|m| m.iter().sum::<u32>() == 1 && m.iter().all(|&e| e <= 1));
-        if linear && g.list.len() == 2 {
+        // Only the powers of the pair count: a and b may hold other symbols.
+        let linear = p.terms.keys().all(|m| m.iter().take(2).sum::<u32>() == 1);
+        if linear {
             let (s, c) = if f0 == Func::Sin {
                 (&gens[0], &gens[1])
             } else {

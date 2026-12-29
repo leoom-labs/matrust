@@ -11,10 +11,13 @@
 //! chosen method: Forward Euler `Ts/(z-1)`, Backward Euler `Ts z/(z-1)`,
 //! Trapezoidal `Ts/2 (z+1)/(z-1)`; with state x such an integrator of v
 //! outputs `x + c v` (c = 0, Ts, Ts/2) and then updates `x += Ts v`.
-//! Output saturation, anti-windup, external reset and the external initial
-//! conditions are refused until a later piece.
+//! With LimitOutput 'on' the sum u is limited, and AntiWindupMode decides what
+//! the integrator does meanwhile (see [`Limiter`]). External reset and the
+//! external initial conditions are refused until a later piece.
 use super::{Params, common_dims};
-use crate::blocksim::block::{Ctx, Ports, R, RunInfo, SampleTime, SimBlock};
+use crate::blocksim::block::{
+    Ctx, Ports, R, RunInfo, SampleTime, SimBlock, ZcControl, choose_modes,
+};
 use crate::blocksim::signal::{Dims, Signal, at};
 
 const METHODS: [&str; 3] = ["Forward Euler", "Backward Euler", "Trapezoidal"];
@@ -25,6 +28,214 @@ struct DiscreteTime {
     ts: f64,
     c_integrator: f64,
     c_filter: f64,
+}
+
+/// What the integrator does while the output stands at a limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Windup {
+    /// It goes on integrating.
+    None,
+    /// Kb times the part cut off by the limit is added to its input.
+    BackCalculation,
+    /// It stops while the sum lies beyond a limit and its input would drive
+    /// the sum further out.
+    Clamping,
+}
+
+/// The output limits and the anti-windup of a PID block (reference page of
+/// the block, "Output Saturation" and "Anti-windup method"). `pre` is the sum
+/// of the branches before the limits, `raw` the input I w of the integrator.
+///
+/// In continuous time the clamping switches at major steps only. A stopped
+/// integrator starts again at the limit. Where the zero crossings are located
+/// and the sum comes back to the same limit at once (the integrator pushes it
+/// out, the other branches pull it back), the next start is a small band
+/// inside the limit: else the block would switch without end.
+pub(super) struct Limiter {
+    upper: Signal,
+    lower: Signal,
+    kb: Signal,
+    windup: Windup,
+    zero_cross: bool,
+    latched: bool,
+    /// Per element: 1 at the upper limit, -1 at the lower one, 0 between.
+    side: Vec<i8>,
+    /// The limit at which clamping has stopped the integrator, else 0.
+    held: Vec<i8>,
+    /// The limit at which it started again and which the sum has not left by
+    /// two bands yet, else 0.
+    near: Vec<i8>,
+    /// It was stopped at the limit it had just left: it waits for the band.
+    banded: Vec<bool>,
+}
+
+impl Limiter {
+    /// None with LimitOutput 'off'; the other parameters then do nothing.
+    pub fn new(p: &mut Params, has_i: bool) -> R<Option<Self>> {
+        if !p.flag("LimitOutput")? {
+            return Ok(None);
+        }
+        let upper = p.nonempty("UpperSaturationLimit")?;
+        let lower = p.nonempty("LowerSaturationLimit")?;
+        common_dims(&[&upper, &lower], true, &[])?;
+        let n = upper.len().max(lower.len());
+        let unordered = |i: usize| {
+            let (lo, hi) = (at(&lower.data, i), at(&upper.data, i));
+            lo > hi || lo.is_nan() || hi.is_nan()
+        };
+        if (0..n).any(unordered) {
+            return Err("the lower saturation limit must not exceed the upper one".into());
+        }
+        let mode = p.choice("AntiWindupMode", &["none", "back-calculation", "clamping"])?;
+        let windup = match (has_i, mode) {
+            (true, 1) => Windup::BackCalculation,
+            (true, 2) => Windup::Clamping,
+            _ => Windup::None,
+        };
+        let kb = if windup == Windup::BackCalculation {
+            p.finite("Kb")?
+        } else {
+            Signal {
+                rows: 1,
+                cols: 1,
+                data: vec![0.],
+                im: Vec::new(),
+            }
+        };
+        if kb.data.iter().any(|v| *v < 0.) {
+            return Err(
+                "parameter 'Kb' (back-calculation coefficient) must not be negative".into(),
+            );
+        }
+        Ok(Some(Self {
+            upper,
+            lower,
+            kb,
+            windup,
+            zero_cross: p.flag("ZeroCross")?,
+            latched: false,
+            side: Vec::new(),
+            held: Vec::new(),
+            near: Vec::new(),
+            banded: Vec::new(),
+        }))
+    }
+    pub fn params(&self) -> [&Signal; 3] {
+        [&self.upper, &self.lower, &self.kb]
+    }
+    pub fn resize(&mut self, width: usize) {
+        self.side = vec![0; width];
+        self.held = vec![0; width];
+        self.near = vec![0; width];
+        self.banded = vec![false; width];
+    }
+    pub fn locate(&mut self, control: ZcControl) {
+        self.latched = control.applies(self.zero_cross);
+    }
+    pub fn n_zc(&self) -> usize {
+        if self.latched { 2 * self.side.len() } else { 0 }
+    }
+    /// The upper limit (`side` > 0) or the lower one, `bands` bands inwards.
+    fn inside(&self, i: usize, side: i8, bands: f64) -> f64 {
+        let (lo, hi) = (at(&self.lower.data, i), at(&self.upper.data, i));
+        let limit = if side > 0 { hi } else { lo };
+        let width = match hi - lo {
+            d if d.is_finite() && d > 0. => d,
+            _ => limit.abs().max(1.),
+        };
+        limit - f64::from(side) * bands * 1e-3 * width
+    }
+    /// The limits at which element `i` changes side now.
+    fn edges(&self, i: usize) -> (f64, f64) {
+        let (lo, hi) = (at(&self.lower.data, i), at(&self.upper.data, i));
+        match self.held[i] {
+            side if !self.latched || side == 0 || !self.banded[i] => (lo, hi),
+            1 => (lo, self.inside(i, 1, 1.)),
+            _ => (self.inside(i, -1, 1.), hi),
+        }
+    }
+    fn side_of(&self, i: usize, pre: f64) -> i8 {
+        let (lo, hi) = self.edges(i);
+        if pre > hi {
+            1
+        } else if pre < lo {
+            -1
+        } else {
+            0
+        }
+    }
+    /// The limited output.
+    pub fn output(&mut self, c: &Ctx, i: usize, pre: f64) -> f64 {
+        if choose_modes(c, self.latched) {
+            self.side[i] = self.side_of(i, pre);
+        }
+        self.limited(i, pre)
+    }
+    fn limited(&self, i: usize, pre: f64) -> f64 {
+        match self.side[i] {
+            1 => at(&self.upper.data, i),
+            -1 => at(&self.lower.data, i),
+            _ => pre,
+        }
+    }
+    /// Continuous time: the input of the integrator.
+    pub fn integrand(&self, i: usize, pre: f64, raw: f64) -> f64 {
+        match self.windup {
+            Windup::BackCalculation => raw + at(&self.kb.data, i) * (self.limited(i, pre) - pre),
+            Windup::Clamping if self.held[i] != 0 => 0.,
+            _ => raw,
+        }
+    }
+    /// Continuous time, at a major step: stops or releases the integrator.
+    pub fn hold(&mut self, i: usize, pre: f64, raw: f64) {
+        if self.windup == Windup::Clamping {
+            let side = self.side_of(i, pre);
+            let outwards = f64::from(side) * raw > 0.;
+            if outwards {
+                if self.held[i] != side {
+                    self.banded[i] = self.near[i] == side;
+                }
+                self.held[i] = side;
+                return;
+            }
+            if self.held[i] != 0 {
+                self.near[i] = if side == 0 { self.held[i] } else { 0 };
+                self.held[i] = 0;
+            }
+            let near = self.near[i];
+            if near != 0 && f64::from(near) * (self.inside(i, near, 2.) - pre) > 0. {
+                self.near[i] = 0;
+            }
+        }
+    }
+    pub fn zero_crossings(&self, i: usize, pre: f64, z: &mut [f64]) {
+        let (lo, hi) = self.edges(i);
+        z[2 * i] = pre - hi;
+        z[2 * i + 1] = pre - lo;
+    }
+    /// Discrete time, an integrator with the output `x + c v`: the sum and
+    /// the integrator input v, where `free` is the sum for v = raw.
+    fn sample(&self, i: usize, free: f64, c: f64, raw: f64) -> (f64, f64) {
+        let (lo, hi) = (at(&self.lower.data, i), at(&self.upper.data, i));
+        let limit = if free > hi {
+            hi
+        } else if free < lo {
+            lo
+        } else {
+            return (free, raw);
+        };
+        match self.windup {
+            Windup::None => (free, raw),
+            // The sum contains the correction: pre = free + c Kb (limit - pre).
+            Windup::BackCalculation => {
+                let kb = at(&self.kb.data, i);
+                let pre = (free + c * kb * limit) / (1. + c * kb);
+                (pre, raw + kb * (limit - pre))
+            }
+            Windup::Clamping if (free > hi) == (raw > 0.) => (free, 0.),
+            Windup::Clamping => (free, raw),
+        }
+    }
 }
 
 pub struct Pid {
@@ -41,6 +252,7 @@ pub struct Pid {
     has_d: bool,
     feedthrough: bool,
     discrete: Option<DiscreteTime>,
+    limiter: Option<Limiter>,
     width: usize,
     /// Fix round fa (R7): the resolved discrete period (an inherited -1
     /// takes its source's period, not the solver step).
@@ -57,18 +269,6 @@ fn method_c(p: &Params, name: &str, ts: f64) -> R<f64> {
 
 impl Pid {
     pub fn new(p: &mut Params) -> R<Self> {
-        if p.flag("LimitOutput")? {
-            return Err(
-                "output saturation ('LimitOutput' = 'on') is not supported yet for the PID Controller"
-                    .into(),
-            );
-        }
-        if p.choice("AntiWindupMode", &["none", "back-calculation", "clamping"])? != 0 {
-            return Err(format!(
-                "anti-windup ('AntiWindupMode' = '{}') is not supported yet for the PID Controller (only 'none')",
-                p.text("AntiWindupMode")?.trim()
-            ));
-        }
         p.default_only("ExternalReset")?;
         p.default_only("InitialConditionSource")?;
         if !p.flag("UseFilter")? {
@@ -152,6 +352,7 @@ impl Pid {
             || discrete
                 .as_ref()
                 .is_some_and(|d| has_i && d.c_integrator != 0.);
+        let limiter = Limiter::new(p, has_i)?;
         Ok(Self {
             scale,
             prop,
@@ -164,6 +365,7 @@ impl Pid {
             has_d,
             feedthrough,
             discrete,
+            limiter,
             width: 1,
             period: None,
         })
@@ -192,6 +394,31 @@ impl Pid {
         let n = at(&self.n.data, i);
         let c = self.discrete.as_ref().map_or(0., |d| d.c_filter);
         n * (at(&self.kd.data, i) * w - f) / (1. + n * c)
+    }
+
+    /// For element `i` with the input `w` and the block's states `x`: the sum
+    /// of the branches before the limits, the input of the integrator and the
+    /// input of the filter state.
+    fn branches(&self, w: f64, x: &[f64], i: usize) -> (f64, f64, f64) {
+        let ci = self.discrete.as_ref().map_or(0., |d| d.c_integrator);
+        let raw = at(&self.ki.data, i) * w;
+        let mut pre = at(&self.prop.data, i) * w;
+        if self.has_i {
+            pre += x[i] + ci * raw;
+        }
+        let mut d = 0.;
+        if self.has_d {
+            d = self.filter(w, x[self.filter_at() + i], i);
+            pre += d;
+        }
+        match &self.limiter {
+            Some(l) if self.discrete.is_some() => {
+                let (pre, v) = l.sample(i, pre, ci, raw);
+                (pre, v, d)
+            }
+            Some(l) => (pre, l.integrand(i, pre, raw), d),
+            None => (pre, raw, d),
+        }
     }
 }
 
@@ -223,21 +450,31 @@ impl SimBlock for Pid {
         Ok(())
     }
     fn dims(&mut self, inputs: &[Dims]) -> R<Vec<Dims>> {
-        let dims = common_dims(
-            &[
-                &self.scale,
-                &self.prop,
-                &self.ki,
-                &self.kd,
-                &self.n,
-                &self.x0_integrator,
-                &self.x0_filter,
-            ],
-            true,
-            inputs,
-        )?;
+        let mut params = vec![
+            &self.scale,
+            &self.prop,
+            &self.ki,
+            &self.kd,
+            &self.n,
+            &self.x0_integrator,
+            &self.x0_filter,
+        ];
+        params.extend(self.limiter.iter().flat_map(Limiter::params));
+        let dims = common_dims(&params, true, inputs)?;
         self.width = dims.len();
+        if let Some(l) = &mut self.limiter {
+            l.resize(dims.len());
+        }
         Ok(vec![dims])
+    }
+    fn n_zc(&self) -> usize {
+        self.limiter.as_ref().map_or(0, Limiter::n_zc)
+    }
+    fn locate_zero_crossings(&mut self, control: ZcControl) {
+        // A discrete-time controller changes at its samples only.
+        if let (Some(l), None) = (&mut self.limiter, &self.discrete) {
+            l.locate(control);
+        }
     }
     fn n_cstates(&self) -> usize {
         if self.discrete.is_none() {
@@ -268,38 +505,47 @@ impl SimBlock for Pid {
     fn outputs(&mut self, c: &mut Ctx) -> R<()> {
         // An input without direct feedthrough is not read here.
         let u = if self.feedthrough { c.u(0) } else { &[] };
-        let (f0, ci) = (
-            self.filter_at(),
-            self.discrete.as_ref().map_or(0., |d| d.c_integrator),
-        );
         for i in 0..self.width {
             let x: &[f64] = if self.discrete.is_some() { c.xd } else { c.xc };
             let w = if self.feedthrough { self.w(u, i) } else { 0. };
-            let mut out = at(&self.prop.data, i) * w;
-            if self.has_i {
-                out += x[i] + ci * (at(&self.ki.data, i) * w);
-            }
-            if self.has_d {
-                out += self.filter(w, x[f0 + i], i);
+            let mut out = self.branches(w, x, i).0;
+            if let Some(l) = &mut self.limiter {
+                out = l.output(c, i, out);
             }
             c.y(0)[i] = out;
         }
         Ok(())
     }
     fn update(&mut self, c: &mut Ctx) -> R<()> {
-        let Some(ts) = self.discrete.as_ref().map(|d| d.ts) else {
-            return Ok(());
-        };
         let u = c.u(0);
         let f0 = self.filter_at();
+        let Some(ts) = self.discrete.as_ref().map(|d| d.ts) else {
+            for i in 0..self.width {
+                let w = self.w(u, i);
+                let pre = self.branches(w, c.xc, i).0;
+                if let Some(l) = &mut self.limiter {
+                    l.hold(i, pre, at(&self.ki.data, i) * w);
+                }
+            }
+            return Ok(());
+        };
         for i in 0..self.width {
-            let w = self.w(u, i);
+            let (_, v, d) = self.branches(self.w(u, i), c.xd, i);
             if self.has_i {
-                c.xd[i] += ts * (at(&self.ki.data, i) * w);
+                c.xd[i] += ts * v;
             }
             if self.has_d {
-                let d = self.filter(w, c.xd[f0 + i], i);
                 c.xd[f0 + i] += ts * d;
+            }
+        }
+        Ok(())
+    }
+    fn zero_crossings(&mut self, c: &mut Ctx, z: &mut [f64]) -> R<()> {
+        let u = c.u(0);
+        for i in 0..self.width {
+            let pre = self.branches(self.w(u, i), c.xc, i).0;
+            if let Some(l) = &self.limiter {
+                l.zero_crossings(i, pre, z);
             }
         }
         Ok(())
@@ -308,12 +554,12 @@ impl SimBlock for Pid {
         let u = c.u(0);
         let f0 = self.filter_at();
         for i in 0..self.width {
-            let w = self.w(u, i);
+            let (_, v, d) = self.branches(self.w(u, i), c.xc, i);
             if self.has_i {
-                dx[i] = at(&self.ki.data, i) * w;
+                dx[i] = v;
             }
             if self.has_d {
-                dx[f0 + i] = self.filter(w, c.xc[f0 + i], i);
+                dx[f0 + i] = d;
             }
         }
         Ok(())
@@ -371,8 +617,6 @@ mod tests {
     #[test]
     fn options_of_a_later_piece_are_refused() {
         for (name, value, text) in [
-            ("LimitOutput", "on", "saturation"),
-            ("AntiWindupMode", "clamping", "anti-windup"),
             ("ExternalReset", "rising", "not supported yet"),
             ("UseFilter", "off", "not supported yet"),
         ] {

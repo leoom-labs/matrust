@@ -16,9 +16,9 @@ use crate::{
 };
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Weak, atomic::AtomicBool},
 };
 
 /// One file-type choice of a file picker: `*.csv` style patterns and a label.
@@ -174,7 +174,6 @@ pub enum DialogReply {
 #[derive(Clone, Debug, Default)]
 pub(super) struct DialogState {
     next: u32,
-    handles: BTreeSet<u32>,
     /// waitbar messages, kept between updates.
     progress: BTreeMap<u32, Vec<String>>,
     // Hidden dialog figures have no plot document or active axes.
@@ -186,12 +185,45 @@ pub(super) struct DialogState {
 #[derive(Clone, Debug)]
 struct HeadlessDialog {
     identity: ObjectIdentity,
+    window: Option<Weak<()>>,
     name: String,
     tag: String,
     properties: BTreeMap<String, Value>,
 }
 
+impl HeadlessDialog {
+    fn is_open(&self) -> bool {
+        self.window
+            .as_ref()
+            .is_none_or(|window| window.strong_count() != 0)
+    }
+}
+
 impl DialogState {
+    fn desktop_open(&self, id: u32) -> bool {
+        self.desktop.get(&id).is_some_and(HeadlessDialog::is_open)
+    }
+
+    fn remove_desktop(&mut self, id: u32) {
+        if let Some(dialog) = self.desktop.remove(&id) {
+            self.headless_ids.remove(&dialog.identity.recovery_key());
+        }
+        self.progress.remove(&id);
+    }
+
+    // A nonblocking window can close between commands. Reads observe the weak
+    // reference immediately; reclaim the bookkeeping on the next creation.
+    fn prune_closed(&mut self) {
+        self.desktop.retain(|id, dialog| {
+            if dialog.is_open() {
+                return true;
+            }
+            self.headless_ids.remove(&dialog.identity.recovery_key());
+            self.progress.remove(id);
+            false
+        });
+    }
+
     pub(super) fn headless_id(&self, handle: &GraphicsHandle) -> Option<u32> {
         if handle.kind() != GraphicsKind::Figure {
             return None;
@@ -199,6 +231,7 @@ impl DialogState {
         self.headless_ids
             .get(&handle.figure.recovery_key())
             .copied()
+            .filter(|id| self.headless.contains_key(id) || self.desktop_open(*id))
     }
 
     pub(super) fn headless_property(
@@ -211,7 +244,12 @@ impl DialogState {
             .headless
             .get(&id)
             .map(|dialog| (dialog, "off"))
-            .or_else(|| self.desktop.get(&id).map(|dialog| (dialog, "on")))?;
+            .or_else(|| {
+                self.desktop
+                    .get(&id)
+                    .filter(|dialog| dialog.is_open())
+                    .map(|dialog| (dialog, "on"))
+            })?;
         Some(dlg_get_property(dialog, visible, property, cancel))
     }
 
@@ -219,6 +257,7 @@ impl DialogState {
         self.headless
             .values()
             .chain(self.desktop.values())
+            .filter(|d| d.is_open())
             .map(|d| GraphicsHandle::figure(&d.identity))
             .collect()
     }
@@ -364,10 +403,11 @@ impl Engine {
             return None;
         }
         let id = n as u32;
-        self.dialogs.handles.contains(&id).then_some(id)
+        self.dialogs.desktop_open(id).then_some(id)
     }
 
     pub(super) fn dlg_new_handle(&mut self) -> Result<u32> {
+        self.dialogs.prune_closed();
         let id = FIRST_HANDLE
             .checked_add(self.dialogs.next)
             .ok_or("Too many dialog windows")?;
@@ -405,28 +445,34 @@ impl Engine {
         request: DialogRequest,
         out: &mut Execution,
     ) -> Result<DialogReply> {
-        self.check_cancel()?;
-        let host = self.host_io.clone();
-        if request.blocks() && host.is_some() {
-            // Output printed before the dialog appears before it.
-            self.hostio_show_output(out)?;
-        }
-        let allows_headless = matches!(
-            request,
-            DialogRequest::Message { .. } | DialogRequest::Progress { .. }
-        );
-        let reply = if let Some(host) = host {
-            host.lock()
-                .map_err(|_| "The console host failed".to_owned())?
-                .dialog(request)
-        } else {
-            DialogReply::Unsupported
-        };
-        self.check_cancel()?;
+        let allows_headless = matches!(request, DialogRequest::Progress { .. });
+        let reply = self.dlg_ask_raw(request, out)?;
         match reply {
             DialogReply::Unsupported if !allows_headless => Err(unsupported(name)),
             DialogReply::Failed(why) => Err(format!("{name}: {why}")),
             reply => Ok(reply),
+        }
+    }
+
+    /// Only the initial request creates a window. In particular, a delayed
+    /// waitbar update must not reopen a window the user has already dismissed.
+    fn dlg_open_window(
+        &self,
+        name: &str,
+        request: DialogRequest,
+    ) -> Result<(DialogReply, Option<Weak<()>>)> {
+        self.check_cancel()?;
+        let Some(host) = &self.host_io else {
+            return Ok((DialogReply::Unsupported, None));
+        };
+        let answer = host
+            .lock()
+            .map_err(|_| "The console host failed".to_owned())?
+            .open_dialog(request);
+        self.check_cancel()?;
+        match answer {
+            (DialogReply::Failed(why), _) => Err(format!("{name}: {why}")),
+            other => Ok(other),
         }
     }
 
@@ -474,7 +520,8 @@ impl Engine {
             let args = super::string_class::arguments(self, name, expressions, out)?;
             if matches!(&args[..], [Value::Text(a), Value::Text(b)] if a.eq_ignore_ascii_case("all") && (b.eq_ignore_ascii_case("hidden") || b.eq_ignore_ascii_case("force")))
             {
-                let ids: Vec<_> = self.dialogs.handles.iter().copied().collect();
+                self.dialogs.prune_closed();
+                let ids: Vec<_> = self.dialogs.desktop.keys().copied().collect();
                 for id in ids {
                     self.dlg_close(name, id, out)?;
                 }
@@ -533,7 +580,7 @@ impl Engine {
                                 && v >= 1.
                                 && v <= f64::from(u32::MAX)
                                 && (ids.contains(&(v as u32))
-                                    || self.dialogs.handles.contains(&(v as u32)))),
+                                    || self.dialogs.desktop_open(v as u32))),
                     )
                 })
                 .collect();
@@ -589,13 +636,7 @@ impl Engine {
         self.check_cancel()?;
         if !self.dialogs.close_headless(id) {
             self.dlg_ask(name, DialogRequest::Close { id }, out)?;
-            self.dialogs.handles.remove(&id);
-            if let Some(dialog) = self.dialogs.desktop.remove(&id) {
-                self.dialogs
-                    .headless_ids
-                    .remove(&dialog.identity.recovery_key());
-            }
-            self.dialogs.progress.remove(&id);
+            self.dialogs.remove_desktop(id);
         }
         Ok(())
     }
@@ -627,7 +668,8 @@ impl Engine {
                 self.dlg_message(name, args, nargout, out)
             }
             "waitbar" => self.dlg_waitbar(args, nargout, out),
-            "uiwait" | "waitfor" => self.dlg_uiwait(args, out),
+            "uiwait" => self.dlg_uiwait(args, out),
+            "waitfor" => dlg_waitfor(self, args, out),
             _ => unreachable!("dialog name {name}"),
         }
     }
@@ -1157,7 +1199,7 @@ impl Engine {
         name: &str,
         args: &[Value],
         nargout: usize,
-        out: &mut Execution,
+        _out: &mut Execution,
     ) -> Result<Vec<Value>> {
         if args.len() > 6 {
             return Err("Too many input arguments.".into());
@@ -1211,20 +1253,20 @@ impl Engine {
             text: text_lines,
             icon,
         };
-        let reply = self.dlg_ask(name, request, out)?;
+        let (reply, window) = self.dlg_open_window(name, request)?;
         if reply == DialogReply::Unsupported && nargout == 0 {
             return Ok(Vec::new());
         }
         let tag = format!("Msgbox_{title}");
-        let dialog = dlg_figure_state(self, title, tag)?;
+        let mut dialog = dlg_figure_state(self, title, tag)?;
         if reply == DialogReply::Unsupported {
             return dlg_create_hidden(self, id, dialog);
         }
+        dialog.window = window;
         self.dialogs
             .headless_ids
             .insert(dialog.identity.recovery_key(), id);
         self.dialogs.desktop.insert(id, dialog);
-        self.dialogs.handles.insert(id);
         Ok(handle_output(id, nargout))
     }
 
@@ -1304,7 +1346,13 @@ impl Engine {
             text: text_lines.clone(),
             fraction,
         };
-        let reply = self.dlg_ask("waitbar", request, out)?;
+        let reply = if existing.is_some() {
+            self.dlg_ask("waitbar", request, out)?
+        } else {
+            let (reply, window) = self.dlg_open_window("waitbar", request)?;
+            dialog.window = window;
+            reply
+        };
         if reply == DialogReply::Unsupported && existing.is_none() {
             // With no output there is no way to refer to the headless waitbar.
             if nargout == 0 {
@@ -1318,7 +1366,6 @@ impl Engine {
             self.dialogs
                 .headless_ids
                 .insert(dialog.identity.recovery_key(), id);
-            self.dialogs.handles.insert(id);
         }
         self.dialogs.desktop.insert(id, dialog);
         self.dialogs.progress.insert(id, text_lines);
@@ -1338,16 +1385,48 @@ impl Engine {
         if args.len() > 2 {
             return Err("Too many input arguments.".into());
         }
-        let timeout = match args.get(1) {
-            Some(Value::Matrix(m)) if m.len() == 1 && m.data()[0] >= 0. => Some(m.data()[0]),
-            Some(_) => return Err("The timeout must be a nonnegative scalar.".into()),
-            None => None,
-        };
-        if !self.dialogs.headless.contains_key(&id) {
-            self.dlg_ask("uiwait", DialogRequest::WaitClosed { id, timeout }, out)?;
-        }
-        Ok(Vec::new())
+        dlg_wait_closed(self, "uiwait", id, args.get(1), out)
     }
+}
+
+fn dlg_waitfor(engine: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Vec<Value>> {
+    let Some(handle) = args.first() else {
+        return Err("Not enough input arguments.".into());
+    };
+    if args.len() > 3 {
+        return Err("Too many input arguments.".into());
+    }
+    // Retain the numeric timeout extension for existing dialog scripts.
+    if args.len() == 3 || matches!(args.get(1), Some(value) if !matches!(value, Value::Matrix(_))) {
+        return Err("waitfor: waiting on a property change is not supported yet.".into());
+    }
+    let id = engine
+        .dlg_handle(handle)
+        .ok_or("waitfor needs a msgbox, errordlg, warndlg, helpdlg or waitbar handle.")?;
+    dlg_wait_closed(engine, "waitfor", id, args.get(1), out)
+}
+
+fn dlg_wait_closed(
+    engine: &mut Engine,
+    name: &str,
+    id: u32,
+    timeout: Option<&Value>,
+    out: &mut Execution,
+) -> Result<Vec<Value>> {
+    let timeout = match timeout {
+        Some(Value::Matrix(m)) if m.len() == 1 && m.data()[0] >= 0. => Some(m.data()[0]),
+        Some(_) => return Err("The timeout must be a nonnegative scalar.".into()),
+        None => None,
+    };
+    if !engine.dialogs.headless.contains_key(&id) {
+        engine.dlg_ask(name, DialogRequest::WaitClosed { id, timeout }, out)?;
+        // A timeout leaves the window open. A click drops the host's
+        // reference before the waiter resumes, including for waitbars.
+        if !engine.dialogs.desktop_open(id) {
+            engine.dialogs.remove_desktop(id);
+        }
+    }
+    Ok(Vec::new())
 }
 
 fn dlg_create_hidden(engine: &mut Engine, id: u32, dialog: HeadlessDialog) -> Result<Vec<Value>> {
@@ -1374,6 +1453,7 @@ fn dlg_figure_state(engine: &Engine, name: String, tag: String) -> Result<Headle
     }
     Ok(HeadlessDialog {
         identity: ObjectIdentity::default(),
+        window: None,
         name,
         tag,
         properties,

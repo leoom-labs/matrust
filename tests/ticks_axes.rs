@@ -267,7 +267,7 @@ fn ticks_axes_infinite_limits_figure_roundtrip() {
 fn ticks_axes_irregular_manual_labels_have_precision() {
     let e = run("plot(1:3); xticks([1 2.5 2.75]);");
     let ax = &e.figure.as_ref().unwrap().axes;
-    assert_eq!(ax.effective_tick_labels(0), ["1.00", "2.50", "2.75"]);
+    assert_eq!(ax.effective_tick_labels(0), ["1", "2.5", "2.75"]);
     let svg = e.figure.as_ref().unwrap().svg();
     assert!(svg.contains(">2.75</text>"));
 }
@@ -404,4 +404,25 @@ fn ticks_axes_layer_set_by_image_and_contourf() {
     ] {
         assert_eq!(text_value(&e, name), want, "{name}");
     }
+}
+
+#[test]
+fn ticks_axes_numeric_ruler_isa_and_named_colors() {
+    let mut e = run("plot(1:3); ax = gca; r = ax.XAxis;
+         assert(isa(r, class(r)));
+         assert(isa(r, 'matlab.graphics.axis.decorator.NumericRuler'));
+         assert(~isa(r, 'matlab.graphics.axis.decorator.DatetimeRuler'));
+         assert(isa([ax.XAxis ax.YAxis ax.ZAxis], 'matlab.graphics.axis.decorator.NumericRuler'));
+         assert(~isa(ax, 'matlab.graphics.axis.decorator.NumericRuler'));
+         r.Color = 'r';
+         assert(isequal(r.Color, [1 0 0]) && isequal(ax.XColor, [1 0 0]));
+         ax.YAxis.Color = 'green';
+         assert(isequal(ax.YAxis.Color, [0 1 0]) && isequal(ax.YColor, [0 1 0]));
+         ax.ZAxis.Color = '#336699';
+         assert(isequal(ax.ZAxis.Color, [51 102 153]/255) && isequal(ax.ZColor, [51 102 153]/255));
+         set(r, 'Color', 'b');
+         assert(isequal(r.Color, [0 0 1]) && isequal(ax.XColor, [0 0 1]));");
+    assert!(e.execute("r.Color = 'notacolor';").is_err());
+    assert!(e.execute("r.Color = [2 0 0];").is_err());
+    e.execute("assert(isequal(r.Color, [0 0 1]));").unwrap();
 }

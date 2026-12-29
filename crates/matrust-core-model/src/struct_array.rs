@@ -2,7 +2,7 @@
 //! objects; replacing an element or field copies slot pointers, never payloads.
 use crate::{
     Array, Matrix, Result,
-    containers::{LIMIT, SLOT, checked_totals, contribution, metadata_checkpoint},
+    containers::{LIMIT, SLOT, SlotWrite, checked_totals, contribution, metadata_checkpoint},
     script_containers::MAX_CELL_SLOTS,
 };
 use std::sync::{Arc, atomic::AtomicBool};
@@ -224,6 +224,27 @@ impl StructArray {
     pub fn slot_count(&self) -> usize {
         self.slots.len()
     }
+    /// Overwrite a scalar double without changing the container's cached
+    /// totals. A shared struct, shared field or shared matrix all require
+    /// an ordinary replacement, as does dropping retained coordinate data.
+    pub fn write_unique_scalar(&mut self, index: usize, value: f64) -> bool {
+        self.unique_scalar(index)
+            .is_some_and(|m| m.write_unique(&[(0, value)]))
+    }
+
+    /// Check write eligibility without clearing any metadata or changing data.
+    pub fn owns_scalar_storage(&mut self, index: usize) -> bool {
+        self.unique_scalar(index).is_some_and(Matrix::owns_storage)
+    }
+
+    fn unique_scalar(&mut self, index: usize) -> Option<&mut Matrix> {
+        let Array::Numeric(m) = Arc::get_mut(Arc::get_mut(&mut self.slots)?.get_mut(index)?)?
+        else {
+            return None;
+        };
+        (m.len() == 1 && !m.is_nd() && !m.is_gpu() && !m.has_coordinate_proof()).then_some(m)
+    }
+
     pub fn reshape(&self, rows: usize, cols: usize, cancel: &AtomicBool) -> Result<Self> {
         crate::dsp::check_cancel(cancel)?;
         if rows.checked_mul(cols) != Some(self.len()) {
@@ -305,6 +326,60 @@ impl StructArray {
             }
         }
         Self::from_slots(1, 1, names, slots, cancel)
+    }
+    /// Validate and replace a single slot only when its storage is unique.
+    /// On false the caller should use the ordinary rebuilding path.
+    pub fn write_unique_slot(
+        &mut self,
+        index: usize,
+        value: Arc<Array>,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        let Some(write) = self.plan_unique_write(index, value, cancel)? else {
+            return Ok(false);
+        };
+        crate::dsp::check_cancel(cancel)?;
+        Ok(self.commit_unique_write(write))
+    }
+    /// Plan replacing one existing slot (`element * field_count + field`) in place;
+    /// same contract as `CellArray::plan_unique_write`.
+    fn plan_unique_write(
+        &mut self,
+        index: usize,
+        value: Arc<Array>,
+        cancel: &AtomicBool,
+    ) -> Result<Option<SlotWrite>> {
+        let totals = (
+            self.bytes(),
+            self.retained_bytes(),
+            self.nodes(),
+            self.depth(),
+        );
+        match Arc::get_mut(&mut self.slots) {
+            Some(slots) => SlotWrite::plan(slots, totals, index, value, cancel),
+            None => Ok(None),
+        }
+    }
+    /// Apply a plan of this struct. False, with nothing changed, if it became shared.
+    fn commit_unique_write(&mut self, write: SlotWrite) -> bool {
+        let (Ok(bytes), Ok(retained_bytes), Ok(nodes), Ok(depth)) = (
+            u32::try_from(write.bytes),
+            u32::try_from(write.retained_bytes),
+            u32::try_from(write.nodes),
+            u32::try_from(write.depth),
+        ) else {
+            return false;
+        };
+        let Some(slot) = Arc::get_mut(&mut self.slots).and_then(|slots| slots.get_mut(write.index))
+        else {
+            return false;
+        };
+        *slot = write.value;
+        self.bytes = bytes;
+        self.retained_bytes = retained_bytes;
+        self.nodes = nodes;
+        self.depth = depth;
+        true
     }
     /// Remove a field from every element.
     pub fn without_field(&self, name: &str, cancel: &AtomicBool) -> Result<Self> {
@@ -457,6 +532,63 @@ mod tests {
                 .is_none()
         );
         assert!(one.reshape(1, 1, &cancel).unwrap().same_storage(&one));
+    }
+    #[test]
+    fn unique_scalar_writes_require_exclusive_ownership_at_every_level() {
+        let cancel = AtomicBool::new(false);
+        let mut s = StructArray::scalar_empty(&cancel)
+            .unwrap()
+            .with_field("a", Matrix::scalar(4.).into(), &cancel)
+            .unwrap();
+        let alias = s.clone();
+        assert!(!s.write_unique_scalar(0, 5.));
+        drop(alias);
+        let slot = s.get(0, 0).unwrap().clone();
+        assert!(!s.write_unique_scalar(0, 6.));
+        let Array::Numeric(m) = slot.as_ref() else {
+            unreachable!()
+        };
+        let snapshot = m.clone();
+        drop(slot);
+        assert!(!s.write_unique_scalar(0, 7.));
+        assert_eq!(snapshot.data(), &[4.]);
+        let ptr = snapshot.data().as_ptr();
+        drop(snapshot);
+        assert!(s.write_unique_scalar(0, 8.));
+        let Array::Numeric(m) = s.get(0, 0).unwrap().as_ref() else {
+            unreachable!()
+        };
+        assert_eq!(m.data().as_ptr(), ptr);
+        assert_eq!(m.data(), &[8.]);
+    }
+    #[test]
+    fn unique_slot_writes_keep_exact_totals_and_leave_aliases_alone() {
+        let cancel = AtomicBool::new(false);
+        let names = vec!["a".to_owned(), "bc".to_owned()];
+        let mut s = StructArray::filled_empty(1, 3, names, &cancel).unwrap();
+        let child: Arc<Array> = Arc::new(s.clone().into());
+        for value in [child, Arc::new(Matrix::filled(2, 5, 1.).unwrap().into())] {
+            let write = s
+                .plan_unique_write(3, value.clone(), &cancel)
+                .unwrap()
+                .or_else(|| {
+                    // The first child shares the storage it is written into.
+                    s = s.select(1, 3, &[0, 1, 2], &cancel).unwrap();
+                    s.plan_unique_write(3, value.clone(), &cancel).unwrap()
+                })
+                .unwrap();
+            assert!(s.commit_unique_write(write));
+            assert!(Arc::ptr_eq(s.get(1, 1).unwrap(), &value));
+            let fresh = s.select(1, 3, &[0, 1, 2], &cancel).unwrap();
+            assert_eq!(
+                (s.bytes, s.retained_bytes, s.nodes, s.depth),
+                (fresh.bytes, fresh.retained_bytes, fresh.nodes, fresh.depth)
+            );
+        }
+        let alias = s.clone();
+        let value: Arc<Array> = Arc::new(Matrix::scalar(1.).into());
+        assert!(s.plan_unique_write(0, value, &cancel).unwrap().is_none());
+        assert!(alias.get(0, 0).unwrap().is_empty());
     }
     #[test]
     fn selection_rejects_oversized_slot_counts_before_allocating() {

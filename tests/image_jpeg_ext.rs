@@ -830,3 +830,79 @@ fn dump() {
         .unwrap();
     }
 }
+
+#[test]
+fn a_cut_off_file_reads_with_a_warning() {
+    const ID: &str = "MATLAB:imagesci:jpg:libraryMessage";
+    let (mut e, dir, _) = session();
+    run(
+        &mut e,
+        "imwrite(S_c8, 'whole.jpg'); lastwarn('');
+         A = imread('whole.jpg'); [text, id] = lastwarn;",
+    );
+    assert_eq!((text_of(&mut e, "text"), text_of(&mut e, "id")).0, "");
+    let bytes = fs::read(dir.path().join("whole.jpg")).unwrap();
+    let scan = bytes.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+    // Inside the picture data, and only without the end-of-image marker.
+    for len in [scan + (bytes.len() - scan) * 2 / 3, bytes.len() - 2] {
+        fs::write(dir.path().join("cut.jpg"), &bytes[..len]).unwrap();
+        for read in ["B = imread('cut.jpg')", "B = importdata('cut.jpg')"] {
+            run(
+                &mut e,
+                &format!("lastwarn(''); {read}; [text, id] = lastwarn;"),
+            );
+            assert_eq!(text_of(&mut e, "id"), ID, "{read}");
+            assert!(text_of(&mut e, "text").contains("ends before"), "{read}");
+            // The picture keeps its size and its first rows.
+            assert_eq!(
+                num_vec(
+                    &mut e,
+                    "isequal(size(A), size(B)) && isequal(A(1,1,:), B(1,1,:))"
+                ),
+                [1.]
+            );
+        }
+    }
+    // The warning can be switched off by its identifier.
+    run(
+        &mut e,
+        &format!(
+            "on = evalc('B = imread(''cut.jpg'');'); warning('off', '{ID}');
+             off = evalc('B = imread(''cut.jpg'');'); warning('on', '{ID}');"
+        ),
+    );
+    assert!(text_of(&mut e, "on").contains("ends before"));
+    assert_eq!(text_of(&mut e, "off"), "");
+}
+
+/// Every JPEG among the fixtures is whole: none may warn.
+#[test]
+fn whole_files_read_without_a_warning() {
+    fn collect(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect(&path, found);
+            } else if path.extension().is_some_and(|x| x == "jpg" || x == "jpeg") {
+                found.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    collect(
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures")),
+        &mut files,
+    );
+    assert!(files.len() >= 20, "{}", files.len());
+    let mut e = Engine::default();
+    for path in &files {
+        run(
+            &mut e,
+            &format!(
+                "lastwarn(''); A = imread('{}'); text = lastwarn;",
+                quote(path)
+            ),
+        );
+        assert_eq!(text_of(&mut e, "text"), "", "{}", path.display());
+    }
+}

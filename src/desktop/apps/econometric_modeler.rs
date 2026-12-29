@@ -1,8 +1,8 @@
 //! Clean-room series preparation and diagnostics on the ordinary app framework.
 //! The engine runs transforms, diagnostics, estimates and forecasts off the UI thread.
 use super::{App, AppKind, Host, Outputs, Request, Runner, Snapshot, field, name_field, short};
+use crate::egui;
 use crate::{theme::ThemedScrollArea, toolkits::Action};
-use eframe::egui;
 use matrust::{Array, Matrix};
 use std::sync::{Arc, Mutex};
 
@@ -177,6 +177,8 @@ pub struct EconometricModeler {
     edit_result: Option<Result<(), String>>,
     clear_requested: bool,
     stop_requested: bool,
+    /// Counts the cleared sessions.
+    session: u64,
 }
 impl Default for EconometricModeler {
     fn default() -> Self {
@@ -211,10 +213,20 @@ impl Default for EconometricModeler {
             edit_result: None,
             clear_requested: false,
             stop_requested: false,
+            session: 0,
         }
     }
 }
 impl EconometricModeler {
+    /// The key of the view of the plots that show `values`: other values, and
+    /// another series, model or session, start with the whole plot.
+    fn plot_view(&self, values: impl Iterator<Item = f64>) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::hash::DefaultHasher::new();
+        (self.session, self.selected, self.selected_model).hash(&mut hash);
+        values.for_each(|v| v.to_bits().hash(&mut hash));
+        format!("{:x}", hash.finish())
+    }
     fn check_versions(&self, ws: &Snapshot) -> Result<(), String> {
         for (name, version) in &self.versions {
             let same = self
@@ -662,7 +674,22 @@ impl App for EconometricModeler {
             .show_themed(ui, |ui| {
                 if let Some(s) = v.series.get(self.selected) {
                     ui.label(self.plan.series[self.selected].label());
-                    line_plot(ui, "econ_series_plot", "Observation", &s.points, &[], 180.);
+                    let view = self.plot_view(s.points.iter().map(|p| p[1]));
+                    app_plot(
+                        ui,
+                        "econ_series_plot",
+                        &view,
+                        ["Observation", ""],
+                        180.,
+                        |p, plot| {
+                            // Split at missing observations so the plot preserves gaps.
+                            for segment in s.points.split(|p| !p[1].is_finite()) {
+                                plot.line(
+                                    egui_plot::Line::new("Value", segment.to_vec()).color(p.accent),
+                                );
+                            }
+                        },
+                    );
                 }
                 if let Some(d) = &v.diagnostics {
                     if d.series == self.selected {
@@ -672,12 +699,8 @@ impl App for EconometricModeler {
                                 ("PACF", &d.pacf, &d.pacf_lags, &d.pacf_bounds),
                             ]) {
                                 ui.label(label);
-                                let points = lags
-                                    .iter()
-                                    .zip(values)
-                                    .map(|(x, y)| [*x, *y])
-                                    .collect::<Vec<_>>();
-                                line_plot(ui, label, "Lag", &points, bounds, 160.);
+                                let view = self.plot_view(values.iter().copied());
+                                correlogram(ui, label, &view, lags, values, bounds);
                             }
                         });
                     } else {
@@ -735,12 +758,12 @@ impl App for EconometricModeler {
     fn names_ui(&mut self, ui: &mut egui::Ui, ws: &Snapshot) {
         name_field(ui, "Results struct", &mut self.name, ws);
         super::expression_message(ui, checked_name(&self.name));
-        if self.plan.roots().contains(&self.name) {
-            super::expression_message(
-                ui,
-                Err("Results name must differ from source variables".into()),
-            );
-        }
+        let own = if self.plan.roots().contains(&self.name) {
+            Err("Results name must differ from source variables".into())
+        } else {
+            Ok(())
+        };
+        super::expression_message(ui, own);
         super::expression_message(ui, self.check_versions(ws));
         if !self.plan.models.is_empty() {
             for (label, name) in [
@@ -774,43 +797,73 @@ impl App for EconometricModeler {
     fn summary(&self) -> Option<String> {
         self.current.as_ref().map(|v| {
             format!(
-                "Econometric Modeler: {} series, {} retained tests, {} models",
+                "Econometric Modeler: {} series, {}, {}",
                 v.series.len(),
-                v.tests.len(),
-                v.models.len()
+                super::count(v.tests.len(), "retained test"),
+                super::count(v.models.len(), "model")
             )
         })
     }
 }
 
-fn line_plot(
+/// A plot in a page that scrolls. The wheel over it moves the page; only a drag,
+/// Ctrl with the wheel and a box change the plot, and Reset view undoes them.
+/// `view` names what is shown: for another one the plot starts whole.
+fn app_plot<'a>(
     ui: &mut egui::Ui,
     id: &str,
-    x: &str,
-    points: &[[f64; 2]],
-    bounds: &[f64],
+    view: &str,
+    [x, y]: [&str; 2],
     height: f32,
+    add: impl FnOnce(&'static crate::tokens::Palette, &mut egui_plot::PlotUi<'a>) + 'a,
 ) {
+    use crate::response_plot;
     let p = crate::tokens::palette(ui.ctx());
-    egui_plot::Plot::new(id)
-        .height(height)
-        .x_axis_label(x)
-        .show(ui, |plot| {
-            // Split at missing observations so the plot preserves gaps.
-            for segment in points
-                .split(|p| !p[1].is_finite())
-                .filter(|s| !s.is_empty())
-            {
-                plot.line(egui_plot::Line::new(id, segment.to_vec()).color(p.accent));
-            }
-            for b in bounds.iter().filter(|b| b.is_finite()) {
-                plot.hline(
-                    egui_plot::HLine::new("Bound", *b)
-                        .color(p.text_muted)
-                        .style(egui_plot::LineStyle::dashed_dense()),
-                );
-            }
-        });
+    let chart = response_plot::Chart {
+        id,
+        view,
+        height,
+        x_label: x,
+        y_label: y,
+        x_range: [0.; 2],
+        y_axis: response_plot::YAxis::Data,
+    };
+    response_plot::show(
+        ui,
+        &chart,
+        |plot| response_plot::close_numbers(plot.show_background(true), x, y),
+        move |plot| add(p, plot),
+    );
+}
+
+/// Correlations as separate stems from zero, for there is nothing between two
+/// lags, and the confidence bounds as lines.
+fn correlogram(
+    ui: &mut egui::Ui,
+    name: &str,
+    view: &str,
+    lags: &[f64],
+    values: &[f64],
+    bounds: &[f64],
+) {
+    app_plot(ui, name, view, ["Lag", ""], 160., |p, plot| {
+        plot.hline(
+            egui_plot::HLine::new("Zero", 0.)
+                .color(p.text_muted)
+                .width(1.),
+        );
+        let points = lags.iter().zip(values);
+        let points = points.filter(|(lag, value)| lag.is_finite() && value.is_finite());
+        let points = points.map(|(lag, value)| [*lag, *value]).collect();
+        crate::response_plot::strong_stems(plot, name, p.accent, points);
+        for b in bounds.iter().filter(|b| b.is_finite()) {
+            plot.hline(
+                egui_plot::HLine::new("Bound", *b)
+                    .color(p.text_muted)
+                    .style(egui_plot::LineStyle::dashed_dense()),
+            );
+        }
+    });
 }
 
 pub(crate) fn start_work(
@@ -823,6 +876,8 @@ pub(crate) fn start_work(
         Ok(()) => {
             host.run_error = None;
             host.delivered = None;
+            // The note of an earlier export says nothing about the new result.
+            host.message.clear();
             host.refresh(ctx, ws);
         }
         Err(error) => host.run_error = Some(error),
@@ -843,7 +898,10 @@ pub(crate) fn show(
     }
     if std::mem::take(&mut host.app.clear_requested) {
         stop(host);
-        host.app = EconometricModeler::default();
+        host.app = EconometricModeler {
+            session: host.app.session + 1,
+            ..Default::default()
+        };
         host.run_error = None;
         host.script_error = None;
         host.delivered = None;

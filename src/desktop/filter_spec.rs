@@ -225,14 +225,24 @@ pub struct Spec {
     pub amps: String,
     pub weights: String,
     pub structure: Structure,
+    /// Which of cutoff, Fpass and Fstop the user typed; the others may follow.
+    typed: [bool; 3],
+    /// Method and order of the family (IIR, FIR) that is not selected.
+    other_family: Option<(Method, usize)>,
 }
+/// The order every method accepts; the designer opens with it.
+const START_ORDER: usize = 20;
+/// The highest order `firpm` designs.
+const MAX_FIRPM_ORDER: usize = 256;
+/// The highest order the minimum-order search tries for a Kaiser window.
+const MAX_WINDOW_ORDER: usize = 4096;
 impl Default for Spec {
     fn default() -> Self {
         let mut spec = Self {
             response: Response::Lowpass,
             method: Method::Equiripple,
             minimum: true,
-            order: 20,
+            order: START_ORDER,
             units: Units::Hz,
             fs: 48000.,
             fc: [0.; 2],
@@ -250,6 +260,8 @@ impl Default for Spec {
             amps: String::new(),
             weights: String::new(),
             structure: Structure::Sos,
+            typed: [false; 3],
+            other_family: None,
         };
         spec.reset_frequencies();
         spec
@@ -297,6 +309,9 @@ impl Spec {
     }
     pub fn set_method(&mut self, method: Method) {
         if self.response.methods().contains(&method) {
+            if method.iir() != self.method.iir() {
+                self.other_family = Some((self.method, self.order));
+            }
             self.method = method;
         }
     }
@@ -305,14 +320,30 @@ impl Spec {
         let m = self.response.methods();
         (m.iter().any(|m| m.iir()), m.iter().any(|m| !m.iir()))
     }
-    /// Switch to the first method of the other family; no-op when the
-    /// family is already selected or the response has none of it.
+    /// Switch to the other family, with the method and order it had last. The
+    /// first time that is Butterworth or Equiripple. No-op when the family is
+    /// already selected or the response has none of it.
     pub fn set_family(&mut self, iir: bool) {
         if self.method.iir() == iir {
             return;
         }
-        if let Some(&m) = self.response.methods().iter().find(|m| m.iir() == iir) {
-            self.set_method(m);
+        let offered = |m: Method| m.iir() == iir && self.response.methods().contains(&m);
+        let last = self.other_family.filter(|(m, _)| offered(*m));
+        let method = last
+            .map(|(m, _)| m)
+            .or_else(|| offered(Method::Equiripple).then_some(Method::Equiripple))
+            .or_else(|| {
+                self.response
+                    .methods()
+                    .iter()
+                    .copied()
+                    .find(|m| offered(*m))
+            });
+        if let Some(method) = method {
+            self.set_method(method);
+            if let Some((_, order)) = last {
+                self.order = order;
+            }
         }
     }
     pub fn set_units(&mut self, units: Units) {
@@ -336,6 +367,135 @@ impl Spec {
             self.freqs = format_vector(&values.iter().map(|v| v * scale).collect::<Vec<_>>());
         }
         self.units = units;
+    }
+    /// Repairs what an edit left behind; `before` is the spec before it. A
+    /// value that was hidden cannot be corrected by the user, so when it comes
+    /// into view it must fit the rate and the other limits. A value in view is
+    /// the user's own and stays, with its message if it is wrong.
+    pub fn settle(&mut self, before: &Self) {
+        const EDGES: [Field; 3] = [Field::Fc, Field::Fpass, Field::Fstop];
+        let (old, new) = (before.fields(), self.fields());
+        let bad = |spec: &Self, field: Field| spec.problems().iter().any(|(f, _)| *f == field);
+        if self.order == before.order && bad(self, Field::Order) && !bad(before, Field::Order) {
+            let (_, high) = self.order_range();
+            self.order = if self.order > high {
+                START_ORDER
+            } else {
+                self.order + 1 // an even order is needed
+            };
+        }
+        if self.response != before.response {
+            self.typed = [false; 3]; // the frequencies started again
+            return;
+        }
+        if self.units == before.units {
+            for (k, field) in EDGES.into_iter().enumerate() {
+                self.typed[k] |= old.contains(&field) && self.edge(k) != before.edge(k);
+            }
+        }
+        if !self.response.classic() {
+            return;
+        }
+        // The visible values that are in range say where the others belong.
+        let known: Vec<usize> = (0..3)
+            .filter(|&k| old.contains(&EDGES[k]) && self.edge_in_range(k))
+            .collect();
+        let typed = known.iter().any(|&k| self.typed[k]);
+        let revealed: Vec<usize> = (0..3)
+            .filter(|&k| new.contains(&EDGES[k]) && !old.contains(&EDGES[k]))
+            .collect();
+        let misfit = !self.edge_order_holds(&new, &EDGES);
+        for &k in &revealed {
+            if !self.edge_in_range(k) || misfit || (typed && !self.typed[k]) {
+                self.place_edge(k, &known);
+            }
+        }
+    }
+    /// Cutoff, Fpass or Fstop by its place in `typed`.
+    fn edge(&self, k: usize) -> [f64; 2] {
+        [self.fc, self.fpass, self.fstop][k]
+    }
+    fn edge_in_range(&self, k: usize) -> bool {
+        let nyquist = self.nyquist();
+        let v = self.edge(k);
+        let inside = |f: f64| f > 0. && f < nyquist;
+        if self.response.two_edges() {
+            inside(v[0]) && inside(v[1]) && v[0] < v[1]
+        } else {
+            inside(v[0])
+        }
+    }
+    /// The visible Fpass and Fstop lie on the right sides of each other.
+    fn edge_order_holds(&self, fields: &[Field], edges: &[Field; 3]) -> bool {
+        if !(fields.contains(&edges[1]) && fields.contains(&edges[2])) {
+            return true;
+        }
+        let count = if self.response.two_edges() { 2 } else { 1 };
+        (0..count).all(|e| {
+            let (pass, stop) = (self.fpass[e], self.fstop[e]);
+            if self.stop_above(e) {
+                pass < stop
+            } else {
+                stop < pass
+            }
+        })
+    }
+    /// The stopband lies above the passband at edge `e`.
+    fn stop_above(&self, e: usize) -> bool {
+        match self.response {
+            Response::Highpass => false,
+            Response::Bandpass => e == 1,
+            Response::Bandstop => e == 0,
+            _ => true,
+        }
+    }
+    /// Sets value `k` (cutoff, Fpass or Fstop) from the values in `known`: the
+    /// cutoff halfway between the limits, a limit at the same share of the
+    /// free band beside its neighbour as in the designer's own defaults
+    /// (0.4, 0.45 and 0.5 of Nyquist). Without any, those defaults.
+    fn place_edge(&mut self, k: usize, known: &[usize]) {
+        let mut defaults = self.clone();
+        defaults.reset_frequencies();
+        let count = if self.response.two_edges() { 2 } else { 1 };
+        let mut value = defaults.edge(k);
+        for (e, value) in value.iter_mut().enumerate().take(count) {
+            // The far end of the free band on the low and high side of edge e.
+            let ends = |v: [f64; 2]| {
+                let middle = (v[0] + v[1]) / 2.;
+                match (count, e) {
+                    (1, _) => (0., self.nyquist()),
+                    (_, 0) => (0., middle),
+                    _ => (middle, self.nyquist()),
+                }
+            };
+            // Share of the way from `from` toward the stopband or passband side.
+            let toward = |from: [f64; 2], stop: bool, share: f64| {
+                let (low, high) = ends(from);
+                let end = if stop == self.stop_above(e) {
+                    high
+                } else {
+                    low
+                };
+                round_between(from[e] + (end - from[e]) * share, from[e], end)
+            };
+            let has = |k: usize| known.contains(&k);
+            *value = match k {
+                0 if has(1) && has(2) => (self.fpass[e] + self.fstop[e]) / 2.,
+                0 if has(1) => toward(self.fpass, true, 1. / 12.),
+                0 if has(2) => toward(self.fstop, false, 0.1),
+                1 if has(2) => toward(self.fstop, false, 0.2),
+                1 if has(0) => toward(self.fc, false, 1. / 9.),
+                2 if has(1) => toward(self.fpass, true, 1. / 6.),
+                2 if has(0) => toward(self.fc, true, 1. / 11.),
+                _ => *value,
+            };
+        }
+        match k {
+            0 => self.fc = value,
+            1 => self.fpass = value,
+            _ => self.fstop = value,
+        }
+        self.typed[k] = false;
     }
     /// Defaults as fractions of Nyquist, in the current units.
     pub fn reset_frequencies(&mut self) {
@@ -429,6 +589,14 @@ impl Spec {
         f
     }
 
+    /// Lowest and highest order of the method.
+    fn order_range(&self) -> (usize, usize) {
+        match self.method {
+            Method::Bessel => (1, 25),
+            m if m.iir() => (1, 40),
+            _ => (2, 2000),
+        }
+    }
     /// Plain messages, one per offending field; empty when the spec designs.
     pub fn problems(&self) -> Vec<(Field, String)> {
         let mut out = Vec::new();
@@ -444,11 +612,7 @@ impl Spec {
             return out;
         }
         if has(Field::Order) {
-            let (lo, hi) = match self.method {
-                Method::Bessel => (1, 25),
-                m if m.iir() => (1, 40),
-                _ => (2, 2000),
-            };
+            let (lo, hi) = self.order_range();
             if !(lo..=hi).contains(&self.order) {
                 out.push((Field::Order, format!("Order must be {lo} to {hi}")));
             } else if !self.method.iir()
@@ -759,12 +923,19 @@ impl Spec {
                 );
             }
             Method::Bessel => {
-                // Analog prototype, then the bilinear transform matched at Fc.
+                // At its own frequency besself is more than 3 dB down; the
+                // script scales it so that Fc is the -3 dB point. Then the
+                // bilinear transform matched at Fc.
                 if !hz {
                     let _ = writeln!(s, "Fs = 2;  % normalized: Nyquist = 1");
                 }
-                let _ = writeln!(s, "Fc = {};  % {unit_note}", fmt(self.fc[0]));
-                let _ = writeln!(s, "[z, p, k] = besself({order}, 2*pi*Fc);");
+                let _ = writeln!(s, "Fc = {};  % {unit_note}, -3 dB", fmt(self.fc[0]));
+                let _ = writeln!(s, "[z, p, k] = besself({order}, 1);");
+                let _ = writeln!(
+                    s,
+                    "W3 = fzero(@(w) k/abs(prod(1i*w - p)) - sqrt(0.5), [0 2]);  % its -3 dB point"
+                );
+                let _ = writeln!(s, "[z, p, k] = besself({order}, 2*pi*Fc/W3);  clear W3");
                 let _ = writeln!(s, "[z, p, k] = bilinear(z, p, k, Fs, Fc);");
             }
             Method::NotchIir => {
@@ -798,7 +969,12 @@ impl Spec {
                     // fir1 needs an even order when the gain at Nyquist is 1.
                     s.push_str("n = n + rem(n, 2);  % even order: gain 1 at Nyquist\n");
                 }
-                let _ = writeln!(s, "b = fir1(n, Wn, ftype, kaiser(n + 1, beta), 'noscale');");
+                self.raise_order(
+                    &mut s,
+                    "kaiserord",
+                    "b = fir1(n, Wn, ftype, kaiser(n + 1, beta), 'noscale');",
+                    MAX_WINDOW_ORDER,
+                );
             }
             Method::Window => {
                 let _ = writeln!(s, "Fc = {};  % {unit_note}", edges(&self.fc));
@@ -833,7 +1009,12 @@ impl Spec {
                         "n = n + rem(n, 2);  % highpass/bandstop need an even order"
                     );
                 }
-                let _ = writeln!(s, "b = firpm(n, fo, ao, w);");
+                self.raise_order(
+                    &mut s,
+                    "firpmord",
+                    "b = firpm(n, fo, ao, w);",
+                    MAX_FIRPM_ORDER,
+                );
             }
             Method::Equiripple | Method::LeastSquares | Method::FrequencySampling => {
                 let call = match self.method {
@@ -909,6 +1090,70 @@ impl Spec {
             s.push_str("a = 1;\n");
         }
         Ok(s)
+    }
+    /// Script lines that design with rising order `n` until the filter keeps
+    /// both limits: the order functions only estimate it, some orders too low.
+    /// The helpers have names a workspace hardly uses and are cleared.
+    fn raise_order(&self, s: &mut String, estimate: &str, design: &str, limit: usize) {
+        let scale = if self.units == Units::Hz {
+            "/(Fs/2)"
+        } else {
+            ""
+        };
+        let below = |f: f64| format!("fgrid <= {}{scale}", fmt(f));
+        let above = |f: f64| format!("fgrid >= {}{scale}", fmt(f));
+        let (p, q) = (self.fpass, self.fstop);
+        let (pass, stop) = match self.response {
+            Response::Lowpass => (below(p[0]), above(q[0])),
+            Response::Highpass => (above(p[0]), below(q[0])),
+            Response::Bandpass => (
+                format!("{} & {}", above(p[0]), below(p[1])),
+                format!("{} | {}", below(q[0]), above(q[1])),
+            ),
+            _ => (
+                format!("{} | {}", below(p[0]), above(p[1])),
+                format!("{} & {}", above(q[0]), below(q[1])),
+            ),
+        };
+        let edges = self.kaiser_bands().0;
+        let step = if matches!(self.response, Response::Highpass | Response::Bandstop) {
+            2
+        } else {
+            1
+        };
+        // At least 8 points on every ripple.
+        let points = if 8 * limit > 8192 {
+            "max(8192, 8*n)"
+        } else {
+            "8192"
+        };
+        let _ = write!(
+            s,
+            "% {estimate} only estimates the order: raise it until both limits hold.\n\
+             fgrid = unique([linspace(0, 1, {points}), {edges}{scale}]);\n\
+             inpass = {pass};  instop = {stop};\n\
+             while true\n\
+             \x20   if n > {limit}, error('{}'); end\n\
+             \x20   {design}\n\
+             \x20   Hgrid = reshape(abs(freqz(b, 1, pi*fgrid)), 1, []);\n\
+             \x20   if all(abs(Hgrid(inpass) - 1) <= dpass) && all(Hgrid(instop) <= dstop), break; end\n\
+             \x20   n = n + {step};\n\
+             end\n\
+             clear fgrid inpass instop Hgrid\n",
+            self.no_order_message(limit),
+        );
+    }
+    /// What the user reads when the limits need more than the highest order.
+    fn no_order_message(&self, limit: usize) -> String {
+        let way_out = if self.method == Method::Equiripple {
+            "Move Fpass and Fstop apart, lower Astop, or use Window."
+        } else {
+            "Move Fpass and Fstop apart or lower Astop."
+        };
+        format!(
+            "{} needs an order above {limit} for these limits. {way_out}",
+            self.method.label()
+        )
     }
     /// The design script followed by filtering workspace signal `input`
     /// into `y` (`filtfilt` for zero phase), and a plot of the result.
@@ -1031,6 +1276,15 @@ pub struct MaskBand {
     pub db: Option<f64>,
 }
 
+/// `x` with four significant digits when that still lies between the ends.
+fn round_between(x: f64, a: f64, b: f64) -> f64 {
+    let rounded = format!("{x:.3e}").parse().unwrap_or(x);
+    if rounded > a.min(b) && rounded < a.max(b) {
+        rounded
+    } else {
+        x
+    }
+}
 /// Shortest text that reads back as the same number.
 pub fn fmt(x: f64) -> String {
     if x == x.trunc() && x.abs() < 1e15 {
@@ -1081,10 +1335,14 @@ impl Coefficients {
                 let trim = |v: &[f64]| v.iter().rposition(|x| *x != 0.).unwrap_or(0);
                 trim(b).max(trim(a))
             }
-            Self::Sos { sos, .. } => sos
-                .iter()
-                .map(|s| if s[2] != 0. || s[5] != 0. { 2 } else { 1 })
-                .sum(),
+            // The larger of the summed numerator and denominator degrees, as
+            // filtord counts: zp2sos pairs a single real pole with two zeros.
+            Self::Sos { sos, .. } => {
+                let degree = |c: &[f64]| c.iter().rposition(|x| *x != 0.).unwrap_or(0);
+                let sum = |from: usize| sos.iter().map(|s| degree(&s[from..from + 3])).sum();
+                let (zeros, poles): (usize, usize) = (sum(0), sum(3));
+                zeros.max(poles)
+            }
         }
     }
 }
@@ -1096,7 +1354,9 @@ pub fn sos_matrix(sos: &[[f64; 6]]) -> matrust::Result<matrust::Matrix> {
 
 /// Run the spec's script in `engine` and read the coefficients back.
 pub fn design(spec: &Spec, engine: &mut matrust::Engine) -> matrust::Result<Coefficients> {
-    engine.execute(&spec.script()?)?;
+    engine
+        .execute(&spec.script()?)
+        .map_err(|e| without_position(&e))?;
     let get = |name: &str| {
         engine
             .variables
@@ -1105,18 +1365,7 @@ pub fn design(spec: &Spec, engine: &mut matrust::Engine) -> matrust::Result<Coef
             .ok_or_else(|| format!("The design script did not set '{name}'"))
     };
     if spec.outputs()[0] == "sos" {
-        let (sos, g) = (get("sos")?, get("g")?);
-        if sos.cols() != 6 || sos.rows() == 0 {
-            return Err("The design returned no second-order sections".into());
-        }
-        let rows = sos.rows();
-        let sections = (0..rows)
-            .map(|r| std::array::from_fn(|c| sos.data()[c * rows + r]))
-            .collect();
-        Ok(Coefficients::Sos {
-            sos: sections,
-            g: g.as_scalar()?,
-        })
+        sections(engine)
     } else {
         let (b, a) = (get("b")?, get("a")?);
         if b.data().iter().chain(a.data()).any(|v| !v.is_finite()) {
@@ -1127,6 +1376,48 @@ pub fn design(spec: &Spec, engine: &mut matrust::Engine) -> matrust::Result<Coef
             a: a.data().to_vec(),
         })
     }
+}
+/// The design of the last `design` call as sections, when it is an IIR design
+/// in direct form that came from zeros and poles. Sections keep the response
+/// that the coefficients of a high order lose to rounding.
+pub fn design_sections(spec: &Spec, engine: &mut matrust::Engine) -> Option<Coefficients> {
+    if !spec.method.iir() || spec.method == Method::NotchIir || spec.structure == Structure::Sos {
+        return None;
+    }
+    engine.execute("[sos, g] = zp2sos(z, p, k);").ok()?;
+    sections(engine).ok()
+}
+/// An engine message without its "Line 10, column 5: ": the script it points
+/// into is not in view.
+pub(crate) fn without_position(error: &str) -> String {
+    error
+        .strip_prefix("Line ")
+        .and_then(|rest| rest.split_once(": "))
+        .filter(|(place, _)| !place.contains(|c: char| c.is_alphabetic() && !"column".contains(c)))
+        .map_or(error, |(_, text)| text)
+        .to_owned()
+}
+/// Reads `sos` and `g`.
+fn sections(engine: &matrust::Engine) -> matrust::Result<Coefficients> {
+    let get = |name: &str| {
+        engine
+            .variables
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("The design script did not set '{name}'"))
+    };
+    let (sos, g) = (get("sos")?, get("g")?);
+    if sos.cols() != 6 || sos.rows() == 0 {
+        return Err("The design returned no second-order sections".into());
+    }
+    let rows = sos.rows();
+    let sections = (0..rows)
+        .map(|r| std::array::from_fn(|c| sos.data()[c * rows + r]))
+        .collect();
+    Ok(Coefficients::Sos {
+        sos: sections,
+        g: g.as_scalar()?,
+    })
 }
 
 #[cfg(test)]

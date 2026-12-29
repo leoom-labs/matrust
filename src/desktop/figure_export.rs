@@ -684,7 +684,7 @@ impl Workspace {
         match action {
             Action::None => {}
             Action::ChooseFolder => {
-                if let Some(path) = rfd::FileDialog::new()
+                if let Some(path) = crate::file_dialogs::FileDialog::new()
                     .set_directory(&self.folder)
                     .pick_folder()
                 {
@@ -698,7 +698,7 @@ impl Workspace {
             }
             Action::Stop => self.worker.cancel.store(true, Ordering::Relaxed),
             Action::ChoosePath => {
-                if let Some(path) = rfd::FileDialog::new()
+                if let Some(path) = crate::file_dialogs::FileDialog::new()
                     .set_directory(&self.folder)
                     .add_filter(
                         dialog.settings.format.label(),

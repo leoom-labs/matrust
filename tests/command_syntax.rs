@@ -326,3 +326,132 @@ fn pause_number_words_return() {
     e.execute("pause 0.5").unwrap();
     assert!(start.elapsed() >= std::time::Duration::from_millis(400));
 }
+
+#[test]
+fn repeated_text_observes_workspace_changes_and_document_mode() {
+    use matrust::Matrix;
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path());
+    let text = "myfn -1";
+    e.execute(text).unwrap();
+    assert!(e.contains_array("captured"));
+    e.variables.insert("myfn".into(), Matrix::scalar(7.));
+    e.execute(text).unwrap();
+    assert_eq!(e.variables["ans"].data(), &[6.]);
+    // A document lexes this as a command. Indexing the shadowing numeric
+    // variable with the resulting text argument must fail on both runs.
+    for _ in 0..2 {
+        let error = e.execute_script(text).unwrap_err();
+        assert!(error.contains("Index must be an integer"), "{error}");
+    }
+    e.execute(text).unwrap();
+    assert_eq!(e.variables["ans"].data(), &[6.]);
+    e.variables.remove("myfn");
+    e.execute(text).unwrap();
+    assert!(!e.variables.contains_key("ans"));
+}
+
+#[test]
+fn repeated_scripts_use_current_values_limits_and_file_definitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path());
+    let file = dir.path().join("increment.m");
+    let text = "x=increment(x);";
+    e.execute("x=10;").unwrap();
+    for step in [1, 2, 3] {
+        std::fs::write(
+            &file,
+            format!("function v=increment(v)\nv=v+{step};\nend\n"),
+        )
+        .unwrap();
+        e.execute(text).unwrap();
+    }
+    assert_eq!(e.variables["x"].data(), &[16.]);
+    let mut limits = e.limits_active();
+    limits.evaluation_units = Some(0);
+    e.limits_set(limits);
+    let error = e.execute(text).unwrap_err();
+    assert!(error.contains("evaluation budget"), "{error}");
+    assert_eq!(e.variables["x"].data(), &[16.]);
+    e.limits_set(Default::default());
+    e.execute(text).unwrap();
+    assert_eq!(e.variables["x"].data(), &[19.]);
+}
+
+#[test]
+fn repeated_builtin_observes_added_replaced_and_removed_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path());
+    e.execute("x=[1 2]; h=[2 3];").unwrap();
+    let text = "y=conv(x,h);";
+    let m = dir.path().join("conv.m");
+    let mr = dir.path().join("conv.mr");
+    e.execute(text).unwrap();
+    assert_eq!(e.variables["y"].data(), &[2., 7., 6.]);
+    std::fs::write(&m, "function y=conv(x,h)\ny=x+h;\nend\n").unwrap();
+    e.execute(text).unwrap();
+    assert_eq!(e.variables["y"].data(), &[3., 5.]);
+    std::fs::write(&mr, "function y=conv(x,h)\ny=x-h;\nend\n").unwrap();
+    e.execute(text).unwrap();
+    assert_eq!(e.variables["y"].data(), &[-1., -1.]);
+    std::fs::remove_file(mr).unwrap();
+    std::fs::write(&m, "function y=conv(x,h)\ny=missing_fn(x);\nend\n").unwrap();
+    assert!(e.execute(text).is_err());
+    std::fs::remove_file(m).unwrap();
+    e.execute(text).unwrap();
+    assert_eq!(e.variables["y"].data(), &[2., 7., 6.]);
+}
+
+/// `~` begins a file argument, never an operator between two values.
+#[test]
+fn a_tilde_begins_a_folder_name() {
+    let words = |source| {
+        let mut all = calls(source);
+        assert_eq!(all.len(), 1, "{source}");
+        all.remove(0)
+            .unwrap_or_else(|| panic!("{source}: not a command"))
+    };
+    let call = |name: &str, args: &[&str]| {
+        (
+            name.to_string(),
+            args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(words("cd ~"), call("cd", &["~"]));
+    assert_eq!(words("cd ~/rover;"), call("cd", &["~/rover"]));
+    assert_eq!(words("ls ~/rover % list"), call("ls", &["~/rover"]));
+    assert_eq!(
+        words("copyfile a.m ~/rover"),
+        call("copyfile", &["a.m", "~/rover"])
+    );
+    // A comparison with a variable stays one.
+    assert_eq!(calls("cd = 3; cd ~= 3"), [None, None]);
+}
+
+/// MATLAB on Linux and macOS: `~` is the home folder (public page of `cd`).
+#[cfg(unix)]
+#[test]
+fn the_home_folder_is_a_tilde() {
+    if std::env::var_os("HOME").is_none_or(|h| !Path::new(&h).is_dir()) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path());
+    e.execute("start = pwd; cd(getenv('HOME')); home = pwd; cd(start); cd ~")
+        .unwrap();
+    assert!(truth(&mut e, "pwd, home"));
+    e.execute("cd(start); cd('~/'); there = pwd; cd(start);")
+        .unwrap();
+    assert!(truth(&mut e, "there, home"));
+    assert!(truth(
+        &mut e,
+        "[isfolder('~') isfolder('~/no-such-folder-here') exist('~','dir')], [1 0 7]"
+    ));
+    // Only at the beginning, and only before a slash.
+    e.execute("mkdir('~x'); mkdir('a~'); cd('~x'); one = pwd; cd(start); cd('a~'); two = pwd;")
+        .unwrap();
+    assert!(truth(
+        &mut e,
+        "{one, two}, {fullfile(start, '~x'), fullfile(start, 'a~')}"
+    ));
+}

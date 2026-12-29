@@ -169,6 +169,40 @@ fn separate_layout_opens_the_editor_in_its_own_viewport_at_the_saved_place() {
 }
 
 #[test]
+fn a_script_run_in_the_editor_window_leaves_the_prompt_in_the_main_window() {
+    let (mut app, ctx, shown, _dir) = setup(WindowLayout::Separate);
+    app.set_mode(modes::Mode::Editor);
+    settle(&mut app, &ctx, &shown);
+    assert_eq!(app.mode(), modes::Mode::Command);
+    app.new_document("x = 1;");
+    settle(&mut app, &ctx, &shown);
+    assert!(app.editor_window.detached);
+    assert_eq!(app.mode(), modes::Mode::Command);
+    app.reveal_editor();
+    settle(&mut app, &ctx, &shown);
+    assert_eq!(app.mode(), modes::Mode::Command);
+    assert!(app.layout.center.unwrap().command);
+}
+
+#[test]
+fn go_to_error_in_the_editor_window_leaves_the_prompt_in_the_main_window() {
+    let (mut app, ctx, shown, dir) = setup(WindowLayout::Separate);
+    std::fs::write(
+        dir.path().join("broken.m"),
+        "function y = broken()\ny = [1 2] + [1 2 3];\nend\n",
+    )
+    .unwrap();
+    app.run("broken();".into());
+    settle(&mut app, &ctx, &shown);
+    assert!(app.editor_issue.is_some(), "{}", app.status);
+    app.jump_to_error();
+    settle(&mut app, &ctx, &shown);
+    assert!(app.editor_window.detached);
+    assert_eq!(app.mode(), modes::Mode::Command);
+    assert!(app.layout.center.unwrap().command);
+}
+
+#[test]
 fn docked_layout_keeps_the_editor_in_the_main_window() {
     let (mut app, ctx, shown, _dir) = setup(WindowLayout::Docked);
     app.set_mode(modes::Mode::Editor);
@@ -223,6 +257,23 @@ mod detached_figures {
                 "figure {id}: no viewport"
             );
         }
+    }
+
+    /// A script that starts with `close all` draws figure 1 again: a new figure.
+    #[test]
+    fn a_figure_closed_and_drawn_again_in_one_run_gets_its_window_back() {
+        let (mut app, ctx, shown, _dir) = setup(WindowLayout::Separate);
+        for _ in 0..3 {
+            app.run("close all;plot([1 2 3]);".into());
+            settle(&mut app, &ctx, &shown);
+            assert!(app.detached.contains(1), "figure 1 stayed docked");
+        }
+        // The same figure, docked by the user, stays where it is.
+        app.dock_figure(1, &ctx);
+        settle(&mut app, &ctx, &shown);
+        app.run("title('Again');".into());
+        settle(&mut app, &ctx, &shown);
+        assert!(!app.detached.contains(1));
     }
 
     #[test]
@@ -437,4 +488,43 @@ fn bd_u3_n15_apps_window_close_label_and_no_empty_command_band() {
         !texts.iter().any(|t| t == "Close Block Diagram *"),
         "Close button must not say 'Close Block Diagram *': {texts:?}"
     );
+}
+
+/// Opening an app that is already open brings its window to the front.
+#[test]
+fn opening_an_open_app_again_focuses_its_window() {
+    let (mut app, ctx, shown, _dir) = setup(WindowLayout::Separate);
+    let tool = toolkits::Tool::App(apps::AppKind::BasicFitting);
+    app.open_app(tool);
+    settle(&mut app, &ctx, &shown);
+    let mut focused = |ask: bool| {
+        let output = crate::headless::run(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440., 900.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                if ask {
+                    app.open_app(tool);
+                }
+                app.ui(ui);
+            },
+        );
+        output
+            .viewport_output
+            .get(&app_window::apps_viewport())
+            .is_some_and(|viewport| {
+                viewport
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, egui::ViewportCommand::Focus))
+            })
+    };
+    assert!(!focused(false), "nobody asked for the window");
+    assert!(focused(true));
+    assert!(!focused(false), "once is enough");
 }

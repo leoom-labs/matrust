@@ -1,0 +1,11 @@
+id,setup,op,check
+tile_min,"A=reshape(mod((1:1024)*7919,65537),32,32)/13-3;","y=medfilt2(A,[16 24]);",sum(y(:))
+tile_min_128,"A=reshape(mod((1:16384)*7919,65537),128,128)/13-3;","y=medfilt2(A,[16 24],'symmetric');",sum(y(:))
+tile_even,"A=reshape(mod((1:16384)*7919,65537),128,128)/13-3;","y=medfilt2(A,[30 31],'symmetric');",sum(y(:))
+tile_odd,"A=reshape(mod((1:16384)*7919,65537),128,128)/13-3;","y=medfilt2(A,[31 31],'indexed');",sum(y(:))
+tile_100,"A=reshape(mod((1:16384)*7919,65537),128,128)/13-3;","y=medfilt2(A,[100 100],'symmetric');",sum(y(:))
+tile_seams,"A=reshape(mod((1:60515)*7919,65537),245,247)/13-3;","y=medfilt2(A,[16 24],'indexed');",sum(y(:))
+tile_photo,"A=reshape(mod((1:262656)*7919,262657),512,513)/13-3;","y=medfilt2(A,[31 31],'symmetric');",sum(y(:))
+tile_duplicate,"A=reshape(mod((1:16384)*7919,257),128,128)/13-3;","y=medfilt2(A,[31 31],'symmetric');",sum(y(:))
+tile_few,"A=reshape(mod((1:16384)*7919,127),128,128)/13-3;","y=medfilt2(A,[31 31],'symmetric');",sum(y(:))
+tile_small_window,"A=reshape(mod((1:16384)*7919,65537),128,128)/13-3;","y=medfilt2(A,[9 9],'symmetric');",sum(y(:))

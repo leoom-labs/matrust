@@ -50,21 +50,30 @@ fn line(engine: &Engine, value: &Value) -> Result<usize> {
 
 /// The explicit extension is a binding, not just a hint to the path search.
 fn resolve(engine: &Engine, file: &str) -> Result<(PathBuf, String)> {
-    resolve_with_label(engine, file, "Breakpoint")
+    resolve_with_label(engine, file, Some("Breakpoint"))
 }
 
-fn resolve_with_label(engine: &Engine, file: &str, label: &str) -> Result<(PathBuf, String)> {
+fn resolve_with_label(
+    engine: &Engine,
+    file: &str,
+    label: Option<&str>,
+) -> Result<(PathBuf, String)> {
+    let noun = match label {
+        Some(prefix) => format!("{prefix} file"),
+        None => "File".to_owned(),
+    };
+    let invalid_noun = match label {
+        Some(prefix) => format!("{} file", prefix.to_ascii_lowercase()),
+        None => "file".to_owned(),
+    };
     if file.is_empty() || file.len() > 32768 || file.contains('\0') {
-        return Err(format!("Invalid {} file.", label.to_ascii_lowercase()));
+        return Err(format!("Invalid {invalid_noun}."));
     }
     let mut parts = file.split('>');
     let file = parts.next().unwrap();
     let local = parts.collect::<Vec<_>>();
     if file.is_empty() || local.iter().any(|n| !crate::files::valid_name(n)) {
-        return Err(format!(
-            "Invalid {} file or local function.",
-            label.to_ascii_lowercase()
-        ));
+        return Err(format!("Invalid {invalid_noun} or local function."));
     }
     let input = Path::new(file);
     let explicit = input
@@ -83,7 +92,7 @@ fn resolve_with_label(engine: &Engine, file: &str, label: &str) -> Result<(PathB
                     || path.with_extension("mr").is_file()
                     || path.with_extension("m").is_file()
             })
-            .ok_or_else(|| format!("{label} file '{file}' not found."))?
+            .ok_or_else(|| format!("{noun} '{file}' not found."))?
     } else {
         let lookup = if explicit.is_some() {
             input.file_stem().and_then(|s| s.to_str()).unwrap_or(file)
@@ -96,7 +105,7 @@ fn resolve_with_label(engine: &Engine, file: &str, label: &str) -> Result<(PathB
             .find(|path| {
                 explicit.is_none_or(|extension| path.extension().is_some_and(|e| e == extension))
             })
-            .ok_or_else(|| format!("{label} file '{file}' not found."))?
+            .ok_or_else(|| format!("{noun} '{file}' not found."))?
     };
     let path = if path.extension().is_none() && !path.is_file() {
         ["mr", "m"]
@@ -107,7 +116,7 @@ fn resolve_with_label(engine: &Engine, file: &str, label: &str) -> Result<(PathB
     } else {
         path
     };
-    let path = std::fs::canonicalize(path).map_err(|e| format!("{label} file '{file}': {e}"))?;
+    let path = std::fs::canonicalize(path).map_err(|e| format!("{noun} '{file}': {e}"))?;
     Ok((path, local.join(">")))
 }
 
@@ -783,7 +792,7 @@ pub(in super::super) fn debug_type(
         _ => return Err("dbtype accepts at most two arguments.".into()),
     };
     let file = text(engine, file_val)?;
-    let (path, local) = resolve_with_label(engine, &file, "File")?;
+    let (path, local) = resolve_with_label(engine, &file, None)?;
     let source = read_source_file(engine, &path, "File")?;
     let starts = debug_line_starts(&source);
     let total_lines = if source.is_empty() {
@@ -868,7 +877,7 @@ pub(in super::super) fn debug_echo(engine: &mut Engine, args: &[Value]) -> Resul
                 "off" => engine.debug.echo_scripts = false,
                 "all" => return Err("Expected 'echo on all' or 'echo off all'.".into()),
                 _ => {
-                    let (path, local) = resolve_with_label(engine, &word, "Echo")?;
+                    let (path, local) = resolve_with_label(engine, &word, Some("Echo"))?;
                     if !local.is_empty() {
                         return Err("echo applies to a file, not a local function.".into());
                     }
@@ -895,7 +904,7 @@ pub(in super::super) fn debug_echo(engine: &mut Engine, args: &[Value]) -> Resul
                     engine.debug.echo_files.clear();
                 }
                 (_, "on" | "off") => {
-                    let (path, local) = resolve_with_label(engine, &a, "Echo")?;
+                    let (path, local) = resolve_with_label(engine, &a, Some("Echo"))?;
                     if !local.is_empty() {
                         return Err("echo applies to a file, not a local function.".into());
                     }

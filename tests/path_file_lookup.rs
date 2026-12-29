@@ -170,7 +170,7 @@ fn path_file_lookup_reader_routes() {
          assert(isequal(readmatrix('book.xlsx', 'Sheet', 'Offset', 'Range', 'B4:C4'), [1 2]));
          filename = fullfile('nested', 'x.txt');
          assert(strcmp(fileread(filename), sprintf('alpha\nbeta\n')));
-         assert(isequal(readlines(filename), ["alpha"; "beta"]));
+         assert(isequal(readlines(filename), ["alpha"; "beta"; ""]));
          fid = fopen('t.csv');
          scanned = textscan(fid, '%f %f', 'Delimiter', ','); fclose(fid);
          assert(isequal([scanned{1} scanned{2}], expected));

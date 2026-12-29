@@ -389,6 +389,85 @@ fn array_function_scripts_dispatch_defaults_dimensions_offsets_and_shadowing() {
 }
 
 #[test]
+fn cumulative_rejects_inconsistent_backing_storage_before_filling_lanes() {
+    let mut a = matrix(3, 2, &[1.; 6]);
+    a.storage = matrix(5, 1, &[1.; 5]).storage;
+    assert!(a.cumulative(1, false, &flag()).is_err());
+    assert!(a.cumulative(1, true, &flag()).is_err());
+}
+
+#[test]
+fn cumulative_special_bits_and_tiling_boundaries_match_scalar_reference() {
+    let c = flag();
+    let specials = [
+        -0.,
+        0.,
+        1.,
+        -1.,
+        1e16,
+        -1e16,
+        f64::from_bits(1),
+        -f64::from_bits(1),
+        f64::MAX,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::from_bits(0x7ff8_0000_0000_0042),
+        f64::from_bits(0xfff8_0000_0000_0099),
+    ];
+    for (rows, cols) in [(1, 8220), (8220, 1), (19, 17), (2065, 5), (5, 2065)] {
+        let data: Vec<f64> = (0..rows * cols)
+            .map(|i| {
+                if i < specials.len() {
+                    specials[i]
+                } else {
+                    ((i % 97) as f64 - 48.) / 13.
+                }
+            })
+            .collect();
+        let a = matrix(rows, cols, &data);
+        for dim in [1, 2] {
+            for product in [false, true] {
+                let actual = a.cumulative(dim, product, &c).unwrap();
+                assert_eq!((actual.rows(), actual.cols()), (rows, cols));
+                let (lanes, length) = if dim == 1 { (cols, rows) } else { (rows, cols) };
+                for lane in 0..lanes {
+                    let index = |i| {
+                        if dim == 1 {
+                            lane * rows + i
+                        } else {
+                            i * rows + lane
+                        }
+                    };
+                    let mut expected = data[index(0)];
+                    for i in 0..length {
+                        if i > 0 {
+                            expected = if product {
+                                expected * data[index(i)]
+                            } else {
+                                expected + data[index(i)]
+                            };
+                        }
+                        assert_eq!(
+                            actual.data()[index(i)].to_bits(),
+                            expected.to_bits(),
+                            "shape=({rows},{cols}) dim={dim} product={product} lane={lane} i={i}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let cancelled = AtomicBool::new(true);
+    let big = matrix(1, 100, &[1.; 100]);
+    assert!(big.cumulative(2, false, &cancelled).is_err());
+    assert!(
+        matrix(10, 10, &[1.; 100])
+            .cumulative(2, true, &cancelled)
+            .is_err()
+    );
+}
+
+#[test]
 fn array_function_scripts_reject_unsupported_options_without_changing_inputs() {
     let mut e = Engine::default();
     e.execute("A=[1 2;3 4];R=42;").unwrap();

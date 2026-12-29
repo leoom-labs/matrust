@@ -19,7 +19,10 @@ fn help_prose_wraps_to_the_host_console_width_and_keeps_every_word() {
     let text = output(&mut engine, "help");
     for line in text.lines() {
         assert!(
-            line.chars().count() <= 60 || !line.trim_start().contains(' '),
+            // Indented lines are examples to copy and stay whole.
+            line.starts_with("  ")
+                || line.chars().count() <= 60
+                || !line.trim_start().contains(' '),
             "{line}"
         );
     }
@@ -52,16 +55,33 @@ fn help_alone_prints_the_overview_with_a_pointer_to_function_help() {
 }
 
 #[test]
+fn every_example_of_the_overview_runs() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut engine = Engine::default();
+    engine.set_current_folder(folder.path()).unwrap();
+    let mut examples = 0;
+    for line in matrust::engine::HELP.lines() {
+        if let Some(example) = line.strip_prefix("  ") {
+            engine
+                .execute(example)
+                .unwrap_or_else(|error| panic!("{example}: {error}"));
+            examples += 1;
+        }
+    }
+    assert!(examples > 20, "{examples}");
+}
+
+#[test]
 fn volume_and_patch_help_describe_their_compatibility_limits() {
     for (name, limits) in [
         (
             "patch",
             &[
-                "patch(x,y,c)",
-                "FaceColor and EdgeColor",
-                "triangles",
-                "three columns",
-                "one scalar per vertex",
+                "Faces and Vertices",
+                "cannot be set directly",
+                "FaceVertexCData",
+                "10,000 faces",
+                "100,000 faces",
             ][..],
         ),
         ("isosurface", &["Octave", "histogram"][..]),
@@ -450,6 +470,81 @@ fn every_supported_function_has_a_page() {
 }
 
 #[test]
+fn functions_table_and_help_headings_have_no_duplicates() {
+    let mut seen_fn = std::collections::BTreeSet::new();
+    let dup_fn: Vec<_> = matrust::session::FUNCTIONS
+        .iter()
+        .copied()
+        .filter(|name| !seen_fn.insert(*name))
+        .collect();
+    assert!(
+        dup_fn.is_empty(),
+        "duplicate entries in FUNCTIONS: {dup_fn:?}"
+    );
+
+    let mut seen_headings = std::collections::BTreeSet::new();
+    let dup_headings: Vec<_> = include_str!("../assets/help/functions.md")
+        .lines()
+        .filter_map(|line| line.strip_prefix("## "))
+        .filter_map(|heading| heading.split_whitespace().next())
+        .filter(|name| !seen_headings.insert(*name))
+        .collect();
+    assert!(
+        dup_headings.is_empty(),
+        "duplicate headings in assets/help/functions.md: {dup_headings:?}"
+    );
+}
+
+#[test]
+fn merged_and_updated_help_pages_reflect_current_support() {
+    assert!(help::page("interp1").unwrap().contains("'pchip'"));
+    let norm_page = help::page("norm").unwrap();
+    assert!(norm_page.contains("Vector and matrix norms."));
+    assert!(!norm_page.contains("Vectors only"));
+    assert!(help::page("isequal").unwrap().contains("cells compare"));
+    for name in [
+        "arima",
+        "estimate",
+        "infer",
+        "forecast",
+        "simulate",
+        "summarize",
+    ] {
+        let page = help::page(name).unwrap();
+        assert!(
+            !page.contains("Conditional variance objects are not supported yet"),
+            "{name} still claims conditional variance objects are unsupported"
+        );
+    }
+    let patch_type = help::page("Patch").unwrap();
+    assert!(!patch_type.contains("Indexed faces must be triangles"));
+    assert!(!patch_type.contains("Faces and Vertices are not properties of that form"));
+    assert!(!patch_type.contains("three-column Vertices"));
+    assert!(patch_type.contains("cannot be set directly"));
+
+    let sheet_opts = help::page("matlab.io.spreadsheet.SpreadsheetImportOptions").unwrap();
+    assert!(sheet_opts.contains(".xls"));
+    assert!(!sheet_opts.contains("legacy XLS binary workbooks are not supported"));
+
+    let fn_page = help::page("function").unwrap();
+    assert!(
+        !fn_page.contains("cannot be typed in the command line together with other statements")
+    );
+    assert!(fn_page.contains("Local functions may follow executable statements"));
+
+    assert!(
+        help::page("symfun")
+            .unwrap()
+            .contains("symfun(expr, vars) is not supported yet")
+    );
+    assert!(
+        help::page("Simulink.SimulationOutput")
+            .unwrap()
+            .contains("cannot be created directly")
+    );
+}
+
+#[test]
 fn every_page_has_a_summary_and_a_syntax_line() {
     for (name, body) in pages() {
         let mut lines = body.lines().map(str::trim_end);
@@ -465,8 +560,7 @@ fn every_page_has_a_summary_and_a_syntax_line() {
     }
 }
 
-/// Functions whose examples draw, open or write files, or need a calling
-/// function (nargin, nargout). They are checked by hand with the CLI.
+/// Functions whose examples draw, open or write files. Checked by hand with the CLI.
 const NOT_RUN_IN_TESTS: &[&str] = &[
     "annotation",
     "axes",
@@ -493,9 +587,6 @@ const NOT_RUN_IN_TESTS: &[&str] = &[
     "legend",
     "load",
     "loglog",
-    "nargin",
-    "narginchk",
-    "nargout",
     "openfig",
     "plot",
     "print",
@@ -557,6 +648,35 @@ const NOT_RUN_IN_TESTS: &[&str] = &[
     "isdicom",
 ];
 
+// Run the same examples in every build. A missing optional codec or
+// renderer must produce its specific diagnostic, never an unrelated error.
+fn run_printed_example(engine: &mut Engine, name: &str, code: &str) -> Result<(), String> {
+    let result = engine.execute(code).map(|_| ());
+    let expected = match name {
+        "Figure.print" | "Figure.exportgraphics" if !cfg!(feature = "plot-export") => {
+            "requires the optional plot-export feature"
+        }
+        "exrinfo" | "exrread" | "exrwrite"
+            if !cfg!(feature = "openexr") && code.contains("exrwrite(") =>
+        {
+            "this build has no EXR codec"
+        }
+        "Tiff" | "imread" | "imwrite"
+            if !cfg!(feature = "plot-export")
+                && (code.contains("imread(") || code.contains("imwrite("))
+                && (code.contains(".tif'") || code.contains(".jpg'")) =>
+        {
+            "JPEG/BMP/TIFF need the desktop build"
+        }
+        _ => return result,
+    };
+    match result {
+        Err(err) if err.contains(expected) => Ok(()),
+        Err(err) => Err(err),
+        Ok(()) => Err(format!("expected missing feature diagnostic {expected:?}")),
+    }
+}
+
 #[test]
 fn page_examples_run_in_a_fresh_engine() {
     let mut failures = Vec::new();
@@ -575,7 +695,7 @@ fn page_examples_run_in_a_fresh_engine() {
             engine
                 .execute("setenv('MATRUST_AUDIO_DEVICE','null');")
                 .unwrap();
-            if let Err(error) = engine.execute(code) {
+            if let Err(error) = run_printed_example(&mut engine, name, code) {
                 failures.push(format!("{name}: {code}: {error}"));
             }
         }
@@ -746,6 +866,7 @@ const FUNCTIONS_SINCE_V012: &[&str] = &[
     "anova2",
     "kstest",
     "chi2gof",
+    "crosstab",
     "ranksum",
     "signrank",
     "trimmean",
@@ -917,6 +1038,7 @@ const FUNCTIONS_SINCE_V012: &[&str] = &[
     "ellipord",
     "zp2tf",
     "tf2zp",
+    "tf2zpk",
     "zp2sos",
     "sos2zp",
     "tf2sos",
@@ -1418,6 +1540,7 @@ const FUNCTIONS_SINCE_V012: &[&str] = &[
     "balred",
     "balredOptions",
     "modred",
+    "canon",
     "filtord",
     "prctile",
     "boxplot",
@@ -1457,6 +1580,7 @@ const FUNCTIONS_SINCE_V012: &[&str] = &[
     "drawnow",
     "ishandle",
     "viridis",
+    "turbo",
     "parula",
     "gray",
     "hot",
@@ -1553,6 +1677,10 @@ const FUNCTIONS_SINCE_V012: &[&str] = &[
     "symamd",
     "symrcm",
     "nzmax",
+    "numgrid",
+    "delsq",
+    "maxk",
+    "mink",
     "imhist",
     "stretchlim",
     "imadjust",
@@ -2433,8 +2561,7 @@ mod relhelp_h3 {
                 .find_map(|line| line.strip_prefix("Example: "))
                 .filter(|code| !code.trim().is_empty())
                 .unwrap_or_else(|| panic!("missing example for {name}"));
-            engine
-                .execute(example)
+            super::run_printed_example(&mut engine, name, example)
                 .unwrap_or_else(|err| panic!("{name}: {example}: {err}"));
         }
     }

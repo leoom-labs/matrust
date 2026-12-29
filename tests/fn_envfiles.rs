@@ -506,6 +506,20 @@ fn environment_changes_are_bounded_and_engine_local() {
         ""
     );
 }
+#[cfg(unix)]
+#[test]
+fn getenv_shows_a_value_that_is_not_utf8_instead_of_unset() {
+    use std::os::unix::ffi::OsStrExt;
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_matrust"))
+        .args(["--eval", "disp(double(getenv('MATRUST_BAD_UTF8')))"])
+        .env("MATRUST_BAD_UTF8", std::ffi::OsStr::from_bytes(b"a\xffb"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success(), "{text}");
+    let codes: Vec<&str> = text.split_whitespace().collect();
+    assert_eq!(codes, ["97", "65533", "98"], "{text}");
+}
 #[test]
 fn local_clock_serial_date_version_and_temp_names_have_real_meaning() {
     let root = folder();

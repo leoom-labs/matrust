@@ -2972,6 +2972,7 @@ static EVAL_BARE_HOOKS: &[EvalBareEntry] = &[
     eval_bare_entry("registration", registration::bare),
     eval_bare_entry("camera", camera::bare),
     eval_bare_entry("image_plots_misc", image_plots_misc::handles),
+    eval_bare_entry("pde_geometry", pde_geometry::bare),
     eval_bare_entry("pde_model", pde_model::bare),
 ];
 
@@ -3160,24 +3161,28 @@ fn hook_obj_eval_video(e: &mut Engine, expr: &Expr, out: &mut Execution) -> Resu
             }
             Ok(None)
         }
-        Expr::Call(name, args) => {
-            if name == "VideoWriter"
+        Expr::Call(name, args)
+            if matches!(name.as_str(), "VideoWriter" | "VideoReader")
                 && !e.contains_array(name)
-                && !crate::engine::has_user_function(e, name)?
+                && !crate::engine::has_user_function(e, name)? =>
+        {
+            // Assigned constructors reach the object hooks before builtin dispatch.
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (args, out);
+                Err(matrust_engine::engine::browser::NO_FILES.into())
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             {
                 let values = e.function_arguments(args, None, out)?;
-                let writer = video::Writer::new(e, &values)?;
-                return objects::obj_new_ext(e, Box::new(writer)).map(Some);
+                if name == "VideoWriter" {
+                    let writer = video::Writer::new(e, &values)?;
+                    objects::obj_new_ext(e, Box::new(writer)).map(Some)
+                } else {
+                    let reader = video::Reader::new(e, &values)?;
+                    objects::obj_new_ext(e, Box::new(reader)).map(Some)
+                }
             }
-            if name == "VideoReader"
-                && !e.contains_array(name)
-                && !crate::engine::has_user_function(e, name)?
-            {
-                let values = e.function_arguments(args, None, out)?;
-                let reader = video::Reader::new(e, &values)?;
-                return objects::obj_new_ext(e, Box::new(reader)).map(Some);
-            }
-            Ok(None)
         }
         _ => Ok(None),
     }

@@ -4,7 +4,7 @@
 //! the image and mask, the region count and the foreground area. Rust only
 //! validates, draws and maps clicks to pixel coordinates.
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, unused_name};
-use eframe::egui;
+use crate::egui;
 use matrust::Array;
 use std::hash::{Hash, Hasher};
 
@@ -138,6 +138,9 @@ pub struct Step {
     pub size: String,
     pub angle: String,
 }
+/// What a new flood fill step asks for.
+const SEED: &str = "click the image to choose its seed point";
+
 impl Step {
     pub fn new(kind: StepKind) -> Self {
         Self {
@@ -195,6 +198,10 @@ impl Step {
             StepKind::Invert => "Invert".into(),
         }
     }
+    /// The step only waits for its click on the image: no mistake.
+    fn waits(&self) -> bool {
+        self.code().is_err_and(|e| e == SEED)
+    }
     /// The step's MATLAB lines inside the generated function (gray image
     /// `I` as double in [0, 1], mask `BW`).
     pub fn code(&self) -> Result<String, String> {
@@ -227,10 +234,8 @@ impl Step {
                 )
             }
             StepKind::FloodFill => {
-                let [r, c] = self
-                    .point
-                    .ok_or("Flood fill: click the image to choose its seed point")?;
                 let tolerance = scalar(&self.tolerance, "Tolerance", 0., 1.)?;
+                let [r, c] = self.point.ok_or(SEED)?;
                 format!(
                     "BW = BW | grayconnected(I, {r}, {c}, {});\n",
                     number(tolerance)
@@ -568,17 +573,22 @@ impl ImageSegmenter {
              BW = false(size(I));\n"
         );
         for (k, step) in self.steps.iter().enumerate() {
-            let code = step.code().map_err(|e| {
-                format!(
-                    "Image Segmenter: step {} ({}): {e}",
-                    k + 1,
-                    step.kind.label()
-                )
-            })?;
+            let code = self.step_code(k)?;
             f.push_str(&format!("% {}. {}\n{code}", k + 1, step.kind.label()));
         }
         f.push_str("maskedImage = X;\nmaskedImage(repmat(~BW, [1 1 size(X, 3)])) = 0;\nend\n");
         Ok(f)
+    }
+    /// The code of step `k`; the error says which step it is.
+    fn step_code(&self, k: usize) -> Result<String, String> {
+        let step = &self.steps[k];
+        step.code().map_err(|e| {
+            format!(
+                "Image Segmenter: step {} ({}): {e}",
+                k + 1,
+                step.kind.label()
+            )
+        })
     }
     fn plan(&self, ws: &Snapshot) -> Result<Plan, String> {
         if self.steps.len() > MAX_STEPS {
@@ -615,6 +625,10 @@ impl App for ImageSegmenter {
             );
         }
         Ok(self.plan(ws)?.script)
+    }
+    fn asks(&self) -> Option<String> {
+        let k = self.steps.iter().position(|step| step.code().is_err())?;
+        self.steps[k].waits().then(|| self.step_code(k).err())?
     }
     fn inputs(&self) -> Vec<String> {
         match self.source {
@@ -697,11 +711,14 @@ impl App for ImageSegmenter {
     fn inputs_ui(&mut self, ui: &mut egui::Ui, ws: &Snapshot) {
         self.source_ui(ui, ws);
         ui.add_space(crate::tokens::S);
-        self.steps_ui(ui);
-        if let Some(k) = self.selected.filter(|k| *k < self.steps.len()) {
-            ui.add_space(crate::tokens::S);
-            self.editor_ui(ui, k);
-        }
+        // The source can get a line more when its picture arrives.
+        super::steady(ui, "steps", |ui| {
+            self.steps_ui(ui);
+            if let Some(k) = self.selected.filter(|k| *k < self.steps.len()) {
+                ui.add_space(crate::tokens::S);
+                self.editor_ui(ui, k);
+            }
+        });
         ui.add_space(crate::tokens::S);
         ui.horizontal(|ui| {
             if self.running && !self.is_stopped() {
@@ -957,7 +974,7 @@ impl ImageSegmenter {
         }
         #[cfg(not(test))]
         {
-            let mut dialog = rfd::FileDialog::new().add_filter(
+            let mut dialog = crate::file_dialogs::FileDialog::new().add_filter(
                 "Images",
                 &["png", "jpg", "jpeg", "tif", "tiff", "bmp", "gif"],
             );
@@ -1154,7 +1171,10 @@ impl ImageSegmenter {
                 }
             }
         }
-        super::expression_message(ui, step.code().map(|_| ()));
+        // A step that waits for its click says so in its own hint above.
+        if !step.waits() {
+            super::expression_message(ui, step.code().map(|_| ()));
+        }
         if *step != before {
             let after = step.clone();
             self.steps[k] = before;

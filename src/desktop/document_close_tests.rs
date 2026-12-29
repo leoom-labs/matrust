@@ -286,3 +286,54 @@ fn document_close_and_save_in_one_frame_publish_only_the_first_accepted_intent()
     assert_eq!(std::fs::read_to_string(&scripts[1]).unwrap(), "old=1;\n");
     assert!(app.documents[0].dirty && !app.allow_close);
 }
+
+/// Fault 241: Close asked to save a figure that nobody had changed or saved, in
+/// a dialog that held up the main window.
+#[test]
+fn document_close_drawn_figure_closes_at_once_and_an_edited_one_asks() {
+    let ctx = egui::Context::default();
+    let mut app = legacy_sample_desktop(ctx.clone(), true);
+    app.run("figure(1);plot([1 2 3]);".into());
+    finish(&mut app);
+    app.run("title('Drawn');figure(2);plot([3 2 1]);".into());
+    finish(&mut app);
+    assert!(app.figure_dirty(1) && app.figure_dirty(2));
+    app.request_figure_close(1);
+    assert!(app.figure_close.is_none());
+    finish(&mut app);
+    assert_eq!(app.figure_ids, vec![2]);
+    // A change by hand cannot be drawn again by a command.
+    let original = app.figure.clone().unwrap();
+    let mut updated = original.clone();
+    updated.title = "By hand".into();
+    app.submit(Job::EditFigure(Box::new(worker::FigureEdit {
+        view_before: None,
+        id: 2,
+        original,
+        updated,
+    })));
+    finish(&mut app);
+    app.request_figure_close(2);
+    assert!(matches!(
+        app.figure_close.as_ref().map(|flow| flow.action),
+        Some(figure_files::Closing::Figure(2))
+    ));
+    click_label(&mut app, &ctx, "Cancel");
+    assert_eq!(app.figure_ids, vec![2]);
+    // Close all asks only for what would be lost.
+    app.run("figure(3);plot([1 1 2]);".into());
+    finish(&mut app);
+    app.request_close_all_figures();
+    fn texts(shape: &egui::Shape, found: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, found)),
+            egui::Shape::Text(t) => found.push(t.galley.text().to_owned()),
+            _ => {}
+        }
+    }
+    let output = frame_at(&mut app, &ctx, egui::vec2(1440., 900.), vec![]);
+    let mut found = Vec::new();
+    output.shapes.iter().for_each(|s| texts(&s.shape, &mut found));
+    assert!(found.iter().any(|t| t.starts_with("Figure 2:")), "{found:?}");
+    assert!(!found.iter().any(|t| t.starts_with("Figure 3:")), "{found:?}");
+}

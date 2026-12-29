@@ -11,6 +11,8 @@ pub struct CategoricalArray {
     codes: Arc<Vec<u32>>,
     categories: Arc<Vec<String>>,
     ordinal: bool,
+    /// Assignments and concatenations may not add categories.
+    protected: bool,
 }
 impl CategoricalArray {
     pub fn new(
@@ -46,6 +48,7 @@ impl CategoricalArray {
             codes: Arc::new(codes),
             categories,
             ordinal,
+            protected: false,
         })
     }
     pub fn rows(&self) -> usize {
@@ -104,6 +107,15 @@ impl CategoricalArray {
     pub fn is_ordinal(&self) -> bool {
         self.ordinal
     }
+    /// Whether the category list is fixed; ordinal arrays always are.
+    pub fn is_protected(&self) -> bool {
+        self.protected || self.ordinal
+    }
+    /// The same elements (shared) with protected categories or not.
+    pub fn with_protected(mut self, protected: bool) -> Self {
+        self.protected = protected;
+        self
+    }
     pub fn text(&self, i: usize) -> &str {
         match self.codes[i] {
             0 => "<undefined>",
@@ -122,6 +134,7 @@ impl CategoricalArray {
         Arc::ptr_eq(&self.codes, &other.codes)
             && Arc::ptr_eq(&self.categories, &other.categories)
             && self.ordinal == other.ordinal
+            && self.protected == other.protected
     }
     pub fn with_codes(&self, rows: usize, cols: usize, codes: Vec<u32>) -> Result<Self> {
         if crate::datetime_array::checked_len(rows, cols, "categorical")? != codes.len()

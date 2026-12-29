@@ -274,7 +274,8 @@ fn best_validated(
                 let clipped = super::clip_patch_face(&face[..width], view.bounds);
                 let clipped_points = if super::patch_face_needs_triangulation(face) {
                     std::borrow::Cow::Owned(
-                        super::triangulate_patch_face(face)
+                        super::patch::triangulate_checked(face, stopped)
+                            .ok_or("Cancelled")?
                             .into_iter()
                             .flat_map(|t| {
                                 super::clip_patch_face(&t.map(|i| face[i]), view.bounds)

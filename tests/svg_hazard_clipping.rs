@@ -41,6 +41,77 @@ fn ordinary_svg_matches_preserved_795_bytes_with_explicit_axes_font_size() {
         assert_eq!(expected.matches(&label(old_y)).count(), 1);
         expected = expected.replacen(&label(old_y), &label(new_y), 1);
     }
+    // An axes of this size has a number at every 0.2, no longer at every 0.5.
+    let x_tick = |x: f64, number: &str| {
+        format!(
+            r##"<path d="M{x} 60V490" stroke="#dedede"/><text x="{x}" y="514" text-anchor="middle" font-size="12">{number}</text>"##
+        )
+    };
+    let y_tick = |y: f64, number: &str| {
+        format!(
+            r##"<path d="M70 {y}H920" stroke="#dedede"/><text x="60" y="{}" text-anchor="end" font-size="12">{number}</text>"##,
+            y + 4.
+        )
+    };
+    for (old, start, first) in [
+        (x_tick(282.5, "0.5"), 155., 2),
+        (x_tick(707.5, "1.5"), 580., 12),
+    ] {
+        let new: String = (0..4)
+            .map(|i| {
+                x_tick(
+                    start + 85. * i as f64,
+                    &(f64::from(first + 2 * i) / 10.).to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(expected.matches(&old).count(), 1);
+        expected = expected.replacen(&old, &new, 1);
+    }
+    for (old, start, first) in [
+        (y_tick(382.5, "-0.5"), 447., -8),
+        (y_tick(167.5, "0.5"), 232., 2),
+    ] {
+        let new: String = (0..4)
+            .map(|i| {
+                y_tick(
+                    start - 43. * i as f64,
+                    &(f64::from(first + 2 * i) / 10.).to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(expected.matches(&old).count(), 1);
+        expected = expected.replacen(&old, &new, 1);
+    }
+    // The legend box is as wide as its longest entry needs.
+    for (old, new) in [
+        (
+            r#"<rect x="700" y="70" width="220""#,
+            r#"<rect x="754" y="70" width="166""#,
+        ),
+        (r#"<path d="M710 90h24""#, r#"<path d="M764 90h24""#),
+        (
+            r#"<rect x="742" y="76" width="168""#,
+            r#"<rect x="796" y="76" width="114""#,
+        ),
+        (r#"<text x="742" y="94""#, r#"<text x="796" y="94""#),
+    ] {
+        assert_eq!(expected.matches(old).count(), 1);
+        expected = expected.replacen(old, new, 1);
+    }
+    // Axis numbers carry no needless zeros.
+    for (old, new, count) in [
+        (">1.0<", ">1<", 2),
+        (">2.0<", ">2<", 1),
+        (">-1.0<", ">-1<", 1),
+    ] {
+        assert_eq!(expected.matches(old).count(), count);
+        expected = expected.replace(old, new);
+    }
+    // Nothing leaves the frame, so a line along it keeps its full width.
+    let (old, new) = (r#"<g clip-path="url(#axes)"><path"#, "<g><path");
+    assert_eq!(expected.matches(old).count(), 1);
+    expected = expected.replacen(old, new, 1);
     assert_eq!(engine.figure.unwrap().svg(), expected);
 }
 

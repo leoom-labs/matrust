@@ -116,6 +116,38 @@ fn string_display_respects_host_limit() {
 #[cfg(unix)]
 #[test]
 fn cli_interrupt_cancels_then_exits() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Child;
+
+    // Under load the CLI can still be starting the worker pool when a fixed
+    // delay expires. Script output proves that the signal handler is installed.
+    fn wait_ready(child: &mut Child) {
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(BufReader::new(stdout).lines().next());
+        });
+        let line = rx.recv_timeout(Duration::from_secs(15));
+        if !matches!(&line, Ok(Some(Ok(text))) if text == "ready") {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("CLI failed to report readiness: {line:?}");
+        }
+    }
+    fn wait_exit(mut child: Child) -> Output {
+        // Keep stdin open until the signal handler exits. Closing it here
+        // would let the console quit successfully on EOF.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("CLI did not exit after interrupt");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.wait_with_output().unwrap()
+    }
     fn interrupt(child: &std::process::Child) {
         let status = Command::new("kill")
             .args(["-INT", &child.id().to_string()])
@@ -123,19 +155,16 @@ fn cli_interrupt_cancels_then_exits() {
             .unwrap();
         assert!(status.success());
     }
-    let spawn = || {
-        Command::new(env!("CARGO_BIN_EXE_matrust"))
-            .args(["--eval", "while true, end"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap()
-    };
-    let child = spawn();
-    std::thread::sleep(Duration::from_millis(700));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_matrust"))
+        .args(["--eval", "disp('ready'); while true, end"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_ready(&mut child);
     interrupt(&child);
-    let output = child.wait_with_output().unwrap();
+    let output = wait_exit(child);
     assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("Calculation cancelled"),
@@ -144,18 +173,17 @@ fn cli_interrupt_cancels_then_exits() {
     );
 
     // Two interrupts within 2 s quit the console that waits for input.
-    let child = Command::new(env!("CARGO_BIN_EXE_matrust"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_matrust"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(700));
+    writeln!(child.stdin.as_mut().unwrap(), "disp('ready')").unwrap();
+    wait_ready(&mut child);
     interrupt(&child);
     std::thread::sleep(Duration::from_millis(100));
     interrupt(&child);
-    // Closing stdin ends the console normally; give the handler time to exit first.
-    std::thread::sleep(Duration::from_millis(500));
-    let output = child.wait_with_output().unwrap();
+    let output = wait_exit(child);
     assert_eq!(output.status.code(), Some(130), "{}", describe(&output));
 }

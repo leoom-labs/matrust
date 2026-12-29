@@ -190,13 +190,79 @@ fn fillmissing_matrices_text_and_errors() {
         "isequal(fillmissing(int8([1 2]), 'linear'), int8([1 2]))",
     );
     fails_with(&mut e, "fillmissing({'a';''}, 'linear')", "linear");
-    fails_with(&mut e, "fillmissing([1 NaN], 'spline')", "not supported");
+    fails_with(&mut e, "fillmissing([1 NaN], 'knn')", "not supported");
+    fails_with(&mut e, "fillmissing({'a';''}, 'pchip')", "pchip");
+    fails_with(&mut e, "fillmissing([1 NaN], 'movmean')", "window length");
     fails_with(
         &mut e,
         "fillmissing([1 NaN], 'wobble')",
         "unknown fill method",
     );
     fails_with(&mut e, "fillmissing([1 NaN], 'constant')", "fill value");
+}
+
+/// The curves are SciPy 1.18.1's CubicSpline, PchipInterpolator and
+/// Akima1DInterpolator(method='makima') through the known values; the moving
+/// values are pandas' rolling(5, center=True, min_periods=1).median() and
+/// means of the known values of each window worked by hand.
+#[test]
+fn fillmissing_curves_and_moving_windows() {
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "x = [NaN 2 4 NaN 3 NaN NaN 8 7 NaN]; gaps = isnan(x);",
+    );
+    for (method, expected) in [
+        (
+            "'spline'",
+            "[-5.026143790849673 3.4934640522875826 4.343137254901961 6.5620915032679745 1.9052287581699332]",
+        ),
+        (
+            "'pchip'",
+            "[0.6666666666666661 3.5 4.296296296296297 6.703703703703704 5.333333333333333]",
+        ),
+        (
+            "'makima'",
+            "[0.5562659846547326 3.4205392156862744 4.414719235364397 6.522771804062127 6.440860215053764]",
+        ),
+        ("'movmean', 3", "[2 3.5 3 8 7]"),
+        ("'movmean', 4", "[2 3 3 5.5 7.5]"),
+        ("'movmedian', 5", "[3 3 5.5 7 7.5]"),
+        ("'movmean', [3 0]", "[NaN 3 3.5 3 7.5]"),
+    ] {
+        run(&mut e, &format!("F = fillmissing(x, {method});"));
+        check(&mut e, "isequal(F(~gaps), x(~gaps))");
+        run(&mut e, &format!("d = F(gaps) - {expected};"));
+        check(
+            &mut e,
+            &format!("isequal(isnan(d), isnan({expected})) && max(abs(d)) < 1e-12"),
+        );
+    }
+    // Only the inner gaps, or the ends by another method.
+    run(
+        &mut e,
+        "F = fillmissing(x, 'pchip', 'EndValues', 'none'); G = fillmissing(x, 'pchip', 'EndValues', 'nearest');",
+    );
+    check(&mut e, "isequal(isnan(F), [true false(1, 8) true])");
+    check(
+        &mut e,
+        "isequal(G([1 10]), [2 7]) && isequal(G(2:9), F(2:9))",
+    );
+    // Every column on its own; one known value makes no curve.
+    run(&mut e, "M = fillmissing([x' [5; NaN(9, 1)]], 'pchip');");
+    check(
+        &mut e,
+        "isequal(M(2:9, 1)', F(2:9)) && isequal(isnan(M(:, 2)'), [false true(1, 9)])",
+    );
+    // The window of a table is no list of one value per variable.
+    run(
+        &mut e,
+        "T = table([1; NaN; 3], [NaN; 4; 6]); T = fillmissing(T, 'movmean', [1 1]);",
+    );
+    check(
+        &mut e,
+        "isequal(T.Var1, [1; 2; 3]) && isequal(T.Var2, [4; 4; 6])",
+    );
 }
 
 #[test]

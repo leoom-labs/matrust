@@ -10,6 +10,9 @@
 //! (I - A22) in place of -A22. Unstable modes are split off with an ordered
 //! real Schur form and one Sylvester solve (additive decomposition
 //! G = Gs + Gu); they are kept unchanged and reported as Inf.
+//! The companion form of a transfer function with fast and slow poles holds
+//! numbers of very different size, and the gramians lose the small singular
+//! values to rounding. So the states are scaled first (`cds_state_scale`).
 //! Error bound used in the tests: Glover, IJC 39 (1984): for the stable part
 //! ||G - Gr||_inf <= 2 * sum of the discarded Hankel singular values.
 use super::control_lti::ControlLtiOpsExt;
@@ -20,6 +23,7 @@ use super::{
 use crate::{Complex64 as C, LogicalMatrix, Matrix, Result};
 use nalgebra::DMatrix;
 
+mod canon;
 mod filtord;
 
 const MRD_MAX_STATES: usize = 512;
@@ -34,7 +38,7 @@ const MRD_SPLIT_BLOCKS: usize = 2;
 pub fn handles(name: &str) -> bool {
     matches!(
         name,
-        "gram" | "hsvd" | "balreal" | "balred" | "balredOptions" | "modred" | "filtord"
+        "gram" | "hsvd" | "balreal" | "balred" | "balredOptions" | "modred" | "filtord" | "canon"
     )
 }
 
@@ -129,6 +133,22 @@ fn mrd_load(e: &mut Engine, name: &str, v: &Value, out: &mut Execution) -> Resul
         ts,
     };
     Ok((lti, sys))
+}
+
+/// The realization with evenly scaled states, x = diag(s) xs, and s.
+fn mrd_scale(e: &Engine, s: &MrdSys) -> Result<(MrdSys, Vec<f64>)> {
+    let sum = |values: &mut dyn Iterator<Item = &f64>| values.map(|v| v.abs()).sum::<f64>();
+    let inputs: Vec<f64> = s.b.row_iter().map(|r| sum(&mut r.iter())).collect();
+    let outputs: Vec<f64> = s.c.column_iter().map(|c| sum(&mut c.iter())).collect();
+    let scale = super::control_design::cds_state_scale(e, &s.a, &inputs, &outputs)?;
+    let mut scaled = s.clone();
+    for (i, &f) in scale.iter().enumerate() {
+        scaled.a.column_mut(i).scale_mut(f);
+        scaled.c.column_mut(i).scale_mut(f);
+        scaled.a.row_mut(i).scale_mut(f.recip());
+        scaled.b.row_mut(i).scale_mut(f.recip());
+    }
+    Ok((scaled, scale))
 }
 
 /// Encodes a realization as an ss model keeping names and sampling time.
@@ -705,6 +725,7 @@ fn mrd_hsvd(e: &mut Engine, args: &[Value], count: usize, out: &mut Execution) -
     let (offset, _) = mrd_options("hsvd", &args[1..], false)?;
     let (_, s) = mrd_load(e, "hsvd", &args[0], out)?;
     mrd_admit_grams(e, s.a.nrows(), true)?;
+    let (s, _) = mrd_scale(e, &s)?;
     let split = mrd_split(e, &s, offset, out)?;
     let bal = mrd_balance(e, &split.stable, out)?;
     let mut g = vec![f64::INFINITY; split.unstable.a.nrows()];
@@ -724,6 +745,7 @@ fn mrd_balreal(
     let (offset, _) = mrd_options("balreal", &args[1..], false)?;
     let (lti, s) = mrd_load(e, "balreal", &args[0], out)?;
     mrd_admit_grams(e, s.a.nrows(), true)?;
+    let (s, scale) = mrd_scale(e, &s)?;
     let split = mrd_split(e, &s, offset, out)?;
     let bal = mrd_balance(e, &split.stable, out)?;
     let ns = bal.sigma.len();
@@ -751,6 +773,11 @@ fn mrd_balreal(
         ti.columns_mut(0, nu).copy_from(&split.q.columns(ns, nu));
         ti.columns_mut(nu, ns)
             .copy_from(&(split.q.columns(0, ns) * &tib));
+        // From the scaled states to those of the model.
+        for (i, f) in scale.iter().enumerate() {
+            t.column_mut(i).scale_mut(f.recip());
+            ti.row_mut(i).scale_mut(*f);
+        }
         outputs.push(Value::Matrix(mrd_mat(&t)?));
         outputs.push(Value::Matrix(mrd_mat(&ti)?));
     }
@@ -785,6 +812,7 @@ fn mrd_balred(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Val
     }
     let r = r as usize;
     mrd_admit_grams(e, n, true)?;
+    let (s, _) = mrd_scale(e, &s)?;
     let split = mrd_split(e, &s, offset, out)?;
     let nu = split.unstable.a.nrows();
     if r < nu {
@@ -853,7 +881,11 @@ pub fn call(
     out: &mut Execution,
 ) -> Result<Vec<Value>> {
     e.check_cancel()?;
-    let max = if name == "balreal" { 4 } else { 1 };
+    let max = match name {
+        "balreal" => 4,
+        "canon" => 2,
+        _ => 1,
+    };
     if count > max && name != "hsvd" {
         return Err(format!("{name}: too many output arguments"));
     }
@@ -865,6 +897,7 @@ pub fn call(
         "balredOptions" => vec![mrd_balred_options(e, args)?],
         "modred" => vec![mrd_modred(e, args, out)?],
         "filtord" => vec![filtord::filtord(e, args, out)?],
+        "canon" => canon::canon(e, args, out)?,
         _ => return Err(format!("{name}: unknown model reduction function")),
     };
     results.truncate(count.max(1));

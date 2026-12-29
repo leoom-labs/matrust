@@ -298,8 +298,9 @@ impl BlockRec {
         if let Some(chart) = &self.chart {
             return Ok(chart.port_counts());
         }
-        // An S-function's ports follow its setup, kept on the placed block.
-        if self.block_type == "M-S-Function" && self.handle != 0. {
+        // The ports of an S-function follow its setup, those of a Model block
+        // the model it uses; the placed block keeps both.
+        if self.handle != 0. && library::ports_kept_on_block(self.rule()) {
             return Ok(PortCounts {
                 inputs: self.ports.inport.len(),
                 outputs: self.ports.outport.len(),
@@ -311,6 +312,34 @@ impl BlockRec {
     /// True when this block is a Stateflow Chart block (`sflib/Chart`).
     pub fn is_stateflow_chart(&self) -> bool {
         self.block_type == "SubSystem" && self.mask_type == "Stateflow"
+    }
+}
+
+/// A block and everything inside it, taken from a diagram.
+#[derive(Clone, Debug)]
+pub struct BlockTree {
+    /// The inner path of the block where it was taken.
+    inner: String,
+    /// The block itself, then the blocks below it in the order of the diagram.
+    blocks: Vec<BlockRec>,
+    /// The lines inside it; the ends count in `blocks`.
+    lines: Vec<Line>,
+}
+
+impl BlockTree {
+    /// The copied block itself.
+    pub fn top_mut(&mut self) -> &mut BlockRec {
+        &mut self.blocks[0]
+    }
+}
+
+impl From<BlockRec> for BlockTree {
+    fn from(block: BlockRec) -> Self {
+        Self {
+            inner: String::new(),
+            blocks: vec![block],
+            lines: Vec::new(),
+        }
     }
 }
 
@@ -333,6 +362,32 @@ pub struct Diagram {
     /// omitted during file import and temporarily inferred from connected lines
     /// so the engine load fallback can verify them against the child interface.
     pub(crate) inferred_modelref_ports: Vec<usize>,
+    /// Set only on a flattened run copy: what happened at the borders of the
+    /// subsystems it no longer holds.
+    pub(crate) borders: Borders,
+}
+
+/// What a flattened diagram remembers of the subsystems it removed.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Borders {
+    /// The logged signals that leave a removed block (a subsystem, or an In
+    /// block inside one).
+    pub logged: Vec<BorderSignal>,
+    /// (block, 1-based input) of the flat diagram that reads 0 because a line
+    /// ends at a border: the path of the block whose input is open, and its
+    /// 1-based input port.
+    pub open: BTreeMap<(usize, usize), (String, usize)>,
+}
+
+/// A logged signal whose source block a flattened diagram no longer holds.
+#[derive(Clone, Debug)]
+pub(crate) struct BorderSignal {
+    /// The block the user sees the signal leave, and its 1-based output port.
+    pub block_path: String,
+    pub port: usize,
+    pub name: String,
+    /// The port of the flat diagram that carries it.
+    pub src: PortRef,
 }
 
 fn kind_name(kind: PortKind) -> &'static str {
@@ -377,6 +432,7 @@ impl Diagram {
             workspace: BTreeMap::new(),
             scoped_workspaces: BTreeMap::new(),
             inferred_modelref_ports: Vec::new(),
+            borders: Borders::default(),
         }
     }
 
@@ -656,6 +712,113 @@ impl Diagram {
         self.sync_subsystem_ports(&parent, handles);
         self.dirty = true;
         Ok(i)
+    }
+
+    /// Block `i` with everything it holds, at every depth, to be placed
+    /// elsewhere by [`Self::insert_tree`].
+    pub fn copy_tree(&self, i: usize) -> BlockTree {
+        let mut taken = vec![i];
+        if self.blocks[i].block_type == "SubSystem" && self.blocks[i].mask_type.is_empty() {
+            let inner = self.inner_path(i);
+            let below = format!("{inner}/");
+            taken.extend((0..self.blocks.len()).filter(|&c| {
+                self.blocks[c].parent == inner || path_below(&self.blocks[c].parent, &below)
+            }));
+        }
+        let place: BTreeMap<usize, usize> =
+            taken.iter().enumerate().map(|(k, &b)| (b, k)).collect();
+        // A line inside the block has both ends in the copy; one that leaves
+        // the block itself has not.
+        let lines = self
+            .lines
+            .iter()
+            .filter(|line| line.src.block != i)
+            .filter(|line| {
+                std::iter::once(&line.src)
+                    .chain(&line.dsts)
+                    .all(|p| place.contains_key(&p.block))
+            })
+            .map(|line| {
+                let mut line = line.clone();
+                for p in std::iter::once(&mut line.src).chain(line.dsts.iter_mut()) {
+                    p.block = place[&p.block];
+                }
+                line
+            })
+            .collect();
+        BlockTree {
+            inner: self.inner_path(i),
+            blocks: taken.iter().map(|&b| self.blocks[b].clone()).collect(),
+            lines,
+        }
+    }
+
+    /// Adds a copy of `tree` (with the name, parent and position of its first
+    /// block) and returns the index of that block. Every block, port and line
+    /// gets a handle of its own.
+    pub fn insert_tree(&mut self, tree: BlockTree, handles: &mut Handles) -> Result<usize> {
+        for (what, have, more, most) in [
+            ("blocks", self.blocks.len(), tree.blocks.len(), MAX_BLOCKS),
+            ("lines", self.lines.len(), tree.lines.len(), MAX_LINES),
+        ] {
+            // A single block has a message of its own below.
+            if more > 1 && have + more > most {
+                return Err(format!(
+                    "The copy does not fit: '{}' can hold {most} {what}.",
+                    self.name
+                ));
+            }
+        }
+        let mut blocks = tree.blocks.into_iter();
+        let top = blocks.next().ok_or("There is no block to copy.")?;
+        // A block of the library has no ports yet; it gets those of its rule.
+        let ports = (top.handle != 0.).then(|| top.ports.clone());
+        let at = self.insert_block(top, handles)?;
+        if let Some(ports) = ports {
+            self.copy_ports(at, &ports, handles);
+        }
+        let inner = self.inner_path(at);
+        let first = self.blocks.len();
+        for mut rec in blocks {
+            rec.parent = format!("{inner}{}", &rec.parent[tree.inner.len()..]);
+            rec.handle = handles.next();
+            let ports = std::mem::take(&mut rec.ports);
+            self.blocks.push(rec);
+            self.copy_ports(self.blocks.len() - 1, &ports, handles);
+        }
+        for mut line in tree.lines {
+            for p in std::iter::once(&mut line.src).chain(line.dsts.iter_mut()) {
+                // Place 0 is the copied block itself; no line inside ends there.
+                p.block += first - 1;
+            }
+            line.handle = handles.next();
+            self.lines.push(line);
+        }
+        Ok(at)
+    }
+
+    /// Gives block `i` as many ports as `from` has, with the same signal
+    /// names and logging.
+    fn copy_ports(&mut self, i: usize, from: &PortHandles, handles: &mut Handles) {
+        let counts = PortCounts {
+            inputs: from.inport.len(),
+            outputs: from.outport.len(),
+            state: from.state.len(),
+        };
+        self.resize_ports(i, counts, handles);
+        let ports = &mut self.blocks[i].ports;
+        ports.signals = from
+            .signals
+            .iter()
+            .filter_map(|(old, props)| {
+                [PortKind::Outport, PortKind::State]
+                    .into_iter()
+                    .find_map(|kind| {
+                        let k = from.of(kind).iter().position(|h| h == old)?;
+                        Some((ports.of(kind)[k], props.clone()))
+                    })
+            })
+            .collect();
     }
 
     /// The ports of the subsystem at `parent` follow its port blocks: one

@@ -8,13 +8,21 @@
 //! worker thread (never executed on the UI thread). `uialert`, `uiconfirm`, and
 //! `uiprogressdlg` render as modal sheets over their parent figure.
 use super::{figure_geometry, figure_view, theme, tokens, worker::DialogTicket};
-use eframe::egui::{self, Color32, RichText, Stroke};
+use crate::egui::{self, Color32, RichText, Stroke};
 use matrust::engine::{
-    DialogReply, DialogRequest, GridSpan, GridTrack, MessageIcon, UiEvent, UiKind, UiNodeSnapshot,
-    UiSnapshot, UiTableCell, UiWidgetSnapshot, UiWindowSnapshot,
+    DialogReply, DialogRequest, GridSpan, GridTrack, MessageIcon, UiEvent, UiKind, UiLiveValue,
+    UiNodeSnapshot, UiSnapshot, UiTableCell, UiWidgetSnapshot, UiWindowSnapshot,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc::Sender};
+#[path = "ui_look.rs"]
+mod ui_look;
+#[path = "ui_slider.rs"]
+mod ui_slider;
+use ui_look::Look;
+
+/// The grey over a window that waits for its modal sheet.
+const SHEET_VEIL: Color32 = Color32::from_black_alpha(96);
 
 /// Modal dialog sheet (`uialert` or `uiconfirm`) waiting over a specific UI figure.
 enum PendingSheet {
@@ -42,6 +50,7 @@ struct WidgetState {
     error: bool,
     error_msg: String,
     table_bufs: BTreeMap<(usize, usize), (String, String)>,
+    slider: ui_slider::Gesture,
 }
 
 /// Cached prepared plot geometry for one `uiaxes`.
@@ -78,6 +87,17 @@ impl UiWindows {
     }
     pub(super) fn show(&mut self, ctx: &egui::Context) -> Vec<UiEvent> {
         self.state.lock().unwrap().show(ctx)
+    }
+    /// The engine has handled every event: the last snapshot is the truth again.
+    pub(super) fn settle(&mut self, ctx: &egui::Context) {
+        let mut state = self.state.lock().unwrap();
+        let mut waited = false;
+        for widget in state.widget_states.values_mut() {
+            waited |= widget.slider.settle();
+        }
+        if waited {
+            ctx.request_repaint();
+        }
     }
     #[cfg(test)]
     pub(super) fn pending_sheet_count(&self, fig_key: usize) -> usize {
@@ -120,6 +140,13 @@ impl WindowState {
         self.classic_pointer_owner
             .retain(|k, _| live_figs.contains(k));
         self.widget_states.retain(|k, _| live_nodes.contains(k));
+        for (key, state) in &mut self.widget_states {
+            if let Some(UiWidgetSnapshot::Slider { value, .. }) =
+                snapshot.nodes.get(key).map(|n| &n.widget)
+            {
+                state.slider.sync(*value);
+            }
+        }
         self.axes_cache.retain(|k, _| live_nodes.contains(k));
         self.opened_windows.retain(|k| live_figs.contains(k));
         let mut kept_sheets = BTreeMap::new();
@@ -250,23 +277,31 @@ impl WindowState {
                     .get(&fig_key)
                     .is_some_and(|q| !q.is_empty())
                     || !win.progress_dialogs.is_empty();
-                egui::CentralPanel::default()
-                    .frame(tokens::card(&vctx).inner_margin(egui::Margin::same(tokens::S as i8)))
-                    .show(ui, |ui| {
-                        let content_rect = ui.available_rect_before_wrap();
-                        ui.add_enabled_ui(!has_modal, |ui| {
-                            self.render_container_children(
-                                ui,
-                                content_rect,
-                                &win.root_children,
-                                false,
-                                &mut events,
-                            );
-                        });
-                        if has_modal {
-                            self.render_modal_sheet(ui, content_rect, win, &mut events);
-                        }
+                let mut frame =
+                    tokens::card(&vctx).inner_margin(egui::Margin::same(tokens::S as i8));
+                let color = win.own_color().map(ui_look::color);
+                if let Some(color) = color {
+                    frame = frame.fill(color);
+                }
+                egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+                    if let Some(color) = color {
+                        ui.visuals_mut().override_text_color = Some(ui_look::readable_on(color));
+                    }
+                    let content_rect = ui.available_rect_before_wrap();
+                    ui.add_enabled_ui(!has_modal, |ui| {
+                        self.render_container_children(
+                            ui,
+                            content_rect,
+                            &win.root_children,
+                            false,
+                            &mut events,
+                        );
                     });
+                    if has_modal {
+                        // The whole window turns grey, its margin too.
+                        self.render_modal_sheet(ui, vctx.content_rect(), win, &mut events);
+                    }
+                });
             });
             if closed_sheet && let Some(mut queue) = self.pending_sheets.remove(&fig_key) {
                 while let Some(sheet) = queue.pop_front() {
@@ -409,7 +444,8 @@ impl WindowState {
         let p = tokens::palette(ui.ctx());
         // Translucent backdrop over the parent figure.
         ui.painter()
-            .rect_filled(rect, 0.0, Color32::from_black_alpha(96));
+            .with_clip_rect(rect)
+            .rect_filled(rect, 0.0, SHEET_VEIL);
 
         let sheet_w = (rect.width() - tokens::XL * 2.0).clamp(240.0, 400.0);
         let center = rect.center();
@@ -664,7 +700,21 @@ impl WindowState {
                 let Some(node) = self.snapshot.nodes.get(&key) else {
                     continue;
                 };
-                let raw_rect = position_to_rect(container_rect, node.position, &node.units);
+                let mut raw_rect = position_to_rect(container_rect, node.position, &node.units);
+                match &node.widget {
+                    UiWidgetSnapshot::Slider { orientation, .. } => {
+                        let vertical = orientation.eq_ignore_ascii_case("vertical");
+                        raw_rect = ui_slider::grow_position(raw_rect, vertical, Look::of(node).px);
+                    }
+                    UiWidgetSnapshot::Switch { items, .. } => {
+                        let px = Look::of(node).px;
+                        raw_rect = grow_switch_position(ui, raw_rect, items, px);
+                        // Whole at the left edge of its container as well.
+                        let hidden = (container_rect.left() - raw_rect.left()).max(0.);
+                        raw_rect = raw_rect.translate(egui::vec2(hidden, 0.));
+                    }
+                    _ => {}
+                }
                 let rect = raw_rect.intersect(container_rect);
                 if rect.width() > 0.0 && rect.height() > 0.0 {
                     self.render_node(ui, rect, key, events);
@@ -688,8 +738,29 @@ impl WindowState {
         }
         let enabled = node.enable;
         let tooltip = node.tooltip.clone();
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        let mut area = egui::UiBuilder::new().max_rect(rect);
+        // A control with one line stands in the middle of a higher cell, level with the
+        // texts beside it. `uicontrol` fills its Position from the top.
+        if !node.is_classic
+            && matches!(
+                node.kind,
+                UiKind::Button
+                    | UiKind::StateButton
+                    | UiKind::EditField
+                    | UiKind::NumericEditField
+                    | UiKind::DropDown
+                    | UiKind::CheckBox
+                    | UiKind::RadioButton
+                    | UiKind::Spinner
+                    | UiKind::Switch
+            )
+        {
+            area = area.layout(egui::Layout::left_to_right(egui::Align::Center));
+        }
+        ui.scope_builder(area, |ui| {
+            // The line of a radio button lies half outside its circle.
+            let line = f32::from(u8::from(node.kind == UiKind::RadioButton));
+            ui.set_clip_rect(rect.expand(line).intersect(ui.clip_rect()));
             ui.add_enabled_ui(enabled, |ui| {
                 let resp = self.render_widget(ui, rect, &node, events);
                 if !tooltip.is_empty()
@@ -710,6 +781,34 @@ impl WindowState {
     ) -> Option<egui::Response> {
         let p = tokens::palette(ui.ctx());
         let key = node.key;
+        let look = Look::of(node);
+        // A control is not higher than its cell or Position, which is 22 px by default.
+        let high = rect.height().min(look.control_height());
+        let mut text_margin = tokens::XS as i8;
+        if !matches!(
+            node.kind,
+            UiKind::GridLayout | UiKind::Panel | UiKind::ButtonGroup | UiKind::TabGroup
+        ) {
+            look.apply(ui, node.kind);
+            let spare = (high - ui.text_style_height(&egui::TextStyle::Button)).max(0.);
+            let spacing = ui.spacing_mut();
+            spacing.interact_size.y = spacing.interact_size.y.min(high);
+            spacing.button_padding.y = spacing.button_padding.y.min(spare / 2.);
+            text_margin = text_margin.min((spare / 2. - 1.).max(0.) as i8);
+        }
+        if let Some(fill) = look.fill
+            && matches!(
+                node.kind,
+                UiKind::GridLayout
+                    | UiKind::Label
+                    | UiKind::CheckBox
+                    | UiKind::RadioButton
+                    | UiKind::Slider
+                    | UiKind::Switch
+            )
+        {
+            ui.painter().rect_filled(rect, 0., fill);
+        }
         match &node.widget {
             UiWidgetSnapshot::GridLayout {
                 row_height,
@@ -719,6 +818,9 @@ impl WindowState {
                 column_spacing,
                 scrollable,
             } => {
+                if let Some(ink) = look.ink {
+                    ui.visuals_mut().override_text_color = Some(ink);
+                }
                 self.render_grid_layout(
                     ui,
                     rect,
@@ -733,52 +835,25 @@ impl WindowState {
                 );
                 None
             }
-            UiWidgetSnapshot::Panel { title, .. } => {
-                egui::Frame::new()
-                    .fill(p.surface_sunken)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(tokens::CONTROL_RADIUS)
-                    .inner_margin(egui::Margin::same(tokens::S as i8))
-                    .show(ui, |ui| {
-                        let min_sz =
-                            (rect.size() - egui::vec2(tokens::L, tokens::L)).max(egui::Vec2::ZERO);
-                        ui.set_min_size(min_sz);
-                        if !title.is_empty() {
-                            ui.label(
-                                RichText::new(title)
-                                    .strong()
-                                    .size(tokens::BODY)
-                                    .color(p.text),
-                            );
-                            ui.add_space(tokens::XS);
-                        }
-                        let inner = ui.available_rect_before_wrap();
-                        self.render_container_children(ui, inner, &node.children, false, events);
-                    });
-                None
-            }
-            UiWidgetSnapshot::ButtonGroup { title, .. } => {
-                egui::Frame::new()
-                    .fill(p.surface_sunken)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(tokens::CONTROL_RADIUS)
-                    .inner_margin(egui::Margin::same(tokens::S as i8))
-                    .show(ui, |ui| {
-                        let min_sz =
-                            (rect.size() - egui::vec2(tokens::L, tokens::L)).max(egui::Vec2::ZERO);
-                        ui.set_min_size(min_sz);
-                        if !title.is_empty() {
-                            ui.label(
-                                RichText::new(title)
-                                    .strong()
-                                    .size(tokens::BODY)
-                                    .color(p.text),
-                            );
-                            ui.add_space(tokens::XS);
-                        }
-                        let inner = ui.available_rect_before_wrap();
-                        self.render_container_children(ui, inner, &node.children, true, events);
-                    });
+            UiWidgetSnapshot::Panel { title, .. } | UiWidgetSnapshot::ButtonGroup { title, .. } => {
+                let fill = look.fill.unwrap_or(p.surface_sunken);
+                ui_look::framed(ui, rect, fill, tokens::S, |ui| {
+                    if let Some(ink) = look.ink {
+                        ui.visuals_mut().override_text_color = Some(ink);
+                    }
+                    if !title.is_empty() {
+                        ui.label(
+                            RichText::new(title)
+                                .strong()
+                                .size(look.px.unwrap_or(tokens::BODY))
+                                .color(ui_look::ink(ui)),
+                        );
+                        ui.add_space(tokens::XS);
+                    }
+                    let inner = ui.available_rect_before_wrap();
+                    let stack = node.kind == UiKind::ButtonGroup;
+                    self.render_container_children(ui, inner, &node.children, stack, events);
+                });
                 None
             }
             UiWidgetSnapshot::TabGroup { selected_tab, .. } => {
@@ -801,40 +876,43 @@ impl WindowState {
                 if active.is_none() {
                     active = tabs.first().map(|(k, _)| *k);
                 }
-                egui::Frame::new()
-                    .fill(p.surface)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(tokens::CONTROL_RADIUS)
-                    .inner_margin(egui::Margin::same(tokens::XS as i8))
-                    .show(ui, |ui| {
-                        let min_sz =
-                            (rect.size() - egui::vec2(tokens::S, tokens::S)).max(egui::Vec2::ZERO);
-                        ui.set_min_size(min_sz);
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                for (tk, title) in &tabs {
-                                    if tokens::tab(ui, active == Some(*tk), title).clicked()
-                                        && active != Some(*tk)
-                                    {
-                                        events.push(UiEvent::ChooseChild { key: *tk });
-                                    }
+                let fill = look.fill.unwrap_or(p.surface);
+                ui_look::framed(ui, rect, fill, tokens::XS, |ui| {
+                    ui.scope(|ui| {
+                        if let Some(px) = look.px {
+                            for font in ui.style_mut().text_styles.values_mut() {
+                                font.size = px;
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            for (tk, title) in &tabs {
+                                if tokens::tab(ui, active == Some(*tk), title).clicked()
+                                    && active != Some(*tk)
+                                {
+                                    events.push(UiEvent::ChooseChild { key: *tk });
                                 }
-                            });
-                            ui.separator();
-                            let inner = ui.available_rect_before_wrap();
-                            if let Some(sel) = active
-                                && let Some(tab_node) = self.snapshot.nodes.get(&sel).cloned()
-                            {
-                                self.render_container_children(
-                                    ui,
-                                    inner,
-                                    &tab_node.children,
-                                    false,
-                                    events,
-                                );
                             }
                         });
                     });
+                    ui.separator();
+                    let inner = ui.available_rect_before_wrap();
+                    if let Some(sel) = active
+                        && let Some(tab_node) = self.snapshot.nodes.get(&sel).cloned()
+                    {
+                        let look = Look::of(&tab_node);
+                        if let Some(fill) = look.fill {
+                            ui.painter().rect_filled(inner, 0., fill);
+                        }
+                        ui.visuals_mut().override_text_color = look.ink;
+                        self.render_container_children(
+                            ui,
+                            inner,
+                            &tab_node.children,
+                            false,
+                            events,
+                        );
+                    }
+                });
                 None
             }
             UiWidgetSnapshot::Tab { .. }
@@ -852,11 +930,7 @@ impl WindowState {
                 let resp = ui.add_sized(
                     egui::vec2(
                         rect.width(),
-                        if node.is_classic {
-                            rect.height()
-                        } else {
-                            rect.height().min(tokens::CONTROL)
-                        },
+                        if node.is_classic { rect.height() } else { high },
                     ),
                     button,
                 );
@@ -866,7 +940,24 @@ impl WindowState {
                 Some(resp)
             }
             UiWidgetSnapshot::StateButton { text, value } => {
-                let resp = tokens::toggle(ui, *value, text);
+                let mut label = RichText::new(text);
+                let fill = match look.fill {
+                    Some(fill) if *value => look.pressed_fill(fill),
+                    Some(fill) => fill,
+                    None => {
+                        // The look of `tokens::toggle`.
+                        label = label.color(if *value { p.text } else { p.text_muted });
+                        if *value { p.accent_soft } else { p.surface }
+                    }
+                };
+                let resp = ui.add(
+                    egui::Button::selectable(*value, label)
+                        .frame_when_inactive(true)
+                        .fill(fill)
+                        .stroke(Stroke::new(1., p.border))
+                        .corner_radius(tokens::CONTROL_RADIUS)
+                        .min_size(egui::vec2(rect.width(), high)),
+                );
                 if resp.clicked() {
                     events.push(UiEvent::Toggle {
                         key,
@@ -878,6 +969,7 @@ impl WindowState {
             UiWidgetSnapshot::Label {
                 text,
                 horizontal_alignment,
+                vertical_alignment,
                 word_wrap,
                 ..
             } => {
@@ -886,19 +978,33 @@ impl WindowState {
                     "right" => egui::Align::Max,
                     _ => egui::Align::Min,
                 };
-                let mut resp_out = None;
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.with_layout(egui::Layout::top_down(align), |ui| {
-                        let mut lbl = egui::Label::new(RichText::new(text).color(p.text));
-                        lbl = if *word_wrap {
-                            lbl.wrap()
-                        } else {
-                            lbl.truncate()
-                        };
-                        resp_out = Some(ui.add(lbl));
-                    });
-                });
-                resp_out
+                let text = RichText::new(text).color(ui_look::ink(ui));
+                let mode = if *word_wrap {
+                    egui::TextWrapMode::Wrap
+                } else {
+                    egui::TextWrapMode::Truncate
+                };
+                let height = egui::WidgetText::from(text.clone())
+                    .into_galley(ui, Some(mode), rect.width(), egui::TextStyle::Body)
+                    .size()
+                    .y;
+                let spare = (rect.height() - height).max(0.);
+                let down = match vertical_alignment.to_ascii_lowercase().as_str() {
+                    // The text style of `uicontrol` always writes from the top.
+                    _ if node.is_classic => 0.,
+                    "top" => 0.,
+                    "bottom" => spare,
+                    _ => spare / 2.,
+                };
+                let area = rect.with_min_y(rect.top() + down);
+                let layout = egui::Layout::top_down(align);
+                let label = egui::Label::new(text).wrap_mode(mode);
+                Some(
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(layout), |ui| {
+                        ui.add(label)
+                    })
+                    .inner,
+                )
             }
             UiWidgetSnapshot::EditField {
                 value,
@@ -915,16 +1021,22 @@ impl WindowState {
                 } else {
                     tokens::S
                 };
-                let desired_w = (rect.width() - margin_x * 2.0 - 2.0).max(8.0);
                 let edit = tokens::input(
                     egui::TextEdit::singleline(&mut state.text_buf)
                         .id(egui::Id::new(("ui_edit", key)))
                         .hint_text(placeholder)
                         .interactive(*editable)
-                        .desired_width(desired_w),
+                        .desired_width(rect.width()),
                 )
-                .margin(egui::Margin::symmetric(margin_x as i8, tokens::XS as i8));
+                .min_size(egui::vec2(0., high))
+                .margin(egui::Margin::symmetric(margin_x as i8, text_margin));
                 let resp = ui.add(edit);
+                if resp.changed() && node.reports_changing {
+                    events.push(UiEvent::Changing {
+                        key,
+                        value: UiLiveValue::Text(state.text_buf.clone()),
+                    });
+                }
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (enter || resp.lost_focus()) && state.text_buf != state.last_synced {
                     let committed = state.text_buf.clone();
@@ -958,14 +1070,14 @@ impl WindowState {
                 } else {
                     tokens::S
                 };
-                let desired_w = (rect.width() - margin_x * 2.0 - 2.0).max(8.0);
                 let edit = tokens::input(
                     egui::TextEdit::singleline(&mut state.text_buf)
                         .id(egui::Id::new(("ui_num_edit", key)))
                         .interactive(*editable)
-                        .desired_width(desired_w),
+                        .desired_width(rect.width()),
                 )
-                .margin(egui::Margin::symmetric(margin_x as i8, tokens::XS as i8));
+                .min_size(egui::vec2(0., high))
+                .margin(egui::Margin::symmetric(margin_x as i8, text_margin));
                 let mut resp = ui.add(edit);
                 if resp.changed() {
                     state.error = false;
@@ -1038,6 +1150,13 @@ impl WindowState {
                                 .desired_width(inner_w)
                                 .min_size(egui::vec2(inner_w, inner_h)),
                         );
+                        if resp.changed() && node.reports_changing {
+                            let lines = state.text_buf.split('\n').map(str::to_owned).collect();
+                            events.push(UiEvent::Changing {
+                                key,
+                                value: UiLiveValue::Lines(lines),
+                            });
+                        }
                         if resp.lost_focus() && state.text_buf != state.last_synced {
                             let committed = state.text_buf.clone();
                             state.last_synced = committed.clone();
@@ -1079,10 +1198,11 @@ impl WindowState {
                 multiselect,
             } => {
                 let mut resp_out = None;
+                let row = look.px.map_or(tokens::ROW, |px| tokens::ROW.max(px + 8.));
                 let inner_w = (rect.width() - tokens::S - 2.0).max(16.0);
                 let inner_h = (rect.height() - tokens::S - 2.0).max(24.0);
                 egui::Frame::new()
-                    .fill(p.surface)
+                    .fill(look.fill.unwrap_or(p.surface))
                     .stroke(Stroke::new(1.0, p.border))
                     .corner_radius(tokens::CONTROL_RADIUS)
                     .inner_margin(egui::Margin::same(tokens::XS as i8))
@@ -1098,7 +1218,7 @@ impl WindowState {
                                 for (idx, item) in items.iter().enumerate() {
                                     let is_sel = selected_indices.contains(&idx);
                                     let r = ui.add_sized(
-                                        egui::vec2(ui.available_width(), tokens::ROW),
+                                        egui::vec2(ui.available_width(), row),
                                         egui::Button::selectable(is_sel, item),
                                     );
                                     if r.clicked() {
@@ -1171,40 +1291,19 @@ impl WindowState {
                 major_ticks,
                 orientation,
             } => {
-                let mut v = *value;
-                let vertical = orientation.eq_ignore_ascii_case("vertical");
-                let mut slider = egui::Slider::new(&mut v, limits[0]..=limits[1]);
-                if vertical {
-                    slider = slider.orientation(egui::SliderOrientation::Vertical);
-                }
-                let resp = ui.add(slider);
-                if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
-                    events.push(UiEvent::Slide { key, value: v });
-                }
-                // Draw major tick marks & labels below horizontal slider.
-                if !vertical && !major_ticks.is_empty() && limits[1] > limits[0] {
-                    let span = limits[1] - limits[0];
-                    let tick_y = resp.rect.bottom() + 2.0;
-                    let left = resp.rect.left() + 6.0;
-                    let width = (resp.rect.width() - 60.0).max(20.0);
-                    let font = egui::FontId::proportional(tokens::SMALL_CODE);
-                    for &t in major_ticks {
-                        let frac = ((t - limits[0]) / span).clamp(0.0, 1.0) as f32;
-                        let x = left + frac * width;
-                        ui.painter().line_segment(
-                            [egui::pos2(x, tick_y), egui::pos2(x, tick_y + 4.0)],
-                            Stroke::new(1.0, p.border),
-                        );
-                        ui.painter().text(
-                            egui::pos2(x, tick_y + 5.0),
-                            egui::Align2::CENTER_TOP,
-                            format_numeric(t, "%g"),
-                            font.clone(),
-                            p.text,
-                        );
-                    }
-                }
-                Some(resp)
+                let spec = ui_slider::Spec {
+                    key,
+                    limits: *limits,
+                    value: *value,
+                    // The slider style of `uicontrol` has no scale.
+                    ticks: if node.is_classic { &[] } else { major_ticks },
+                    vertical: orientation.eq_ignore_ascii_case("vertical"),
+                    reports_changing: node.reports_changing,
+                    font_size: look.px.unwrap_or(tokens::SMALL_CODE),
+                    ink: ui_look::ink(ui),
+                };
+                let state = self.widget_states.entry(key).or_default();
+                Some(ui_slider::show(ui, rect, &spec, &mut state.slider, events))
             }
             UiWidgetSnapshot::Spinner {
                 limits,
@@ -1229,12 +1328,13 @@ impl WindowState {
                 } else {
                     tokens::S
                 };
-                let field_w =
-                    (rect.width() - btn_w * 2.0 - spacing * 2.0 - margin_x * 2.0 - 2.0).max(8.0);
+                let field_w = (rect.width() - btn_w * 2.0 - spacing * 2.0).max(8.0);
+                // In a lower row the buttons would stand in its middle and lose their edge.
+                ui.spacing_mut().interact_size.y = high;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = spacing;
                     if ui
-                        .add(egui::Button::new("-").min_size(egui::vec2(btn_w, tokens::CONTROL)))
+                        .add(egui::Button::new("-").min_size(egui::vec2(btn_w, high)))
                         .clicked()
                     {
                         let next = (*value - *step).clamp(limits[0], limits[1]);
@@ -1249,7 +1349,8 @@ impl WindowState {
                                 .interactive(*editable)
                                 .desired_width(field_w),
                         )
-                        .margin(egui::Margin::symmetric(margin_x as i8, tokens::XS as i8)),
+                        .min_size(egui::vec2(0., high))
+                        .margin(egui::Margin::symmetric(margin_x as i8, text_margin)),
                     );
                     if resp.changed() {
                         state.error = false;
@@ -1286,7 +1387,7 @@ impl WindowState {
                         }
                     }
                     if ui
-                        .add(egui::Button::new("+").min_size(egui::vec2(btn_w, tokens::CONTROL)))
+                        .add(egui::Button::new("+").min_size(egui::vec2(btn_w, high)))
                         .clicked()
                     {
                         let next = (*value + *step).clamp(limits[0], limits[1]);
@@ -1305,14 +1406,20 @@ impl WindowState {
             } => {
                 let is_on = *selected_index == 1;
                 let mut resp_out = None;
+                let size = look.px.unwrap_or(tokens::SMALL_CODE);
+                // On a coloured area both texts have the colour that shows there.
+                let ink = |ui: &egui::Ui, chosen: bool| {
+                    ui.visuals().override_text_color.unwrap_or(if chosen {
+                        p.text
+                    } else {
+                        p.text_muted
+                    })
+                };
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = tokens::XS;
-                    ui.label(
-                        RichText::new(&items[0])
-                            .size(tokens::SMALL_CODE)
-                            .color(if !is_on { p.text } else { p.text_muted }),
-                    );
-                    let desired = egui::vec2(36.0, 20.0);
+                    let color = ink(ui, !is_on);
+                    ui.label(RichText::new(&items[0]).size(size).color(color));
+                    let desired = SWITCH_SIZE;
                     let (sw_rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
                     let fill = if is_on {
                         p.accent_fill
@@ -1342,11 +1449,8 @@ impl WindowState {
                             index: usize::from(!is_on),
                         });
                     }
-                    ui.label(
-                        RichText::new(&items[1])
-                            .size(tokens::SMALL_CODE)
-                            .color(if is_on { p.text } else { p.text_muted }),
-                    );
+                    let color = ink(ui, is_on);
+                    ui.label(RichText::new(&items[1]).size(size).color(color));
                     resp_out = Some(resp);
                 });
                 resp_out
@@ -1373,7 +1477,7 @@ impl WindowState {
                 let num_col_w = avail_per_col.max(64.0);
                 let text_col_w = avail_per_col.max(80.0);
                 egui::Frame::new()
-                    .fill(p.surface)
+                    .fill(look.fill.unwrap_or(p.surface))
                     .stroke(Stroke::new(1.0, p.border))
                     .corner_radius(tokens::CONTROL_RADIUS)
                     .inner_margin(egui::Margin::same(tokens::XS as i8))
@@ -1383,7 +1487,11 @@ impl WindowState {
                         // Only the visible rows are laid out (a 10000-row
                         // table took 2.3 s per frame when every row was).
                         let header = usize::from(!col_names.is_empty());
-                        let row_h = ui.spacing().interact_size.y.max(20.0);
+                        let row_h = ui
+                            .spacing()
+                            .interact_size
+                            .y
+                            .max(look.px.map_or(20., |px| px + 8.));
                         ui.spacing_mut().item_spacing.y = tokens::XS;
                         egui::ScrollArea::both()
                             .id_salt(("ui_table_scroll", key))
@@ -1404,7 +1512,9 @@ impl WindowState {
                                             }
                                             for name in col_names {
                                                 ui.label(
-                                                    RichText::new(name).strong().color(p.text),
+                                                    RichText::new(name)
+                                                        .strong()
+                                                        .color(ui_look::ink(ui)),
                                                 );
                                             }
                                             ui.end_row();
@@ -1836,25 +1946,58 @@ fn resolve_tracks(tracks: &[GridTrack], fit_sizes: &[f32], avail: f32, spacing: 
 }
 
 fn intrinsic_size(node: &UiNodeSnapshot) -> (f32, f32) {
+    let look = Look::of(node);
+    let larger = look.px.map_or(1., |px| px / tokens::BODY);
+    let line = look.control_height();
     match &node.widget {
         UiWidgetSnapshot::Button { text }
         | UiWidgetSnapshot::StateButton { text, .. }
         | UiWidgetSnapshot::Label { text, .. }
         | UiWidgetSnapshot::CheckBox { text, .. }
         | UiWidgetSnapshot::RadioButton { text, .. } => {
-            let w = (text.len() as f32 * 7.5 + 28.0).clamp(64.0, 240.0);
-            (w, tokens::CONTROL)
+            let w = (text.chars().count() as f32 * 7.5 * larger + 28.0)
+                .clamp(64.0, 240.0 * larger.max(1.));
+            (w, line)
         }
         UiWidgetSnapshot::EditField { .. }
         | UiWidgetSnapshot::NumericEditField { .. }
         | UiWidgetSnapshot::DropDown { .. }
         | UiWidgetSnapshot::Spinner { .. }
-        | UiWidgetSnapshot::Switch { .. } => (110.0, tokens::CONTROL),
-        UiWidgetSnapshot::Slider { .. } => (160.0, 44.0),
+        | UiWidgetSnapshot::Switch { .. } => (110.0, line),
+        UiWidgetSnapshot::Slider { .. } => (160.0, ui_slider::height(look.px)),
         UiWidgetSnapshot::TextArea { .. } | UiWidgetSnapshot::ListBox { .. } => (160.0, 84.0),
         UiWidgetSnapshot::Table { .. } | UiWidgetSnapshot::Axes { .. } => (220.0, 160.0),
         _ => (140.0, 100.0),
     }
+}
+
+/// The moving part of a switch, without the texts on its sides.
+const SWITCH_SIZE: egui::Vec2 = egui::vec2(36., 20.);
+
+/// `Position` of a switch is the switch itself; its two texts stand beside it.
+fn grow_switch_position(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    items: &[String; 2],
+    px: Option<f32>,
+) -> egui::Rect {
+    let font = egui::FontId::proportional(px.unwrap_or(tokens::SMALL_CODE));
+    let [left, right] = [0, 1].map(|side| {
+        ui.painter()
+            .layout_no_wrap(items[side].clone(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+            + tokens::XS
+    });
+    if rect.width() >= left + SWITCH_SIZE.x + right {
+        return rect;
+    }
+    let switch = egui::Rect::from_center_size(rect.center(), SWITCH_SIZE);
+    let mut grown = rect;
+    grown.min.x = switch.left() - left;
+    // One pixel more, so that rounding does not wrap the second text.
+    grown.max.x = switch.right() + right + 1.;
+    grown
 }
 
 pub(super) fn position_to_rect(container: egui::Rect, pos: [f64; 4], units: &str) -> egui::Rect {

@@ -984,14 +984,12 @@ fn selected_column(
                     "fillwithconstant for categorical variables",
                 ));
             }
-            crate::CategoricalArray::new(
+            a.with_codes(
                 r,
                 c,
                 super::super::datetime_fns::polled(&e.cancel, r * c, |i| {
                     positions[i].map(|j| a.codes()[j]).unwrap_or(0)
                 })?,
-                a.categories().clone(),
-                a.is_ordinal(),
             )?
             .into()
         }

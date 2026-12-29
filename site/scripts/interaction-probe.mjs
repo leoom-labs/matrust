@@ -2,7 +2,7 @@
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import AxeBuilder from '@axe-core/playwright';
-const base='http://127.0.0.1:4322';
+const base=process.env.PROBE_BASE ?? 'http://127.0.0.1:4322';
 const browser=await chromium.launch({headless:true});
 try {
   for(const [os,userAgent] of [
@@ -36,7 +36,7 @@ try {
   await page.goto(base+'/try/');await page.waitForLoadState('networkidle');
   await page.locator('#editor').press('Control+Enter');
   await page.waitForFunction(()=>document.querySelector('#command-output').textContent.includes('55'));
-  await page.waitForFunction(()=>!document.querySelector('#run').disabled);
+  await page.waitForFunction(()=>document.querySelector('#run').getAttribute('aria-disabled') === 'false');
   await page.locator('#reset').click();
   await page.waitForFunction(()=>document.querySelector('#command-output').textContent.includes('Session reset'));
   assert.match(await page.locator('#workspace').textContent(),/Workspace is empty/);

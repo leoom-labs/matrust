@@ -2,6 +2,7 @@
 //! MATLAB calls (`set_param`, `add_line`, `delete_line`, `delete_block`,
 //! `add_block`, `save_system`) and their undo inverses so desktop edits and
 //! Command Window edits share one engine code path.
+use super::bd_restore::{self, BlockContent};
 use matrust::blocksim::diagram::{
     BLOCK_ATTRIBUTES, BlockRec, Diagram, PortKind, PortRef, SignalProps, escape_name,
 };
@@ -100,6 +101,34 @@ pub fn matlab_char(s: &str) -> String {
         parts.pop().unwrap()
     } else {
         format!("[{}]", parts.join(", "))
+    }
+}
+
+/// The statements of `plan` for the same model under a new name, as Save As
+/// gives it one: model names and block paths stand first in every call, and
+/// second in `add_block`.
+pub fn rename_model_in_plan(plan: &mut EditPlan, old: &str, new: &str) {
+    if plan.model != old {
+        return;
+    }
+    plan.model = new.to_string();
+    for statement in plan.forward.iter_mut().chain(&mut plan.undo) {
+        // Steps that are no MATLAB statement do not name the model.
+        if statement.starts_with('\0') {
+            continue;
+        }
+        let copies = statement.starts_with("add_block(");
+        for before in ["(", "([", ", ", ", ["] {
+            if before.starts_with(',') && !copies {
+                continue;
+            }
+            for after in ["/", "'"] {
+                *statement = statement.replace(
+                    &format!("{before}'{old}{after}"),
+                    &format!("{before}'{new}{after}"),
+                );
+            }
+        }
     }
 }
 
@@ -353,6 +382,16 @@ pub fn restore_signal_stmt(
     ))
 }
 
+/// The statements that restore every signal property at the outputs of `b`.
+pub fn restore_block_signals<'a>(
+    b: &BlockRec,
+    block_path: &'a str,
+) -> impl Iterator<Item = String> + 'a {
+    capture_block_signals(b)
+        .into_iter()
+        .filter_map(move |(kind, port, props)| restore_signal_stmt(block_path, kind, port, &props))
+}
+
 fn is_port_block(b: &BlockRec) -> bool {
     matches!(
         b.block_type.as_str(),
@@ -470,6 +509,9 @@ pub fn plan_delete(
                 matlab_char(&v)
             ));
         }
+        if let Some(content) = bd_restore::content_of(b) {
+            undo.push(bd_restore::content_statement(&d.inner_path(i), &content));
+        }
     }
 
     // Deleting Inport/Outport blocks renumbers surviving siblings, and re-adding
@@ -500,12 +542,7 @@ pub fn plan_delete(
     // Restore output/state SignalProps on every removed block (after all
     // blocks, parameters, and subsystem port children exist).
     for &i in &ordered_removed {
-        let path = d.block_path(i);
-        for (kind, port, props) in capture_block_signals(&d.blocks[i]) {
-            if let Some(stmt) = restore_signal_stmt(&path, kind, port, &props) {
-                undo.push(stmt);
-            }
-        }
+        undo.extend(restore_block_signals(&d.blocks[i], &d.block_path(i)));
     }
 
     // Collect every line branch that was removed (either standalone, attached
@@ -674,6 +711,8 @@ pub struct CopiedBlock {
     pub parent_idx: Option<usize>,
     pub position: [f64; 4],
     pub params: Vec<(String, String)>,
+    /// The chart, and ports the parameters do not tell.
+    pub content: Option<BlockContent>,
     pub signals: Vec<(PortKind, usize, SignalProps)>,
 }
 
@@ -704,6 +743,7 @@ pub fn copy_selection(d: &Diagram, blocks: &[usize]) -> Option<DiagramClipboard>
                 .and_then(|pi| map.get(&pi).copied()),
             position: b.position,
             params: non_default_settings(b),
+            content: bd_restore::content_of(b),
             signals: capture_block_signals(b),
         });
     }
@@ -762,6 +802,23 @@ pub fn paste_offset(clip: &DiagramClipboard, paste_count: usize) -> [f64; 2] {
     [step_x * n, step_y * n]
 }
 
+/// The rectangle around the blocks of `clip` once pasted with `offset`.
+pub fn pasted_bounds(clip: &DiagramClipboard, offset: [f64; 2]) -> [f64; 4] {
+    clip.blocks
+        .iter()
+        .filter(|cb| cb.parent_idx.is_none())
+        .map(|cb| offset_position(cb.position, offset))
+        .reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })
+        .unwrap_or_default()
+}
+
 /// Plans pasting `clip` into `(d, parent)` shifted by `offset`, assigning unique
 /// names, restoring customized parameters, and reconnecting internal lines in a
 /// single undoable edit. Returns `(plan, pasted_top_level_names)`.
@@ -818,6 +875,9 @@ pub fn plan_paste(
                 matlab_char(k),
                 matlab_char(v)
             ));
+        }
+        if let Some(content) = &cb.content {
+            forward.push(bd_restore::content_statement(&inner, content));
         }
         if cb.parent_idx.is_none() {
             top_dests.push(dest);

@@ -333,11 +333,11 @@ fn genuine_bar_group_replay_keeps_mixed_order_styles_and_linked_baseline_edits()
         assert_eq!(
             restored
                 .legend_members()
-                .map(|(i, s)| (i, s.label.as_str()))
+                .map(|(i, s)| (i, s.label.to_string()))
                 .collect::<Vec<_>>(),
             figure
                 .legend_members()
-                .map(|(i, s)| (i, s.label.as_str()))
+                .map(|(i, s)| (i, s.label.to_string()))
                 .collect::<Vec<_>>()
         );
         figure = restored;

@@ -2,7 +2,7 @@
 use super::{Engine, Value};
 use crate::{
     Array, CellArray, CharacterRow, Complex64, ComplexMatrix, LogicalMatrix, Matrix, NumericClass,
-    Result, TypedArray,
+    Result, TypedArray, typed_array::TypedData,
 };
 use std::cmp::Ordering;
 use std::collections::VecDeque;
@@ -337,66 +337,117 @@ impl Engine {
         if vector && a.rows() != 1 && a.cols() != 1 && !a.is_empty() {
             return Err("With two inputs, the first argument must be a vector. Use three-input syntax for matrices.".into());
         }
-        let counts = |v: &Value, n: usize| -> Result<Vec<usize>> {
-            let data = self.arx_real_values(v)?;
-            if data.len() != 1 && data.len() != n {
-                return Err(if vector { "In repelem(v, N), N must be a scalar or a vector of length equal to v." } else { "Repetition factors must be scalars or vectors matching the corresponding dimension." }.into());
-            }
-            if data.iter().any(|x| {
-                !x.is_finite()
-                    || *x < 0.
-                    || x.fract() != 0.
-                    || *x > crate::matrix::MAX_ELEMENTS as f64
-            }) {
-                return Err("Repetition factors must be finite nonnegative integers within the element limit.".into());
-            }
-            let mut result = Vec::with_capacity(n);
-            for i in 0..n {
-                self.arx_poll(i)?;
-                result.push(data[if data.len() == 1 { 0 } else { i }] as usize);
-            }
-            Ok(result)
-        };
-        let (rc, cc) = if vector {
+        let ((rc, r_overflow), (cc, c_overflow)) = if vector {
             if a.rows() == 1 {
-                (vec![1], counts(&args[1], a.cols())?)
+                (
+                    (
+                        ArxRepeatAxis::Uniform {
+                            len: 1,
+                            factor: 1,
+                            total: 1,
+                        },
+                        false,
+                    ),
+                    arx_repelem_counts(self, &args[1], a.cols(), vector)?,
+                )
             } else {
-                (counts(&args[1], a.rows())?, vec![1; a.cols()])
+                (
+                    arx_repelem_counts(self, &args[1], a.rows(), vector)?,
+                    (
+                        ArxRepeatAxis::Uniform {
+                            len: a.cols(),
+                            factor: 1,
+                            total: a.cols(),
+                        },
+                        false,
+                    ),
+                )
             }
         } else {
-            (counts(&args[1], a.rows())?, counts(&args[2], a.cols())?)
+            (
+                arx_repelem_counts(self, &args[1], a.rows(), vector)?,
+                arx_repelem_counts(self, &args[2], a.cols(), vector)?,
+            )
         };
-        let sum = |v: &[usize]| -> Result<usize> {
-            let mut n = 0usize;
-            for (i, &k) in v.iter().enumerate() {
-                self.arx_poll(i)?;
-                n = n.checked_add(k).ok_or("repelem size overflow")?;
-            }
-            Ok(n)
-        };
-        let (rows, cols) = (sum(&rc)?, sum(&cc)?);
+        if r_overflow || c_overflow {
+            return Err("repelem size overflow".into());
+        }
+        let (rows, cols) = (rc.total(), cc.total());
         let n = Matrix::checked_len(rows, cols)?;
         if matches!(a, Array::Cell(_) | Array::Struct(_) | Array::Character(_)) && n > 65_536 {
             return Err("repelem exceeds the 65536-element container limit".into());
         }
         let units = n.saturating_mul(if matches!(a, Array::Complex(_)) { 3 } else { 2 });
         self.arx_budget(units.saturating_add(a.rows()).saturating_add(a.cols()), 1)?;
-        let mut positions = Vec::with_capacity(n);
         if n == 0 {
-            return self.arx_select(&a, rows, cols, &positions);
+            return self.arx_select(&a, rows, cols, &[]);
         }
-        for (c, &copies) in cc.iter().enumerate() {
-            for _ in 0..copies {
-                self.check_cancel()?;
-                for (r, &copies) in rc.iter().enumerate() {
-                    for _ in 0..copies {
-                        self.arx_poll(positions.len())?;
-                        positions.push(r + c * a.rows());
-                    }
+        let src_rows = a.rows();
+        Ok(match &a {
+            Array::Numeric(m) => Value::Matrix(Matrix::from_column_vec(
+                rows,
+                cols,
+                arx_repelem_copy(self, m.data(), src_rows, rows, n, &rc, &cc)?,
+            )?),
+            Array::Logical(m) => Value::Logical(LogicalMatrix::from_column_vec(
+                rows,
+                cols,
+                arx_repelem_copy(self, m.data(), src_rows, rows, n, &rc, &cc)?,
+                &self.cancel,
+            )?),
+            Array::Complex(m) => Value::Complex(
+                ComplexMatrix::from_column_vec(
+                    rows,
+                    cols,
+                    arx_repelem_copy(self, m.data(), src_rows, rows, n, &rc, &cc)?,
+                    &self.cancel,
+                )?
+                .with_single_class(m.is_single()),
+            ),
+            Array::Typed(t) => {
+                macro_rules! repeat_typed {
+                    ($variant:ident, $d:expr) => {
+                        TypedData::$variant(
+                            arx_repelem_copy(self, $d, src_rows, rows, n, &rc, &cc)?.into(),
+                        )
+                    };
                 }
+                let data = match t.data() {
+                    TypedData::Int8(d) => repeat_typed!(Int8, d),
+                    TypedData::Uint8(d) => repeat_typed!(Uint8, d),
+                    TypedData::Int16(d) => repeat_typed!(Int16, d),
+                    TypedData::Uint16(d) => repeat_typed!(Uint16, d),
+                    TypedData::Int32(d) => repeat_typed!(Int32, d),
+                    TypedData::Uint32(d) => repeat_typed!(Uint32, d),
+                    TypedData::Int64(d) => repeat_typed!(Int64, d),
+                    TypedData::Uint64(d) => repeat_typed!(Uint64, d),
+                    TypedData::Single(d) => repeat_typed!(Single, d),
+                };
+                arx_value(Array::Typed(TypedArray::checked(rows, cols, data)?))
             }
-        }
-        self.arx_select(&a, rows, cols, &positions)
+            Array::Character(c) => arx_value(Array::Character(CharacterRow::from_column_major(
+                rows,
+                cols,
+                arx_repelem_copy(self, c.units(), src_rows, rows, n, &rc, &cc)?,
+                &self.cancel,
+            )?)),
+            Array::Cell(c) => arx_value(Array::Cell(CellArray::from_shared(
+                rows,
+                cols,
+                arx_repelem_cell(self, c, src_rows, rows, n, &rc, &cc)?,
+                &self.cancel,
+            )?)),
+            Array::Struct(s) => {
+                let positions = arx_repelem_positions(self, src_rows, rows, n, &rc, &cc)?;
+                arx_value(Array::Struct(s.select(
+                    rows,
+                    cols,
+                    &positions,
+                    &self.cancel,
+                )?))
+            }
+            _ => return Err("repelem of handles is not supported yet".into()),
+        })
     }
 
     fn arx_isequaln(&self, args: &[Value]) -> Result<Value> {
@@ -1329,21 +1380,105 @@ impl Engine {
                 if reps.len() > 65_536 {
                     return Err("OutputAllIndices exceeds the cell slot limit".into());
                 }
-                let mut slots = Vec::with_capacity(reps.len());
+                let mut slots = Vec::new();
+                slots
+                    .try_reserve_exact(reps.len())
+                    .map_err(|_| "Cannot allocate OutputAllIndices cell array")?;
                 let mut total = 0usize;
-                for &i in &reps {
-                    let mut indices = Vec::new();
-                    for j in 0..na {
-                        self.arx_poll(j)?;
-                        if matches(&a, i, &a, j)? || i == j {
-                            total += 1;
-                            self.arx_budget(total, 1)?;
-                            indices.push((j + 1) as f64);
+                let mut found = Vec::new();
+                let d0 = scales.first().map(|&s| tol * s);
+                let can_use_range = cols > 0 && d0.is_some_and(|d| !d.is_nan());
+                let (mut lo, mut hi) = (0usize, 0usize);
+                for (g, &i) in reps.iter().enumerate() {
+                    self.arx_poll(g)?;
+                    if !can_use_range {
+                        let mut indices = Vec::new();
+                        for j in 0..na {
+                            self.arx_poll(j)?;
+                            if matches(&a, i, &a, j)? || i == j {
+                                total = total
+                                    .checked_add(1)
+                                    .ok_or("OutputAllIndices size overflow")?;
+                                self.arx_budget(total, 1)?;
+                                indices.push((j + 1) as f64);
+                            }
+                        }
+                        slots.push(std::sync::Arc::new(Array::Numeric(
+                            Matrix::from_column_vec(indices.len(), 1, indices)?,
+                        )));
+                        continue;
+                    }
+                    let mut has_nan = false;
+                    for c in 0..cols {
+                        self.arx_poll(c)?;
+                        if read(&a, i, c).is_nan() {
+                            has_nan = true;
+                            break;
                         }
                     }
-                    slots.push(std::sync::Arc::new(Array::Numeric(
-                        Matrix::from_column_vec(indices.len(), 1, indices)?,
-                    )));
+                    if has_nan {
+                        total = total
+                            .checked_add(1)
+                            .ok_or("OutputAllIndices size overflow")?;
+                        self.arx_budget(total, 1)?;
+                        slots.push(std::sync::Arc::new(Array::Numeric(Matrix::scalar(
+                            (i + 1) as f64,
+                        ))));
+                        continue;
+                    }
+                    let x = read(&a, i, 0);
+                    let d = d0.expect("validated column scale");
+                    while lo < na {
+                        self.arx_poll(lo)?;
+                        let y = read(&a, order[lo], 0);
+                        if y < x && x - y > d {
+                            lo += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    while hi < na {
+                        self.arx_poll(hi)?;
+                        let y = read(&a, order[hi], 0);
+                        if !y.is_nan() && (y <= x || y - x <= d) {
+                            hi += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    let range = if lo < hi { &order[lo..hi] } else { &[] };
+                    // Scalar candidates already satisfy the bound. For rows,
+                    // check the remaining columns too. Restore input order for
+                    // overlapping groups, with no sort for an ordered range.
+                    found.clear();
+                    let mut sorted = true;
+                    for (k, &j) in range.iter().enumerate() {
+                        self.arx_poll(k)?;
+                        if !byrows || j == i || matches(&a, i, &a, j)? {
+                            total = total
+                                .checked_add(1)
+                                .ok_or("OutputAllIndices size overflow")?;
+                            self.arx_budget(total, 1)?;
+                            if found.last().is_some_and(|&prev| j < prev) {
+                                sorted = false;
+                            }
+                            found.push(j);
+                        }
+                    }
+                    let column = if let &[j] = found.as_slice() {
+                        Matrix::scalar((j + 1) as f64)
+                    } else {
+                        if !sorted {
+                            self.arx_sort(&mut found, Ord::cmp)?;
+                        }
+                        let mut indices = Vec::with_capacity(found.len());
+                        for (k, &j) in found.iter().enumerate() {
+                            self.arx_poll(k)?;
+                            indices.push((j + 1) as f64);
+                        }
+                        Matrix::from_column_vec(indices.len(), 1, indices)?
+                    };
+                    slots.push(std::sync::Arc::new(Array::Numeric(column)));
                 }
                 arx_value(Array::Cell(CellArray::from_shared(
                     reps.len(),
@@ -1990,6 +2125,399 @@ pub fn arx_moving_options(
     })
 }
 
+enum ArxRepeatAxis {
+    Uniform {
+        len: usize,
+        factor: usize,
+        total: usize,
+    },
+    Sparse {
+        runs: Vec<(usize, usize)>,
+        total: usize,
+    },
+}
+
+impl ArxRepeatAxis {
+    fn total(&self) -> usize {
+        match self {
+            Self::Uniform { total, .. } | Self::Sparse { total, .. } => *total,
+        }
+    }
+}
+
+fn arx_repelem_counts(
+    engine: &Engine,
+    v: &Value,
+    n: usize,
+    vector: bool,
+) -> Result<(ArxRepeatAxis, bool)> {
+    let arr = v.clone().array(&engine.cancel)?;
+    if !arx_is_numeric(&arr) {
+        return Err("Option values must be numeric.".into());
+    }
+    if matches!(arr, Array::Complex(_)) {
+        return Err("Option values must be real.".into());
+    }
+    if arr.rows() > 1 && arr.cols() > 1 {
+        return Err("Array option must be a scalar or vector.".into());
+    }
+    engine.arx_budget(arr.len(), 1)?;
+    if arr.len() != 1 && arr.len() != n {
+        return Err(if vector {
+            "In repelem(v, N), N must be a scalar or a vector of length equal to v."
+        } else {
+            "Repetition factors must be scalars or vectors matching the corresponding dimension."
+        }
+        .into());
+    }
+    let valid = |x: f64| {
+        x.is_finite() && x >= 0. && x.fract() == 0. && x <= crate::matrix::MAX_ELEMENTS as f64
+    };
+    if arr.len() == 1 {
+        engine.check_cancel()?;
+        let x = arx_number(&arr, 0).re;
+        if !valid(x) {
+            return Err(
+                "Repetition factors must be finite nonnegative integers within the element limit."
+                    .into(),
+            );
+        }
+        let factor = x as usize;
+        let (total, overflow) = match n.checked_mul(factor) {
+            Some(total) => (total, false),
+            None => (0, true),
+        };
+        return Ok((
+            ArxRepeatAxis::Uniform {
+                len: n,
+                factor,
+                total,
+            },
+            overflow,
+        ));
+    }
+    let mut total = 0usize;
+    let mut overflow = false;
+    let mut all_ones = true;
+    let mut runs = Vec::new();
+    let numeric = match &arr {
+        Array::Numeric(m) => Some(m.data()),
+        _ => None,
+    };
+    for i in 0..n {
+        engine.arx_poll(i)?;
+        let x = numeric.map_or_else(|| arx_number(&arr, i).re, |d| d[i]);
+        if !valid(x) {
+            return Err(
+                "Repetition factors must be finite nonnegative integers within the element limit."
+                    .into(),
+            );
+        }
+        let k = x as usize;
+        match total.checked_add(k) {
+            Some(next) => total = next,
+            None => overflow = true,
+        }
+        if all_ones {
+            if k != 1 {
+                all_ones = false;
+                if i > 0 {
+                    runs.try_reserve_exact(i.saturating_add(usize::from(k > 0)))
+                        .map_err(|_| "Cannot allocate repetition runs")?;
+                    for j in 0..i {
+                        engine.arx_poll(j)?;
+                        runs.push((j, 1));
+                    }
+                }
+                if k > 0 {
+                    runs.push((i, k));
+                }
+            }
+        } else if k > 0 {
+            runs.push((i, k));
+        }
+    }
+    let axis = if all_ones {
+        ArxRepeatAxis::Uniform {
+            len: n,
+            factor: 1,
+            total,
+        }
+    } else {
+        ArxRepeatAxis::Sparse { runs, total }
+    };
+    Ok((axis, overflow))
+}
+
+fn arx_poll_written(engine: &Engine, written: usize, next_check: &mut usize) -> Result<()> {
+    if written >= *next_check {
+        let progress = *next_check;
+        engine.arx_poll(progress)?;
+        *next_check = (written / 4096 + 1) * 4096;
+    }
+    Ok(())
+}
+
+fn arx_repeat_prefix<T: Clone>(
+    engine: &Engine,
+    out: &mut Vec<T>,
+    start: usize,
+    end: usize,
+    next_check: &mut usize,
+) -> Result<()> {
+    while out.len() < end {
+        let count = (out.len() - start).min(end - out.len());
+        debug_assert!(count > 0);
+        for first in (0..count).step_by(4096) {
+            let take = (count - first).min(4096);
+            out.extend_from_within(start + first..start + first + take);
+            arx_poll_written(engine, out.len(), next_check)?;
+        }
+    }
+    Ok(())
+}
+
+fn arx_push_repeated<T: Clone>(
+    engine: &Engine,
+    out: &mut Vec<T>,
+    value: T,
+    mut count: usize,
+    next_check: &mut usize,
+) -> Result<()> {
+    if count == 1 {
+        out.push(value);
+        return arx_poll_written(engine, out.len(), next_check);
+    }
+    while count > 0 {
+        let take = count.min(4096);
+        out.resize(out.len() + take, value.clone());
+        count -= take;
+        arx_poll_written(engine, out.len(), next_check)?;
+    }
+    Ok(())
+}
+
+fn arx_repelem_copy<T: Copy>(
+    engine: &Engine,
+    source: &[T],
+    src_rows: usize,
+    rows: usize,
+    n: usize,
+    rc: &ArxRepeatAxis,
+    cc: &ArxRepeatAxis,
+) -> Result<Vec<T>> {
+    engine.check_cancel()?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| "Cannot allocate repeated output")?;
+    let mut next_check = 4096usize;
+    if matches!(rc, ArxRepeatAxis::Uniform { factor: 1, .. })
+        && matches!(cc, ArxRepeatAxis::Uniform { factor: 1, .. })
+    {
+        for chunk in source.chunks(4096) {
+            out.extend_from_slice(chunk);
+            arx_poll_written(engine, out.len(), &mut next_check)?;
+        }
+        engine.check_cancel()?;
+        return Ok(out);
+    }
+    let mut emit_column = |c: usize, col_copies: usize| -> Result<()> {
+        let col_start = out.len();
+        let src_col = &source[c * src_rows..(c + 1) * src_rows];
+        match rc {
+            ArxRepeatAxis::Uniform { factor: 1, .. } => {
+                if src_col.len() <= 4096 {
+                    out.extend_from_slice(src_col);
+                    arx_poll_written(engine, out.len(), &mut next_check)?;
+                } else {
+                    for chunk in src_col.chunks(4096) {
+                        out.extend_from_slice(chunk);
+                        arx_poll_written(engine, out.len(), &mut next_check)?;
+                    }
+                }
+            }
+            ArxRepeatAxis::Uniform { factor, .. } => {
+                for &value in src_col {
+                    arx_push_repeated(engine, &mut out, value, *factor, &mut next_check)?;
+                }
+            }
+            ArxRepeatAxis::Sparse { runs, .. } => {
+                for &(r, count) in runs {
+                    arx_push_repeated(engine, &mut out, src_col[r], count, &mut next_check)?;
+                }
+            }
+        }
+        if col_copies > 1 {
+            if rows == 1 {
+                let value = out[col_start];
+                arx_push_repeated(engine, &mut out, value, col_copies - 1, &mut next_check)?;
+            } else {
+                let target_end = col_start + rows * col_copies;
+                arx_repeat_prefix(engine, &mut out, col_start, target_end, &mut next_check)?;
+            }
+        }
+        Ok(())
+    };
+    match cc {
+        ArxRepeatAxis::Uniform { len, factor, .. } => {
+            for c in 0..*len {
+                emit_column(c, *factor)?;
+            }
+        }
+        ArxRepeatAxis::Sparse { runs, .. } => {
+            for &(c, col_copies) in runs {
+                emit_column(c, col_copies)?;
+            }
+        }
+    }
+    engine.check_cancel()?;
+    debug_assert_eq!(out.len(), n);
+    Ok(out)
+}
+
+fn arx_repelem_cell(
+    engine: &Engine,
+    source: &CellArray,
+    src_rows: usize,
+    rows: usize,
+    n: usize,
+    rc: &ArxRepeatAxis,
+    cc: &ArxRepeatAxis,
+) -> Result<Vec<std::sync::Arc<Array>>> {
+    engine.check_cancel()?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| "Cannot allocate repeated output")?;
+    let mut next_check = 4096usize;
+    let mut emit_column = |c: usize, col_copies: usize| -> Result<()> {
+        let col_start = out.len();
+        let base = c * src_rows;
+        match rc {
+            ArxRepeatAxis::Uniform { len, factor, .. } => {
+                for r in 0..*len {
+                    let value = source
+                        .get_linear(base + r)
+                        .expect("validated index")
+                        .clone();
+                    arx_push_repeated(engine, &mut out, value, *factor, &mut next_check)?;
+                }
+            }
+            ArxRepeatAxis::Sparse { runs, .. } => {
+                for &(r, count) in runs {
+                    let value = source
+                        .get_linear(base + r)
+                        .expect("validated index")
+                        .clone();
+                    arx_push_repeated(engine, &mut out, value, count, &mut next_check)?;
+                }
+            }
+        }
+        if col_copies > 1 {
+            if rows == 1 {
+                let value = out[col_start].clone();
+                arx_push_repeated(engine, &mut out, value, col_copies - 1, &mut next_check)?;
+            } else {
+                let target_end = col_start + rows * col_copies;
+                arx_repeat_prefix(engine, &mut out, col_start, target_end, &mut next_check)?;
+            }
+        }
+        Ok(())
+    };
+    match cc {
+        ArxRepeatAxis::Uniform { len, factor, .. } => {
+            for c in 0..*len {
+                emit_column(c, *factor)?;
+            }
+        }
+        ArxRepeatAxis::Sparse { runs, .. } => {
+            for &(c, col_copies) in runs {
+                emit_column(c, col_copies)?;
+            }
+        }
+    }
+    engine.check_cancel()?;
+    debug_assert_eq!(out.len(), n);
+    Ok(out)
+}
+
+fn arx_repelem_positions(
+    engine: &Engine,
+    src_rows: usize,
+    rows: usize,
+    n: usize,
+    rc: &ArxRepeatAxis,
+    cc: &ArxRepeatAxis,
+) -> Result<Vec<usize>> {
+    engine.check_cancel()?;
+    let mut row_offsets = Vec::new();
+    row_offsets
+        .try_reserve_exact(rows)
+        .map_err(|_| "Cannot allocate repetition row offsets")?;
+    let mut next_check = 4096usize;
+    match rc {
+        ArxRepeatAxis::Uniform { len, factor, .. } => {
+            for r in 0..*len {
+                arx_push_repeated(engine, &mut row_offsets, r, *factor, &mut next_check)?;
+            }
+        }
+        ArxRepeatAxis::Sparse { runs, .. } => {
+            for &(r, count) in runs {
+                arx_push_repeated(engine, &mut row_offsets, r, count, &mut next_check)?;
+            }
+        }
+    }
+    let mut positions = Vec::new();
+    positions
+        .try_reserve_exact(n)
+        .map_err(|_| "Cannot allocate repetition positions")?;
+    let mut pos_check = 4096usize;
+    let mut emit_column = |c: usize, col_copies: usize| -> Result<()> {
+        let col_start = positions.len();
+        let base = c * src_rows;
+        for &r in &row_offsets {
+            positions.push(base + r);
+            arx_poll_written(engine, positions.len(), &mut pos_check)?;
+        }
+        if col_copies > 1 {
+            if rows == 1 {
+                let value = positions[col_start];
+                arx_push_repeated(
+                    engine,
+                    &mut positions,
+                    value,
+                    col_copies - 1,
+                    &mut pos_check,
+                )?;
+            } else {
+                let target_end = col_start + rows * col_copies;
+                arx_repeat_prefix(
+                    engine,
+                    &mut positions,
+                    col_start,
+                    target_end,
+                    &mut pos_check,
+                )?;
+            }
+        }
+        Ok(())
+    };
+    match cc {
+        ArxRepeatAxis::Uniform { len, factor, .. } => {
+            for c in 0..*len {
+                emit_column(c, *factor)?;
+            }
+        }
+        ArxRepeatAxis::Sparse { runs, .. } => {
+            for &(c, col_copies) in runs {
+                emit_column(c, col_copies)?;
+            }
+        }
+    }
+    engine.check_cancel()?;
+    debug_assert_eq!(positions.len(), n);
+    Ok(positions)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2072,5 +2600,115 @@ mod tests {
                 .unwrap_err()
                 .contains("evaluation budget")
         );
+    }
+
+    #[test]
+    fn arx_repelem_cancels_during_zero_runs_and_output_growth() {
+        let e = Engine::default();
+        let x = Matrix::from_column_vec(16384, 1, (1..=16384).map(|i| i as f64).collect()).unwrap();
+        let zeros = Matrix::filled(16384, 1, 0.).unwrap();
+        e.cancel.store(false, Ordering::Relaxed);
+        CANCEL_AT.with(|at| at.set(Some(4096)));
+        let err = e
+            .arx_call(
+                "repelem",
+                &[Value::Matrix(x), Value::Matrix(zeros), arx_scalar(8192.)],
+            )
+            .unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+        assert!(CANCEL_AT.with(|at| at.get().is_none()));
+
+        let dense = Matrix::from_column_vec(256, 1, (1..=256).map(|i| i as f64).collect()).unwrap();
+        let ones = Matrix::filled(256, 1, 1.).unwrap();
+        e.cancel.store(false, Ordering::Relaxed);
+        CANCEL_AT.with(|at| at.set(Some(4096)));
+        let err = e
+            .arx_call(
+                "repelem",
+                &[Value::Matrix(dense), Value::Matrix(ones), arx_scalar(256.)],
+            )
+            .unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+        assert!(CANCEL_AT.with(|at| at.get().is_none()));
+
+        let scalar = Matrix::scalar(7.);
+        e.cancel.store(false, Ordering::Relaxed);
+        CANCEL_AT.with(|at| at.set(Some(4096)));
+        let err = e
+            .arx_call(
+                "repelem",
+                &[Value::Matrix(scalar), arx_scalar(1.), arx_scalar(16384.)],
+            )
+            .unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+        assert!(CANCEL_AT.with(|at| at.get().is_none()));
+    }
+
+    #[test]
+    fn arx_uniquetol_all_indices_cancels_and_enforces_output_budget() {
+        let e = Engine::default();
+        let a = Matrix::from_column_vec(8192, 1, (0..8192).map(|i| (i as f64) * 10.).collect())
+            .unwrap();
+        e.cancel.store(false, Ordering::Relaxed);
+        CANCEL_AT.with(|at| at.set(Some(4096)));
+        let err = e
+            .arx_outputs(
+                "uniquetol",
+                &[
+                    Value::Matrix(a),
+                    arx_scalar(1e-12),
+                    Value::Text("OutputAllIndices".into()),
+                    arx_bool(true),
+                ],
+                2,
+            )
+            .unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+        assert!(CANCEL_AT.with(|at| at.get().is_none()));
+
+        // 128 corners in {-1, +1}^7 plus 1500 origin rows: each corner is its own
+        // representative and matches all 1500 origins under tol=1, DataScale=1.
+        let cols = 7usize;
+        let corners = 1usize << cols;
+        let origins = 1500usize;
+        let rows = corners + origins;
+        let mut data = vec![0.; rows * cols];
+        for mask in 0..corners {
+            for c in 0..cols {
+                data[mask + c * rows] = if (mask >> c) & 1 == 0 { -1. } else { 1. };
+            }
+        }
+        let matrix = Matrix::from_column_vec(rows, cols, data).unwrap();
+        let budgeted = Engine {
+            evaluated_elements: 32 * 1024 * 1024 - 185_000,
+            ..Engine::default()
+        };
+        let base_args = [
+            Value::Matrix(matrix.clone()),
+            arx_scalar(1.),
+            Value::Text("ByRows".into()),
+            arx_bool(true),
+            Value::Text("DataScale".into()),
+            arx_scalar(1.),
+        ];
+        assert_eq!(
+            budgeted
+                .arx_outputs("uniquetol", &base_args, 2)
+                .unwrap()
+                .len(),
+            2
+        );
+        let all_args = [
+            Value::Matrix(matrix),
+            arx_scalar(1.),
+            Value::Text("ByRows".into()),
+            arx_bool(true),
+            Value::Text("DataScale".into()),
+            arx_scalar(1.),
+            Value::Text("OutputAllIndices".into()),
+            arx_bool(true),
+        ];
+        let err = budgeted.arx_outputs("uniquetol", &all_args, 2).unwrap_err();
+        assert!(err.contains("evaluation budget"), "{err}");
     }
 }

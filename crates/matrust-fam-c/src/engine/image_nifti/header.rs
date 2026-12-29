@@ -357,26 +357,26 @@ struct Wr {
 }
 
 impl Wr {
-    fn put(&mut self, at: usize, mut bytes: Vec<u8>) {
+    fn put<const N: usize>(&mut self, at: usize, mut bytes: [u8; N]) {
         if self.big {
             bytes.reverse();
         }
-        self.b[at..at + bytes.len()].copy_from_slice(&bytes);
+        self.b[at..at + N].copy_from_slice(&bytes);
     }
     fn i16(&mut self, at: usize, v: i64) {
-        self.put(at, (v as i16).to_le_bytes().to_vec());
+        self.put(at, (v as i16).to_le_bytes());
     }
     fn i32(&mut self, at: usize, v: i64) {
-        self.put(at, (v as i32).to_le_bytes().to_vec());
+        self.put(at, (v as i32).to_le_bytes());
     }
     fn i64(&mut self, at: usize, v: i64) {
-        self.put(at, v.to_le_bytes().to_vec());
+        self.put(at, v.to_le_bytes());
     }
     fn f32(&mut self, at: usize, v: f64) {
-        self.put(at, (v as f32).to_le_bytes().to_vec());
+        self.put(at, (v as f32).to_le_bytes());
     }
     fn f64(&mut self, at: usize, v: f64) {
-        self.put(at, v.to_le_bytes().to_vec());
+        self.put(at, v.to_le_bytes());
     }
     fn text(&mut self, at: usize, n: usize, s: &[u8]) {
         let k = s.len().min(n - 1);

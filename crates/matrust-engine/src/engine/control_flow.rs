@@ -41,7 +41,8 @@ impl IterationValues {
             Self::Array(a) => a.retained_bytes(),
         }
     }
-    pub(super) fn slice_from(&self, start_idx: usize) -> Option<Self> {
+    /// `len` iterations from index `start_idx` on (fewer at the end).
+    pub(super) fn slice(&self, start_idx: usize, len: usize) -> Option<Self> {
         match self {
             Self::Range {
                 start,
@@ -49,7 +50,7 @@ impl IterationValues {
                 count,
                 character,
             } => {
-                let remaining = count.checked_sub(start_idx)?;
+                let remaining = count.checked_sub(start_idx)?.min(len);
                 Some(Self::Range {
                     start: start + step * start_idx as f64,
                     step: *step,
@@ -58,11 +59,11 @@ impl IterationValues {
                 })
             }
             Self::Array(Array::Numeric(m)) if !m.is_nd() && m.rows() == 1 => {
-                let remaining = m.cols().checked_sub(start_idx)?;
+                let remaining = m.cols().checked_sub(start_idx)?.min(len);
                 let sliced = <Matrix as super::stored_array::StoredArray>::from_vec(
                     1,
                     remaining,
-                    m.data()[start_idx..].to_vec(),
+                    m.data()[start_idx..start_idx + remaining].to_vec(),
                 )
                 .ok()?;
                 Some(Self::Array(Array::Numeric(sliced)))
@@ -678,10 +679,7 @@ impl Engine {
                         // Nested-function frames share variables, so they keep `for` rules.
                         let temps = parfor_temporaries(self, &vars);
                         let saved = super::parfor::save_temporaries(self, &temps);
-                        let has_random = super::parfor::body_has_random(
-                            body,
-                            &super::parfor::random_shadow(self, &vars, name),
-                        );
+                        let has_random = super::parfor::draws_random(self, &vars, name, body);
                         let result = match super::parfor::try_threaded(
                             self,
                             name,
@@ -689,6 +687,7 @@ impl Engine {
                             body,
                             &vars,
                             &temps,
+                            has_random,
                             statement.span.start,
                             byte,
                             out,
@@ -900,26 +899,31 @@ impl Engine {
         if self.lg3_eval_active() {
             nested::check_write(self, name)?;
         }
-        // A threaded parfor worker records sliced writes per statement, which
-        // the compiled slot loops would bypass.
-        let slotted = if self.parfor_record.is_none() {
+        // A threaded parfor worker records sliced writes and reductions per
+        // statement, which the compiled slot loops would bypass.
+        use super::slot_loops::ForRun;
+        let first = if self
+            .parfor_record
+            .as_deref()
+            .is_none_or(|recorder| !recorder.records_in(body))
+        {
             match super::slot_loops::run_for(self, name, values, body, at, byte, out) {
-                Ok(ran) => ran,
+                Ok(ForRun::Done) => {
+                    super::parfor::commit_serial_slot_note();
+                    return Ok(Flow::Next);
+                }
+                Ok(ForRun::Resume(first)) => first,
                 Err(err) => {
                     super::parfor::disarm_serial_slot_note();
                     return Err(err);
                 }
             }
         } else {
-            false
+            0
         };
-        if slotted {
-            super::parfor::commit_serial_slot_note();
-            return Ok(Flow::Next);
-        }
         // A nested `for` in the interpreted body must not claim the parfor slot path.
         super::parfor::disarm_serial_slot_note();
-        for_iterations(self, name, values, body, &[], None, at, byte, out)
+        for_iterations(self, name, values, first, body, &[], None, at, byte, out)
     }
 }
 
@@ -955,6 +959,7 @@ fn for_iterations(
     engine: &mut Engine,
     name: &str,
     values: &IterationValues,
+    first: usize,
     body: &[Statement],
     clear: &[String],
     reseed: Option<(u32, usize)>,
@@ -970,7 +975,7 @@ fn for_iterations(
             out,
         )?;
     }
-    for i in 0..values.count() {
+    for i in first..values.count() {
         engine
             .control_step(at, byte)
             .or_else(|error| super::debugger::debug_pause(engine, error, out))?;
@@ -1049,14 +1054,14 @@ pub(super) fn parfor_serial(
     // one cold-path guard, including callees and keyboard, and restore on error.
     let suppressed = std::mem::replace(&mut engine.debug.suppressed, true);
     let result = if reseed.is_some() {
-        for_iterations(engine, name, values, body, temps, reseed, at, byte, out)
+        for_iterations(engine, name, values, 0, body, temps, reseed, at, byte, out)
     } else if temps.is_empty() {
         engine.execute_for(name, values, body, at, byte, out)
     } else if super::parfor::temps_first_use_is_whole_assign(body, temps) {
         let _note = super::parfor::SerialSlotNote::arm();
         engine.execute_for(name, values, body, at, byte, out)
     } else {
-        for_iterations(engine, name, values, body, temps, None, at, byte, out)
+        for_iterations(engine, name, values, 0, body, temps, None, at, byte, out)
     };
     engine.debug.suppressed = suppressed;
     result

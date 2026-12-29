@@ -815,6 +815,51 @@ pub fn envelope(
     ))
 }
 
+// Reuse the sorted window across adjacent outputs. Each parallel chunk starts
+// with its own complete window, even when it begins in the middle of a lane.
+// MAX_TAPS bounds the contiguous shift to 32 KiB. Keep total_cmp's -0/+0 order.
+fn slide_median_window(window: &mut Vec<f64>, outgoing: Option<f64>, incoming: Option<f64>) {
+    if outgoing.map(f64::to_bits) == incoming.map(f64::to_bits) {
+        return;
+    }
+    let remove = outgoing.map(|v| {
+        window
+            .binary_search_by(|x| x.total_cmp(&v))
+            .expect("outgoing median sample")
+    });
+    let insert = incoming.map(|v| (window.partition_point(|x| x.total_cmp(&v).is_lt()), v));
+    match (remove, insert) {
+        (Some(i), Some((j, v))) if i < j => {
+            window.copy_within(i + 1..j, i);
+            window[j - 1] = v;
+        }
+        (Some(i), Some((j, v))) => {
+            window.copy_within(j..i, j + 1);
+            window[j] = v;
+        }
+        (Some(i), None) => {
+            window.remove(i);
+        }
+        (None, Some((j, v))) => window.insert(j, v),
+        (None, None) => {}
+    }
+}
+
+/// Median of five by min/max selection on integer keys that order exactly as
+/// `f64::total_cmp`, so the result is bitwise the middle of the sorted window.
+#[inline]
+fn median_of_five(window: [f64; 5]) -> f64 {
+    // Flips the magnitude bits of negative values; applying it twice undoes it.
+    let flip = |bits: i64| bits ^ (((bits >> 63) as u64) >> 1) as i64;
+    let [a, b, c, d, e] = window.map(|v| flip(v.to_bits() as i64));
+    // The smallest of the two pair minima and the largest of the two pair
+    // maxima cannot be the median; the middle of the other three is.
+    let f = a.min(b).max(c.min(d));
+    let g = a.max(b).min(c.max(d));
+    let median = f.min(g).max(f.max(g).min(e));
+    f64::from_bits(flip(median) as u64)
+}
+
 pub fn medfilt1(x: &Matrix, n: usize, truncate: bool, c: &AtomicBool) -> Result<Matrix> {
     finite(x)?;
     if n == 0 || n > MAX_TAPS {
@@ -834,21 +879,41 @@ pub fn medfilt1(x: &Matrix, n: usize, truncate: bool, c: &AtomicBool) -> Result<
         |first, result| {
             let mut scratch = Vec::with_capacity(n);
             output_lanes(x, samples, first, result, |lane, begin, result| {
+                let sample = |index: isize| {
+                    lane.get(index as usize)
+                        .copied()
+                        .or_else(|| (!truncate).then_some(0.))
+                };
                 for (offset, y) in result.iter_mut().enumerate() {
                     if offset.is_multiple_of(256) {
                         check_cancel(c)?;
                     }
-                    let i = begin + offset;
-                    scratch.clear();
-                    for j in 0..n {
-                        let k = i as isize + j as isize - (n / 2) as isize;
-                        if k >= 0 && k < samples as isize {
-                            scratch.push(lane[k as usize]);
-                        } else if !truncate {
-                            scratch.push(0.);
+                    let left = (begin + offset) as isize - (n / 2) as isize;
+                    if n == 5 {
+                        // Truncated end windows are shorter: sorted below.
+                        let full = match lane.get(left as usize..(left + 5) as usize) {
+                            Some(&[a, b, c, d, e]) if left >= 0 => Some([a, b, c, d, e]),
+                            _ if truncate => None,
+                            _ => Some(std::array::from_fn(|k| {
+                                sample(left + k as isize).unwrap_or(0.)
+                            })),
+                        };
+                        if let Some(window) = full {
+                            *y = median_of_five(window);
+                            continue;
                         }
                     }
-                    scratch.sort_unstable_by(f64::total_cmp);
+                    if offset == 0 || n < 32 {
+                        scratch.clear();
+                        scratch.extend((left..left + n as isize).filter_map(sample));
+                        scratch.sort_unstable_by(f64::total_cmp);
+                    } else {
+                        slide_median_window(
+                            &mut scratch,
+                            sample(left - 1),
+                            sample(left + n as isize - 1),
+                        );
+                    }
                     let m = scratch.len() / 2;
                     *y = if scratch.len().is_multiple_of(2) {
                         scratch[m - 1] * 0.5 + scratch[m] * 0.5
@@ -1085,6 +1150,7 @@ pub enum RemezKind {
 }
 #[derive(Clone, Copy)]
 struct GridPoint {
+    f: f64,
     x: f64,
     desired: f64,
     weight: f64,
@@ -1385,6 +1451,7 @@ pub fn firpm(
                 return Err("firpm desired response or error weight overflowed".into());
             }
             grid.push(GridPoint {
+                f,
                 x: (PI * f).cos(),
                 desired,
                 weight,
@@ -1450,7 +1517,10 @@ pub fn firpm(
         }
         extrema = candidates;
     }
-    let interpolant = converged.ok_or("firpm Remez exchange did not converge in 100 iterations")?;
+    let interpolant = converged.ok_or(
+        "firpm Remez exchange did not converge in 100 iterations: the order is too high for \
+         bands this narrow, so the design is lost in rounding. Use a lower order or wider bands",
+    )?;
     // Recover the original sine/cosine coefficients by orthogonal midpoint
     // quadrature (exact for these trigonometric polynomials), never a solve.
     let response: Vec<_> = (0..taps)
@@ -1469,6 +1539,30 @@ pub fn firpm(
                 sum * if odd && !anti && k == 0 { 1. } else { 2. } / taps as f64
             })
             .collect();
+    // Bands that cover little of 0..1 leave the rest free, where the optimum
+    // can grow by many powers of ten. The coefficients then cancel in the band
+    // and the filter there is rounding noise. Compare the finished filter with
+    // the exchange on the grid: a wrong filter must not come back silently.
+    let ripple = grid
+        .iter()
+        .map(|p| interpolant.difference(p.x, p.desired).abs() * p.weight)
+        .fold(0., f64::max);
+    for p in &grid {
+        let direct = remez_sum(
+            coefficients
+                .iter()
+                .enumerate()
+                .map(|(k, &v)| v * remez_basis(k, p.f, odd, anti)),
+        );
+        let wanted = p.desired * remez_factor(p.f, odd, anti);
+        let error = (direct - wanted).abs() * p.weight / remez_factor(p.f, odd, anti);
+        if error > 1.01 * ripple + 1e-6 * error_scale {
+            return Err(format!(
+                "firpm: order {order} is too high for bands this narrow, the design is lost in \
+                 rounding. Use a lower order or wider bands"
+            ));
+        }
+    }
     let mut h = vec![0.; taps];
     for (k, &coefficient) in coefficients.iter().enumerate() {
         if odd && !anti && k == 0 {

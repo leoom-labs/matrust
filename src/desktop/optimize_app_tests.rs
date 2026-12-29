@@ -994,6 +994,146 @@ mod optimize_app_tests {
     }
 
     #[test]
+    fn optimize_app_the_line_map_marks_the_solution_as_its_caption_says() {
+        let size = egui::vec2(1440., 900.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        let optimize = &mut app.toolkits.apps.optimize.app;
+        optimize.spec.objective.expression = "(x-2)^2 + 1".into();
+        optimize.spec.set(Slot::X0, "0");
+        optimize.view = View::Map;
+        let output = open_optimize(&mut app, &ctx, size);
+        let caption = clear_panes_texts(&output)
+            .into_iter()
+            .find(|t| t.text.starts_with("The function over a range"))
+            .expect("the caption");
+        assert!(caption.text.ends_with("dashed line: the solution."));
+        assert!(app_framework_tests::dashes(&output) > 5);
+    }
+
+    #[test]
+    fn optimize_app_typing_after_a_run_keeps_the_field_and_the_panel_still() {
+        let size = egui::vec2(1440., 900.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        open_optimize(&mut app, &ctx, size);
+        let expression = |app: &Workspace| {
+            app.toolkits
+                .apps
+                .optimize
+                .app
+                .spec
+                .objective
+                .expression
+                .clone()
+        };
+        let place = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| text_position(&s.shape, "Constraints"))
+                .unwrap()
+        };
+        let before = expression(&app);
+        click_label_at(&mut app, &ctx, size, &before);
+        let still = place(&frame_at(&mut app, &ctx, size, vec![]));
+        let end = egui::Event::Key {
+            key: egui::Key::End,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_at(&mut app, &ctx, size, vec![end]);
+        // One key per frame, as a person types.
+        for key in ["+", "1", "2"] {
+            let output = frame_at(&mut app, &ctx, size, vec![egui::Event::Text(key.into())]);
+            assert_eq!(place(&output), still, "the panel moved at {key}");
+        }
+        assert_eq!(expression(&app), format!("{before}+12"));
+        // A half-typed expression is no mistake yet: nothing below the field
+        // moves until the field is left.
+        let below = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| text_position(&s.shape, "Start point x0"))
+                .unwrap()
+        };
+        let still = below(&frame_at(&mut app, &ctx, size, vec![]));
+        for key in ["*", "("] {
+            frame_at(&mut app, &ctx, size, vec![egui::Event::Text(key.into())]);
+            let output = frame_at(&mut app, &ctx, size, vec![]);
+            assert_eq!(below(&output), still, "the panel moved at {key}");
+        }
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_at(&mut app, &ctx, size, vec![enter]);
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        assert!(
+            app_framework_tests::red_texts(&ctx, &output)
+                .iter()
+                .any(|text| text.starts_with("Use exactly one expression")),
+            "no message after leaving the field"
+        );
+    }
+
+    #[test]
+    fn optimize_app_says_when_the_result_is_from_earlier_inputs() {
+        let size = egui::vec2(1536., 787.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        open_optimize(&mut app, &ctx, size);
+        let note = |app: &mut Workspace| {
+            let texts = clear_panes_texts(&frame_at(app, &ctx, size, vec![]));
+            let mut notes = texts.into_iter().map(|t| t.text).filter(|t| {
+                t.starts_with("The result") || t.starts_with("Inputs changed") || t.starts_with("No result:")
+            });
+            let note = notes.next().expect("a note under Run");
+            assert_eq!(notes.next(), None);
+            note
+        };
+        assert_eq!(note(&mut app), "The result belongs to these inputs.");
+        // A constraint without its matrices: Run is refused, and the result
+        // on the screen is still the old one.
+        app.toolkits.apps.optimize.app.spec.constraints.inequalities = true;
+        assert_eq!(note(&mut app), "Inputs changed since the last run.");
+        app.toolkits.apps.optimize.app.run();
+        frame_at(&mut app, &ctx, size, vec![]);
+        let (_, status) = app.toolkits.apps.optimize.status();
+        assert_eq!(status, toolkits::AppStatus::Error);
+        assert_eq!(note(&mut app), "The result is from earlier inputs.");
+        // Back to the inputs that were solved.
+        app.toolkits.apps.optimize.app.spec.constraints.inequalities = false;
+        open_optimize(&mut app, &ctx, size);
+        assert_eq!(note(&mut app), "The result belongs to these inputs.");
+        // Refused at the first Run: there is no result to speak of.
+        app.toolkits.apps.optimize.app.result = None;
+        app.toolkits.apps.optimize.app.spec.constraints.inequalities = true;
+        app.toolkits.apps.optimize.app.run();
+        frame_at(&mut app, &ctx, size, vec![]);
+        assert_eq!(note(&mut app), "No result: the status line says why.");
+    }
+
+    #[test]
+    fn optimize_app_a_failed_search_is_not_reported_as_a_success() {
+        let ws = Snapshot::default();
+        let mut host = Host::new(Optimize::default());
+        assert!(host.app.reached());
+        solve(&mut host, &ws).unwrap();
+        assert!(host.app.reached());
+        host.app.result.as_mut().unwrap().exitflag = -3.;
+        assert!(!host.app.reached());
+        host.app.result.as_mut().unwrap().exitflag = 0.;
+        assert!(!host.app.reached());
+    }
+
+    #[test]
     fn optimize_app_export_and_generate_script_do_not_clobber() {
         let size = egui::vec2(1440., 900.);
         let ctx = egui::Context::default();

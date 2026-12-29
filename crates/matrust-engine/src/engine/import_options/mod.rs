@@ -22,6 +22,7 @@ use crate::{
 };
 use std::sync::Arc;
 
+pub(in crate::engine) use read::time_column;
 pub use read::{CellGrid, CellRange, SheetCell, SheetChoice};
 pub use read::{readcell, readmatrix, readtable, readtable_takes_over};
 
@@ -188,6 +189,9 @@ pub struct VarOpts {
     pub(super) true_symbols: Vec<String>,
     pub(super) false_symbols: Vec<String>,
     pub(super) case_sensitive: bool,
+    /// Logical values from any number text, not only the listed symbols:
+    /// readmatrix's OutputType 'logical' (never set on an options object).
+    pub(super) logical_numbers: bool,
 }
 
 impl VarOpts {
@@ -218,6 +222,7 @@ impl VarOpts {
             true_symbols: vec!["true".into(), "1".into()],
             false_symbols: vec!["false".into(), "0".into()],
             case_sensitive: false,
+            logical_numbers: false,
         }
     }
     /// A changed type: the common options stay, the others take the new
@@ -1135,7 +1140,7 @@ fn set_opts_property(e: &mut Engine, o: &mut ImportOpts, name: &str, value: &Val
                 .collect();
         }
         "Whitespace" => o.whitespace = escape(&unescape(&texts("Whitespace")?.concat())),
-        "LineEnding" => o.line_ending = texts("LineEnding")?,
+        "LineEnding" => o.line_ending = detect::line_ending_value(who, value)?,
         "CommentStyle" => o.comment_style = texts("CommentStyle")?,
         "ConsecutiveDelimitersRule" => {
             o.consecutive_rule = rule("ConsecutiveDelimitersRule", &["split", "join", "error"])?;

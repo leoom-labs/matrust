@@ -1335,7 +1335,8 @@ fn blocksim_s4e_rejects_malformed_library_unknown_block_and_excess_depth() {
         "MDL: Library files are not supported yet; open a Model .mdl file."
     );
 
-    // Unknown BlockType reports block path & type.
+    // An unknown BlockType is reported with the name and the type of the block
+    // (fault 348: in words, and all such blocks at once).
     let unk_bt = mdl::from_mdl_str(
         r#"Model { System { Block { BlockType WarpDrive Name "Hyper" } } }"#,
         "m",
@@ -1344,11 +1345,11 @@ fn blocksim_s4e_rejects_malformed_library_unknown_block_and_excess_depth() {
     )
     .unwrap_err();
     assert!(
-        unk_bt.contains("MDL") && unk_bt.contains("m/Hyper") && unk_bt.contains("WarpDrive"),
+        unk_bt.contains("'Hyper' (WarpDrive) is not in the block library."),
         "{unk_bt}"
     );
 
-    // Unknown Reference SourceBlock reports block path & SourceBlock.
+    // So is a block of a library that is not there.
     let unk_ref = mdl::from_mdl_str(
         r#"Model { System { Block { BlockType Reference Name "RefX" SourceBlock "simulink/Nope/Foo" } } }"#,
         "m",
@@ -1357,9 +1358,7 @@ fn blocksim_s4e_rejects_malformed_library_unknown_block_and_excess_depth() {
     )
     .unwrap_err();
     assert!(
-        unk_ref.contains("MDL")
-            && unk_ref.contains("m/RefX")
-            && unk_ref.contains("simulink/Nope/Foo"),
+        unk_ref.contains("'RefX' (Foo) is not in the block library."),
         "{unk_ref}"
     );
 

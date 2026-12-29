@@ -6,6 +6,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering as AtomicOrdering},
 };
 
+mod values;
+
 const RUN: usize = 8192;
 // Research candidate only: release measurements must accept or replace this.
 const PAR_ELEMENTS: usize = 512 * 1024;
@@ -414,6 +416,13 @@ impl Array {
                 indices,
             ));
         }
+        if let Self::Numeric(a) = self
+            && !want_indices
+            && (dim == 1 || rows == 1)
+        {
+            let sorted = values::sort_values(a.data(), lane_len, order, missing, cancel)?;
+            return Ok((Matrix::from_column_vec(rows, cols, sorted)?.into(), None));
+        }
         let key = |i| match self {
             Self::Numeric(a) => Key::Real(a.data()[i]),
             Self::Typed(a) => typed_key(a, i),
@@ -560,6 +569,30 @@ mod cancellation_probe {
                 expected.0.as_numeric().unwrap().data()
             );
             assert_eq!(actual.1.unwrap().data(), expected.1.unwrap().data());
+        }
+    }
+    #[test]
+    fn values_only_sort_cancels_in_every_phase_and_retains_input_and_retry() {
+        for (phase, after) in [(Phase::Run, 2), (Phase::Merge, 3), (Phase::Lane, 1)] {
+            let len = RUN * 9 + 5;
+            let data: Vec<f64> = (0..len).map(|i| ((i * 37) % 101) as f64).collect();
+            let mut expected = data.clone();
+            expected.sort_by(f64::total_cmp);
+            let input: Array = Matrix::from_column_vec(len, 1, data).unwrap().into();
+            let alias = input.clone();
+            let cancel = AtomicBool::new(false);
+            ACTIVE.with(|p| p.set(Some((phase, after))));
+            let _reset = Reset;
+            let sort = || {
+                input.sort_dimension(1, SortOrder::Ascend, MissingPlacement::Auto, false, &cancel)
+            };
+            assert!(sort().unwrap_err().contains("cancelled"));
+            assert!(ACTIVE.with(|p| p.get().is_none()));
+            assert!(input.same_snapshot(&alias));
+            cancel.store(false, AtomicOrdering::Relaxed);
+            let actual = sort().unwrap();
+            assert_eq!(actual.0.as_numeric().unwrap().data(), expected);
+            assert!(actual.1.is_none());
         }
     }
     #[test]

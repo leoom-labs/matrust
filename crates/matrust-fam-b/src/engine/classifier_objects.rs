@@ -78,6 +78,18 @@ impl Labels {
             ),
         })
     }
+    /// The labels of these rows as text, whatever their type.
+    fn texts(&self, ids: &[usize]) -> Vec<String> {
+        ids.iter()
+            .map(|&i| match self {
+                Self::Numeric(v) => v[i].to_string(),
+                Self::Typed(v) if v.is_integer() => v.int(i).to_string(),
+                Self::Typed(v) => (v.real(i) as f32).to_string(),
+                Self::Logical(v) => u8::from(v[i]).to_string(),
+                Self::Text(v) | Self::String(v) | Self::Categorical(v, ..) => v[i].clone(),
+            })
+            .collect()
+    }
     pub(super) fn values(&self, ids: &[usize], e: &Engine) -> Result<Value> {
         self.optional_values(&ids.iter().copied().map(Some).collect::<Vec<_>>(), e)
     }
@@ -169,15 +181,117 @@ fn cellstr(items: Vec<String>, e: &Engine) -> Result<Value> {
     )?)))
 }
 
+/// Distance of the nearest-neighbour classifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Metric {
+    Euclidean,
+    Cityblock,
+    Chebychev,
+    Minkowski,
+    Cosine,
+}
+impl Metric {
+    const ALL: [Self; 5] = [
+        Self::Euclidean,
+        Self::Cityblock,
+        Self::Chebychev,
+        Self::Minkowski,
+        Self::Cosine,
+    ];
+    fn name(self) -> &'static str {
+        match self {
+            Self::Euclidean => "euclidean",
+            Self::Cityblock => "cityblock",
+            Self::Chebychev => "chebychev",
+            Self::Minkowski => "minkowski",
+            Self::Cosine => "cosine",
+        }
+    }
+    pub(super) fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == s)
+    }
+}
+/// Weight of one neighbour's vote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VoteWeight {
+    Equal,
+    Inverse,
+    SquaredInverse,
+}
+impl VoteWeight {
+    const ALL: [Self; 3] = [Self::Equal, Self::Inverse, Self::SquaredInverse];
+    fn name(self) -> &'static str {
+        match self {
+            Self::Equal => "equal",
+            Self::Inverse => "inverse",
+            Self::SquaredInverse => "squaredinverse",
+        }
+    }
+    pub(super) fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == s)
+    }
+}
+/// Kernel of a support vector classifier; predictors are divided by `scale`.
+#[derive(Clone, Debug)]
+pub(super) struct SvmKernel {
+    pub name: String,
+    pub scale: f64,
+    pub order: i32,
+}
+impl SvmKernel {
+    pub(super) fn value(&self, a: &[f64], b: &[f64]) -> f64 {
+        let s = self.scale;
+        if self.name == "rbf" {
+            let d: f64 = a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum();
+            return (-d / (s * s)).exp();
+        }
+        let dot: f64 = a.iter().zip(b).map(|(a, b)| (a / s) * (b / s)).sum();
+        if self.name == "polynomial" {
+            (1. + dot).powi(self.order)
+        } else {
+            dot
+        }
+    }
+}
+/// Naive Bayes with a normal kernel density per class and predictor.
+#[derive(Clone, Debug)]
+pub(super) struct KernelDensity {
+    /// Kernel width by class and predictor.
+    pub widths: Vec<Vec<f64>>,
+    pub priors: Vec<f64>,
+    /// Training rows of each class.
+    pub groups: Vec<Vec<usize>>,
+}
+impl KernelDensity {
+    /// Logarithm of prior times the product of the predictor densities.
+    fn log_joint(&self, x: &Matrix, q: &[f64], k: usize) -> f64 {
+        let ids = &self.groups[k];
+        let mut total = self.priors[k].ln();
+        for (j, &z) in q.iter().enumerate() {
+            let h = self.widths[k][j];
+            let exponent = |i: &usize| -0.5 * ((z - x.data()[i + j * x.rows()]) / h).powi(2);
+            let top = ids.iter().map(exponent).fold(f64::NEG_INFINITY, f64::max);
+            let sum: f64 = ids.iter().map(|i| (exponent(i) - top).exp()).sum();
+            total +=
+                top + sum.ln() - (ids.len() as f64 * h).ln() - 0.5 * std::f64::consts::TAU.ln();
+        }
+        total
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum FitOptions {
     Advanced(Box<super::stats_models::ml::Config>),
     Knn {
         neighbors: usize,
-        metric: String,
+        metric: Metric,
+        weight: VoteWeight,
         standardize: bool,
     },
-    Nb,
+    Nb {
+        /// Kernel density instead of a Gaussian per class and predictor.
+        density: bool,
+    },
     Tree {
         max_splits: usize,
         min_leaf: usize,
@@ -186,7 +300,9 @@ pub(super) enum FitOptions {
     Svm {
         c: f64,
         kernel: String,
-        scale: f64,
+        /// `None` selects the scale from the training rows.
+        scale: Option<f64>,
+        order: i32,
         standardize: bool,
     },
 }
@@ -195,21 +311,23 @@ pub(super) enum Kind {
     Advanced(Arc<super::stats_models::ml::Model>),
     Knn {
         neighbors: usize,
-        metric: String,
+        metric: Metric,
+        weight: VoteWeight,
     },
     Nb {
         means: Vec<Vec<f64>>,
         vars: Vec<Vec<f64>>,
         priors: Vec<f64>,
     },
+    NbKernel(KernelDensity),
     Tree {
         nodes: Vec<Node>,
     },
     Svm {
         alpha: Vec<f64>,
         bias: f64,
-        kernel: String,
-        scale: f64,
+        kernel: SvmKernel,
+        converged: bool,
     },
     Partitioned {
         trained: Vec<Arc<Classifier>>,
@@ -241,14 +359,34 @@ impl Classifier {
             Kind::Knn { .. } => "ClassificationKNN",
             Kind::Tree { .. } => "ClassificationTree",
             Kind::Svm { .. } => "ClassificationSVM",
-            Kind::Nb { .. } => "ClassificationNaiveBayes",
+            Kind::Nb { .. } | Kind::NbKernel(_) => "ClassificationNaiveBayes",
             Kind::Partitioned { .. } => "ClassificationPartitionedModel",
+        }
+    }
+    /// False when an iterative solver in this model ended before its tolerance.
+    pub(super) fn converged(&self) -> bool {
+        use super::stats_models::ml::Model;
+        match &self.kind {
+            Kind::Svm { converged, .. } => *converged,
+            Kind::Advanced(m) => match m.as_ref() {
+                Model::Linear { converged, .. } => *converged,
+                Model::Ecoc { learners, .. } => learners.iter().all(|c| c.converged()),
+                _ => true,
+            },
+            Kind::Partitioned { trained, .. } => trained.iter().all(|c| c.converged()),
+            _ => true,
         }
     }
     pub(super) fn bytes(&self) -> usize {
         let state = match &self.kind {
             Kind::Advanced(m) => m.bytes(),
-            Kind::Knn { metric, .. } => metric.len(),
+            Kind::Knn { .. } => 16,
+            Kind::NbKernel(d) => {
+                (d.widths.iter().map(Vec::len).sum::<usize>()
+                    + d.groups.iter().map(Vec::len).sum::<usize>()
+                    + d.priors.len())
+                    * 8
+            }
             Kind::Nb {
                 means,
                 vars,
@@ -305,16 +443,23 @@ pub(super) fn property_names(e: &Engine, c: &Classifier) -> Result<Value> {
     ];
     match &c.kind {
         Kind::Advanced(m) => names.extend(super::stats_models::ml::property_names(m)),
-        Kind::Nb { .. } => names.push("DistributionParameters"),
-        Kind::Tree { .. } => names.extend(["NumNodes", "Children"]),
+        Kind::Nb { .. } => names.extend(["DistributionNames", "DistributionParameters"]),
+        Kind::NbKernel(_) => names.extend(["DistributionNames", "Kernel", "Width"]),
+        Kind::Knn { .. } => names.extend(["NumNeighbors", "Distance", "DistanceWeight"]),
+        Kind::Tree { .. } => names.extend([
+            "NumNodes",
+            "Children",
+            "CutPoint",
+            "CutPredictor",
+            "NodeClass",
+        ]),
         Kind::Svm { kernel, .. } => {
-            names.extend(["Alpha", "Bias", "SupportVectors"]);
-            if kernel == "linear" {
+            names.extend(["Alpha", "Bias", "SupportVectors", "KernelParameters"]);
+            if kernel.name == "linear" {
                 names.push("Beta");
             }
         }
         Kind::Partitioned { .. } => names.push("KFold"),
-        _ => {}
     }
     cellstr(names.into_iter().map(String::from).collect(), e)
 }
@@ -348,6 +493,53 @@ pub(super) fn property(e: &Engine, c: &Classifier, name: &str) -> Result<Value> 
                 &e.cancel,
             )?)))
         }
+        (Kind::Nb { .. }, "DistributionNames") => Ok(Value::Text("normal".into())),
+        (Kind::NbKernel(_), "DistributionNames") => Ok(Value::Text("kernel".into())),
+        (Kind::NbKernel(_), "Kernel") => Ok(Value::Text("normal".into())),
+        (Kind::NbKernel(d), "Width") => {
+            let classes = d.widths.len();
+            Ok(Value::Matrix(Matrix::from_column_vec(
+                classes,
+                c.x.cols(),
+                (0..c.x.cols())
+                    .flat_map(|j| d.widths.iter().map(move |w| w[j]))
+                    .collect(),
+            )?))
+        }
+        (Kind::Knn { neighbors, .. }, "NumNeighbors") => {
+            Ok(Value::Matrix(Matrix::scalar(*neighbors as f64)))
+        }
+        (Kind::Knn { metric, .. }, "Distance") => Ok(Value::Text(metric.name().into())),
+        (Kind::Knn { weight, .. }, "DistanceWeight") => Ok(Value::Text(weight.name().into())),
+        // One entry per node; a leaf has no cut.
+        (Kind::Tree { nodes }, "CutPoint") => Ok(Value::Matrix(Matrix::from_column_vec(
+            nodes.len(),
+            1,
+            nodes
+                .iter()
+                .map(|n| n.split.map_or(f64::NAN, |(_, t, _, _)| t))
+                .collect(),
+        )?)),
+        (Kind::Tree { nodes }, "CutPredictor") => cellstr(
+            nodes
+                .iter()
+                .map(|n| {
+                    n.split
+                        .map_or(String::new(), |(j, _, _, _)| c.names[j].clone())
+                })
+                .collect(),
+            e,
+        ),
+        (Kind::Tree { nodes }, "NodeClass") => {
+            let texts = c.y.texts(&c.class_rows);
+            cellstr(
+                nodes
+                    .iter()
+                    .map(|n| texts[best_class(&n.scores)].clone())
+                    .collect(),
+                e,
+            )
+        }
         (Kind::Tree { nodes }, "NumNodes") => Ok(Value::Matrix(Matrix::scalar(nodes.len() as f64))),
         (Kind::Tree { nodes }, "Children") => {
             let mut data = vec![0.; 2 * nodes.len()];
@@ -368,7 +560,7 @@ pub(super) fn property(e: &Engine, c: &Classifier, name: &str) -> Result<Value> 
                 alpha,
                 bias,
                 kernel,
-                scale,
+                ..
             },
             _,
         ) => {
@@ -393,7 +585,30 @@ pub(super) fn property(e: &Engine, c: &Classifier, name: &str) -> Result<Value> 
                         data,
                     )?))
                 }
-                "Beta" if kernel == "linear" => {
+                "KernelParameters" => {
+                    let mut fields = vec!["Function".to_string(), "Scale".into()];
+                    let function = if kernel.name == "rbf" {
+                        "gaussian"
+                    } else {
+                        &kernel.name
+                    };
+                    let mut slots = vec![
+                        Arc::new(Array::Character(CharacterRow::from_text(
+                            function, &e.cancel,
+                        )?)),
+                        Arc::new(Array::Numeric(Matrix::scalar(kernel.scale))),
+                    ];
+                    if kernel.name == "polynomial" {
+                        fields.push("Order".into());
+                        slots.push(Arc::new(Array::Numeric(Matrix::scalar(
+                            kernel.order as f64,
+                        ))));
+                    }
+                    Ok(Value::Container(Array::Struct(
+                        crate::StructArray::from_slots(1, 1, fields, slots, &e.cancel)?,
+                    )))
+                }
+                "Beta" if kernel.name == "linear" => {
                     let data = (0..c.x.cols())
                         .map(|j| {
                             ids.iter()
@@ -402,7 +617,7 @@ pub(super) fn property(e: &Engine, c: &Classifier, name: &str) -> Result<Value> 
                                         * if c.codes[i] == 1 { 1. } else { -1. }
                                         * (c.x.data()[i + j * c.x.rows()] - c.means[j])
                                         / c.scales[j]
-                                        / scale
+                                        / kernel.scale
                                 })
                                 .sum()
                         })
@@ -489,17 +704,42 @@ fn query_row(c: &Classifier, x: &Matrix, r: usize) -> Vec<f64> {
         .map(|j| (x.data()[r + j * x.rows()] - c.means[j]) / c.scales[j])
         .collect()
 }
-fn distance(c: &Classifier, q: &[f64], i: usize, metric: &str) -> f64 {
+/// One minus the cosine of the angle between two rows.
+pub(super) fn cosine_distance(a: &[f64], b: &[f64]) -> f64 {
+    let (mut dot, mut aa, mut bb) = (0., 0., 0.);
+    for (a, b) in a.iter().zip(b) {
+        dot += a * b;
+        aa += a * a;
+        bb += b * b;
+    }
+    (1. - dot / (aa.sqrt() * bb.sqrt())).clamp(0., 2.)
+}
+/// Index of the largest score; the first class wins a tie.
+fn best_class(scores: &[f64]) -> usize {
+    (0..scores.len())
+        .max_by(|&a, &b| scores[a].total_cmp(&scores[b]).then_with(|| b.cmp(&a)))
+        .unwrap_or(0)
+}
+fn distance(c: &Classifier, q: &[f64], i: usize, metric: Metric) -> f64 {
+    if metric == Metric::Cosine {
+        return cosine_distance(q, &query_row(c, &c.x, i));
+    }
     let mut d = 0.;
     for (j, &qj) in q.iter().enumerate() {
         let z = (qj - (c.x.data()[i + j * c.x.rows()] - c.means[j]) / c.scales[j]).abs();
         d = match metric {
-            "cityblock" => d + z,
-            "chebychev" => d.max(z),
+            Metric::Cityblock => d + z,
+            Metric::Chebychev => d.max(z),
             _ => d + z * z,
         };
     }
     d
+}
+/// Posterior probabilities from logarithms of unnormalised ones.
+fn normalized(l: Vec<f64>) -> Vec<f64> {
+    let mx = l.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let sum: f64 = l.iter().map(|v| (v - mx).exp()).sum();
+    l.into_iter().map(|v| (v - mx).exp() / sum).collect()
 }
 pub(super) fn predict_rows(e: &Engine, c: &Classifier, x: &Matrix) -> Result<(Vec<usize>, Matrix)> {
     let classes = c.class_rows.len();
@@ -539,20 +779,49 @@ pub(super) fn predict_rows(e: &Engine, c: &Classifier, x: &Matrix) -> Result<(Ve
         e.check_cancel()?;
         let q = query_row(c, x, r);
         let s = match &c.kind {
-            Kind::Knn { neighbors, metric } => {
+            Kind::Knn {
+                neighbors,
+                metric,
+                weight,
+            } => {
+                if *metric == Metric::Cosine && q.iter().all(|&z| z == 0.) {
+                    return Err(
+                        "predict: Distance 'cosine' needs rows with at least one nonzero predictor"
+                            .into(),
+                    );
+                }
                 let mut d: Vec<_> = (0..c.x.rows())
-                    .map(|i| (distance(c, &q, i, metric), i))
+                    .map(|i| (distance(c, &q, i, *metric), i))
                     .collect();
                 let order =
                     |a: &(f64, usize), b: &(f64, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
                 if *neighbors < d.len() {
                     d.select_nth_unstable_by(*neighbors, order);
+                    d.truncate(*neighbors);
                 }
+                // The Euclidean metrics are compared as squares.
+                let square = matches!(metric, Metric::Euclidean | Metric::Minkowski);
+                let nearest = d.iter().map(|d| d.0).fold(f64::INFINITY, f64::min);
                 let mut s = vec![0.; classes];
-                for &(_, i) in d.iter().take(*neighbors) {
-                    s[c.codes[i]] += 1. / *neighbors as f64;
+                for &(d, i) in &d {
+                    // Votes relative to the nearest neighbour cannot overflow.
+                    // A distance of zero outweighs every other neighbour.
+                    let ratio = if d == nearest { 1. } else { nearest / d };
+                    s[c.codes[i]] += match (weight, square) {
+                        (VoteWeight::Equal, _) => 1. / *neighbors as f64,
+                        (VoteWeight::Inverse, true) => ratio.sqrt(),
+                        (VoteWeight::Inverse, false) | (VoteWeight::SquaredInverse, true) => ratio,
+                        (VoteWeight::SquaredInverse, false) => ratio * ratio,
+                    };
+                }
+                if *weight != VoteWeight::Equal {
+                    let total: f64 = s.iter().sum();
+                    s.iter_mut().for_each(|v| *v /= total);
                 }
                 s
+            }
+            Kind::NbKernel(d) => {
+                normalized((0..classes).map(|k| d.log_joint(&c.x, &q, k)).collect())
             }
             Kind::Nb {
                 means,
@@ -572,9 +841,7 @@ pub(super) fn predict_rows(e: &Engine, c: &Classifier, x: &Matrix) -> Result<(Ve
                                 .sum::<f64>()
                     })
                     .collect();
-                let mx = l.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                let sum: f64 = l.iter().map(|v| (v - mx).exp()).sum();
-                l.into_iter().map(|v| (v - mx).exp() / sum).collect()
+                normalized(l)
             }
             Kind::Tree { nodes } => {
                 let mut i = 0;
@@ -587,26 +854,14 @@ pub(super) fn predict_rows(e: &Engine, c: &Classifier, x: &Matrix) -> Result<(Ve
                 alpha,
                 bias,
                 kernel,
-                scale,
+                ..
             } => {
                 let mut f = *bias;
                 for (i, &a) in alpha.iter().enumerate() {
                     if a == 0. {
                         continue;
                     }
-                    let k = if kernel == "linear" {
-                        q.iter()
-                            .enumerate()
-                            .map(|(j, &z)| {
-                                (z / scale)
-                                    * ((c.x.data()[i + j * c.x.rows()] - c.means[j])
-                                        / c.scales[j]
-                                        / scale)
-                            })
-                            .sum()
-                    } else {
-                        (-distance(c, &q, i, "euclidean") / (scale * scale)).exp()
-                    };
+                    let k = kernel.value(&q, &query_row(c, &c.x, i));
                     f += a * if c.codes[i] == 1 { 1. } else { -1. } * k;
                 }
                 vec![-f, f]
@@ -619,10 +874,7 @@ pub(super) fn predict_rows(e: &Engine, c: &Classifier, x: &Matrix) -> Result<(Ve
         if s.iter().any(|v| !v.is_finite()) {
             return Err("predict: numerical overflow in scores".into());
         }
-        let best = (0..classes)
-            .max_by(|&a, &b| s[a].total_cmp(&s[b]).then_with(|| b.cmp(&a)))
-            .unwrap();
-        chosen.push(c.class_rows[best]);
+        chosen.push(c.class_rows[best_class(&s)]);
         for k in 0..classes {
             scores[r + k * x.rows()] = s[k];
         }
@@ -640,6 +892,21 @@ pub(super) fn classifier_predict(
     let (x, _) = predictor_matrix(e, input, Some(&c.names), "predict")?;
     let (chosen, scores) = predict_rows(e, c, &x)?;
     let mut outputs = vec![c.y.values(&chosen, e)?, Value::Matrix(scores.clone())];
+    if let Kind::Advanced(m) = &c.kind
+        && let super::stats_models::ml::Model::Ecoc { learners, .. } = m.as_ref()
+    {
+        // Score of the positive class of every binary learner.
+        let mut binary = Vec::with_capacity(x.rows() * learners.len());
+        for learner in learners {
+            let (_, s) = predict_rows(e, learner, &x)?;
+            binary.extend_from_slice(&s.data()[x.rows()..2 * x.rows()]);
+        }
+        outputs.push(Value::Matrix(Matrix::from_column_vec(
+            x.rows(),
+            learners.len(),
+            binary,
+        )?));
+    }
     if matches!(&c.kind,Kind::Advanced(m) if matches!(m.as_ref(),super::stats_models::ml::Model::Discriminant(_)))
     {
         outputs.push(Value::Matrix(Matrix::from_column_vec(
@@ -786,6 +1053,14 @@ impl crate::engine::objects::SharedObjectState for Classifier {
     fn assign(&self) -> Option<crate::engine::objects::ObjExtAssign> {
         Some(classifier_assign)
     }
+    fn member(&self) -> Option<crate::engine::objects::ObjExtMember> {
+        // Only a property that is made of further model objects needs the hook.
+        let Kind::Advanced(m) = &self.kind else {
+            return None;
+        };
+        matches!(m.as_ref(), super::stats_models::ml::Model::Ecoc { .. })
+            .then_some(ecoc_member as crate::engine::objects::ObjExtMember)
+    }
     fn body(&self, _e: &crate::engine::Engine) -> String {
         Classifier::body(self)
     }
@@ -849,6 +1124,44 @@ fn classifier_method(
         return Err(format!("{name}: unsupported operation on {}", c.class()));
     }
     Ok(None)
+}
+
+/// `m.BinaryLearners` makes one model object per binary learner; every other
+/// name is an ordinary property.
+fn ecoc_member(
+    e: &mut Engine,
+    id: u64,
+    name: &str,
+    args: Option<&[crate::syntax::Expr]>,
+    out: &mut crate::engine::Execution,
+) -> Result<Value> {
+    let c = crate::engine::objects::obj_ext_any::<Arc<Classifier>>(e, id)
+        .cloned()
+        .ok_or(crate::engine::objects::PARSER_DELETED)?;
+    let value = match &c.kind {
+        Kind::Advanced(m) if name == "BinaryLearners" => {
+            let super::stats_models::ml::Model::Ecoc { learners, .. } = m.as_ref() else {
+                return Err(format!("{}: unknown property '{name}'", c.class()));
+            };
+            let mut cells = Vec::with_capacity(learners.len());
+            for learner in learners {
+                let mut model = (**learner).clone();
+                model.names = c.names.clone();
+                cells.push(Arc::new(e.classifier_new(model)?.array(&e.cancel)?));
+            }
+            Value::Container(Array::Cell(CellArray::from_shared(
+                cells.len(),
+                1,
+                cells,
+                &e.cancel,
+            )?))
+        }
+        _ => property(e, &c, name)?,
+    };
+    match args {
+        Some(args) if !args.is_empty() => e.index_value(value, args, out),
+        _ => Ok(value),
+    }
 }
 
 fn classifier_predict_outputs(

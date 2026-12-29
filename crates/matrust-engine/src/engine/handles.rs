@@ -1,6 +1,8 @@
 //! Function handles: creation, calls, func2str/str2func/feval, arrayfun/cellfun.
 //! Handles are immutable `Array::Handle` values; anonymous handles snapshot the
 //! workspace variables their body references when they are created.
+mod scalar_map;
+
 use super::user_functions::nested;
 use super::{Engine, Execution, Value, user_functions::HandleScope};
 use crate::{
@@ -174,7 +176,7 @@ fn arity_message(name: &str, message: &str, given: usize) -> Option<&'static str
 
 fn text_of(value: &Value) -> Option<String> {
     match value {
-        Value::Text(s) => Some(s.clone()),
+        Value::Text(s) | Value::QuotedString(s) => Some(s.clone()),
         Value::Container(Array::Character(c)) if c.is_text_row() => {
             c.to_utf8(&std::sync::atomic::AtomicBool::new(false)).ok()
         }
@@ -556,7 +558,7 @@ impl Engine {
         }
         self.call_builtin(name, args, requested, targets, out)
     }
-    fn call_builtin(
+    pub(super) fn call_builtin(
         &mut self,
         name: &str,
         args: Vec<Value>,
@@ -568,8 +570,28 @@ impl Engine {
             super::profiler::dispatch(self, name, |e| launch.open(e, name, &args, requested, out))?;
             return Ok(Vec::new());
         }
-        super::nd::guard(name, &args)?;
-        super::string_class::guard(name, &args)?;
+        if requested == 0 && super::app_launchers::is_hook_launcher(name) {
+            super::profiler::dispatch(self, name, |e| {
+                super::app_launchers::open_hook(e, name, &args, out)
+            })?;
+            return Ok(Vec::new());
+        }
+        let mut args = args;
+        if super::string_calls::concerns(name, &args) {
+            super::string_calls::admit(self, name, &mut args)?;
+        }
+        if let Err(error) =
+            super::nd::guard(name, &args).and_then(|()| super::string_class::guard(name, &args))
+        {
+            return Err(super::user_functions::refused_call(
+                self, name, &args, error,
+            ));
+        }
+        if requested > 1
+            && let Some(values) = super::string_calls::outputs(self, name, &args, requested, out)?
+        {
+            return Ok(values);
+        }
         for entry in super::hooks::hooks().handle_builtin_hooks_1 {
             if (entry.handles)(name) {
                 return (entry.call)(self, name, &args, requested, out);
@@ -691,7 +713,7 @@ impl Engine {
         }))
     }
     #[allow(clippy::too_many_arguments)]
-    fn call_anonymous(
+    pub(super) fn call_anonymous(
         &mut self,
         function: &AnonymousFunction,
         captured: &[(String, Array)],
@@ -894,8 +916,11 @@ impl Engine {
         targets: Option<&[Option<String>]>,
         out: &mut Execution,
     ) -> Result<Vec<Value>> {
-        super::nd::guard(name, args)?;
-        super::string_class::guard(name, args)?;
+        if let Err(error) =
+            super::nd::guard(name, args).and_then(|()| super::string_class::guard(name, args))
+        {
+            return Err(super::user_functions::refused_call(self, name, args, error));
+        }
         match name {
             "func2str" => {
                 let [Value::Container(Array::Handle(handle))] = args else {
@@ -1060,6 +1085,7 @@ impl Engine {
             return Err(format!("{name}: options must be name/value pairs"));
         }
         let mut uniform = true;
+        let mut handler = None;
         for pair in options.chunks(2) {
             let key = text_of(&pair[0]).unwrap_or_default();
             if key.eq_ignore_ascii_case("UniformOutput") {
@@ -1073,7 +1099,7 @@ impl Engine {
                     }
                 };
             } else if key.eq_ignore_ascii_case("ErrorHandler") {
-                return Err(format!("{name}: ErrorHandler is not supported yet"));
+                handler = Some(Self::callee(name, &pair[1])?);
             } else {
                 return Err(format!("{name}: unknown option '{key}'"));
             }
@@ -1138,6 +1164,19 @@ impl Engine {
         // element and one evaluated element per output slot.
         self.admit_steps(count)?;
         self.admit(count.saturating_mul(outputs))?;
+        if requested == 1
+            && uniform
+            && handler.is_none()
+            && !gpu_rule
+            && count > 1
+            && let Callee::Handle(handle) = &callee
+            && let Some(data) = scalar_map::run(self, handle, &inputs, count, name == "cellfun")?
+        {
+            self.check_cancel()?;
+            let results = vec![self.finish_column(Some(Column::Real(data)), rows, cols)?];
+            self.charge_function_outputs(&results)?;
+            return Ok(results);
+        }
         let mut columns: Vec<Option<Column>> = (0..outputs).map(|_| None).collect();
         let mut cells: Vec<Vec<Arc<Array>>> = if uniform {
             Vec::new()
@@ -1165,7 +1204,21 @@ impl Engine {
                     _ => self.element_value(input, at)?,
                 });
             }
-            let results = self.call_callee(&callee, element, requested, targets, out)?;
+            let results = if let Some(handler) = &handler {
+                let failure = self.functions.failure.clone();
+                let file_diagnostic = self.file_diagnostic.clone();
+                match self.call_callee(&callee, element.clone(), requested, targets, out) {
+                    Err(message) if self.is_catchable(&message) => {
+                        self.functions.failure = failure;
+                        self.file_diagnostic = file_diagnostic;
+                        element.insert(0, self.error_handler_info(name, &message, index)?);
+                        self.call_callee(handler, element, requested, targets, out)?
+                    }
+                    other => other?,
+                }
+            } else {
+                self.call_callee(&callee, element, requested, targets, out)?
+            };
             if results.is_empty() && requested <= 1 {
                 silent += 1;
                 continue;
@@ -1533,6 +1586,15 @@ fn eval_anonymous_zero_out(
             return eval_anonymous_statement(engine, body, out);
         }
     }
+    // `@() bertool`: a launcher named without parentheses has no value.
+    if let Expr::Name(name) = body
+        && (super::app_launchers::is_hook_launcher(name)
+            || super::app_launchers::Launch::for_name(name).is_some())
+        && !engine.contains_array(name)
+        && engine.resolve_function(name)?.is_none()
+    {
+        return engine.call_builtin(name, Vec::new(), 0, None, out);
+    }
     engine.eval(body, None, out).map(|value| {
         if matches!(value, Value::Void) {
             Vec::new()
@@ -1543,15 +1605,14 @@ fn eval_anonymous_zero_out(
 }
 
 /// Frames kept for reuse: enough for a handle calling another (ODE right-hand
-/// side, objective + constraint) without holding many dead captures.
+/// side, objective + constraint).
 const ANF_FRAMES: usize = 4;
 
 /// The captured variables of one anonymous handle value, already split into
 /// the frame maps, so a call does not clone names or allocate map nodes.
-/// `key` is the address of the handle's captured list; names and values are
-/// checked against that list (and the values reset to it) on every take and
-/// return, so a reused address or an `assignin` into the frame cannot leak.
-/// Kept frames hold only numeric, logical and complex values.
+/// `key` is the address of the handle's captured list. Each take checks all
+/// names and storage classes and loads the current captures. A reused address
+/// or an `assignin` into the frame cannot leak a previous value.
 #[derive(Clone)]
 pub(super) struct AnfFrame {
     key: usize,
@@ -1595,6 +1656,26 @@ impl AnfFrame {
     fn len(&self) -> usize {
         self.numeric.len() + self.logical.len() + self.complex.len() + self.containers.len()
     }
+    /// Keep only the map nodes and keys. Even a single cached capture could
+    /// otherwise pin a large matrix after clear and block unique writes.
+    fn release_values(&mut self) {
+        use std::sync::{LazyLock, atomic::AtomicBool};
+        static REAL: LazyLock<Matrix> = LazyLock::new(|| Matrix::scalar(0.));
+        static LOGICAL: LazyLock<LogicalMatrix> = LazyLock::new(|| LogicalMatrix::scalar(false));
+        static COMPLEX: LazyLock<ComplexMatrix> = LazyLock::new(|| {
+            ComplexMatrix::scalar(Complex64::new(0., 0.), &AtomicBool::new(false))
+                .expect("one complex scalar is always admissible")
+        });
+        for slot in self.numeric.values_mut() {
+            *slot = REAL.clone();
+        }
+        for slot in self.logical.values_mut() {
+            *slot = LOGICAL.clone();
+        }
+        for slot in self.complex.values_mut() {
+            *slot = COMPLEX.clone();
+        }
+    }
     /// Exactly the names of `captured`, each set to its captured value
     /// (no allocation: values are shared). False when the names differ.
     fn reset(&mut self, captured: &[(String, Array)]) -> bool {
@@ -1635,7 +1716,7 @@ fn anf_take(frames: &mut Vec<AnfFrame>, captured: &[(String, Array)]) -> Option<
 
 /// After the body ran: take the frame maps back (the caller is restored by
 /// `lng_leave` right after), drop the parameters and keep the frame when it
-/// still holds exactly the captured names. Declared globals and persistent
+/// still has the expected slot count. Declared globals and persistent
 /// values are synced first, as `lng_leave` would; when that fails, or a
 /// nested workspace is active, the frame is left to `lng_leave`.
 fn anf_recycle(
@@ -1660,15 +1741,39 @@ fn anf_recycle(
         frame.complex.remove(name);
         frame.containers.remove(name);
     }
-    if !frame.containers.is_empty() || !frame.reset(captured) {
+    if !frame.containers.is_empty() || frame.len() != captured.len() {
         return;
     }
     let frames = &mut engine.anf_frames;
     if frames.iter().any(|f| f.key == key) {
         return;
     }
+    frame.release_values();
     if frames.len() == ANF_FRAMES {
         frames.remove(0);
     }
     frames.push(frame);
+}
+
+#[test]
+fn recycled_frame_drops_all_payloads_and_restores_current_captures() {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let x = Matrix::scalar(42.);
+    let b = LogicalMatrix::scalar(true);
+    let z = ComplexMatrix::scalar(Complex64::new(1., -3.), &cancel).unwrap();
+    let captures = [
+        ("x".into(), Array::Numeric(x.clone())),
+        ("b".into(), Array::Logical(b.clone())),
+        ("z".into(), Array::Complex(z.clone())),
+    ];
+    let mut frame = AnfFrame::build(&captures);
+    frame.release_values();
+    assert_eq!(Arc::strong_count(&x.storage), 2);
+    assert_eq!(Arc::strong_count(&b.data), 2);
+    assert_eq!(Arc::strong_count(&z.storage), 2);
+    let mut frames = vec![frame];
+    let restored = anf_take(&mut frames, &captures).unwrap();
+    assert_eq!(restored.numeric["x"].data(), x.data());
+    assert_eq!(restored.logical["b"].data(), b.data());
+    assert_eq!(restored.complex["z"].data(), z.data());
 }

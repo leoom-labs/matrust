@@ -7,6 +7,159 @@ use crate::{Array, CharacterRow, Complex64, ComplexMatrix, LogicalMatrix, Matrix
 const MSC_ND: &str = "N-D arrays are not supported yet";
 const MSC_BUDGET: usize = 32 * 1024 * 1024;
 
+/// A single axis-aligned box has just two possible winding crossings.
+/// Accept either orientation and an optional duplicate closing vertex.
+struct PolygonBox {
+    left: f64,
+    right: f64,
+    bottom: f64,
+    top: f64,
+}
+
+impl PolygonBox {
+    fn detect(x: &[f64], y: &[f64]) -> Option<Self> {
+        if !(x.len() == 4 || (x.len() == 5 && x[0] == x[4] && y[0] == y[4])) {
+            return None;
+        }
+        let horizontal = |v: &[f64]| v[0] == v[1] && v[2] == v[3];
+        let vertical = |v: &[f64]| v[1] == v[2] && v[3] == v[0];
+        if !(horizontal(y) && vertical(x) || horizontal(x) && vertical(y)) {
+            return None;
+        }
+        let width = (x[2] - x[0]).abs();
+        let height = (y[2] - y[0]).abs();
+        if !width.is_finite() || !height.is_finite() || width == 0. || height == 0. {
+            return None;
+        }
+        Some(Self {
+            left: x[0].min(x[2]),
+            right: x[0].max(x[2]),
+            bottom: y[0].min(y[2]),
+            top: y[0].max(y[2]),
+        })
+    }
+
+    fn classify(&self, x: f64, y: f64) -> (u8, u8) {
+        // The general edge test also requires exact inclusion in the edge's
+        // bounding box, so for horizontal/vertical edges the boundary is exact.
+        let between = (y >= self.bottom) & (y <= self.top);
+        let on = between
+            & (x >= self.left)
+            & (x <= self.right)
+            & ((x == self.left) | (x == self.right) | (y == self.bottom) | (y == self.top));
+        // Keep the products so underflow near a vertical side agrees with
+        // the general winding calculation, even for very small rectangles.
+        let h = self.top - self.bottom;
+        let winding = ((x - self.left) * h < 0.) ^ ((x - self.right) * h < 0.);
+        (
+            u8::from(on | (between & (y < self.top) & winding)),
+            u8::from(on),
+        )
+    }
+}
+
+/// A point can only be on an edge or contribute to its winding test when
+/// its y is between the endpoints. Keep both endpoint bins, even for
+/// horizontal edges. The same monotone mapping is used for vertices and
+/// queries, so rounding at a bin boundary cannot remove a candidate.
+struct PolygonSlabs {
+    low: f64,
+    span: f64,
+    offsets: Vec<usize>,
+    edges: Vec<(usize, usize)>,
+}
+
+impl PolygonSlabs {
+    fn bin(&self, y: f64) -> usize {
+        let bins = self.offsets.len() - 1;
+        (((y - self.low) / self.span * bins as f64) as usize).min(bins - 1)
+    }
+
+    fn candidates(&self, y: f64) -> &[(usize, usize)] {
+        let b = self.bin(y);
+        &self.edges[self.offsets[b]..self.offsets[b + 1]]
+    }
+
+    fn build(
+        engine: &Engine,
+        y: &[f64],
+        edges: &[(usize, usize)],
+        points: usize,
+        outputs: usize,
+    ) -> Result<Option<Self>> {
+        // Small problems use the direct loop. Bound edge duplication for
+        // polygons with many long vertical edges and cap edge copies at 8 MiB.
+        const MAX_ENTRIES: usize = 1 << 19;
+        if points < 128 || !(64..=MAX_ENTRIES).contains(&edges.len()) {
+            return Ok(None);
+        }
+        let bins = (edges.len() / 4).min(256);
+        let limit = (8 * edges.len()).min(MAX_ENTRIES);
+        let fits = |entries: usize| {
+            let units = 2 * y.len() + points * outputs + bins + 1 + 2 * entries;
+            units.saturating_add(engine.evaluated_elements) <= MSC_BUDGET
+                && engine.preflight_elements(units).is_ok()
+        };
+        if !fits(edges.len()) {
+            return Ok(None);
+        }
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for (k, &(i, _)) in edges.iter().enumerate() {
+            if k.is_multiple_of(4096) {
+                engine.check_cancel()?;
+            }
+            low = low.min(y[i]);
+            high = high.max(y[i]);
+        }
+        let span = high - low;
+        if !span.is_finite() || span == 0. {
+            return Ok(None);
+        }
+        let mut index = Self {
+            low,
+            span,
+            offsets: vec![0; bins + 1],
+            edges: Vec::new(),
+        };
+        let mut entries = 0;
+        for (k, &(i, j)) in edges.iter().enumerate() {
+            if k.is_multiple_of(256) {
+                engine.check_cancel()?;
+            }
+            let (a, b) = (index.bin(y[i]), index.bin(y[j]));
+            entries += a.abs_diff(b) + 1;
+            if entries > limit {
+                return Ok(None);
+            }
+            for n in &mut index.offsets[a.min(b)..=a.max(b)] {
+                *n += 1;
+            }
+        }
+        if !fits(entries) {
+            return Ok(None);
+        }
+        // Exclusive ends become starts as the bins are filled backwards.
+        // This preserves the original loop order without a second cursor array.
+        let mut total = 0;
+        for end in &mut index.offsets {
+            total += *end;
+            *end = total;
+        }
+        index.edges = vec![(0, 0); entries];
+        for (k, &(i, j)) in edges.iter().rev().enumerate() {
+            if k.is_multiple_of(256) {
+                engine.check_cancel()?;
+            }
+            let (a, b) = (index.bin(y[i]), index.bin(y[j]));
+            for end in &mut index.offsets[a.min(b)..=a.max(b)] {
+                *end -= 1;
+                index.edges[*end] = (i, j);
+            }
+        }
+        Ok(Some(index))
+    }
+}
+
 /// Smith's hexcone (SIGGRAPH 1978), HSV to RGB: the hue circle `6 h` splits into
 /// six sectors `k` with fraction `f`; with `p = v (1 - s)`, `q = v (1 - s f)` and
 /// `t = v (1 - s (1 - f))` each sector is one ordering of `v, p, q, t`. Hue is
@@ -214,6 +367,9 @@ impl Engine {
     }
 
     fn msc_text(&self, value: &Value) -> Result<String> {
+        if let Value::QuotedString(text) = value {
+            return Ok(text.clone());
+        }
         if !value.is_character() {
             return Err("Input must be a character vector.".into());
         }
@@ -1038,62 +1194,84 @@ impl Engine {
         // NaN-separated loops use a nonzero winding number. Equal orientation
         // overlaps stay inside; reversing an inner loop makes a hole (case 97).
         self.msc_admit(xv.len(), 1, 2)?;
-        let mut edges = Vec::with_capacity(xv.len());
-        let mut start = 0;
-        for end in 0..=xv.len() {
-            if end.is_multiple_of(4096) {
-                self.check_cancel()?;
-            }
-            if end == xv.len() || xv.data()[end].is_nan() || yv.data()[end].is_nan() {
-                if end > start {
-                    for i in start..end {
-                        if i.is_multiple_of(4096) {
-                            self.check_cancel()?;
-                        }
-                        edges.push((i, if i + 1 == end { start } else { i + 1 }));
-                    }
-                }
-                start = end + 1;
-            }
-        }
         let mut inside = Vec::with_capacity(n);
         let mut boundary = Vec::with_capacity(if count == 2 { n } else { 0 });
-        for k in 0..n {
-            self.check_cancel()?;
-            let px = x.data()[if x.len() == 1 { 0 } else { k }];
-            let py = y.data()[if y.len() == 1 { 0 } else { k }];
-            let mut winding = 0i64;
-            let mut on = false;
-            if px.is_finite() && py.is_finite() {
-                for (e, &(i, j)) in edges.iter().enumerate() {
-                    if e.is_multiple_of(4096) {
-                        self.check_cancel()?;
-                    }
-                    let (ax, ay, bx, by) = (xv.data()[i], yv.data()[i], xv.data()[j], yv.data()[j]);
-                    let cross = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
-                    // Scale the rounding allowance to the local cross products.
-                    let tolerance = 3.
-                        * f64::EPSILON
-                        * ((bx - ax).abs() * (py - ay).abs() + (by - ay).abs() * (px - ax).abs());
-                    if cross.abs() <= tolerance
-                        && px >= ax.min(bx)
-                        && px <= ax.max(bx)
-                        && py >= ay.min(by)
-                        && py <= ay.max(by)
-                    {
-                        on = true;
-                        break;
-                    }
-                    if ay <= py && by > py && cross > 0. {
-                        winding += 1;
-                    } else if ay > py && by <= py && cross < 0. {
-                        winding -= 1;
+        if let Some(rect) = PolygonBox::detect(xv.data(), yv.data()) {
+            for first in (0..n).step_by(4096) {
+                self.check_cancel()?;
+                for k in first..n.min(first + 4096) {
+                    let (hit, on) = rect.classify(
+                        x.data()[if x.len() == 1 { 0 } else { k }],
+                        y.data()[if y.len() == 1 { 0 } else { k }],
+                    );
+                    inside.push(hit);
+                    if count == 2 {
+                        boundary.push(on);
                     }
                 }
             }
-            inside.push(u8::from(on || winding != 0));
-            if count == 2 {
-                boundary.push(u8::from(on));
+        } else {
+            let mut edges = Vec::with_capacity(xv.len());
+            let mut start = 0;
+            for end in 0..=xv.len() {
+                if end.is_multiple_of(4096) {
+                    self.check_cancel()?;
+                }
+                if end == xv.len() || xv.data()[end].is_nan() || yv.data()[end].is_nan() {
+                    if end > start {
+                        for i in start..end {
+                            if i.is_multiple_of(4096) {
+                                self.check_cancel()?;
+                            }
+                            edges.push((i, if i + 1 == end { start } else { i + 1 }));
+                        }
+                    }
+                    start = end + 1;
+                }
+            }
+            let slabs = PolygonSlabs::build(self, yv.data(), &edges, n, count.max(1))?;
+            for k in 0..n {
+                self.check_cancel()?;
+                let px = x.data()[if x.len() == 1 { 0 } else { k }];
+                let py = y.data()[if y.len() == 1 { 0 } else { k }];
+                let mut winding = 0i64;
+                let mut on = false;
+                if px.is_finite() && py.is_finite() {
+                    let candidates = slabs
+                        .as_ref()
+                        .map_or(edges.as_slice(), |s| s.candidates(py));
+                    for (e, &(i, j)) in candidates.iter().enumerate() {
+                        if e.is_multiple_of(4096) {
+                            self.check_cancel()?;
+                        }
+                        let (ax, ay, bx, by) =
+                            (xv.data()[i], yv.data()[i], xv.data()[j], yv.data()[j]);
+                        let cross = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+                        // Scale the rounding allowance to the local cross products.
+                        let tolerance = 3.
+                            * f64::EPSILON
+                            * ((bx - ax).abs() * (py - ay).abs()
+                                + (by - ay).abs() * (px - ax).abs());
+                        if cross.abs() <= tolerance
+                            && px >= ax.min(bx)
+                            && px <= ax.max(bx)
+                            && py >= ay.min(by)
+                            && py <= ay.max(by)
+                        {
+                            on = true;
+                            break;
+                        }
+                        if ay <= py && by > py && cross > 0. {
+                            winding += 1;
+                        } else if ay > py && by <= py && cross < 0. {
+                            winding -= 1;
+                        }
+                    }
+                }
+                inside.push(u8::from(on || winding != 0));
+                if count == 2 {
+                    boundary.push(u8::from(on));
+                }
             }
         }
         let mut outputs = vec![Value::Logical(LogicalMatrix::from_canonical_vec(
@@ -1394,6 +1572,44 @@ mod tests {
                 assert!((a - b).abs() <= 4. * f64::EPSILON, "{rgb:?} -> {back:?}");
             }
         }
+    }
+
+    #[test]
+    fn inpolygon_slabs_are_inclusive_and_optional() {
+        let engine = Engine::default();
+        let edges = (0..64).map(|i| (i, (i + 1) % 64)).collect::<Vec<_>>();
+        let y = (0..64).map(f64::from).collect::<Vec<_>>();
+        let slabs = PolygonSlabs::build(&engine, &y, &edges, 128, 2)
+            .unwrap()
+            .unwrap();
+        for (i, &query) in y.iter().enumerate() {
+            let candidates = slabs.candidates(query);
+            assert!(candidates.len() < edges.len());
+            assert!(candidates.contains(&edges[i]));
+            assert!(candidates.contains(&edges[(i + 63) % 64]));
+        }
+        // Repeated full-span edges, a flat polygon and a span that overflows
+        // all use the original loop.
+        for y in [
+            [0., 1.].repeat(32),
+            vec![0.; 64],
+            [-f64::MAX, f64::MAX].repeat(32),
+        ] {
+            assert!(
+                PolygonSlabs::build(&engine, &y, &edges, 128, 2)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let tight = Engine {
+            evaluated_elements: MSC_BUDGET - 512,
+            ..Engine::default()
+        };
+        assert!(
+            PolygonSlabs::build(&tight, &y, &edges, 128, 2)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

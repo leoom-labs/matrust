@@ -19,6 +19,11 @@ const PREVIEW_LINES: usize = 20;
 /// Larger real arrays preview their leading rows and columns only.
 const PREVIEW_ELEMENTS: usize = 100_000;
 const PREVIEW_BLOCK_COLUMNS: usize = 50;
+// A single string may carry 2 MiB. Bound both the work before formatting
+// and the actual text egui will lay out, independently of the line limit.
+const PREVIEW_FORMAT_ELEMENTS: usize = 10_000;
+const PREVIEW_PAYLOAD_BYTES: usize = 64 * 1024;
+const PREVIEW_TEXT_BYTES: usize = 4096;
 
 /// Cached `disp` text of the selected variable.
 pub(super) struct SelectedDisplay {
@@ -27,14 +32,114 @@ pub(super) struct SelectedDisplay {
     text: Arc<str>,
 }
 
-/// What the Command Window prints for `disp(value)` in `format`, capped at
-/// `PREVIEW_LINES` lines; a cut ends in "... (R x C)". A very large real
-/// array formats only its leading block, other large values keep the
-/// bounded summary preview.
+/// Preserve the full matrix's scale factor and column width by putting
+/// its largest magnitude and a fractional value (if any) outside the
+/// visible rows or columns. This shortcut cannot reproduce engineering
+/// notation (width depends on every value) or enforce the full output limit.
+fn leading_block(
+    m: &matrust::Matrix,
+    format: &matrust::display_format::DisplayFormat,
+) -> Option<matrust::Matrix> {
+    let (rows, cols) = (m.rows(), m.cols());
+    // Each wrapped block consumes at least one heading and 'rows' lines.
+    // The narrowest real cell takes six characters.
+    let keep = (format.width / 6)
+        .max(1)
+        .saturating_mul(PREVIEW_LINES.div_ceil(rows + 1));
+    let tall = rows > 2 * PREVIEW_LINES;
+    let wide = cols > keep.saturating_add(2);
+    if rows == 0
+        || cols == 0
+        || !(tall || wide)
+        || format.notation == matrust::display_format::Notation::Engineering
+    {
+        return None;
+    }
+    // Worst-case numeric width, one newline per value, and room for a
+    // heading per wrapped block (at most six digits per column index).
+    let width = if format.long { 26 } else { 13 };
+    let blocks = cols.div_ceil((format.width / width).max(1));
+    if m.data().len().saturating_mul(width + 1) + 48 * (blocks + 1) > format.max_bytes {
+        return None;
+    }
+    let (mut largest, mut fraction) = (0f64, 0f64);
+    for &v in m.data().iter().filter(|v| v.is_finite()) {
+        if v.abs() > largest.abs() {
+            largest = v;
+        }
+        if v != v.trunc() {
+            fraction = v;
+        }
+    }
+    if !tall {
+        // Two columns beyond the last visible block leave room even for a row vector.
+        let mut block = m.data()[..rows * (keep + 2)].to_vec();
+        block[rows * keep] = largest;
+        block[rows * keep + 1] = fraction;
+        return matrust::Matrix::from_column_vec(rows, keep + 2, block).ok();
+    }
+    // Tall matrices can instead hide the representatives below the visible rows.
+    let cols = if wide { keep + 2 } else { cols };
+    let mut block = Vec::with_capacity((PREVIEW_LINES + 2) * cols);
+    for column in m.data().chunks_exact(rows).take(cols) {
+        block.extend_from_slice(&column[..PREVIEW_LINES]);
+        block.extend([largest, fraction]);
+    }
+    matrust::Matrix::from_column_vec(PREVIEW_LINES + 2, cols, block).ok()
+}
+
+/// Bound the number of formatted cells even when determining the original
+/// column widths would require formatting every value. Keep column-major
+/// order, integer precision and the complex single class in the sample.
+fn preview_block(value: &matrust::Array) -> Option<matrust::Array> {
+    use matrust::Array;
+    let rows = value.rows();
+    let (r, c) = (
+        rows.min(PREVIEW_LINES),
+        value.cols().min(PREVIEW_BLOCK_COLUMNS),
+    );
+    let indices = (0..c).flat_map(|j| j * rows..j * rows + r);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    Some(match value {
+        Array::Numeric(m) => {
+            matrust::Matrix::from_column_vec(r, c, indices.map(|i| m.data()[i]).collect())
+                .ok()?
+                .into()
+        }
+        Array::Logical(m) => matrust::LogicalMatrix::from_column_vec(
+            r,
+            c,
+            indices.map(|i| m.data()[i]).collect(),
+            &cancel,
+        )
+        .ok()?
+        .into(),
+        Array::Complex(m) => matrust::ComplexMatrix::from_column_vec(
+            r,
+            c,
+            indices.map(|i| m.data()[i]).collect(),
+            &cancel,
+        )
+        .ok()?
+        .with_single_class(m.is_single())
+        .into(),
+        Array::Typed(m) => m.select(r, c, &indices.collect::<Vec<_>>()).ok()?.into(),
+        Array::Datetime(m) => m.select(r, c, &indices.collect::<Vec<_>>()).ok()?.into(),
+        Array::Duration(m) => m.select(r, c, &indices.collect::<Vec<_>>()).ok()?.into(),
+        _ => return None,
+    })
+}
+
+/// Display a bounded preview in the current format. Large containers use a
+/// summary, large numeric arrays use their leading rows and columns.
 pub(super) fn selected_value_display(
     value: &matrust::Array,
     format: &matrust::display_format::DisplayFormat,
 ) -> String {
+    use matrust::Array;
+    if value.is_empty() {
+        return matrust::display_format::empty_caption(value.dims().as_ref(), value.class());
+    }
     if value.is_nd() {
         let size = value
             .dims()
@@ -48,26 +153,40 @@ pub(super) fn selected_value_display(
         );
     }
     let (rows, cols) = (value.rows(), value.cols());
-    let mut cut = false;
-    let text = if value.len() <= PREVIEW_ELEMENTS {
-        matrust::display_format::disp(value, format).map(Option::unwrap_or_default)
-    } else if let matrust::Array::Numeric(m) = value {
-        cut = true;
-        let (r, c) = (rows.min(PREVIEW_LINES), cols.min(PREVIEW_BLOCK_COLUMNS));
-        let block = (0..c)
-            .flat_map(|j| m.data()[j * rows..j * rows + r].iter().copied())
-            .collect();
-        matrust::Matrix::from_column_vec(r, c, block)
-            .and_then(|block| matrust::display_format::disp(&block.into(), format))
-            .map(Option::unwrap_or_default)
+    let leading = match value {
+        Array::Numeric(m) if value.len() <= PREVIEW_ELEMENTS && format.width <= 256 => {
+            leading_block(m, format).map(Array::from)
+        }
+        _ => None,
+    };
+    let sample = leading.is_none()
+        && match value {
+            Array::Numeric(_) => value.len() > PREVIEW_FORMAT_ELEMENTS,
+            _ => {
+                value.len() > PREVIEW_LINES * PREVIEW_BLOCK_COLUMNS
+                    || value.bytes() > PREVIEW_PAYLOAD_BYTES
+            }
+        };
+    let block = if sample {
+        preview_block(value)
     } else {
-        Ok(value.preview(8))
-    }
-    .unwrap_or_else(|_| value.preview(8));
-    if text.is_empty() {
-        return "[]".into();
-    }
-    let mut lines: Vec<&str> = text.lines().collect();
+        leading
+    };
+    let source = block.as_ref().or((!sample).then_some(value));
+    let text = source
+        .and_then(|v| matrust::display_format::disp(v, format).ok().flatten())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| match value {
+            Array::Character(c) => c.preview(256),
+            Array::Str(s) => s.preview(8),
+            Array::Numeric(m) => m.preview(8),
+            _ => format!("{rows}x{cols} {}", workspace_type_label(value)),
+        });
+    let end = text.floor_char_boundary(PREVIEW_TEXT_BYTES);
+    let mut cut = end < text.len()
+        || (sample && (block.is_some() || matches!(value, Array::Str(_) | Array::Character(_))));
+    let text = &text[..end];
+    let mut lines: Vec<&str> = text.lines().take(PREVIEW_LINES + 1).collect();
     if lines.len() + usize::from(cut) > PREVIEW_LINES {
         lines.truncate(PREVIEW_LINES - 1);
         cut = true;
@@ -453,7 +572,6 @@ impl Workspace {
                         let value = self.variables.get(&name)?.clone();
                         Some((name, value))
                     }) {
-                        let text = self.selected_value_text(&value);
                         // The same left inset as the variable rows' text.
                         egui::Frame::new()
                             .inner_margin(egui::Margin {
@@ -478,7 +596,15 @@ impl Workspace {
                                 if label_clicked {
                                     header.toggle();
                                 }
-                                header.body_unindented(|ui| {
+                                let (_, _, body) = header.body_unindented(|ui| {
+                                    // Formatted only while the preview is unfolded.
+                                    let object = self.object_classes.get(&name).cloned();
+                                    let text = match &object {
+                                        Some(class) => {
+                                            workspace_tools::object_preview(&value, class).into()
+                                        }
+                                        None => self.selected_value_text(&value),
+                                    };
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(&name)
@@ -491,14 +617,19 @@ impl Workspace {
                                     ui.add(
                                         egui::Label::new(format!(
                                             "{} | {} bytes",
-                                            workspace_type_label(&value),
+                                            object
+                                                .as_deref()
+                                                .unwrap_or(workspace_type_label(&value)),
                                             value.bytes()
                                         ))
                                         .truncate(),
                                     );
-                                    // Long lines clip at the pane edge; only rows scroll.
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("matrix_preview")
+                                    // Keep the Command Window's column spacing in narrow docks.
+                                    egui::ScrollArea::both()
+                                        .id_salt(("matrix_preview", &name))
+                                        .max_width(ui.available_width())
+                                        // The horizontal scroll bar shares the 64px preview allowance.
+                                        .min_scrolled_height(0.)
                                         .auto_shrink([false, true])
                                         .max_height(PREVIEW_BODY.max(spacing))
                                         .show_themed(ui, |ui| {
@@ -508,6 +639,10 @@ impl Workspace {
                                             );
                                         });
                                 });
+                                if body.is_none() {
+                                    // Folded: release the cached array's storage.
+                                    self.selected_display = None;
+                                }
                             });
                     } else {
                         // Nothing to show: release the cached array's storage.
@@ -550,31 +685,46 @@ impl Workspace {
         });
         text
     }
+    // Paused frames expose debugger metadata only. Keep the base selection for resume.
+    fn workspace_action_selection(&self) -> Option<&String> {
+        self.selected
+            .as_ref()
+            .filter(|name| !self.debug_ui.paused && self.variables.contains_key(*name))
+    }
+
     /// Header tools of the Workspace card: the overflow menu (variable
     /// actions) and the filter, which is a "Filter" button until it is used.
     fn workspace_header_tools(&mut self, ui: &mut egui::Ui) {
         let more = panels::header_tool(ui, "More", "Workspace actions", "Workspace actions");
         let mut export = false;
         egui::Popup::menu(&more).show(|ui| {
-            let selected = self.selected.is_some();
+            let selected = self.workspace_action_selection().is_some();
+            let paused_hint = "Resume debugging to access the base workspace";
             if ui
                 .add_enabled(selected, egui::Button::new("Inspect / edit…"))
                 .on_hover_text("Inspect or edit the selected variable")
+                .on_disabled_hover_text(if self.debug_ui.paused {
+                    paused_hint
+                } else {
+                    "Select a variable in the workspace"
+                })
                 .clicked()
-                && let Some(name) = self.selected.clone()
+                && let Some(name) = self.workspace_action_selection().cloned()
             {
                 self.inspect_variable(name);
                 ui.close();
             }
             if ui
                 .add_enabled(
-                    self.can_export_workspace_csv_from_menu(ui.ctx()),
+                    selected && self.can_export_workspace_csv_from_menu(ui.ctx()),
                     egui::Button::new("Export variable CSV…"),
                 )
                 .on_hover_text("Export the selected real or logical variable as CSV")
-                .on_disabled_hover_text(
-                    "Select a real or logical variable and finish pending file operations",
-                )
+                .on_disabled_hover_text(if self.debug_ui.paused {
+                    paused_hint
+                } else {
+                    "Select a real or logical variable and finish pending file operations"
+                })
                 .clicked()
             {
                 // Admission needs the menu closed: queue it after `show`.
@@ -586,5 +736,66 @@ impl Workspace {
             self.queue_workspace_csv(ui.ctx());
         }
         self.workspace_filter_control(ui);
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use matrust::display_format::{DisplayFormat, Notation};
+
+    #[test]
+    fn preview_bounds_single_lines_and_unicode_strings() {
+        let chars =
+            matrust::CharacterRow::from_text(&"x".repeat(60_000), &Default::default()).unwrap();
+        let text = selected_value_display(&chars.into(), &DisplayFormat::default());
+        assert!(text.contains("xxx") && text.ends_with("... (1 x 60000)"));
+        assert!(text.len() < PREVIEW_TEXT_BYTES);
+        for n in [2_000, 300_000] {
+            let string = matrust::StringArray::scalar("界".repeat(n)).unwrap();
+            let text =
+                selected_value_display(&matrust::Array::Str(string), &DisplayFormat::default());
+            assert!(text.contains("界") && text.ends_with("... (1 x 1)"));
+            assert!(text.len() <= PREVIEW_TEXT_BYTES + 32);
+        }
+    }
+
+    #[test]
+    fn preview_samples_large_arrays_in_column_order() {
+        let mut engine = matrust::Engine::default();
+        engine
+            .execute("m=reshape(1:100000,50000,2); i=int32(m); z=complex(m,m); l=logical(m);")
+            .unwrap();
+        let vars = engine.workspace();
+        for name in ["m", "i", "z", "l"] {
+            let value = &vars[name];
+            let block = preview_block(value).unwrap();
+            assert_eq!(block.class(), value.class());
+            assert_eq!((block.rows(), block.cols()), (20, 2));
+            let format = DisplayFormat {
+                long: true,
+                notation: Notation::Engineering,
+                ..Default::default()
+            };
+            let text = selected_value_display(value, &format);
+            assert!(text.ends_with("... (50000 x 2)"));
+            assert_eq!(text.lines().count(), PREVIEW_LINES);
+        }
+        let matrust::Array::Typed(first) = preview_block(&vars["i"]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(first.int(20), 50_001);
+    }
+
+    #[test]
+    fn paused_workspace_cannot_inspect_base_selection() {
+        let mut app = Workspace::with_context(egui::Context::default(), true);
+        app.selected = Some("x".into());
+        assert!(app.workspace_action_selection().is_none());
+        app.variables
+            .insert("x".into(), matrust::Matrix::scalar(7.).into());
+        assert!(app.workspace_action_selection().is_some());
+        app.debug_ui.paused = true;
+        assert!(app.workspace_action_selection().is_none());
     }
 }

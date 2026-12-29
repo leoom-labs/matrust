@@ -37,7 +37,7 @@ matrust bench --cases mycases.csv
 - `check` gives one real number.
 - A field that contains a comma goes in double quotes; `""` inside quotes is one quote.
 
-A script (repeatable; each script is one case, `script-1`, `script-2`, ...):
+A script (repeatable; each script is one case, named after its file; of two files with the same name the folder is shown too):
 
 ```
 matrust bench --script analysis.m

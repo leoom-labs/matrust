@@ -1,0 +1,5 @@
+id,setup,op,check
+cell_store_8192,,"y=cell(1,8192); for k=1:8192; y{k}=k; end;",y{8192}
+sparse_store_8192,,"y=speye(8192); for k=1:8192; y(k,k)=2; end;","full(y(8192,8192))"
+conv_65536,x=sin((1:65536)*0.01); h=cos((1:65536)*0.03);,"y=conv(x,h);",sum(abs(y))
+medfilt2_wide,"A=uint8(reshape(mod((1:16384)*7919,256),128,128));","y=medfilt2(A,[101 101],'symmetric');",sum(double(y(:)))

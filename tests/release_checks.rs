@@ -121,6 +121,21 @@ fn beep_state_and_host_hook() {
     e.execute("beep").unwrap();
     assert_eq!(count.load(Ordering::Relaxed), 2);
 
+    // The option ignores case in both forms.
+    for (code, state) in [
+        ("beep('OFF')", "off"),
+        ("beep ON", "on"),
+        ("beep Off", "off"),
+        ("beep(\"On\")", "on"),
+    ] {
+        e.execute(code).unwrap();
+        assert!(
+            is_true(&mut e, &format!("s = beep; strcmp(s, '{state}')")),
+            "{code}"
+        );
+    }
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+
     assert!(e.execute("beep('maybe')").is_err());
 
     // CLI / default host (no HostIo) is a no-op

@@ -1070,9 +1070,16 @@ fn benchmark_gmres_mid_size() {
             "gmres-{label}: workers={workers}, n=2000 dense, restart 50 x 4 cycles, 5 repeats, {:.6} seconds",
             start.elapsed().as_secs_f64()
         );
+        // This diagonally dominant system converges within the restart budget.
+        // Check the actual residual independently of the solver's estimate.
         assert_eq!(
-            console(&mut e, "fprintf('%g',f)").unwrap().trim(),
-            "1",
+            console(
+                &mut e,
+                "fprintf('%g %g %g',f,r<=1e-10,norm(A*x-b)/norm(b)<=1e-10)"
+            )
+            .unwrap()
+            .trim(),
+            "0 1 1",
             "{label}"
         );
     }

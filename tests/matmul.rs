@@ -124,3 +124,82 @@ fn matrix_kernels_preserve_nonfinite_propagation_empty_shapes_and_bounds() {
         );
     });
 }
+
+#[test]
+fn dense_products_write_every_entry_with_narrow_and_partial_tiles() {
+    // Each dot product has k identical integer terms. Check the whole output
+    // independently of GEMM, including the last rows and columns of every tile.
+    for workers in [1, 8] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap();
+        for (m, k, n) in [
+            (2, 2048, 64),
+            (64, 2048, 2),
+            (64, 64, 64),
+            (450, 448, 569),
+            (481, 513, 504),
+            (514, 513, 577),
+        ] {
+            let a = Matrix::from_column_vec(m, k, (0..m * k).map(|i| (i % m + 1) as f64).collect())
+                .unwrap();
+            let b =
+                Matrix::from_column_vec(k, n, (0..k * n).map(|i| -((i / k + 1) as f64)).collect())
+                    .unwrap();
+            let c = pool.install(|| a.mul(&b)).unwrap();
+            assert_eq!((c.rows(), c.cols()), (m, n));
+            for (i, &value) in c.data().iter().enumerate() {
+                let expected = -(((i % m + 1) * k * (i / m + 1)) as f64);
+                assert_eq!(value, expected, "{workers} workers, {m}×{k}×{n}, index {i}");
+            }
+        }
+    }
+}
+
+#[test]
+fn tiled_products_preserve_partial_tiles_and_nonfinite_rows() {
+    let serial = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let parallel = rayon::ThreadPoolBuilder::new()
+        .num_threads(8)
+        .build()
+        .unwrap();
+    for (m, k, n) in [
+        (448, 448, 448),
+        (500, 500, 500),
+        (511, 513, 480),
+        (500, 513, 512),
+        (640, 640, 640),
+    ] {
+        let a = Matrix::from_column_vec(m, k, (0..m * k).map(|i| (i % 119) as f64 - 60.).collect())
+            .unwrap();
+        let b = Matrix::from_column_vec(
+            k,
+            n,
+            (0..k * n)
+                .map(|i| ((i * 97) % 221) as f64 / 16. - 7.)
+                .collect(),
+        )
+        .unwrap();
+        let expected = serial.install(|| a.mul(&b)).unwrap();
+        let actual = parallel.install(|| a.mul(&b)).unwrap();
+        assert_eq!(actual.data(), expected.data());
+        for (row, col) in [(0, 0), (31, 167), (32, 168), (m - 1, n - 1), (m - 3, 336)] {
+            let sum = (0..k).map(|i| a.get(row, i) * b.get(i, col)).sum::<f64>();
+            assert_eq!(actual.get(row, col), sum);
+        }
+    }
+    let a = Matrix::identity(500, 500)
+        .unwrap()
+        .with_value(499, 7, f64::NAN)
+        .unwrap();
+    let b = Matrix::filled(500, 500, 1.).unwrap();
+    let result = parallel.install(|| a.mul(&b)).unwrap();
+    for col in result.data().as_chunks::<500>().0 {
+        assert!(col[499].is_nan());
+        assert!(col[..499].iter().all(|&x| x == 1.));
+    }
+}

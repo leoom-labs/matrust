@@ -987,6 +987,22 @@ fn copy_checked(
     rectangle: Rect,
     progress: &mut impl FnMut(Stage) -> Result<()>,
 ) -> Result<String> {
+    copy_fields(engine, target, rectangle, false, progress)
+}
+
+/// Encode a desktop clipboard selection, marking ambiguous text with TSV quotes
+/// and refusing display-only summaries. The raw TSV export keeps its spelling.
+pub fn copy_for_clipboard(engine: &Engine, target: &Target, rectangle: Rect) -> Result<String> {
+    copy_fields(engine, target, rectangle, true, &mut |_| Ok(()))
+}
+
+fn copy_fields(
+    engine: &Engine,
+    target: &Target,
+    rectangle: Rect,
+    clipboard: bool,
+    progress: &mut impl FnMut(Stage) -> Result<()>,
+) -> Result<String> {
     let cancel = engine.cancellation();
     crate::dsp::check_cancel(&cancel)?;
     let root = target.current(engine)?;
@@ -1022,6 +1038,15 @@ fn copy_checked(
             }
             if col > 0 {
                 append("\t")?;
+            }
+            if clipboard && matches!(leaf, Array::Str(_) | Array::Cell(_) | Array::Table(_)) {
+                append(&containers::clipboard_field(
+                    leaf,
+                    rectangle.row + row,
+                    rectangle.col + col,
+                    &cancel,
+                )?)?;
+                continue;
             }
             let text = cell_literal(leaf, rectangle.row + row, rectangle.col + col)?;
             if matches!(leaf, Array::Str(_) | Array::Cell(_) | Array::Table(_)) {

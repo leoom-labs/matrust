@@ -37,6 +37,7 @@ pub(in crate::engine) enum Model {
         beta: Vec<f64>,
         bias: f64,
         logistic: bool,
+        converged: bool,
     },
     Ecoc {
         learners: Vec<Arc<Classifier>>,
@@ -86,7 +87,8 @@ pub(in crate::engine) fn config(e: &Engine, name: &str, tail: &[Value]) -> Resul
     let mut learner = FitOptions::Svm {
         c: 1.,
         kernel: "linear".into(),
-        scale: 1.,
+        scale: Some(1.),
+        order: 3,
         standardize: false,
     };
     let mut method = "bag".to_string();
@@ -255,12 +257,7 @@ pub(in crate::engine) fn template(e: &Engine, name: &str, a: &[Value]) -> Result
         _ => "discriminant",
     };
     let allowed: &[&str] = match fit {
-        "svm" => &[
-            "boxconstraint",
-            "kernelfunction",
-            "kernelscale",
-            "standardize",
-        ],
+        "svm" => super::classifiers::SVM_OPTIONS,
         "tree" => &[
             "maxnumsplits",
             "minleafsize",
@@ -312,10 +309,11 @@ fn template_config(e: &Engine, v: &Value) -> Result<FitOptions> {
     match kind.as_str() {
         "linear" => config(e, "fitclinear", &tail),
         "discriminant" => config(e, "fitcdiscr", &tail),
-        "naivebayes" => Ok(FitOptions::Nb),
+        "naivebayes" => Ok(FitOptions::Nb { density: false }),
         "knn" => Ok(FitOptions::Knn {
             neighbors: 1,
-            metric: "euclidean".into(),
+            metric: crate::engine::classifier_objects::Metric::Euclidean,
+            weight: crate::engine::classifier_objects::VoteWeight::Equal,
             standardize: false,
         }),
         "tree" => {
@@ -369,44 +367,18 @@ fn template_config(e: &Engine, v: &Value) -> Result<FitOptions> {
             })
         }
         "svm" => {
-            let mut c = 1.;
-            let mut kernel = "linear".to_string();
-            let mut scale = 1.;
-            let mut standardize = false;
-            for (k, v) in options(
-                "templateSVM",
-                &tail,
-                &[
-                    "boxconstraint",
-                    "kernelfunction",
-                    "kernelscale",
-                    "standardize",
-                ],
-            )? {
-                match k.as_str() {
-                    "boxconstraint" => c = scalar(e, "templateSVM", v)?,
-                    "kernelfunction" => kernel = string(e, v, "templateSVM")?,
-                    "kernelscale" => scale = scalar(e, "templateSVM", v)?,
-                    _ => standardize = boolean(e, "templateSVM", v)?,
-                }
-            }
-            if c <= 0. || scale <= 0. || !["linear", "rbf", "gaussian"].contains(&kernel.as_str()) {
-                return Err("templateSVM: invalid kernel or positive scale/constraint".into());
-            }
-            if kernel == "gaussian" {
-                kernel = "rbf".into();
-            }
-            Ok(FitOptions::Svm {
-                c,
-                kernel,
-                scale,
-                standardize,
-            })
+            let pairs = options("templateSVM", &tail, super::classifiers::SVM_OPTIONS)?;
+            super::classifiers::svm_options(e, "templateSVM", &pairs)
         }
         _ => Err("Learners: unsupported learner".into()),
     }
 }
-pub(in crate::engine) fn fit(e: &mut Engine, name: &str, a: &[Value]) -> Result<Vec<Value>> {
+pub(in crate::engine) fn fit(
+    e: &mut Engine,
+    name: &str,
+    a: &[Value],
+    out: &mut Execution,
+) -> Result<Vec<Value>> {
     if a.len() < 2 {
         return Err(format!("{name}: expected predictors and response"));
     }
@@ -523,6 +495,7 @@ pub(in crate::engine) fn fit(e: &mut Engine, name: &str, a: &[Value]) -> Result<
     }
     let opts = config(e, name, &tail)?;
     let model = super::classifiers::train(e, x, y, names, response, opts)?;
+    super::classifiers::warn_unconverged(e, name, &model, out)?;
     Ok(vec![e.classifier_new(model)?])
 }
 pub(in crate::engine) fn train(
@@ -556,7 +529,7 @@ pub(in crate::engine) fn train(
             if classes != 2 {
                 return Err("fitclinear: exactly two response classes are required".into());
             }
-            let (beta, bias) = super::linear_classifier::fit(
+            let (beta, bias, converged) = super::linear_classifier::fit(
                 e,
                 x,
                 codes,
@@ -568,6 +541,7 @@ pub(in crate::engine) fn train(
                 beta,
                 bias,
                 logistic: *logistic,
+                converged,
             })
         }
         Config::Ecoc { ova, learner } => super::ecoc::fit(e, x, codes, classes, *ova, learner),
@@ -589,6 +563,7 @@ pub(in crate::engine) fn scores(e: &Engine, m: &Model, x: &Matrix) -> Result<Mat
             beta,
             bias,
             logistic,
+            ..
         } => {
             let mut s = vec![0.; x.rows() * 2];
             for i in 0..x.rows() {
@@ -653,7 +628,7 @@ pub(in crate::engine) fn property_names(m: &Model) -> Vec<&'static str> {
     match m {
         Model::Discriminant(_) => vec!["Mu", "Sigma", "Coeffs", "Prior"],
         Model::Linear { .. } => vec!["Beta", "Bias"],
-        Model::Ecoc { .. } => vec!["CodingMatrix"],
+        Model::Ecoc { .. } => vec!["CodingMatrix", "BinaryLearners"],
         Model::Ensemble(_) => vec!["TrainedWeights", "NumTrained", "Method"],
     }
 }

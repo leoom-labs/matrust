@@ -1123,7 +1123,7 @@ fn render_volume_impl(
 
     let mut pixels = vec![[0u8; 4]; width * height];
     let draw_row = |(row, row_buf): (usize, &mut [[u8; 4]])| -> Result<()> {
-        #[cfg(test)]
+        #[cfg(all(test, feature = "plot-export"))]
         notify_test_ray_row(&volume.identity, row, height);
         let v = v_half - (row as f64 + 0.5) * dv;
         for (col, px) in row_buf.iter_mut().enumerate() {
@@ -1354,15 +1354,15 @@ pub(super) fn draw_svg(
     .map_err(|_| "SVG write failed".into())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "plot-export"))]
 type RayRowHook = Box<dyn FnMut(&ObjectIdentity, usize, usize)>;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "plot-export"))]
 std::thread_local! {
     static TEST_RAY_ROW_HOOK: std::cell::RefCell<Option<RayRowHook>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "plot-export"))]
 fn notify_test_ray_row(identity: &ObjectIdentity, row: usize, height: usize) {
     TEST_RAY_ROW_HOOK.with(|slot| {
         if let Some(hook) = slot.borrow_mut().as_mut() {
@@ -1371,10 +1371,10 @@ fn notify_test_ray_row(identity: &ObjectIdentity, row: usize, height: usize) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "plot-export"))]
 struct TestRayRowGuard;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "plot-export"))]
 impl Drop for TestRayRowGuard {
     fn drop(&mut self) {
         TEST_RAY_ROW_HOOK.with(|slot| {
@@ -1383,7 +1383,7 @@ impl Drop for TestRayRowGuard {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "plot-export"))]
 fn install_test_ray_row_hook(
     hook: impl FnMut(&ObjectIdentity, usize, usize) + 'static,
 ) -> TestRayRowGuard {

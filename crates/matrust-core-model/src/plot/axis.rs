@@ -105,9 +105,118 @@ impl AxisTransform {
         let first = (range[0] / step).ceil() * step;
         (0..=9)
             .map(|i| first + i as f64 * step)
-            .filter(|x| *x <= range[1])
+            .filter(|x| *x <= range[1] + step * 1e-9)
             .collect()
     }
+}
+
+/// Step between the numbers of a linear axis: the smallest 1, 2 or 5 times a
+/// power of ten that leaves at most ten intervals on `span` and that `fits`
+/// accepts (room for the text of each number).
+pub fn number_step(span: f64, fits: impl Fn(f64) -> bool) -> Option<f64> {
+    if !(span.is_finite() && span > 0.) {
+        return None;
+    }
+    // The slack keeps ten intervals of 50 on a span of 500.00000001.
+    let target = span / 10. * (1. - 1e-9);
+    let exponent = target.log10().floor();
+    if !exponent.is_finite() {
+        return None;
+    }
+    (0..30)
+        .map(|i| {
+            let factor = [1., 2., 5.][i % 3];
+            // Parsing gives the closest value to 1e-1; powf does not always.
+            let power = format!("1e{}", exponent as i64 + (i / 3) as i64);
+            factor * power.parse::<f64>().unwrap_or(0.)
+        })
+        .find(|step| *step > 0. && step.is_finite() && *step >= target && fits(*step))
+}
+
+/// `count` steps of [`number_step`] as the closest double: 3 x 0.2 is 0.6.
+fn step_multiple(count: f64, step: f64) -> f64 {
+    let digits = -step.log10().floor();
+    let value = if (1. ..=22.).contains(&digits) {
+        let power = 10_f64.powi(digits as i32);
+        count * (step * power).round() / power
+    } else {
+        count * step
+    };
+    value + 0. // no negative zero
+}
+
+/// Automatic limits that go on to the next number of the axis on both sides
+/// (MATLAB `XLimitMethod` 'tickaligned'): 0.4 to 9.7 becomes 0 to 10. The step
+/// is the one an axis with enough room shows, so both ends carry a number.
+/// `range` is increasing and finite; it is never made smaller.
+pub fn tick_aligned_limits(range: [f64; 2], axis: AxisTransform) -> [f64; 2] {
+    let [low, high] = range;
+    let result = if axis.scale == AxisScale::Log {
+        let shown = range.map(|v| axis.forward(v));
+        let Some(ends) = aligned_decades(shown) else {
+            return range;
+        };
+        ends.map(|exponent| {
+            let magnitude = if axis.negative { -exponent } else { exponent };
+            let value = format!("1e{magnitude}").parse().unwrap_or(f64::NAN);
+            if axis.negative { -value } else { value }
+        })
+    } else {
+        // The slack keeps an end that rounding puts just past a number.
+        let count = |value: f64, step: f64, up: f64| {
+            let exact = value / step * up;
+            (exact - (exact.abs() * 1e-15).max(1e-9)).ceil() * up
+        };
+        let counts = |step| [count(low, step, -1.), count(high, step, 1.)];
+        let fits = |step: f64| {
+            let [first, last] = counts(step);
+            last - first <= 10.
+        };
+        let Some(step) = number_step(high - low, fits) else {
+            return range;
+        };
+        let counts = counts(step);
+        if counts.iter().any(|count| count.abs() > 1e13) {
+            return range;
+        }
+        counts.map(|count| step_multiple(count, step))
+    };
+    let accepted = |value: f64, fallback: f64| if axis.accepts(value) { value } else { fallback };
+    [
+        accepted(result[0], low).min(low),
+        accepted(result[1], high).max(high),
+    ]
+}
+
+/// Whole decades around a logarithmic range in display coordinates, on the
+/// decade step of [`AxisTransform::ticks`]. None keeps a range that would
+/// fill less than a tenth of them.
+fn aligned_decades([low, high]: [f64; 2]) -> Option<[f64; 2]> {
+    if !(low.is_finite() && high.is_finite() && low < high) {
+        return None;
+    }
+    let mut ends = [(low + 1e-9).floor(), (high - 1e-9).ceil()];
+    for _ in 0..4 {
+        let step = ((ends[1] - ends[0]) / 8.).ceil().max(1.);
+        ends = [
+            (ends[0] / step).floor() * step + 0.,
+            (ends[1] / step).ceil() * step + 0.,
+        ];
+    }
+    (high - low >= 0.1 * (ends[1] - ends[0])).then_some(ends)
+}
+
+/// The multiples of `step` on `range`. A multiple that rounding puts just
+/// outside an end still counts, so an axis from 24 to 26 keeps its 26.
+pub fn axis_numbers(range: [f64; 2], step: f64) -> Vec<f64> {
+    let first = (range[0] / step - 1e-6).ceil();
+    let last = (range[1] / step + 1e-6).floor();
+    if !(first.is_finite() && last.is_finite()) || last < first || last - first > 1000. {
+        return Vec::new();
+    }
+    (0..=(last - first) as usize)
+        .map(|i| (first + i as f64) * step)
+        .collect()
 }
 
 /// Most minor grid lines one axis draws; a denser request draws none.

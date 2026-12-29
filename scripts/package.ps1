@@ -40,7 +40,7 @@ try {
     $pkg=Join-Path $root "dist/$name"
     $zip=Join-Path $root "dist/$name.zip"
     if (Test-Path $pkg) {Remove-Item -Recurse -Force $pkg}
-    if (Test-Path $zip) {Remove-Item -Force $zip}
+    foreach ($old in $zip,"$zip.sha256") {if (Test-Path $old) {Remove-Item -Force $old}}
     New-Item -ItemType Directory -Force $pkg | Out-Null
     foreach ($b in 'matrust','matrust-desktop','matrust-pdf-worker') {
         Copy-Item (Join-Path $target "dist/$b.exe") $pkg

@@ -4,8 +4,10 @@
 //! private probe only reads its variables, recomputes the per-level
 //! thresholds from the published rules and the other versions' statistics.
 use super::signal_analyzer::{Source, source};
+use super::wave_plots::{self, Curve};
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, short, unused_name};
-use eframe::egui;
+use crate::egui;
+use crate::response_plot::BoxZoom;
 use matrust::Array;
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -13,8 +15,6 @@ use std::hash::{Hash, Hasher};
 pub const MAX_VERSIONS: usize = 5;
 /// Longest signal the app denoises.
 pub const MAX_SAMPLES: usize = 10_000_000;
-/// Min/max buckets per drawn line: at most twice this many points.
-pub const PLOT_BUCKETS: usize = 2048;
 
 const BIOR: [&str; 15] = [
     "1.1", "1.3", "1.5", "2.2", "2.4", "2.6", "2.8", "3.1", "3.3", "3.5", "3.7", "3.9", "4.4",
@@ -263,13 +263,13 @@ pub struct Version {
     pub settings: Settings,
 }
 
-/// What the view draws (decimated) and the run's numbers.
-#[derive(Clone, Debug, Default)]
+/// What the view draws and the run's numbers.
+#[derive(Clone, Debug)]
 pub struct View {
     pub samples: usize,
     pub hz: bool,
-    pub original: Vec<[f64; 2]>,
-    pub denoised: Vec<[f64; 2]>,
+    pub original: Curve,
+    pub denoised: Curve,
     /// Finest level first: original and denoised coefficients against the
     /// signal's x axis, and the level's threshold (NaN when none applies).
     pub levels: Vec<LevelView>,
@@ -280,8 +280,8 @@ pub struct View {
 #[derive(Clone, Debug)]
 pub struct LevelView {
     pub count: usize,
-    pub original: Vec<[f64; 2]>,
-    pub denoised: Vec<[f64; 2]>,
+    pub original: Curve,
+    pub denoised: Curve,
     pub threshold: f64,
 }
 
@@ -325,6 +325,8 @@ impl Default for WaveletDenoiser {
 /// Names of the script's temporaries, read by the private probe.
 struct Plan {
     script: String,
+    /// The script's own variables, which Export and the saved script clear.
+    helpers: String,
     signal: String,
     denoised: String,
     coefficients: String,
@@ -490,6 +492,9 @@ impl WaveletDenoiser {
         let original = fresh("wsd_original");
         let settings = fresh("wsd_settings");
         let mode = fresh("wsd_dwtmode");
+        let helpers = [&signal, &denoised, &coefficients, &original, &settings]
+            .map(String::as_str)
+            .join(" ");
         let s = &version.settings;
         let rate = fs.map_or("[]".to_string(), number);
         let mut script = format!(
@@ -525,6 +530,7 @@ impl WaveletDenoiser {
         ));
         Ok(Plan {
             script,
+            helpers,
             signal,
             denoised,
             coefficients,
@@ -571,32 +577,6 @@ fn stats_line(name: &str, x: &str, y: &str) -> String {
     )
 }
 
-/// Min and max of each bucket, in sample order: the drawn shape of a long
-/// signal (spikes survive) with at most 2 * PLOT_BUCKETS points.
-pub fn envelope(values: &[f64], x: impl Fn(usize) -> f64) -> Vec<[f64; 2]> {
-    if values.len() <= 2 * PLOT_BUCKETS {
-        return values.iter().enumerate().map(|(k, v)| [x(k), *v]).collect();
-    }
-    let size = values.len().div_ceil(PLOT_BUCKETS);
-    let mut out = Vec::with_capacity(2 * PLOT_BUCKETS);
-    for (b, chunk) in values.chunks(size).enumerate() {
-        let start = b * size;
-        let (mut lo, mut hi) = (0, 0);
-        for (k, v) in chunk.iter().enumerate() {
-            if *v < chunk[lo] {
-                lo = k;
-            }
-            if *v > chunk[hi] {
-                hi = k;
-            }
-        }
-        for k in if lo <= hi { [lo, hi] } else { [hi, lo] } {
-            out.push([x(start + k), chunk[k]]);
-        }
-    }
-    out
-}
-
 fn numbers(outputs: &Outputs, name: &str) -> Result<Vec<f64>, String> {
     match outputs.get(name) {
         Some(a @ Array::Numeric(m)) if !a.is_complex() => Ok(m.data().to_vec()),
@@ -623,7 +603,15 @@ impl App for WaveletDenoiser {
         AppKind::WaveletDenoiser
     }
     fn script(&self, ws: &Snapshot) -> Result<String, String> {
+        let plan = self.plan(ws)?;
+        Ok(format!("{}clear {}\n", plan.script, plan.helpers))
+    }
+    /// The probe reads the helper variables, so the private run keeps them.
+    fn execution_script(&self, ws: &Snapshot) -> Result<String, String> {
         Ok(self.plan(ws)?.script)
+    }
+    fn export_code(&self, ws: &Snapshot) -> Result<String, String> {
+        self.script(ws)
     }
     fn inputs(&self) -> Vec<String> {
         if self.source.is_empty() {
@@ -671,8 +659,8 @@ impl App for WaveletDenoiser {
     fn receive(&mut self, outputs: &Outputs) -> Result<(), String> {
         let x = numbers(outputs, "wsd_probe_x")?;
         let y = numbers(outputs, "wsd_probe_y")?;
-        let original = cells(outputs, "wsd_probe_original")?;
-        let coefficients = cells(outputs, "wsd_probe_coefficients")?;
+        let mut original = cells(outputs, "wsd_probe_original")?;
+        let mut coefficients = cells(outputs, "wsd_probe_coefficients")?;
         let thresholds = numbers(outputs, "wsd_probe_thresholds")?;
         let level = thresholds.len();
         if x.len() != y.len()
@@ -689,11 +677,12 @@ impl App for WaveletDenoiser {
             .map(|k| {
                 let count = original[k].len();
                 // Coefficient i of a level covers about n / count samples.
-                let at = |i: usize| (i as f64 + 0.5) * n as f64 / count.max(1) as f64 * step;
+                let apart = n as f64 / count.max(1) as f64 * step;
+                let curve = |v: &mut Vec<f64>| Curve::new(std::mem::take(v), apart / 2., apart);
                 LevelView {
                     count,
-                    original: envelope(&original[k], at),
-                    denoised: envelope(&coefficients[k], at),
+                    original: curve(&mut original[k]),
+                    denoised: curve(&mut coefficients[k]),
                     threshold: thresholds[k],
                 }
             })
@@ -709,8 +698,8 @@ impl App for WaveletDenoiser {
         self.current = Some(View {
             samples: n,
             hz: fs.is_some(),
-            original: envelope(&x, |k| k as f64 * step),
-            denoised: envelope(&y, |k| k as f64 * step),
+            original: Curve::new(x, 0., step),
+            denoised: Curve::new(y, 0., step),
             levels,
             level,
             stats,
@@ -878,7 +867,7 @@ impl App for WaveletDenoiser {
         "SIGNAL AND COEFFICIENTS"
     }
     fn main_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(view) = &self.current else {
+        let Some(view) = &mut self.current else {
             crate::tokens::helper(
                 ui,
                 "Choose a signal to compare it with its denoised version.",
@@ -886,68 +875,75 @@ impl App for WaveletDenoiser {
             return;
         };
         let p = crate::tokens::palette(ui.ctx());
-        let width = ui.available_width();
-        let height = ui.available_height().max(320.);
-        let top = (height * 0.45).max(160.);
+        let spacing = ui.spacing().item_spacing.y;
+        let top = (ui.available_height().max(320.) * 0.45).max(160.);
         let axis = if view.hz { "Time (s)" } else { "Samples" };
-        let link = egui::Id::new("wsd_time_axis");
-        egui_plot::Plot::new("wsd_signal")
-            .width(width)
-            .height(top)
-            .show_background(false)
-            .allow_scroll(false)
-            .link_axis(link, [true, false])
-            .legend(egui_plot::Legend::default().follow_insertion_order(true))
+        // The levels stand beside their scroll bar; the signal is as wide as they are.
+        let width = ui.available_width() - ui.spacing().scroll.allocated_width();
+        let ends = view.levels.iter().map(|level| level.original.end());
+        let whole = [0., ends.fold(view.original.end(), f64::max)];
+        let mut stack = wave_plots::Stack::new(ui, "denoiser", width, whole);
+        let colors = [p.text_muted, p.accent];
+        let shown = ui
+            .horizontal(|ui| {
+                let curves = [("Original", colors[0]), ("Denoised", colors[1])];
+                wave_plots::names(ui, "denoiser", curves)
+            })
+            .inner;
+        let draw = |stack: &wave_plots::Stack,
+                    original: &mut Curve,
+                    denoised: &mut Curve,
+                    widths: [f32; 2]| {
+            let mut lines = Vec::new();
+            for (k, curve) in [original, denoised].into_iter().enumerate() {
+                if shown[k] {
+                    lines.push(
+                        egui_plot::Line::new(
+                            ["Original", "Denoised"][k],
+                            curve.points(stack.shown()),
+                        )
+                        .color(colors[k])
+                        .width(widths[k]),
+                    );
+                }
+            }
+            lines
+        };
+        let lines = draw(&stack, &mut view.original, &mut view.denoised, [1., 1.5]);
+        let limits = wave_plots::limits([&view.original, &view.denoised]);
+        let plot = stack
+            .plot("wsd_signal", top, limits)
             .x_axis_label(axis)
             .y_axis_label("Amplitude")
-            .show(ui, |plot| {
-                plot.line(
-                    egui_plot::Line::new("Original", view.original.clone())
-                        .color(p.text_muted)
-                        .width(1.),
-                );
-                plot.line(
-                    egui_plot::Line::new("Denoised", view.denoised.clone())
-                        .color(p.accent)
-                        .width(1.5),
-                );
+            .show_box_zoom(ui, |plot| {
+                lines.into_iter().for_each(|line| plot.line(line))
             });
+        stack.settle(ui, &plot.transform, true);
         ui.add_space(crate::tokens::S);
         crate::tokens::helper(
             ui,
-            "Detail coefficients per level (d1 finest), placed at their approximate time; dashed lines: ± threshold.",
+            "Detail coefficients per level (d1 finest), placed at their approximate time below the signal; dashed lines: ± threshold.",
         );
-        let rows = view.levels.len().max(1) as f32;
-        let caption_height = ui.text_style_height(&egui::TextStyle::Body);
-        let each =
-            (ui.available_height() / rows - caption_height - 2. * ui.spacing().item_spacing.y)
-                .clamp(48., 160.)
-                .floor();
+        let caption = ui.text_style_height(&egui::TextStyle::Body) + 2. * spacing;
+        let each = wave_plots::whole_rows(ui.available_height(), view.levels.len(), caption);
         egui::ScrollArea::vertical()
             .id_salt("wsd_levels_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for (k, level) in view.levels.iter().enumerate() {
-                    ui.label(format!("d{} ({} coefficients)", k + 1, level.count));
-                    egui_plot::Plot::new(("wsd_level", k))
-                        .width(ui.available_width())
-                        .height(each)
-                        .show_background(false)
-                        .allow_scroll(false)
-                        .link_axis(link, [true, false])
-                        .show(ui, |plot| {
-                            plot.line(
-                                egui_plot::Line::new("Original", level.original.clone())
-                                    .color(p.text_muted)
-                                    .width(1.),
-                            );
-                            plot.line(
-                                egui_plot::Line::new("Denoised", level.denoised.clone())
-                                    .color(p.accent)
-                                    .width(1.),
-                            );
-                            if level.threshold.is_finite() {
-                                for t in [level.threshold, -level.threshold] {
+                for (k, level) in view.levels.iter_mut().enumerate() {
+                    let caption = format!("d{} ({} coefficients)", k + 1, level.count);
+                    stack.caption(ui, |ui| ui.label(caption));
+                    let lines = draw(&stack, &mut level.original, &mut level.denoised, [1., 1.]);
+                    let limits = wave_plots::limits([&level.original, &level.denoised]);
+                    let threshold = level.threshold;
+                    // The time stands under the signal; these plots have its lines.
+                    let plot = stack
+                        .plot(("wsd_level", k), each, limits)
+                        .show_axes([false, true])
+                        .show_box_zoom(ui, |plot| {
+                            lines.into_iter().for_each(|line| plot.line(line));
+                            if threshold.is_finite() {
+                                for t in [threshold, -threshold] {
                                     plot.hline(
                                         egui_plot::HLine::new("Threshold", t)
                                             .color(p.text)
@@ -957,8 +953,10 @@ impl App for WaveletDenoiser {
                                 }
                             }
                         });
+                    stack.settle(ui, &plot.transform, false);
                 }
             });
+        stack.finish(ui);
     }
     fn results(&self) -> Vec<(&'static str, String)> {
         let Some(view) = &self.current else {
@@ -971,7 +969,7 @@ impl App for WaveletDenoiser {
         ];
         let id = self.versions.get(self.selected).map(|v| v.id);
         if let Some((_, [snr, rms])) = view.stats.iter().find(|(v, _)| Some(*v) == id) {
-            rows.push(("SNR vs original (dB)", short(*snr)));
+            rows.push(("SNR: signal to removed part (dB)", short(*snr)));
             rows.push(("RMS of removed part", short(*rms)));
         }
         if let Some(t) = view.levels.first().map(|l| l.threshold) {

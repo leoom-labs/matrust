@@ -190,6 +190,60 @@ fn time_length(coefficients: &Coefficients, poles: &[[f64; 2]], stable: bool) ->
     ((1e-5f64.ln() / r.ln()).ceil() as usize).clamp(32, 4096)
 }
 
+/// Unwrapped phase (radians) and group delay (samples) at `f`. Coefficients of
+/// a high order lose both to rounding where the response is tiny. As long as
+/// they still are the designed filter, its sections give the values; else the
+/// lost points stay undefined, so noise is neither drawn nor sets an axis.
+fn phase_and_delay(
+    engine: &mut matrust::Engine,
+    spec: &Spec,
+    coefficients: &Coefficients,
+    f: &[f64],
+    h: &[[f64; 2]],
+) -> matrust::Result<(Vec<f64>, Vec<f64>)> {
+    let cancel = engine.cancellation();
+    let sections = |sos: &[[f64; 6]], h: &[[f64; 2]]| -> matrust::Result<_> {
+        let delay = dsp::sos_group_delay(&sos_matrix(sos)?, f, &cancel)?;
+        Ok((dsp::phase_response(h), delay))
+    };
+    let (b, a) = match coefficients {
+        Coefficients::Sos { sos, .. } => return sections(sos, h),
+        Coefficients::Tf { b, a } => (b, a),
+    };
+    if let Some(design) = crate::filter_spec::design_sections(spec, engine)
+        && let Coefficients::Sos { sos, .. } = &design
+    {
+        let exact = design.response(f, &cancel)?;
+        let size = |v: &[f64; 2]| v[0].hypot(v[1]);
+        let peak = exact.iter().map(size).fold(0., f64::max);
+        let same =
+            |(p, q): (&[f64; 2], &[f64; 2])| size(&[p[0] - q[0], p[1] - q[1]]) <= 1e-6 * peak;
+        if h.iter().zip(&exact).all(same) {
+            return sections(sos, &exact);
+        }
+    }
+    let lost = |c: &[f64]| -> matrust::Result<Vec<bool>> {
+        let noise = crate::response_plot::NOISE
+            * c.len() as f64
+            * f64::EPSILON
+            * c.iter().map(|v| v.abs()).sum::<f64>();
+        let values = dsp::response(c, &[1.], f, &cancel)?;
+        Ok(values.iter().map(|v| v[0].hypot(v[1]) <= noise).collect())
+    };
+    let lost: Vec<bool> = lost(b)?
+        .iter()
+        .zip(lost(a)?)
+        .map(|(b, a)| *b || a)
+        .collect();
+    let keep = |values: Vec<f64>| -> Vec<f64> {
+        let kept = values.into_iter().zip(&lost);
+        kept.map(|(v, lost)| if *lost { f64::NAN } else { v })
+            .collect()
+    };
+    let delay = dsp::group_delay(b, a, f, &cancel)?;
+    Ok((keep(dsp::phase_response(h)), keep(delay)))
+}
+
 pub(super) fn prepare(engine: &mut matrust::Engine, spec: &Spec) -> matrust::Result<Preview> {
     let coefficients = crate::filter_spec::design(spec, engine)?;
     let cancel = engine.cancellation();
@@ -209,21 +263,12 @@ pub(super) fn prepare(engine: &mut matrust::Engine, spec: &Spec) -> matrust::Res
         .iter()
         .map(|[r, i]| 20. * r.hypot(*i).max(1e-15).log10())
         .collect();
-    let phase_rad = dsp::phase_response(&h);
+    let (phase_rad, group_delay) = phase_and_delay(engine, spec, &coefficients, &f, &h)?;
     let phase = phase_rad.iter().map(|p| p.to_degrees()).collect();
     // Roots of a very long FIR are out of reach; the other views still show.
-    let (group_delay, zpk) = match &coefficients {
-        Coefficients::Tf { b, a } => (
-            dsp::group_delay(b, a, &f, &cancel)?,
-            dsp::iir::tf2zpk(b, a).ok(),
-        ),
-        Coefficients::Sos { sos, .. } => {
-            let m = sos_matrix(sos)?;
-            (
-                dsp::sos_group_delay(&m, &f, &cancel)?,
-                dsp::iir::sos2zpk(&m).ok(),
-            )
-        }
+    let zpk = match &coefficients {
+        Coefficients::Tf { b, a } => dsp::iir::tf2zpk(b, a).ok(),
+        Coefficients::Sos { sos, .. } => dsp::iir::sos2zpk(&sos_matrix(sos)?).ok(),
     };
     let (zeros, mut poles): (Vec<[f64; 2]>, Vec<[f64; 2]>) =
         zpk.map_or_else(Default::default, |zpk| {

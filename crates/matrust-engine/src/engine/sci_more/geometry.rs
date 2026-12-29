@@ -18,6 +18,61 @@ pub(in crate::engine) type P = [f64; 2];
 const INF: usize = usize::MAX;
 const NONE: usize = usize::MAX;
 
+/// Reuse the exact 3-D tree with zero height for planar inputs. Reversing
+/// input order maps the tree's first-index rule to the last-index rule used
+/// by triangulated searches. Limit the size of the non-interruptible build.
+struct NearestIndex {
+    tree: delaunay3::KdTree3,
+    len: usize,
+    reverse: bool,
+}
+
+impl NearestIndex {
+    fn build(
+        e: &Engine,
+        len: usize,
+        queries: usize,
+        reverse: bool,
+        point: impl Fn(usize) -> [f64; 3],
+    ) -> Result<Option<Self>> {
+        if !(128..=32768).contains(&len)
+            || queries < 64
+            || len * queries < 131072
+            || e.preflight_elements(14 * len).is_err()
+        {
+            return Ok(None);
+        }
+        let mut points = Vec::with_capacity(len);
+        for i in 0..len {
+            e.sc2_poll(i)?;
+            let p = point(if reverse { len - 1 - i } else { i });
+            if !p.into_iter().all(f64::is_finite) {
+                return Ok(None);
+            }
+            points.push(p);
+        }
+        let tree = delaunay3::KdTree3::build(&points);
+        e.check_cancel()?;
+        Ok(Some(Self { tree, len, reverse }))
+    }
+
+    fn query(&self, p: [f64; 3]) -> Option<(usize, f64)> {
+        if !p.into_iter().all(f64::is_finite) {
+            return None;
+        }
+        let (i, d) = self.tree.nearest(p)?;
+        Some((if self.reverse { self.len - 1 - i } else { i }, d))
+    }
+}
+
+fn point3(x: &Grid, i: usize) -> [f64; 3] {
+    [
+        x.at(i, 0),
+        x.at(i, 1),
+        if x.cols == 3 { x.at(i, 2) } else { 0. },
+    ]
+}
+
 /// The outward triangles of the hull of three-dimensional points (each from
 /// its smallest index, rows ascending) and the enclosed volume.
 fn hull3_values(engine: &mut Engine, points: Vec<hull3::P3>) -> Result<Vec<Value>> {
@@ -471,40 +526,79 @@ fn polygon_area(pts: &[P], ring: &[usize]) -> f64 {
     s.abs() / 2.
 }
 
-/// Solves the dense (n x n) system a x = b by Gaussian elimination with
-/// partial pivoting; `None` when singular.
-fn solve_small(mut a: Vec<f64>, mut b: Vec<f64>, n: usize) -> Option<Vec<f64>> {
+struct SimplexSearch {
+    indices: Vec<Option<usize>>,
+    bary: Vec<f64>,
+}
+
+/// Factors the dense (n x n) row-major matrix `a` in place as P A = L U with
+/// partial pivoting, recording the row permutation in `perm` (length `n`).
+/// Returns `false` when singular.
+fn factor_small_lu(a: &mut [f64], perm: &mut [usize], n: usize) -> bool {
+    for (i, slot) in perm.iter_mut().enumerate() {
+        *slot = i;
+    }
     for col in 0..n {
-        let pivot =
-            (col..n).max_by(|x, y| a[x * n + col].abs().total_cmp(&a[y * n + col].abs()))?;
-        if a[pivot * n + col] == 0. {
-            return None;
+        let Some(pivot) =
+            (col..n).max_by(|x, y| a[x * n + col].abs().total_cmp(&a[y * n + col].abs()))
+        else {
+            return false;
+        };
+        let diag = a[pivot * n + col];
+        if diag == 0. {
+            return false;
         }
         if pivot != col {
             for k in 0..n {
                 a.swap(col * n + k, pivot * n + k);
             }
-            b.swap(col, pivot);
+            perm.swap(col, pivot);
         }
         for r in col + 1..n {
-            let f = a[r * n + col] / a[col * n + col];
+            let f = a[r * n + col] / diag;
+            a[r * n + col] = f;
             if f != 0. {
-                for k in col..n {
+                for k in col + 1..n {
                     a[r * n + k] -= f * a[col * n + k];
                 }
-                b[r] -= f * b[col];
             }
         }
     }
-    let mut x = vec![0.; n];
-    for r in (0..n).rev() {
-        let mut s = b[r];
-        for k in r + 1..n {
-            s -= a[r * n + k] * x[k];
-        }
-        x[r] = s / a[r * n + r];
+    true
+}
+
+/// Solves A x = rhs using the P A = L U factorization from `factor_small_lu`,
+/// writing the solution into `buf` (length `n`).
+fn solve_small_lu(lu: &[f64], perm: &[usize], rhs: &[f64], buf: &mut [f64], n: usize) {
+    for (slot, &p) in buf[..n].iter_mut().zip(&perm[..n]) {
+        *slot = rhs[p];
     }
-    Some(x)
+    for col in 0..n {
+        let bc = buf[col];
+        for r in col + 1..n {
+            let f = lu[r * n + col];
+            if f != 0. {
+                buf[r] -= f * bc;
+            }
+        }
+    }
+    for r in (0..n).rev() {
+        let mut s = buf[r];
+        for k in r + 1..n {
+            s -= lu[r * n + k] * buf[k];
+        }
+        buf[r] = s / lu[r * n + r];
+    }
+}
+
+#[inline]
+fn bbox_contains(bounds: &[f64], q: &[f64], dims: usize) -> bool {
+    for (&qc, pair) in q[..dims].iter().zip(bounds[..2 * dims].as_chunks::<2>().0) {
+        if qc < pair[0] || qc > pair[1] {
+            return false;
+        }
+    }
+    true
 }
 
 impl Engine {
@@ -870,27 +964,84 @@ impl Engine {
         let (n, dims) = (xi.rows, x.cols);
         let mut k = Vec::with_capacity(n);
         let mut d = Vec::with_capacity(n);
+        let tree = if matches!(dims, 2 | 3) {
+            NearestIndex::build(self, x.rows, n, tri.is_some(), |i| point3(&x, i))?
+        } else {
+            None
+        };
         for q in 0..n {
             self.sc2_poll(q)?;
-            let mut best = (f64::INFINITY, 0usize);
-            for p in 0..x.rows {
-                let mut s = 0.;
-                for c in 0..dims {
-                    let t = x.at(p, c) - xi.at(q, c);
-                    s += t * t;
+            let indexed = if let Some(tree) = &tree {
+                self.check_cancel()?;
+                tree.query(point3(&xi, q))
+            } else {
+                None
+            };
+            let (mut index, mut distance) = if let Some(hit) = indexed {
+                hit
+            } else {
+                let mut best = (f64::INFINITY, 0usize);
+                for p in 0..x.rows {
+                    let mut s = 0.;
+                    for c in 0..dims {
+                        let t = x.at(p, c) - xi.at(q, c);
+                        s += t * t;
+                    }
+                    // The reference breaks ties toward the first point without a
+                    // triangulation and toward the last one with it.
+                    if s < best.0 || (tri.is_some() && s == best.0) {
+                        best = (s, p);
+                    }
                 }
-                // The reference breaks ties toward the first point without a
-                // triangulation and toward the last one with it.
-                if s < best.0 || (tri.is_some() && s == best.0) {
-                    best = (s, p);
+                (best.1, best.0.sqrt())
+            };
+            // Both searches compare squared distances. Overflow or underflow
+            // can create false ties. An exact match already wins every tie
+            // in the requested direction, so keep that common case cheap.
+            if x.rows > 0
+                && (distance.is_infinite()
+                    || (distance < f64::MIN_POSITIVE.sqrt()
+                        && (distance != 0. || (0..dims).any(|c| x.at(index, c) != xi.at(q, c)))))
+                && (0..dims).all(|c| xi.at(q, c).is_finite())
+            {
+                // For overflow, scale before subtracting so even differences
+                // exceeding MAX can be ranked. A power of two is exact and
+                // leaves headroom for the norm over all dimensions.
+                // For tiny distances, scale the difference instead. Equal
+                // large coordinates then cancel exactly, while subnormal
+                // distances stay distinct until after the winning comparison.
+                let overflow = distance.is_infinite();
+                let scale = if overflow {
+                    0.25 / dims.max(1).next_power_of_two() as f64
+                } else {
+                    1. / f64::MIN_POSITIVE.sqrt()
+                };
+                let mut best = f64::INFINITY;
+                for p in 0..x.rows {
+                    self.sc2_poll(p)?;
+                    let mut norm = 0.0_f64;
+                    for c in 0..dims {
+                        let (a, b) = (x.at(p, c), xi.at(q, c));
+                        let delta = if overflow {
+                            a * scale - b * scale
+                        } else {
+                            (a - b) * scale
+                        };
+                        norm = norm.hypot(delta);
+                    }
+                    if norm < best || (tri.is_some() && norm == best) {
+                        best = norm;
+                        index = p;
+                    }
                 }
+                distance = best / scale;
             }
-            k.push((best.1 + 1) as f64);
-            d.push(best.0.sqrt());
+            k.push((index + 1) as f64);
+            d.push(distance);
         }
         if let (Some(t), Some(outval)) = (&tri, outval) {
             let found = self.sc2_simplex_search(&x, t, &xi)?;
-            for (q, (index, _)) in found.iter().enumerate() {
+            for (q, index) in found.indices.iter().enumerate() {
                 if index.is_none() {
                     k[q] = outval;
                     d[q] = outval;
@@ -901,14 +1052,8 @@ impl Engine {
     }
 
     /// For every row of xi, the first simplex of `tri` containing it and its
-    /// barycentric coordinates.
-    #[allow(clippy::type_complexity)]
-    fn sc2_simplex_search(
-        &mut self,
-        x: &Grid,
-        tri: &Grid,
-        xi: &Grid,
-    ) -> Result<Vec<(Option<usize>, Vec<f64>)>> {
+    /// barycentric coordinates (stored column-major in `bary`).
+    fn sc2_simplex_search(&mut self, x: &Grid, tri: &Grid, xi: &Grid) -> Result<SimplexSearch> {
         let dims = x.cols;
         if tri.cols != dims + 1 {
             return Err(format!(
@@ -924,16 +1069,26 @@ impl Engine {
         }
         self.sc2_pairs(tri.rows, xi.rows)?;
         if xi.rows == 0 {
-            return Ok(Vec::new());
+            return Ok(SimplexSearch {
+                indices: Vec::new(),
+                bary: Vec::new(),
+            });
         }
         let n = dims + 1;
-        // One (n x n) system per simplex is kept and one O(n^3) solve is made
-        // per simplex and query point: bound both before anything is built.
-        let stored = tri.rows.saturating_mul(n.saturating_mul(n));
+        let nn = n.saturating_mul(n);
+        let bbox_stride = dims.saturating_mul(2);
+        // One factored (n x n) system, pivot permutation, bounding box, and
+        // original index per simplex, plus worst-case query/simplex work:
+        // bound both before anything is built.
+        let stored_lu = tri.rows.saturating_mul(nn);
+        let stored_meta = tri
+            .rows
+            .saturating_mul(n.saturating_add(bbox_stride).saturating_add(1));
+        let stored = stored_lu.saturating_add(stored_meta);
         let work = tri
             .rows
             .saturating_mul(xi.rows)
-            .saturating_mul(n.saturating_mul(n).saturating_mul(n));
+            .saturating_mul(nn.saturating_mul(n));
         if stored > MAX_ELEMENTS || work > MAX_PAIRS.saturating_mul(64) {
             return Err(format!(
                 "The search is too large: {} simplices of {n} points and {} query points",
@@ -941,52 +1096,189 @@ impl Engine {
             ));
         }
         let found_cells = Matrix::checked_len(xi.rows, n)?;
-        // Stored systems, returned barycentric vectors, and one live solve's
-        // matrix/RHS/solution scratch all count before allocating any system.
-        let scratch = if tri.rows == 0 {
-            0
-        } else {
-            n.saturating_mul(n)
-        };
+        // Stored factorizations/bounds, returned barycentric matrix, and
+        // reused factorization/solve scratch all count before allocating.
+        if tri.rows == 0 {
+            self.charge(found_cells)?;
+            return Ok(SimplexSearch {
+                indices: vec![None; xi.rows],
+                bary: vec![f64::NAN; found_cells],
+            });
+        }
+        // Factor, permutation, vertices, global and per-simplex bounds,
+        // right hand side and solution are all live during this search.
         self.charge(
             stored
                 .saturating_add(found_cells)
-                .saturating_add(scratch)
-                .saturating_add(n.saturating_mul(3)),
+                .saturating_add(nn)
+                .saturating_add(n.saturating_mul(4))
+                .saturating_add(bbox_stride.saturating_mul(2)),
         )?;
-        // Barycentric coordinates b of q: sum b_k x_k = q, sum b_k = 1.
-        let systems: Vec<Vec<f64>> = (0..tri.rows)
-            .map(|t| {
-                self.sc2_poll(t)?;
-                let mut a = vec![0.; n * n];
-                for (k, v) in (0..n).map(|k| (k, tri.at(t, k) as usize - 1)) {
-                    for c in 0..dims {
-                        a[c * n + k] = x.at(v, c);
-                    }
-                    a[dims * n + k] = 1.;
-                }
-                Ok(a)
-            })
-            .collect::<Result<_>>()?;
+
         let tol = 1e-12;
-        let mut found = Vec::with_capacity(xi.rows);
-        for q in 0..xi.rows {
-            self.sc2_poll(q)?;
-            let mut rhs: Vec<f64> = (0..dims).map(|c| xi.at(q, c)).collect();
-            rhs.push(1.);
-            let mut hit = (None, vec![f64::NAN; n]);
-            for (t, a) in systems.iter().enumerate() {
-                self.sc2_poll(t)?;
-                if let Some(b) = solve_small(a.clone(), rhs.clone(), n)
-                    && b.iter().all(|v| *v >= -tol)
-                {
-                    hit = (Some(t), b);
-                    break;
+        let mut lu_all = Vec::with_capacity(stored_lu);
+        let mut perm_all = Vec::with_capacity(tri.rows * n);
+        let mut bounds_all = Vec::with_capacity(tri.rows * bbox_stride);
+        let mut simplex_ids = Vec::with_capacity(tri.rows);
+        let mut global_bounds = vec![0.; bbox_stride];
+        for pair in global_bounds.as_chunks_mut::<2>().0 {
+            pair[0] = f64::INFINITY;
+            pair[1] = f64::NEG_INFINITY;
+        }
+        let mut a_buf = vec![0.; nn];
+        let mut perm_buf = vec![0usize; n];
+        let mut verts = vec![0usize; n];
+        let mut bbox_buf = vec![0.; bbox_stride];
+
+        // Barycentric coordinates b of q: sum b_k x_k = q, sum b_k = 1.
+        for t in 0..tri.rows {
+            self.sc2_poll(t)?;
+            for (k, slot) in verts.iter_mut().enumerate() {
+                *slot = tri.at(t, k) as usize - 1;
+            }
+            for (k, &v) in verts.iter().enumerate() {
+                for c in 0..dims {
+                    a_buf[c * n + k] = x.at(v, c);
+                }
+                a_buf[dims * n + k] = 1.;
+            }
+            if !factor_small_lu(&mut a_buf, &mut perm_buf, n) {
+                continue;
+            }
+            for c in 0..dims {
+                let mut finite = true;
+                let mut min_c = f64::INFINITY;
+                let mut max_c = f64::NEG_INFINITY;
+                for &v in &verts {
+                    let coord = x.at(v, c);
+                    if !coord.is_finite() {
+                        finite = false;
+                        break;
+                    }
+                    if coord < min_c {
+                        min_c = coord;
+                    }
+                    if coord > max_c {
+                        max_c = coord;
+                    }
+                }
+                let (lo, hi) = if finite {
+                    let span = max_c - min_c;
+                    let coord_scale = min_c.abs().max(max_c.abs());
+                    let pad = (n as f64) * (tol * span + 1e-11 * coord_scale);
+                    if pad.is_finite() {
+                        (min_c - pad, max_c + pad)
+                    } else {
+                        (f64::NEG_INFINITY, f64::INFINITY)
+                    }
+                } else {
+                    (f64::NEG_INFINITY, f64::INFINITY)
+                };
+                bbox_buf[2 * c] = lo;
+                bbox_buf[2 * c + 1] = hi;
+                if lo < global_bounds[2 * c] {
+                    global_bounds[2 * c] = lo;
+                }
+                if hi > global_bounds[2 * c + 1] {
+                    global_bounds[2 * c + 1] = hi;
                 }
             }
-            found.push(hit);
+            lu_all.extend_from_slice(&a_buf);
+            perm_all.extend_from_slice(&perm_buf);
+            bounds_all.extend_from_slice(&bbox_buf);
+            simplex_ids.push(t);
         }
-        Ok(found)
+
+        let mut indices = vec![None; xi.rows];
+        let mut bary = vec![f64::NAN; found_cells];
+        let active = simplex_ids.len();
+        if active == 0 {
+            return Ok(SimplexSearch { indices, bary });
+        }
+
+        // Group consecutive simplices without reordering them. For a local
+        // mesh a single failed test skips a whole run of small solves and
+        // bounds checks. Union the already padded boxes so every boundary
+        // point and the first match among overlapping simplices survive.
+        const GROUP: usize = 32;
+        let groups = active.div_ceil(GROUP);
+        let extra = groups * bbox_stride;
+        let mut group_bounds = Vec::new();
+        if active >= 128
+            && dims > 0
+            && xi.rows >= 64
+            && stored + extra <= MAX_ELEMENTS
+            && self.preflight_elements(extra).is_ok()
+            && group_bounds.try_reserve_exact(extra).is_ok()
+        {
+            self.charge(extra)?;
+            for (i, group) in bounds_all.chunks(GROUP * bbox_stride).enumerate() {
+                self.sc2_poll(i * GROUP)?;
+                let first = group_bounds.len();
+                group_bounds.extend_from_slice(&group[..bbox_stride]);
+                let envelope = group_bounds[first..].as_chunks_mut::<2>().0;
+                for entry in group[bbox_stride..].chunks_exact(bbox_stride) {
+                    for (pair, &[lo, hi]) in envelope.iter_mut().zip(entry.as_chunks::<2>().0) {
+                        pair[0] = pair[0].min(lo);
+                        pair[1] = pair[1].max(hi);
+                    }
+                }
+            }
+        }
+        // Without envelopes the block size is just the cancellation interval.
+        let block_size = if group_bounds.is_empty() { 1024 } else { GROUP };
+
+        let mut rhs = vec![0.; n];
+        rhs[dims] = 1.;
+        let mut solve_buf = vec![0.; n];
+        for q in 0..xi.rows {
+            self.sc2_poll(q)?;
+            let mut has_nan = false;
+            for (c, slot) in rhs[..dims].iter_mut().enumerate() {
+                let v = xi.at(q, c);
+                if v.is_nan() {
+                    has_nan = true;
+                    break;
+                }
+                *slot = v;
+            }
+            if has_nan || !bbox_contains(&global_bounds, &rhs, dims) {
+                continue;
+            }
+            'blocks: for (block, ids) in simplex_ids.chunks(block_size).enumerate() {
+                let base = block * block_size;
+                self.sc2_poll(base)?;
+                if !group_bounds.is_empty()
+                    && !bbox_contains(&group_bounds[block * bbox_stride..], &rhs, dims)
+                {
+                    continue;
+                }
+                for (i, &id) in ids.iter().enumerate() {
+                    let s = base + i;
+                    let b_off = s * bbox_stride;
+                    if !bbox_contains(&bounds_all[b_off..b_off + bbox_stride], &rhs, dims) {
+                        continue;
+                    }
+                    let lu_off = s * nn;
+                    let perm_off = s * n;
+                    solve_small_lu(
+                        &lu_all[lu_off..lu_off + nn],
+                        &perm_all[perm_off..perm_off + n],
+                        &rhs,
+                        &mut solve_buf,
+                        n,
+                    );
+                    if solve_buf.iter().all(|v| *v >= -tol) {
+                        indices[q] = Some(id);
+                        for (k, &v) in solve_buf.iter().enumerate() {
+                            bary[k * xi.rows + q] = v;
+                        }
+                        break 'blocks;
+                    }
+                }
+            }
+        }
+        Ok(SimplexSearch { indices, bary })
     }
 
     pub(super) fn sc2_tsearchn(&mut self, args: &[Value]) -> Result<Vec<Value>> {
@@ -1010,17 +1302,12 @@ impl Engine {
         let cells = Matrix::checked_len(n, width)?;
         self.charge(cells)?;
         let found = self.sc2_simplex_search(&x, &tri, &xi)?;
-        let mut idx = Vec::with_capacity(n);
-        let mut bary = vec![f64::NAN; n * width];
-        for (q, (t, b)) in found.into_iter().enumerate() {
-            idx.push(t.map_or(f64::NAN, |t| (t + 1) as f64));
-            if t.is_some() {
-                for (k, v) in b.into_iter().enumerate() {
-                    bary[k * n + q] = v;
-                }
-            }
-        }
-        Ok(vec![sc2_num(n, 1, idx)?, sc2_num(n, width, bary)?])
+        let idx: Vec<f64> = found
+            .indices
+            .into_iter()
+            .map(|t| t.map_or(f64::NAN, |t| (t + 1) as f64))
+            .collect();
+        Ok(vec![sc2_num(n, 1, idx)?, sc2_num(n, width, found.bary)?])
     }
 
     // -- voronoin -----------------------------------------------------------
@@ -1172,9 +1459,14 @@ impl Engine {
                         .into(),
                 );
             };
-            if method == "nearest" {
+            let tree = if method == "nearest" {
                 self.sc2_pairs(upts.len(), queries.len())?;
-            }
+                NearestIndex::build(self, upts.len(), queries.len(), true, |i| {
+                    [upts[i][0], upts[i][1], 0.]
+                })?
+            } else {
+                None
+            };
             let gradients = if method == "cubic" {
                 self.charge(upts.len().saturating_mul(16))?;
                 self.sc2_min_norm_gradients(&upts, &uval, &d.triangles())?
@@ -1186,7 +1478,7 @@ impl Engine {
                 self.sc2_poll(k)?;
                 values.push(match method.as_str() {
                     "linear" => linear_at(&d, &uval, *q),
-                    "nearest" => nearest_at(&d, &upts, &uval, *q),
+                    "nearest" => nearest_at(&d, &upts, &uval, *q, tree.as_ref()),
                     "cubic" => cubic_at(&d, &uval, &gradients, *q),
                     _ => natural_at(&d, &uval, *q),
                 });
@@ -1422,8 +1714,17 @@ impl Engine {
         let mut out = Vec::with_capacity(n);
         if method == "nearest" {
             self.sc2_pairs(x.rows, n)?;
+            let tree =
+                NearestIndex::build(self, x.rows, n, true, |i| [x.at(i, 0), x.at(i, 1), 0.])?;
             for q in 0..n {
                 self.sc2_poll(q)?;
+                if let Some((i, _)) = tree
+                    .as_ref()
+                    .and_then(|t| t.query([xi.at(q, 0), xi.at(q, 1), 0.]))
+                {
+                    out.push(y.data[i]);
+                    continue;
+                }
                 let mut best = (f64::INFINITY, 0usize);
                 for p in 0..x.rows {
                     let a = x.at(p, 0) - xi.at(q, 0);
@@ -1437,10 +1738,10 @@ impl Engine {
             }
         } else {
             let found = self.sc2_simplex_search(&x, &tri, &xi)?;
-            for (t, b) in found {
+            for (q, t) in found.indices.into_iter().enumerate() {
                 out.push(match t {
                     Some(t) => (0..3)
-                        .map(|k| b[k] * y.data[tri.at(t, k) as usize - 1])
+                        .map(|k| found.bary[k * n + q] * y.data[tri.at(t, k) as usize - 1])
                         .sum(),
                     None => f64::NAN,
                 });
@@ -1526,9 +1827,12 @@ fn linear_at(d: &Delaunay, v: &[f64], q: P) -> f64 {
     l[0] * v[a] + l[1] * v[b] + l[2] * v[c]
 }
 
-fn nearest_at(d: &Delaunay, pts: &[P], v: &[f64], q: P) -> f64 {
+fn nearest_at(d: &Delaunay, pts: &[P], v: &[f64], q: P, tree: Option<&NearestIndex>) -> f64 {
     if !q[0].is_finite() || !q[1].is_finite() || d.is_ghost(d.locate(q)) {
         return f64::NAN;
+    }
+    if let Some((i, _)) = tree.and_then(|t| t.query([q[0], q[1], 0.])) {
+        return v[i];
     }
     let mut best = (f64::INFINITY, 0);
     for (i, p) in pts.iter().enumerate() {

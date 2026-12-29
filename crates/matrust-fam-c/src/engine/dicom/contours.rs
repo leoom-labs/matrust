@@ -1,14 +1,15 @@
 //! `dicomContours`: DICOM-RT Structure Set (RTSTRUCT) ROI contour value object
 //! with `ROIs` table property and methods `addContour`, `deleteContour`,
 //! `convertToInfo`, and `plotContour`. Format facts from DICOM PS3.3 C.8.8.5
-//! (Structure Set Module) and C.8.8.6 (ROI Contour Module).
+//! (Structure Set Module), C.8.8.6 (ROI Contour Module) and C.8.8.8
+//! (RT ROI Observations Module).
 use crate::engine::{Engine, Execution, Value};
 use crate::syntax::{Expr, PathStep};
 use crate::table_array::{TableArray, TableParts};
 use crate::{
     Array, CellArray, CharacterRow, LogicalMatrix, Matrix, Result, StringArray, StructArray,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -52,6 +53,9 @@ pub(in crate::engine) struct RoiEntry {
 #[derive(Clone, Debug)]
 pub(in crate::engine) struct DicomContours {
     pub rois: Vec<RoiEntry>,
+    // Edits only append or remove whole ROIs. Only this prefix can inherit
+    // source metadata, even when a deleted ROI number is used again.
+    imported_len: usize,
     pub rois_table: TableArray,
     pub base_info: StructArray,
 }
@@ -204,6 +208,7 @@ pub(in crate::engine) fn construct(e: &mut Engine, args: &[Value]) -> Result<Val
 
     let rois_table = build_rois_table(&rois, cancel)?;
     let obj = DicomContours {
+        imported_len: rois.len(),
         rois,
         rois_table,
         base_info: info.clone(),
@@ -496,6 +501,7 @@ fn add_contour(e: &Engine, c: &DicomContours, args: &[Value]) -> Result<DicomCon
     });
     let rois_table = build_rois_table(&rois, &e.cancel)?;
     Ok(DicomContours {
+        imported_len: c.imported_len,
         rois,
         rois_table,
         base_info: c.base_info.clone(),
@@ -514,7 +520,7 @@ fn delete_contour(e: &Engine, c: &DicomContours, args: &[Value]) -> Result<Dicom
     if nums_f.is_empty() {
         return Err("deleteContour: ROI number cannot be empty".into());
     }
-    let mut to_delete = Vec::with_capacity(nums_f.len());
+    let mut to_delete = BTreeSet::new();
     for x in nums_f {
         if !x.is_finite() || x.fract() != 0.0 {
             return Err("deleteContour: ROI numbers must be finite integers".into());
@@ -523,9 +529,13 @@ fn delete_contour(e: &Engine, c: &DicomContours, args: &[Value]) -> Result<Dicom
         if !c.rois.iter().any(|r| r.number == n) {
             return Err(format!("deleteContour: ROI number {n} not found in ROIs"));
         }
-        to_delete.push(n);
+        to_delete.insert(n);
     }
 
+    let imported_len = c.rois[..c.imported_len]
+        .iter()
+        .filter(|r| !to_delete.contains(&r.number))
+        .count();
     let rois: Vec<RoiEntry> = c
         .rois
         .iter()
@@ -534,10 +544,81 @@ fn delete_contour(e: &Engine, c: &DicomContours, args: &[Value]) -> Result<Dicom
         .collect();
     let rois_table = build_rois_table(&rois, &e.cancel)?;
     Ok(DicomContours {
+        imported_len,
         rois,
         rois_table,
         base_info: c.base_info.clone(),
     })
+}
+
+// Sequence item positions need not agree between the two modules. Resolve
+// them by ROI number, using the same last-entry rule as the constructor.
+fn roi_items<'a>(
+    info: &'a StructArray,
+    sequence: &str,
+    key: &str,
+    imported: &BTreeSet<i64>,
+) -> Result<BTreeMap<i64, &'a StructArray>> {
+    let mut items = BTreeMap::new();
+    if let Some(seq) = field_struct(info, sequence) {
+        for item in sequence_items(seq)? {
+            if let Some(number) = field_i64(item, key)
+                && imported.contains(&number)
+            {
+                items.insert(number, item);
+            }
+        }
+    }
+    Ok(items)
+}
+
+// Emit the canonical ROI fields (including defaults for incomplete input),
+// sharing all other source fields, e.g. each slice's ContourImageSequence.
+fn roi_item(
+    source: Option<&StructArray>,
+    mut names: Vec<String>,
+    mut values: Vec<Arc<Array>>,
+    cancel: &AtomicBool,
+) -> Result<StructArray> {
+    if let Some(source) = source {
+        let generated = names.len();
+        for (i, name) in source.field_names().iter().enumerate() {
+            if !names[..generated].contains(name) {
+                names.push(name.clone());
+                values.push(source.get(i, 0)?.clone());
+            }
+        }
+    }
+    StructArray::from_slots(1, 1, names, values, cancel)
+}
+
+// Both optional relationship sequences in PS3.3 C.8.8.8 reference other
+// items in this file. A deleted target must not bind to a replacement ROI.
+fn retain_related(
+    item: StructArray,
+    sequence: &str,
+    key: &str,
+    retained: &BTreeSet<i64>,
+    cancel: &AtomicBool,
+) -> Result<StructArray> {
+    let Some(seq) = field_struct(&item, sequence) else {
+        return Ok(item);
+    };
+    let mut values = Vec::new();
+    for related in sequence_items(seq)? {
+        if field_i64(related, key).is_some_and(|id| retained.contains(&id)) {
+            values.push(Arc::new(Array::Struct(related.clone())));
+        }
+    }
+    if values.len() == seq.field_count() {
+        return Ok(item);
+    }
+    if values.is_empty() {
+        return item.without_field(sequence, cancel);
+    }
+    let names = (1..=values.len()).map(|i| format!("Item_{i}")).collect();
+    let seq = StructArray::from_slots(1, 1, names, values, cancel)?;
+    item.with_field(sequence, Array::Struct(seq), cancel)
 }
 
 fn convert_to_info(c: &DicomContours, cancel: &AtomicBool) -> Result<Value> {
@@ -562,8 +643,15 @@ fn convert_to_info(c: &DicomContours, cancel: &AtomicBool) -> Result<Value> {
 
     let default_for_uid = field_text(&info, "FrameOfReferenceUID", cancel)
         .unwrap_or_else(|| "2.25.40000000000000000000000000000001".to_owned());
+    let imported: BTreeSet<_> = c.rois[..c.imported_len].iter().map(|r| r.number).collect();
 
     // Build StructureSetROISequence (Item_1, Item_2, ...).
+    let mut structures = roi_items(
+        &c.base_info,
+        "StructureSetROISequence",
+        "ROINumber",
+        &imported,
+    )?;
     let mut ss_names = Vec::with_capacity(c.rois.len());
     let mut ss_vals = Vec::with_capacity(c.rois.len());
     for (i, roi) in c.rois.iter().enumerate() {
@@ -586,7 +674,12 @@ fn convert_to_info(c: &DicomContours, cancel: &AtomicBool) -> Result<Value> {
                 cancel,
             )?),
         ];
-        let item_struct = StructArray::from_slots(1, 1, item_names, item_vals, cancel)?;
+        let item_struct = roi_item(
+            structures.remove(&roi.number),
+            item_names,
+            item_vals,
+            cancel,
+        )?;
         ss_names.push(format!("Item_{}", i + 1));
         ss_vals.push(Arc::new(Array::Struct(item_struct)));
     }
@@ -594,10 +687,23 @@ fn convert_to_info(c: &DicomContours, cancel: &AtomicBool) -> Result<Value> {
     info = info.with_field("StructureSetROISequence", Array::Struct(ss_seq), cancel)?;
 
     // Build ROIContourSequence (Item_1, Item_2, ...).
+    let mut contours = roi_items(
+        &c.base_info,
+        "ROIContourSequence",
+        "ReferencedROINumber",
+        &imported,
+    )?;
     let mut rc_names = Vec::with_capacity(c.rois.len());
     let mut rc_vals = Vec::with_capacity(c.rois.len());
     for (i, roi) in c.rois.iter().enumerate() {
         crate::dsp::check_cancel(cancel)?;
+        let source = contours.remove(&roi.number);
+        // Within an imported ROI the slice order is immutable.
+        let slices = source
+            .and_then(|item| field_struct(item, "ContourSequence"))
+            .map(sequence_items)
+            .transpose()?
+            .unwrap_or_default();
         let mut c_names = Vec::with_capacity(roi.contours.len());
         let mut c_vals = Vec::with_capacity(roi.contours.len());
         for (j, contour) in roi.contours.iter().enumerate() {
@@ -621,7 +727,7 @@ fn convert_to_info(c: &DicomContours, cancel: &AtomicBool) -> Result<Value> {
                     flat,
                 )?)),
             ];
-            let c_item = StructArray::from_slots(1, 1, c_item_names, c_item_vals, cancel)?;
+            let c_item = roi_item(slices.get(j).copied(), c_item_names, c_item_vals, cancel)?;
             c_names.push(format!("Item_{}", j + 1));
             c_vals.push(Arc::new(Array::Struct(c_item)));
         }
@@ -645,7 +751,7 @@ fn convert_to_info(c: &DicomContours, cancel: &AtomicBool) -> Result<Value> {
             Arc::new(Array::Struct(c_seq)),
             Arc::new(Array::Numeric(Matrix::scalar(roi.number as f64))),
         ];
-        let rc_item = StructArray::from_slots(1, 1, rc_item_names, rc_item_vals, cancel)?;
+        let rc_item = roi_item(source, rc_item_names, rc_item_vals, cancel)?;
         rc_names.push(format!("Item_{}", i + 1));
         rc_vals.push(Arc::new(Array::Struct(rc_item)));
     }
@@ -654,23 +760,63 @@ fn convert_to_info(c: &DicomContours, cancel: &AtomicBool) -> Result<Value> {
 
     // Keep RTROIObservationsSequence consistent if present.
     if info.field_index("RTROIObservationsSequence").is_some() {
-        let mut obs_names = Vec::with_capacity(c.rois.len());
         let mut obs_vals = Vec::with_capacity(c.rois.len());
-        for (i, roi) in c.rois.iter().enumerate() {
+        // Observations have their own identifiers and order. There may be
+        // several observations for the same ROI. Reserve even deleted IDs
+        // so a new observation cannot become the target of an old reference.
+        let mut used = BTreeSet::new();
+        if let Some(seq) = field_struct(&info, "RTROIObservationsSequence") {
+            let mut retained = Vec::new();
+            let mut retained_ids = BTreeSet::new();
+            for item in sequence_items(seq)? {
+                crate::dsp::check_cancel(cancel)?;
+                let id = field_i64(item, "ObservationNumber");
+                used.extend(id);
+                if field_i64(item, "ReferencedROINumber").is_some_and(|n| imported.contains(&n)) {
+                    retained_ids.extend(id);
+                    retained.push(item);
+                }
+            }
+            for item in retained {
+                crate::dsp::check_cancel(cancel)?;
+                let item = retain_related(
+                    item.clone(),
+                    "RTRelatedROISequence",
+                    "ReferencedROINumber",
+                    &imported,
+                    cancel,
+                )?;
+                let item = retain_related(
+                    item,
+                    "RelatedRTROIObservationsSequence",
+                    "ObservationNumber",
+                    &retained_ids,
+                    cancel,
+                )?;
+                obs_vals.push(Arc::new(Array::Struct(item)));
+            }
+        }
+        let mut next = 1;
+        for roi in &c.rois[c.imported_len..] {
+            crate::dsp::check_cancel(cancel)?;
+            while used.contains(&next) {
+                next += 1;
+            }
             let o_names = vec![
                 "ObservationNumber".to_owned(),
                 "ReferencedROINumber".to_owned(),
                 "RTROIInterpretedType".to_owned(),
             ];
             let o_vals = vec![
-                Arc::new(Array::Numeric(Matrix::scalar((i + 1) as f64))),
+                Arc::new(Array::Numeric(Matrix::scalar(next as f64))),
                 Arc::new(Array::Numeric(Matrix::scalar(roi.number as f64))),
                 Arc::new(char_array("ORGAN", cancel)?),
             ];
             let o_item = StructArray::from_slots(1, 1, o_names, o_vals, cancel)?;
-            obs_names.push(format!("Item_{}", i + 1));
             obs_vals.push(Arc::new(Array::Struct(o_item)));
+            next += 1;
         }
+        let obs_names = (1..=obs_vals.len()).map(|i| format!("Item_{i}")).collect();
         let obs_seq = StructArray::from_slots(1, 1, obs_names, obs_vals, cancel)?;
         info = info.with_field("RTROIObservationsSequence", Array::Struct(obs_seq), cancel)?;
     }

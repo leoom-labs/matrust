@@ -186,10 +186,26 @@ pub fn filtered_groups(query: &str) -> Vec<LibraryGroup> {
             }
         }
     }
-    by_sub
+    // The block somebody types the name of comes first: whole names, then
+    // beginnings, then names with the text somewhere, then all other matches.
+    let rank = |i: usize| {
+        let name = LIBRARY[i].name.to_ascii_lowercase();
+        match name.find(&q) {
+            Some(0) if name.len() == q.len() => 0,
+            Some(0) => 1,
+            Some(_) => 2,
+            None => 3,
+        }
+    };
+    let mut groups: Vec<LibraryGroup> = by_sub
         .into_iter()
-        .map(|(title, blocks)| LibraryGroup { title, blocks })
-        .collect()
+        .map(|(title, mut blocks)| {
+            blocks.sort_by_key(|&i| rank(i));
+            LibraryGroup { title, blocks }
+        })
+        .collect();
+    groups.sort_by_key(|g| g.blocks.iter().map(|&i| rank(i)).min());
+    groups
 }
 
 impl BdLibrary {

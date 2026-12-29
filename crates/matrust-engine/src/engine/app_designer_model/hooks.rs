@@ -47,13 +47,22 @@ pub(crate) fn open(engine: &mut Engine, args: &[Value], count: usize) -> Result<
     if args.len() > 1 || count != 0 {
         return Err("appdesigner: expected zero or one input and no outputs".into());
     }
+    let file = args
+        .first()
+        .map(|v| {
+            engine.envx_string(
+                v,
+                "appdesigner: file name must be a character vector or nonmissing string scalar",
+            )
+        })
+        .transpose()?;
+    // The file itself is read only when a desktop can show it.
     if !OPEN.with(|s| s.borrow().is_some()) {
         return Err("appdesigner requires the desktop".into());
     }
-    let launch = match args.first() {
+    let launch = match file {
         None => AppDesignerLaunch::New,
-        Some(v) => {
-            let text = engine.envx_string(v, "appdesigner")?;
+        Some(text) => {
             let raw = PathBuf::from(&text);
             let path = if raw.is_absolute() {
                 raw

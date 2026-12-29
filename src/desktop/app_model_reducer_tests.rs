@@ -519,7 +519,7 @@ mod model_reducer_tests {
             let output = frame_at(&mut desktop, &ctx, egui::vec2(width, 950.), vec![]);
             assert!(!output.shapes.is_empty());
             let (text, status) = desktop.toolkits.apps.reducer.status();
-            assert_eq!(status, toolkits::AppStatus::Error);
+            assert_eq!(status, toolkits::AppStatus::Plain);
             assert!(text.contains("choose"), "{text}");
             desktop.close_tool_tab(Tool::App(kind));
         }
@@ -559,5 +559,149 @@ mod model_reducer_tests {
                 desktop.close_tool_tab(Tool::App(kind));
             }
         }
+    }
+
+    /// The model of an earlier project is gone: the app takes the first one
+    /// there is instead of naming it in a red line.
+    #[test]
+    fn model_reducer_takes_another_model_when_its_own_is_gone() {
+        let ws = workspace("a = tf(1, [1 1]); b = ss([-1 0; 0 -9], [1; 1], [1 1], 0);");
+        let mut host = Host::new(ModelReducer::default());
+        host.app.model = "b".into();
+        host.app.prepare(&ws);
+        assert_eq!(host.app.model, "b", "a model that exists stays");
+        host.app.model = "delayed".into();
+        read_model(&mut host, &ws);
+        assert_eq!(host.app.model, "a");
+        assert!(host.request(&ws).is_ok());
+        // Without any model the name stays, for the message.
+        host.app.model = "delayed".into();
+        host.app.prepare(&workspace("x = 1;"));
+        assert_eq!(host.app.model, "delayed");
+    }
+
+    /// Export creates the reduced models and nothing else.
+    #[test]
+    fn model_reducer_export_leaves_no_helper_variables() {
+        let ws = workspace("G = tf([1 2], [1 9 26 24]); keep = 1; mr_hsv = 5;");
+        let mut host = Host::new(ModelReducer::default());
+        read_model(&mut host, &ws);
+        set_balanced(&mut host, 0, 1, true);
+        compute(&mut host, &ws).unwrap();
+        let name = host.app.rows[0].name.clone();
+        let mut engine = engine_with(&ws);
+        let code = export(&mut host, &ws);
+        assert!(code.contains("mr_"), "the script has helpers of its own");
+        engine.execute(&code).unwrap();
+        let mut left: Vec<String> = engine.workspace().keys().cloned().collect();
+        left.retain(|n| n != "ans");
+        assert_eq!(left, ["G", "keep", "mr_hsv", name.as_str()]);
+        assert_eq!(values(&mut engine, "mr_hsv"), [5.], "a variable of the user");
+        assert_eq!(values(&mut engine, &format!("order({name})")), [1.]);
+    }
+
+    /// The gain of a model reduced with MatchDC differs from that of the
+    /// original only in the last digit: that is shown as 0.
+    #[test]
+    fn model_reducer_shows_no_rounding_as_a_dc_difference() {
+        let mut rounding = 0_f64;
+        for k in 1..=6 {
+            let ws = workspace(&format!("G = tf([1 2 {k}/3], [1 9 26 24 {k}/7]);"));
+            let mut host = Host::new(ModelReducer::default());
+            read_model(&mut host, &ws);
+            host.app.add(Method::Balanced, &ws).unwrap();
+            set_balanced(&mut host, 0, 2, true);
+            set_balanced(&mut host, 1, 2, false);
+            let outputs = compute(&mut host, &ws).unwrap();
+            let c = host.app.current.as_ref().unwrap();
+            assert_eq!(c.reduced[0].dc_difference, 0., "G {k}");
+            assert!(c.reduced[1].dc_difference > 1e-9, "Truncate moves the gain");
+            let name = format!("mr_probe_d_{}", host.app.rows[0].id);
+            let Some(matrust::Array::Numeric(computed)) = outputs.get(&name) else {
+                panic!("{name}")
+            };
+            rounding = rounding.max(computed.data()[0]);
+        }
+        assert!(rounding > 0., "no model here has a rounding to hide");
+    }
+
+    #[test]
+    fn model_reducer_charts_name_their_units() {
+        let size = egui::vec2(1536., 787.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run("G = tf([1 2], [1 9 26 24]);".into());
+        finish(&mut app);
+        open_reducer(&mut app, &ctx, size);
+        for (view, labels) in [
+            (View::Step, &["Time (s)", "Amplitude"][..]),
+            (
+                View::Bode,
+                &["Frequency (rad/s)", "Magnitude (dB)", "Phase (deg)"][..],
+            ),
+        ] {
+            app.toolkits.apps.reducer.app.view = view;
+            frame_at(&mut app, &ctx, size, vec![]);
+            let output = frame_at(&mut app, &ctx, size, vec![]);
+            for label in labels {
+                assert!(
+                    (output.shapes.iter()).any(|s| text_position(&s.shape, label).is_some()),
+                    "{view:?}: {label}"
+                );
+            }
+        }
+    }
+
+    /// Bars from 3e-2 to 8e-10 need numbers over the whole axis, all written
+    /// the same way.
+    #[test]
+    fn model_reducer_bar_chart_numbers_its_decades() {
+        fn texts(shape: &egui::epaint::Shape, found: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => found.push(t.galley.text().to_owned()),
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| texts(s, found)),
+                _ => {}
+            }
+        }
+        let size = egui::vec2(1536., 787.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        // A motor, two masses on springs and a sensor: poles from -5 to -995.
+        app.run(
+            "motor = tf(0.06/1.15, [4.5e-3*5.8e-4 4.5*5.8e-4 0.115^2]/0.115^2); \
+             den = conv([6.7 60 3000], [0.8 60 43000]); \
+             den(3:5) = den(3:5) - conv([60 3000], [60 3000]); \
+             G = motor*tf(40000*[60 3000], den)*tf(1, [0.05 1]); clear motor"
+                .into(),
+        );
+        finish(&mut app);
+        open_reducer(&mut app, &ctx, size);
+        let mut found = Vec::new();
+        for s in &frame_at(&mut app, &ctx, size, vec![]).shapes {
+            texts(&s.shape, &mut found);
+        }
+        let decades: Vec<&String> = (found.iter())
+            .filter(|t| t.strip_prefix("1e-").is_some_and(|n| n.parse::<u32>().is_ok()))
+            .collect();
+        assert!(decades.len() >= 4, "{decades:?} of {found:?}");
+        assert!(!found.iter().any(|t| t.starts_with("1.0000e")), "{found:?}");
+        // One state is one bar over the number 1, not over 0.7 to 1.3.
+        app.run("clear; G = tf(1000, [200 1])".into());
+        finish(&mut app);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            frame_at(&mut app, &ctx, size, vec![]);
+            let host = &app.toolkits.apps.reducer;
+            if host.status().0.contains("G (order 1)") {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{:?}", host.status());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut found = Vec::new();
+        for s in &frame_at(&mut app, &ctx, size, vec![]).shapes {
+            texts(&s.shape, &mut found);
+        }
+        assert!(!found.iter().any(|t| t == "0.8" || t == "0.9" || t == "1.1"), "{found:?}");
     }
 }

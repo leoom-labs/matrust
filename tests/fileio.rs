@@ -855,3 +855,105 @@ fn fopen_latin1_encoding() {
     s.run("fclose(f);");
     assert_eq!(s.file("o.txt"), [b'c', 0xE9, b' ', 0xFC]);
 }
+
+#[test]
+fn text_mode_repeated_scans_keep_raw_offsets() {
+    let mut s = Sandbox::new("crlfrepeat");
+    s.put("n.txt", b"1\r\n22\r\n333\r\n");
+    s.run(
+        "f = fopen('n.txt', 'rt'); v = []; p = [];
+         for k = 1:3; v(k) = fscanf(f, '%d', 1); p(k) = ftell(f); end
+         e1 = feof(f); z = fscanf(f, '%d', 1); e2 = feof(f); q = ftell(f);
+         fseek(f, 3, 'bof'); w = fscanf(f, '%d', 1); r = ftell(f); c = fscanf(f, '%c', 1);
+         t = ftell(f); fclose(f);",
+    );
+    assert_eq!(s.nums("v"), [1., 22., 333.]);
+    assert_eq!(s.nums("p"), [1., 5., 10.]);
+    assert_eq!(s.nums("e1"), [0.]);
+    assert!(s.nums("z").is_empty());
+    assert_eq!(s.nums("e2"), [1.]);
+    assert_eq!(s.nums("q"), [12.]);
+    assert_eq!(s.nums("w"), [22.]);
+    assert_eq!(s.nums("r"), [5.]);
+    // %c after the number reads the CR LF as one LF and moves over both bytes.
+    assert_eq!(s.text("c"), "\n");
+    assert_eq!(s.nums("t"), [7.]);
+    s.run(
+        "f = fopen('n.txt', 'rt'); a = textscan(f, '%f', 1); p1 = ftell(f);
+         b = textscan(f, '%f', 1); p2 = ftell(f); a = a{1}; b = b{1};
+         fseek(f, 2, 'bof'); g = fscanf(f, '%2c', 1); p3 = ftell(f); fclose(f);",
+    );
+    assert_eq!(s.nums("a"), [1.]);
+    assert_eq!(s.nums("p1"), [3.]);
+    assert_eq!(s.nums("b"), [22.]);
+    assert_eq!(s.nums("p2"), [7.]);
+    // A seek into the middle of CR LF starts at the bare LF.
+    assert_eq!(s.text("g"), "\n2");
+    assert_eq!(s.nums("p3"), [4.]);
+}
+
+#[test]
+fn text_mode_scans_count_widths_after_newline_translation() {
+    let mut s = Sandbox::new("crlfwidth");
+    s.put("c.txt", b"a\r\r\nb\r\n\r\nc");
+    s.run(
+        "f = fopen('c.txt', 'rt'); a = fscanf(f, '%3c', 3); p = ftell(f);
+         b = fscanf(f, '%c'); fclose(f);
+         f = fopen('c.txt'); r = fscanf(f, '%3c', 3); q = ftell(f); fclose(f);",
+    );
+    // A lone CR stays; only a CR directly before LF is dropped.
+    assert_eq!(s.text("a"), "a\r\n");
+    assert_eq!(s.nums("p"), [4.]);
+    assert_eq!(s.text("b"), "b\n\nc");
+    assert_eq!(s.text("r"), "a\r\r");
+    assert_eq!(s.nums("q"), [3.]);
+    // CR CR LF is one line end in text mode, also after a header line.
+    s.put("h.txt", b"head\r\r\n1,2\r\r\n3,4\r\n");
+    s.run(
+        "f = fopen('h.txt', 'rt');
+         C = textscan(f, '%f %f', 1, 'Delimiter', ',', 'HeaderLines', 1); a = [C{:}];
+         p = ftell(f); D = textscan(f, '%f %f', 'Delimiter', ','); b = [D{:}];
+         q = ftell(f); fclose(f);",
+    );
+    assert_eq!(s.nums("a"), [1., 2.]);
+    assert_eq!(s.nums("p"), [13.]);
+    assert_eq!(s.nums("b"), [3., 4.]);
+    assert_eq!(s.nums("q"), [18.]);
+}
+
+#[test]
+fn text_mode_scans_skip_the_bom_once_and_keep_encodings() {
+    let mut s = Sandbox::new("crlfbom");
+    s.put("b.txt", b"\xEF\xBB\xBF1\r\n\xC3\xA9 2\r\n");
+    s.run(
+        "f = fopen('b.txt', 'rt'); a = textscan(f, '%f', 1); a = a{1}; p = ftell(f);
+         b = textscan(f, '%s %f', 1); t = b{1}{1}; n = b{2}; q = ftell(f); fclose(f);
+         f = fopen('b.txt', 'rt', 'n', 'ISO-8859-1'); fseek(f, 6, 'bof');
+         u = fscanf(f, '%s', 1); r = ftell(f); fclose(f);
+         f = fopen('b.txt', 'rt'); c = textscan(f, '%f', 0); z = ftell(f); fclose(f);",
+    );
+    assert_eq!(s.nums("a"), [1.]);
+    assert_eq!(s.nums("p"), [6.]);
+    assert_eq!(s.text("t"), "\u{e9}");
+    assert_eq!(s.nums("n"), [2.]);
+    assert_eq!(s.nums("q"), [12.]);
+    assert_eq!(s.text("u"), "\u{c3}\u{a9}");
+    assert_eq!(s.nums("r"), [8.]);
+    assert_eq!(s.nums("z"), [0.]);
+}
+
+#[test]
+fn cancelled_text_scans_keep_the_file_position() {
+    let mut s = Sandbox::new("crlfcancel");
+    s.put("n.txt", &b"1\r\n".repeat(1 << 16));
+    s.run("f = fopen('n.txt', 'rt'); a = fscanf(f, '%d', 1); p = ftell(f);");
+    s.e.cancellation()
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(s.err("b = fscanf(f, '%d');").contains("cancelled"));
+    assert!(s.err("c = textscan(f, '%f');").contains("cancelled"));
+    s.e.cancellation()
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    s.run("q = ftell(f); fclose(f);");
+    assert_eq!(s.nums("p"), [1.]);
+    assert_eq!(s.nums("q"), [1.]);
+}

@@ -4,7 +4,9 @@
 //! points per trace on screen). Windows retain the final data after a run,
 //! clear on a new run, and close when the model closes or switches.
 use super::tokens;
+use crate::response_plot::BoxZoom;
 use eframe::egui::{self, Color32, RichText};
+use egui_plot::{PlotGeometry, PlotItem, PlotTransform};
 use matrust::blocksim::diagram::{BlockRec, Diagram, PortKind, PortRef};
 use matrust::blocksim::live::{DecimatedTrace, Live, TraceId, decimate_deque_element};
 use matrust::display_format::{DisplayFormat, Notation, disp};
@@ -63,7 +65,10 @@ pub fn sink_kind(b: &BlockRec) -> Option<SinkWindowKind> {
 pub struct PlottedSeries {
     pub port_index: usize,
     pub label: String,
+    /// The samples.
     pub points: Vec<[f64; 2]>,
+    /// Drawn in steps, see [`TraceSpec::held`](matrust::blocksim::live::TraceSpec::held).
+    pub held: bool,
 }
 
 /// State of one open live sink window, keyed by its block's handle bits.
@@ -365,12 +370,11 @@ fn render_scope(
     win.last_series.clear();
     win.omitted_channels = 0;
 
-    type ColoredSeries = (String, Color32, Vec<[f64; 2]>);
     struct PortPlot {
         port: usize,
         base_name: String,
         trace: Option<DecimatedTrace>,
-        series: Vec<ColoredSeries>,
+        series: Vec<SignalLine>,
     }
 
     let mut remaining_series = MAX_WINDOW_SERIES;
@@ -385,7 +389,7 @@ fn render_scope(
         let cap = remaining_series.min(MAX_PLOT_CHANNELS);
         let trace = live.and_then(|l| l.decimate_trace_by_id(&trace_id, cap, MAX_PLOT_POINTS));
         let base_name = input_signal_name(d, block_idx, port + 1);
-        let mut series: Vec<ColoredSeries> = Vec::new();
+        let mut series: Vec<SignalLine> = Vec::new();
         if let Some(tr) = &trace {
             let total_width = tr.total_width;
             let shown = tr.channels.len();
@@ -401,10 +405,11 @@ fn render_scope(
                     port_index: port,
                     label: label.clone(),
                     points: pts.clone(),
+                    held: tr.held,
                 });
                 let color = palette_color(color_idx);
                 color_idx += 1;
-                series.push((label, color, pts.clone()));
+                series.push(SignalLine::new(label, pts, tr.held, color));
             }
         }
         per_port.push(PortPlot {
@@ -451,9 +456,11 @@ fn render_scope(
     {
         let is_empty = series.is_empty();
         let x_bounds = scope_time_bounds(trace.as_ref(), sim_time, time_range);
-        let mut chart = egui_plot::Plot::new(("bd_scope_plot", win.block_handle, port))
+        let legend = crate::apps::ChartLegend::new(ui, (win.block_handle, port));
+        let mut chart = crate::response_plot::new_plot(("bd_scope_plot", win.block_handle, port))
             .height(per_plot_h)
-            .legend(egui_plot::Legend::default())
+            .legend(legend.place())
+            .label_formatter(hover_values)
             .x_axis_label("Time (s)")
             .y_axis_label(&base_name)
             .x_axis_formatter(|mark, _| format_axis_tick(mark))
@@ -461,16 +468,20 @@ fn render_scope(
             .auto_bounds(egui::Vec2b::new(true, win.autoscale_y))
             .show_background(false);
         if let Some((xmin, xmax)) = x_bounds {
-            chart = chart.include_x(xmin).include_x(xmax);
+            chart = legend.beside(chart.include_x(xmin).include_x(xmax), [xmin, xmax]);
         }
-        let plot_resp = chart.show(ui, |plot_ui| {
+        let plot_resp = chart.show_box_zoom(ui, |plot_ui| {
             if force_bounds {
                 plot_ui.set_auto_bounds(egui::Vec2b::new(true, win.autoscale_y));
             }
-            for (label, color, pts) in series {
-                plot_ui.line(egui_plot::Line::new(label, pts).color(color).width(1.5));
-            }
+            legend.list(
+                plot_ui,
+                series.iter().map(|s| (s.name().to_string(), s.color())),
+            );
+            series.into_iter().for_each(|s| s.show(plot_ui));
+            legend
         });
+        plot_resp.inner.settle(ui, &plot_resp.transform);
         if is_empty {
             paint_empty_plot_hint(ui, plot_resp.response.rect, "Run the model to see data", p);
         }
@@ -578,54 +589,72 @@ fn render_floating_scope(
     win.last_series.clear();
     win.omitted_channels = 0;
     let force_bounds = win.reset_view || (running && win.autoscale_y);
-    let mut lines_to_draw: Vec<(String, Color32, Vec<[f64; 2]>)> = Vec::new();
+    let mut lines_to_draw: Vec<SignalLine> = Vec::new();
     let mut color_idx = 0usize;
     let mut x_bounds: Option<(f64, f64)> = None;
     let mut remaining_series = MAX_WINDOW_SERIES;
 
-    let mut add_decimated = |tr: DecimatedTrace| -> usize {
-        if let Some((a, b)) = scope_time_bounds(Some(&tr), sim_time, None) {
+    let mut traces: Vec<DecimatedTrace> = Vec::new();
+    if let Some(l) = live {
+        let mut add = |of_cap: &dyn Fn(usize) -> Option<DecimatedTrace>| {
+            if let Some(tr) = of_cap(remaining_series.min(MAX_PLOT_CHANNELS)) {
+                remaining_series = remaining_series.saturating_sub(tr.channels.len());
+                traces.push(tr);
+            }
+        };
+        if !win.selected_trace_ids.is_empty() {
+            for id in &win.selected_trace_ids {
+                add(&|cap| l.decimate_trace_by_id(id, cap, MAX_PLOT_POINTS));
+            }
+        } else {
+            for name in &win.selected_traces {
+                add(&|cap| l.decimate_trace_by_name(name, cap, MAX_PLOT_POINTS));
+            }
+        }
+    }
+    let signals: Vec<(String, &str, usize)> = traces
+        .iter()
+        .map(|tr| {
+            let name = trace_legend_name(d, &tr.id, &tr.name);
+            match &tr.id {
+                TraceId::Logged {
+                    block_path,
+                    output_port,
+                } => (name, block_path.as_str(), output_port + 1),
+                TraceId::Sink { .. } => (name, "", 0),
+            }
+        })
+        .collect();
+    let names = super::bd_logs::distinct_names(
+        &signals
+            .iter()
+            .map(|(name, path, port)| (name.as_str(), *path, *port))
+            .collect::<Vec<_>>(),
+    );
+    for (tr, (base, addition)) in traces.iter().zip(names) {
+        if let Some((a, b)) = scope_time_bounds(Some(tr), sim_time, None) {
             x_bounds = Some(match x_bounds {
                 Some((xa, xb)) => (xa.min(a), xb.max(b)),
                 None => (a, b),
             });
         }
-        let base = trace_legend_name(d, &tr.id, &tr.name);
         let total_width = tr.total_width;
-        let shown = tr.channels.len();
-        win.omitted_channels += total_width.saturating_sub(shown);
-        for (elem, pts) in tr.channels.into_iter().enumerate() {
+        win.omitted_channels += total_width.saturating_sub(tr.channels.len());
+        for (elem, pts) in tr.channels.iter().enumerate() {
             let label = if total_width == 1 {
-                base.clone()
+                format!("{base}{addition}")
             } else {
-                format!("{base}({})", elem + 1)
+                format!("{base}({}){addition}", elem + 1)
             };
             win.last_series.push(PlottedSeries {
                 port_index: 0,
                 label: label.clone(),
                 points: pts.clone(),
+                held: tr.held,
             });
-            lines_to_draw.push((label, palette_color(color_idx), pts));
+            let color = palette_color(color_idx);
+            lines_to_draw.push(SignalLine::new(label, pts, tr.held, color));
             color_idx += 1;
-        }
-        shown
-    };
-
-    if let Some(l) = live {
-        if !win.selected_trace_ids.is_empty() {
-            for sel_id in win.selected_trace_ids.clone() {
-                let cap = remaining_series.min(MAX_PLOT_CHANNELS);
-                if let Some(tr) = l.decimate_trace_by_id(&sel_id, cap, MAX_PLOT_POINTS) {
-                    remaining_series = remaining_series.saturating_sub(add_decimated(tr));
-                }
-            }
-        } else {
-            for sel_name in win.selected_traces.clone() {
-                let cap = remaining_series.min(MAX_PLOT_CHANNELS);
-                if let Some(tr) = l.decimate_trace_by_name(&sel_name, cap, MAX_PLOT_POINTS) {
-                    remaining_series = remaining_series.saturating_sub(add_decimated(tr));
-                }
-            }
         }
     }
 
@@ -636,26 +665,34 @@ fn render_floating_scope(
     }
 
     let plot_h = ui.available_height().max(130.0);
-    let mut chart = egui_plot::Plot::new(("bd_floating_scope_plot", win.block_handle))
+    let legend = crate::apps::ChartLegend::new(ui, win.block_handle);
+    let mut chart = crate::response_plot::new_plot(("bd_floating_scope_plot", win.block_handle))
         .height(plot_h)
-        .legend(egui_plot::Legend::default())
+        .legend(legend.place())
+        .label_formatter(hover_values)
         .x_axis_label("Time (s)")
         .x_axis_formatter(|mark, _| format_axis_tick(mark))
         .y_axis_formatter(|mark, _| format_axis_tick(mark))
         .auto_bounds(egui::Vec2b::new(true, win.autoscale_y))
         .show_background(false);
     if let Some((xmin, xmax)) = x_bounds {
-        chart = chart.include_x(xmin).include_x(xmax);
+        chart = legend.beside(chart.include_x(xmin).include_x(xmax), [xmin, xmax]);
     }
     let is_empty = lines_to_draw.is_empty();
-    let plot_resp = chart.show(ui, |plot_ui| {
+    let plot_resp = chart.show_box_zoom(ui, |plot_ui| {
         if force_bounds {
             plot_ui.set_auto_bounds(egui::Vec2b::new(true, win.autoscale_y));
         }
-        for (label, color, pts) in lines_to_draw {
-            plot_ui.line(egui_plot::Line::new(label, pts).color(color).width(1.5));
-        }
+        legend.list(
+            plot_ui,
+            lines_to_draw
+                .iter()
+                .map(|s| (s.name().to_string(), s.color())),
+        );
+        lines_to_draw.into_iter().for_each(|s| s.show(plot_ui));
+        legend
     });
+    plot_resp.inner.settle(ui, &plot_resp.transform);
     if is_empty {
         paint_empty_plot_hint(ui, plot_resp.response.rect, "Run the model to see data", p);
     }
@@ -764,15 +801,18 @@ fn render_xy_graph(
             port_index: 0,
             label: legend_label.clone(),
             points: pts.clone(),
+            held: false,
         });
     }
 
     let force_bounds = win.reset_view || (running && win.autoscale_y);
     let auto_xy = egui::Vec2b::new(win.autoscale_y, win.autoscale_y);
     let plot_h = ui.available_height().max(150.0);
-    let mut chart = egui_plot::Plot::new(("bd_xy_plot", win.block_handle))
+    let legend = crate::apps::ChartLegend::new(ui, win.block_handle);
+    let mut chart = crate::response_plot::new_plot(("bd_xy_plot", win.block_handle))
         .height(plot_h)
-        .legend(egui_plot::Legend::default())
+        .legend(legend.place())
+        .label_formatter(hover_values)
         .x_axis_label(&x_name)
         .y_axis_label(&y_name)
         .x_axis_formatter(|mark, _| format_axis_tick(mark))
@@ -785,6 +825,10 @@ fn render_xy_graph(
         && a < b
     {
         chart = chart.include_x(a).include_x(b);
+    } else if !pts.is_empty() {
+        let first = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        let last = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+        chart = legend.beside(chart, [first, last]);
     }
     if let (Some(a), Some(b)) = (ymin, ymax)
         && a.is_finite()
@@ -795,7 +839,7 @@ fn render_xy_graph(
     }
     let is_empty = pts.is_empty();
     let p = tokens::palette(ui.ctx());
-    let plot_resp = chart.show(ui, |plot_ui| {
+    let plot_resp = chart.show_box_zoom(ui, |plot_ui| {
         if force_bounds {
             plot_ui.set_auto_bounds(auto_xy);
         }
@@ -806,11 +850,132 @@ fn render_xy_graph(
                     .width(1.5),
             );
         }
+        legend
     });
+    plot_resp.inner.settle(ui, &plot_resp.transform);
     if is_empty {
         paint_empty_plot_hint(ui, plot_resp.response.rect, "Run the model to see data", p);
     }
     win.reset_view = false;
+}
+
+/// The curve of one signal over time: straight lines from sample to sample,
+/// or steps for a signal that keeps its value until the next sample.
+pub(super) struct SignalLine {
+    line: egui_plot::Line<'static>,
+    /// The points are sample, corner, sample, corner, ..., sample.
+    steps: bool,
+}
+impl SignalLine {
+    pub(super) fn new(
+        name: impl Into<String>,
+        samples: &[[f64; 2]],
+        held: bool,
+        color: Color32,
+    ) -> Self {
+        let points = if held {
+            step_points(samples)
+        } else {
+            samples.to_vec()
+        };
+        Self {
+            line: egui_plot::Line::new(name, points).color(color).width(1.5),
+            steps: held,
+        }
+    }
+    pub(super) fn dashed(mut self) -> Self {
+        self.line = self.line.style(egui_plot::LineStyle::dashed_dense());
+        self
+    }
+    /// Draws it, and lists it in the legend, unless it has no samples.
+    pub(super) fn show(self, plot_ui: &mut egui_plot::PlotUi<'_>) {
+        if !matches!(
+            self.geometry(),
+            PlotGeometry::Points([]) | PlotGeometry::None
+        ) {
+            plot_ui.add(self);
+        }
+    }
+}
+impl PlotItem for SignalLine {
+    fn shapes(&self, ui: &egui::Ui, transform: &PlotTransform, shapes: &mut Vec<egui::Shape>) {
+        self.line.shapes(ui, transform, shapes);
+    }
+    fn initialize(&mut self, range: std::ops::RangeInclusive<f64>) {
+        self.line.initialize(range);
+    }
+    fn color(&self) -> Color32 {
+        PlotItem::color(&self.line)
+    }
+    fn geometry(&self) -> PlotGeometry<'_> {
+        self.line.geometry()
+    }
+    fn bounds(&self) -> egui_plot::PlotBounds {
+        self.line.bounds()
+    }
+    fn base(&self) -> &egui_plot::PlotItemBase {
+        self.line.base()
+    }
+    fn base_mut(&mut self) -> &mut egui_plot::PlotItemBase {
+        self.line.base_mut()
+    }
+    /// On a step the pointer shows the sample that gave the value, never a
+    /// corner: there the signal already has its next value.
+    fn find_closest(
+        &self,
+        pointer: egui::Pos2,
+        transform: &PlotTransform,
+    ) -> Option<egui_plot::ClosestElem> {
+        let PlotGeometry::Points(points) = self.line.geometry() else {
+            return None;
+        };
+        if !self.steps || points.len() < 2 {
+            return self.line.find_closest(pointer, transform);
+        }
+        let at: Vec<egui::Pos2> = points
+            .iter()
+            .map(|point| transform.position_from_point(point))
+            .collect();
+        at.windows(2)
+            .enumerate()
+            .filter(|(_, ends)| ends.iter().all(|end| end.is_finite()))
+            // Every part of the line is level or upright.
+            .map(|(i, ends)| egui_plot::ClosestElem {
+                index: i.next_multiple_of(2),
+                dist_sq: egui::Rect::from_two_pos(ends[0], ends[1]).distance_sq_to_pos(pointer),
+            })
+            .min_by(|a, b| a.dist_sq.total_cmp(&b.dist_sq))
+    }
+}
+
+/// The line of a signal that keeps its value until the next sample: before
+/// each sample but the first a corner with the time of the sample and the
+/// value from before.
+fn step_points(samples: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut points: Vec<[f64; 2]> = samples.iter().take(1).copied().collect();
+    for pair in samples.windows(2) {
+        points.extend([[pair[1][0], pair[0][1]], pair[1]]);
+    }
+    points
+}
+
+/// The values at the mouse pointer: of the curve when it is on one, else of
+/// the place.
+pub(super) fn hover_values(at: &egui_plot::HoverPosition<'_>) -> Option<String> {
+    let (name, point) = match at {
+        egui_plot::HoverPosition::NearDataPoint {
+            plot_name,
+            position,
+            ..
+        } => (*plot_name, *position),
+        egui_plot::HoverPosition::Elsewhere { position } => ("", *position),
+    };
+    let line = if name.is_empty() { "" } else { "\n" };
+    Some(format!(
+        "{name}{line}x = {}\ny = {}",
+        crate::figure_view::hover_number(point.x),
+        crate::figure_view::hover_number(point.y)
+    ))
 }
 
 pub(super) fn paint_empty_plot_hint(
@@ -934,7 +1099,7 @@ fn input_signal_name(d: &Diagram, block_idx: usize, port_1based: usize) -> Strin
             return sig.name.clone();
         }
         if let Some(src_b) = d.blocks.get(line.src.block) {
-            let n_out = src_b.counts().map(|c| c.outputs).unwrap_or(1);
+            let n_out = super::bd_canvas::port_counts(src_b).1;
             return if n_out > 1 {
                 format!("{}:{}", src_b.name, line.src.port)
             } else {
@@ -1180,6 +1345,114 @@ mod tests {
             (got_y - ref_last_y).abs() < 1e-12,
             "y={got_y} vs {ref_last_y}"
         );
+    }
+
+    /// The curves drawn in `colour`, each with its points on the screen.
+    fn drawn(out: &egui::FullOutput, colour: Color32) -> Vec<Vec<Pos2>> {
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Path(p)
+                    if p.stroke.color == egui::epaint::ColorMode::Solid(colour) =>
+                {
+                    Some(p.points.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Fault 344: the line went slanted from sample to sample, although a
+    /// signal with a sample time keeps its value between them.
+    #[test]
+    fn a_signal_with_a_sample_time_is_drawn_in_stairs() {
+        let (mut e, mut v) = setup(
+            "new_system('m');
+             add_block('simulink/Sources/Clock','m/Clock','Position',[40 80 80 120]);
+             add_block('simulink/Discrete/Zero-Order Hold','m/Hold','SampleTime','1','Position',[120 80 160 120]);
+             add_block('simulink/Math Operations/Gain','m/Double','Gain','2','Position',[200 80 240 120]);
+             add_block('simulink/Sinks/Scope','m/Steps','Position',[280 80 320 120]);
+             add_block('simulink/Sinks/Scope','m/Ramp','Position',[280 180 320 220]);
+             add_line('m','Clock/1','Hold/1'); add_line('m','Hold/1','Double/1');
+             add_line('m','Double/1','Steps/1'); add_line('m','Clock/1','Ramp/1');
+             set_param('m','Solver','ode1','FixedStep','1','StopTime','3');",
+        );
+        v.library.open = false;
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut v, vec![]);
+        run_live_direct(&mut e, &mut v, "m");
+        let show = |v: &mut BdView, name: &str| {
+            let d = v.diagram.clone().unwrap();
+            v.scopes.windows.clear();
+            assert!(v.scopes.open(&d, d.block_index(name).unwrap()));
+            // The window fades in.
+            (0..20).for_each(|_| drop(frame(&ctx, v, vec![])));
+            frame(&ctx, v, vec![])
+        };
+        // 2*floor(t), and t itself: the samples are the ones of the run.
+        let out = show(&mut v, "Ramp");
+        let series = &v.scopes.windows[0].last_series[0];
+        assert_eq!(series.points, [[0., 0.], [1., 1.], [2., 2.], [3., 3.]]);
+        assert!(!series.held);
+        let ramp = drawn(&out, palette_color(0));
+        assert_eq!(ramp.len(), 1, "{ramp:?}");
+        assert_eq!(ramp[0].len(), 4);
+
+        let out = show(&mut v, "Steps");
+        let series = &v.scopes.windows[0].last_series[0];
+        assert_eq!(series.points, [[0., 0.], [1., 2.], [2., 4.], [3., 6.]]);
+        assert!(series.held);
+        let steps = drawn(&out, palette_color(0));
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        let steps = &steps[0];
+        assert_eq!(steps.len(), 7);
+        for (i, part) in steps.windows(2).enumerate() {
+            if i % 2 == 0 {
+                assert_eq!(part[0].y, part[1].y, "{steps:?}");
+                assert!(part[0].x < part[1].x, "{steps:?}");
+            } else {
+                assert_eq!(part[0].x, part[1].x, "{steps:?}");
+                assert!(part[0].y > part[1].y, "{steps:?}");
+            }
+        }
+
+        // The pointer shows the value the step stands for, also at its end.
+        let at_end = steps[2].lerp(steps[3], 0.9);
+        frame(&ctx, &mut v, vec![egui::Event::PointerMoved(at_end)]);
+        let texts = rendered_texts(&frame(&ctx, &mut v, vec![]));
+        assert!(
+            texts.iter().any(|t| t.ends_with("\nx = 1\ny = 2")),
+            "{texts:?}"
+        );
+    }
+
+    /// Discrete rates that do not fit into one another give a signal that
+    /// changes at the hits of both, and only there.
+    #[test]
+    fn signals_know_whether_they_keep_their_value() {
+        let (mut e, _) = setup(
+            "new_system('m');
+             add_block('simulink/Sources/Sine Wave','m/Wave');
+             add_block('simulink/Discrete/Zero-Order Hold','m/Two','SampleTime','2');
+             add_block('simulink/Discrete/Zero-Order Hold','m/Three','SampleTime','3');
+             add_block('simulink/Math Operations/Sum','m/Both');
+             add_block('simulink/Math Operations/Sum','m/Mixed');
+             add_block('simulink/Sources/Constant','m/Fixed');
+             add_block('simulink/Sinks/Scope','m/Out','NumInputPorts','5');
+             add_line('m','Wave/1','Two/1'); add_line('m','Wave/1','Three/1');
+             add_line('m','Two/1','Both/1'); add_line('m','Three/1','Both/2');
+             add_line('m','Two/1','Mixed/1'); add_line('m','Wave/1','Mixed/2');
+             add_line('m','Two/1','Out/1'); add_line('m','Both/1','Out/2');
+             add_line('m','Mixed/1','Out/3'); add_line('m','Wave/1','Out/4');
+             add_line('m','Fixed/1','Out/5');
+             set_param('m','Solver','ode1','FixedStep','0.5','StopTime','6');
+             sim('m');",
+        );
+        let live = e.blocksim_live("m").unwrap();
+        e.execute("set_param('m','SimulationCommand','start');")
+            .unwrap();
+        let held: Vec<bool> = live.specs().iter().map(|s| s.held).collect();
+        assert_eq!(held, [true, true, false, false, false]);
     }
 
     #[test]

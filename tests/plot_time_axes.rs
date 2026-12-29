@@ -1,4 +1,5 @@
 use matrust::{Array, Engine};
+#[cfg(feature = "plot-export")]
 use tempfile::tempdir;
 
 fn run(script: &str) -> Engine {
@@ -144,6 +145,7 @@ fn plot_time_axes_subday_secondary_date_label_and_nat() {
     );
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn plot_time_axes_exportgraphics_png_and_save_load() {
     let dir = tempdir().unwrap();
@@ -180,4 +182,56 @@ fn plot_time_axes_hour_ticks_do_not_truncate_to_59() {
             "00:00", "01:00", "02:00", "03:00", "04:00", "05:00", "06:00", "07:00", "08:00"
         ]
     );
+}
+
+#[test]
+fn plot_time_axes_ruler_isa_matches_class() {
+    run("plot(datetime(2024, 1, 1:3), 1:3);
+         ax = gca; rx = ax.XAxis; ry = ax.YAxis;
+         assert(isa(rx, class(rx)));
+         assert(isa(rx, 'matlab.graphics.axis.decorator.DatetimeRuler'));
+         assert(~isa(rx, 'matlab.graphics.axis.decorator.NumericRuler'));
+         assert(isa(ry, 'matlab.graphics.axis.decorator.NumericRuler'));
+         assert(~isa([rx ry], 'matlab.graphics.axis.decorator.DatetimeRuler'));
+         assert(~isa([rx ry], 'matlab.graphics.axis.decorator.NumericRuler'));
+         figure; plot(hours(1:3), 1:3);
+         rd = gca().XAxis;
+         assert(isa(rd, class(rd)));
+         assert(isa(rd, 'matlab.graphics.axis.decorator.DurationRuler'));
+         assert(~isa(rd, 'matlab.graphics.axis.decorator.DatetimeRuler'));
+         figure; bar(categorical({'b', 'a', 'c'}), [1 2 3]);
+         rc = gca().XAxis;
+         assert(isa(rc, class(rc)));
+         assert(isa(rc, 'matlab.graphics.axis.decorator.CategoricalRuler'));
+         assert(~isa(rc, 'matlab.graphics.axis.decorator.NumericRuler'));");
+}
+
+#[test]
+fn plot_time_axes_days_have_short_labels_and_the_year_once() {
+    let svg = |source: &str| {
+        let mut e = run(source);
+        e.execute("lbls = xticklabels; fmt = gca().XAxis.TickLabelFormat;")
+            .unwrap();
+        let labels = cell_strings(&e, "lbls");
+        let format = text_value(&e, "fmt").to_string();
+        (labels, format, e.figure.unwrap().svg())
+    };
+    // Dates with a time of day, whose display format is the long one.
+    let (labels, format, picture) = svg("plot(datetime(2026,3,1)+hours(0:6:96),1:17);");
+    assert_eq!(labels, ["Mar 01", "Mar 02", "Mar 03", "Mar 04", "Mar 05"]);
+    assert_eq!(format, "MMM dd");
+    assert!(picture.contains(">2026</text>") && !picture.contains("00:00:00"));
+    // Over New Year both years are named.
+    let (_, _, picture) = svg("plot(datetime(2026,12,29):datetime(2027,1,3),1:6);");
+    assert!(picture.contains(">2026-2027</text>"), "{picture}");
+    // A display format that was asked for stays, and needs no year below.
+    let (labels, _, picture) = svg("plot(datetime(2026,3,1:4,'Format','yyyy-MM-dd'),1:4);");
+    assert_eq!(labels[0], "2026-03-01");
+    assert!(!picture.contains(">2026</text>"));
+    // Ticks within the day name the date, up to a day and a half.
+    let (labels, _, picture) = svg(
+        "plot(datetime(2026,3,1)+hours(0:30),1:31);xlim([datetime(2026,3,1) datetime(2026,3,2,6,0,0)]);",
+    );
+    assert_eq!(labels[0], "00:00");
+    assert!(picture.contains(">01-Mar-2026</text>"), "{picture}");
 }

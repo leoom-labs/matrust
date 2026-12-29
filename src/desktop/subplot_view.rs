@@ -60,6 +60,95 @@ pub struct Canvas {
     cache: BTreeMap<Position, CachedAxes>,
     pub undoable_change: bool,
     pub pick: Option<(Position, SampleQuery)>,
+    /// When the mouse wheel last moved a view.
+    wheel_at: Option<f64>,
+    /// Panels whose view left the limits that the figure keeps.
+    stale_views: Vec<Position>,
+}
+/// A view moved with the wheel goes to the figure after this rest in seconds.
+/// Until then the turns only move the drawing: the figure takes no input while
+/// it stores a view, and turns made in that time would be lost.
+const WHEEL_REST: f64 = 0.2;
+/// A click made while the figure was busy counts if it is free again this soon.
+const CLICK_WAIT: f64 = 1.;
+
+/// A click into a panel that could not be used at once.
+#[derive(Clone, Copy)]
+struct WaitingClick {
+    position: Position,
+    double: bool,
+    at: f64,
+}
+
+/// Panel `rect` clicked in this frame: true for a double click.
+fn panel_click(ui: &egui::Ui, rect: egui::Rect) -> Option<bool> {
+    let pos = ui.input(|i| {
+        (i.pointer.primary_clicked() && i.modifiers.is_none())
+            .then(|| i.pointer.interact_pos())
+            .flatten()
+    })?;
+    // Not through a menu, a dialog or a legend that lies on top.
+    (rect.contains(pos)
+        && ui.clip_rect().contains(pos)
+        && ui
+            .ctx()
+            .layer_id_at(pos)
+            .is_none_or(|layer| layer == ui.layer_id()))
+    .then(|| {
+        ui.input(|i| {
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary)
+        })
+    })
+}
+
+/// One drawn panel, for the panels linked with it.
+struct DrawnPanel {
+    plot_id: egui::Id,
+    identity: matrust::ObjectIdentity,
+    transforms: [matrust::plot::AxisTransform; 2],
+}
+
+/// Panels linked with the one under the pointer show its moved view at once.
+fn follow_view(
+    ctx: &egui::Context,
+    figure: &Figure,
+    panels: &[DrawnPanel],
+    leader: &matrust::ObjectIdentity,
+    bounds: [f64; 4],
+    moved: [bool; 2],
+) {
+    let links = || figure.layout.iter().flat_map(|l| &l.linked_axes);
+    for panel in panels.iter().filter(|p| !p.identity.same_object(leader)) {
+        let Some(mut memory) = egui_plot::PlotMemory::load(ctx, panel.plot_id) else {
+            continue;
+        };
+        let (mut min, mut max) = (memory.bounds().min(), memory.bounds().max());
+        let mut followed = false;
+        for axis in 0..2 {
+            let linked = links().any(|link| {
+                [link.x, link.y][axis]
+                    && [leader, &panel.identity]
+                        .iter()
+                        .all(|id| link.axes.iter().any(|a| a.same_object(id)))
+            });
+            if !moved[axis] || !linked {
+                continue;
+            }
+            let [low, high] =
+                [bounds[2 * axis], bounds[2 * axis + 1]].map(|v| panel.transforms[axis].forward(v));
+            if [min[axis], max[axis]] != [low, high] && low.is_finite() && high.is_finite() {
+                (min[axis], max[axis]) = (low, high);
+                memory.auto_bounds[axis] = false;
+                followed = true;
+            }
+        }
+        if followed {
+            memory.set_bounds(egui_plot::PlotBounds::from_min_max(min, max));
+            memory.store(ctx, panel.plot_id);
+            ctx.request_repaint();
+        }
+    }
 }
 enum RenderPath {
     Ordinary,
@@ -243,7 +332,7 @@ impl Canvas {
     }
     /// Retain unaffected axes while releasing obsolete buffers before rebuilding.
     pub(super) fn retain_source(&mut self, id: u32, figure: &Figure) {
-        let budget = 8192 / figure.series_count().max(1);
+        let budget = super::figure_zoom::series_budget(figure.series_count());
         let same_figure = self.figure == id;
         self.cache.retain(|position, cached| {
             same_figure
@@ -255,7 +344,7 @@ impl Canvas {
         self.pick = None;
     }
     pub(super) fn matches_source(&self, id: u32, figure: &Figure) -> bool {
-        let budget = 8192 / figure.series_count().max(1);
+        let budget = super::figure_zoom::series_budget(figure.series_count());
         self.figure == id
             && self.cache.len() == figure.all_axes().count()
             && figure.all_axes().all(|(position, source)| {
@@ -265,7 +354,7 @@ impl Canvas {
             })
     }
     pub fn matches_prepared(&self, id: u32, figure: &Figure) -> bool {
-        let budget = 8192 / figure.series_count().max(1);
+        let budget = super::figure_zoom::series_budget(figure.series_count());
         self.figure == id
             && self.cache.len() == figure.all_axes().count()
             && figure.all_axes().all(|(position, source)| {
@@ -355,7 +444,7 @@ impl Canvas {
             figure: id,
             ..Default::default()
         };
-        let budget = 8192 / figure.series_count().max(1);
+        let budget = super::figure_zoom::series_budget(figure.series_count());
         for (position, source) in figure.all_axes() {
             // yyaxis: right series in left-axis coordinates; the cache keeps the source.
             let display = source.yy_display();
@@ -474,11 +563,34 @@ impl Canvas {
             figure_view::paint_annotations(ui, figure, ui.available_rect_before_wrap());
             return None;
         }
-        let budget = 8192 / figure.series_count().max(1);
+        let budget = super::figure_zoom::series_budget(figure.series_count());
         let mut updated = figure.clone();
         let mut changed = false;
         let mut selected = None;
         let mut synced_axes: Vec<(matrust::ObjectIdentity, bool, bool)> = Vec::new();
+        let mut reset_axes: Vec<(matrust::ObjectIdentity, bool, bool)> = Vec::new();
+        let mut limits_changed = false;
+        let stale_views = std::mem::take(&mut self.stale_views);
+        let now = ui.input(|i| i.time);
+        // Clicks into the panels: used now, or as soon as the figure is free.
+        let click_id = egui::Id::new(("panel_click", ui.ctx().viewport_id(), id));
+        let waiting = ui
+            .data(|d| d.get_temp::<WaitingClick>(click_id))
+            .filter(|click| now - click.at <= CLICK_WAIT);
+        if waiting.is_none() || ui.is_enabled() {
+            ui.data_mut(|d| d.remove::<WaitingClick>(click_id));
+        }
+        let mut click = waiting
+            .filter(|_| ui.is_enabled())
+            .map(|click| (click.position, click.double));
+        let takes_clicks = !super::figure_pointer::active_in_figure(ui.ctx(), figure);
+        if ui.input(|i| i.zoom_delta() != 1. || i.smooth_scroll_delta != egui::Vec2::ZERO) {
+            self.wheel_at = Some(now);
+        }
+        let wheel_turns = self.wheel_at.is_some_and(|at| now - at < WHEEL_REST);
+        if wheel_turns {
+            ui.request_repaint_after(std::time::Duration::from_secs_f64(WHEEL_REST));
+        }
         let minimum = axes.iter().fold([0_f32; 2], |[w, h], (p, a)| {
             let [l, t, r, b] = a
                 .placement
@@ -550,11 +662,15 @@ impl Canvas {
                     paint_layout_text(ui, layout, area, egui::Color32::from_rgb(r, g, b))
                 });
                 let size = area.size().max(egui::vec2(1., 1.));
+                let mut tiles = Vec::new();
+                let mut drawn = Vec::new();
+                let mut leader = None;
                 for (index, (position, source)) in axes.into_iter().enumerate() {
                     let rebuild = self
                         .cache
                         .get(&position)
                         .is_none_or(|c| c.budget != budget || !c.source.same_snapshot(source));
+                    let reset = reset || stale_views.contains(&position);
                     if rebuild {
                         let display = source.yy_display();
                         let shown = display.as_ref().unwrap_or(source);
@@ -626,6 +742,7 @@ impl Canvas {
                         rect.max += egui::vec2(12., 42.);
                         rect = rect.intersect(area);
                     }
+                    let mut on_name = false;
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                         // Resolve the enclosing document once; prepared geometry is unchanged.
                         figure_view::apply_appearance(ui, appearance);
@@ -672,6 +789,7 @@ impl Canvas {
                                 .clicked()
                             {
                                 selected = Some(position);
+                                on_name = true;
                             }
                             if source.extras.subtitle.string.is_empty() {
                                 paint_tile_title(ui, source, appearance);
@@ -723,6 +841,7 @@ impl Canvas {
                         } else {
                             egui::Id::new(("subplot", id, position))
                         };
+                        tiles.push((plot_id, rect.left()));
                         let context = figure_view::PanelContext {
                             marker: marker
                                 .filter(|(p, _)| *p == position)
@@ -819,7 +938,50 @@ impl Canvas {
                         if let Some(query) = view.pick {
                             self.pick = Some((position, query));
                         }
-                        cached.bounds = Some(view.bounds);
+                        let before = cached.bounds.replace(view.bounds);
+                        drawn.push(DrawnPanel {
+                            plot_id,
+                            identity: source.identity.clone(),
+                            transforms: cached.transforms,
+                        });
+                        let leads = ui.input(|i| {
+                            let start = i.pointer.press_origin();
+                            start
+                                .filter(|_| i.pointer.any_down())
+                                .or(i.pointer.hover_pos())
+                                .is_some_and(|p| rect.contains(p))
+                        });
+                        if leads
+                            && !view.projected
+                            && let Some(before) = before
+                        {
+                            let moved = [0, 1].map(|axis| {
+                                !view.auto[axis]
+                                    && before[2 * axis..][..2] != view.bounds[2 * axis..][..2]
+                            });
+                            leader = Some((source.identity.clone(), view.bounds, moved));
+                        }
+                        let used = view.visibility.is_some()
+                            || view.rotate.is_some()
+                            || self.pick.is_some()
+                            || on_name;
+                        if takes_clicks
+                            && !used
+                            && !super::ui_windows::classic_input_blocked(ui.ctx())
+                            && let Some(double) = panel_click(ui, rect)
+                        {
+                            if ui.is_enabled() {
+                                // The plot itself resets its view on a double click.
+                                click = Some((position, false));
+                            } else {
+                                let click = WaitingClick {
+                                    position,
+                                    double,
+                                    at: now,
+                                };
+                                ui.data_mut(|d| d.insert_temp(click_id, click));
+                            }
+                        }
                         let target = if position == updated.active_position() {
                             &mut updated.axes
                         } else {
@@ -834,11 +996,10 @@ impl Canvas {
                                 .axes
                         };
                         if let Some(visible) = view.visibility {
-                            for (s, v) in target.series.iter_mut().zip(visible) {
-                                self.undoable_change |= s.visible != v;
-                                changed |= s.visible != v;
-                                s.visible = v;
-                            }
+                            let edited = target.legend_visibility() != visible;
+                            self.undoable_change |= edited;
+                            changed |= edited;
+                            target.set_legend_visibility(&visible);
                         }
                         if view.projected {
                             // 3-D: a left drag rotates; projected limits are
@@ -847,7 +1008,7 @@ impl Canvas {
                                 target.view = matrust::plot::view3d::drag_view(target.view, delta);
                                 changed = true;
                             }
-                        } else if !ui.input(|i| i.pointer.any_down()) {
+                        } else if !wheel_turns && !ui.input(|i| i.pointer.any_down()) {
                             let mut xy_changed = [false; 2];
                             for (axis, limits) in
                                 [&mut target.xlim, &mut target.ylim].into_iter().enumerate()
@@ -858,15 +1019,17 @@ impl Canvas {
                                     Some([view.bounds[2 * axis], view.bounds[2 * axis + 1]])
                                 };
                                 xy_changed[axis] = *limits != next;
-                                changed |= xy_changed[axis];
+                                limits_changed |= xy_changed[axis];
                                 *limits = next;
                             }
-                            if xy_changed[0] || xy_changed[1] {
-                                synced_axes.push((
-                                    target.identity.clone(),
-                                    xy_changed[0],
-                                    xy_changed[1],
-                                ));
+                            for (axes, automatic) in
+                                [(&mut synced_axes, false), (&mut reset_axes, true)]
+                            {
+                                let [x, y] =
+                                    [0, 1].map(|i| xy_changed[i] && view.auto[i] == automatic);
+                                if x || y {
+                                    axes.push((target.identity.clone(), x, y));
+                                }
                             }
                         }
                     });
@@ -879,11 +1042,38 @@ impl Canvas {
                         );
                     }
                 }
+                if let Some((identity, bounds, moved)) = leader {
+                    follow_view(ui.ctx(), figure, &drawn, &identity, bounds, moved);
+                }
+                figure_view::share_column_gutters(ui.ctx(), &tiles);
                 figure_view::paint_textboxes(ui, figure, area);
                 figure_view::paint_annotations(ui, figure, area);
             });
+        super::figure_pointer::finish_control_points(ui.ctx(), id);
         for (target_id, sync_x, sync_y) in synced_axes {
             updated.sync_linked_axes(&target_id, sync_x, sync_y);
+        }
+        if let Some((position, double)) = click {
+            // A click into a plot makes it the current one, as its name does.
+            selected = selected.or(Some(position));
+            if double && let Some((_, axes)) = figure.all_axes().find(|(p, _)| *p == position) {
+                reset_axes.push((axes.identity.clone(), true, true));
+            }
+        }
+        for (target_id, x, y) in &reset_axes {
+            updated.reset_axes_view(target_id, *x, *y);
+        }
+        if limits_changed || !reset_axes.is_empty() {
+            for ((position, before), (_, after)) in figure.all_axes().zip(updated.all_axes()) {
+                if (before.xlim, before.ylim, before.zlim) != (after.xlim, after.ylim, after.zlim) {
+                    changed = true;
+                } else if !reset_axes.is_empty() {
+                    // Linked axes that already had the range of all their data
+                    // keep it: the view goes back to it, nothing is stored.
+                    self.stale_views.push(position);
+                    ui.request_repaint();
+                }
+            }
         }
         if let Some(position) = selected
             && position != figure.active_position()
@@ -1045,6 +1235,33 @@ mod tests {
             assert!(figure.same_snapshot(&original));
         }
     }
+    /// Tiles below each other started at different places when their numbers
+    /// had different widths.
+    #[test]
+    fn frames_of_one_column_line_up_whatever_their_numbers_are() {
+        let mut engine = matrust::Engine::default();
+        engine
+            .execute("subplot(3,1,1);plot([0 1],[0 1]);subplot(3,1,2);plot([0 1],[0 25000]);ylabel('Force');subplot(3,1,3);plot([0 1],[-0.002 0.001]);")
+            .unwrap();
+        let figure = engine.figure.unwrap();
+        let ctx = egui::Context::default();
+        let mut canvas = Canvas::default();
+        for _ in 0..6 {
+            compact_frame(&mut canvas, &ctx, &figure, egui::vec2(800., 700.), vec![]);
+        }
+        let left: Vec<f32> = figure
+            .all_axes()
+            .map(|(position, _)| {
+                let id = egui::Id::new(("subplot", 1_u32, position));
+                let memory = egui_plot::PlotMemory::load(&ctx, id).unwrap();
+                memory.transform().frame().left()
+            })
+            .collect();
+        assert_eq!(left.len(), 3);
+        for other in &left {
+            assert!((other - left[0]).abs() < 1., "{left:?}");
+        }
+    }
     #[test]
     fn custom_outside_overview_and_readable_toggle_preserve_document() {
         let mut engine = matrust::Engine::default();
@@ -1141,6 +1358,208 @@ mod tests {
         }
     }
 
+    /// Two panels with linked x axes: a rising line above a falling one.
+    fn linked_figure() -> Figure {
+        let mut e = matrust::Engine::default();
+        e.execute("a=subplot(2,1,1);plot(a,0:10,0:10);b=subplot(2,1,2);plot(b,0:10,10:-1:0);linkaxes([a b],'x');")
+            .unwrap();
+        e.figure.unwrap()
+    }
+    /// The axes with the rising line first, then the other one.
+    fn linked_panels(figure: &Figure) -> [(egui::Id, &matrust::plot::Axes); 2] {
+        let find = |first: f64| {
+            figure
+                .all_axes()
+                .find(|(_, a)| a.series[0].points.get(0).unwrap()[1] == first)
+                .map(|(position, axes)| (egui::Id::new(("subplot", 1_u32, position)), axes))
+                .unwrap()
+        };
+        [find(0.), find(10.)]
+    }
+    fn data_box(ctx: &egui::Context, id: egui::Id) -> egui::Rect {
+        let memory = egui_plot::PlotMemory::load(ctx, id).unwrap();
+        *memory.transform().frame()
+    }
+    fn x_view(ctx: &egui::Context, id: egui::Id) -> [f64; 2] {
+        let memory = egui_plot::PlotMemory::load(ctx, id).unwrap();
+        [memory.bounds().min()[0], memory.bounds().max()[0]]
+    }
+    /// A frame of a figure that takes no input while its last change is stored.
+    fn busy_frame(
+        canvas: &mut Canvas,
+        ctx: &egui::Context,
+        figure: &Figure,
+        events: Vec<egui::Event>,
+    ) -> Option<Figure> {
+        let mut changed = None;
+        crate::headless::run(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 700.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    ui.disable();
+                    changed = canvas.show(ui, 1, figure, false, None);
+                });
+            },
+        );
+        changed
+    }
+    #[test]
+    fn wheel_turns_move_linked_panels_at_once_and_the_figure_after_a_rest() {
+        let mut figure = linked_figure();
+        let ctx = egui::Context::default();
+        let mut canvas = Canvas::default();
+        for _ in 0..3 {
+            frame(&mut canvas, &ctx, &figure, vec![]);
+        }
+        let [upper, lower] = linked_panels(&figure).map(|(id, _)| id);
+        let over = data_box(&ctx, upper).center();
+        frame(
+            &mut canvas,
+            &ctx,
+            &figure,
+            vec![egui::Event::PointerMoved(over)],
+        );
+        let mut stored = Vec::new();
+        for turn in 0..40 {
+            let events = if turn < 5 {
+                vec![egui::Event::Zoom(1.1)]
+            } else {
+                vec![]
+            };
+            let changed = frame(&mut canvas, &ctx, &figure, events).1;
+            if turn == 4 {
+                let [low, high] = x_view(&ctx, upper);
+                assert!(high - low < 7., "five turns must add up: {low} {high}");
+                assert_eq!(x_view(&ctx, lower), [low, high]);
+            }
+            if let Some(changed) = changed {
+                stored.push(turn);
+                figure = changed;
+            }
+        }
+        assert_eq!(stored.len(), 1, "one change for all turns: {stored:?}");
+        assert!(stored[0] > 10, "not while the wheel turns: {stored:?}");
+        let [upper, lower] = linked_panels(&figure).map(|(_, axes)| axes.xlim.unwrap());
+        assert_eq!(upper, lower);
+        assert!(upper[1] - upper[0] < 7.);
+    }
+    #[test]
+    fn a_click_into_a_plot_selects_it_and_waits_for_a_busy_figure() {
+        let figure = linked_figure();
+        let [(upper_id, upper), (_, lower)] = linked_panels(&figure);
+        assert!(figure.axes.identity.same_object(&lower.identity));
+        let selected = |changed: Option<Figure>| {
+            changed.is_some_and(|f| f.axes.identity.same_object(&upper.identity))
+        };
+        let ready = || {
+            let ctx = egui::Context::default();
+            let mut canvas = Canvas::default();
+            for _ in 0..3 {
+                frame(&mut canvas, &ctx, &figure, vec![]);
+            }
+            // The upper left corner: the rising line is far away.
+            let area = data_box(&ctx, upper_id);
+            let at = area.min + area.size() * egui::vec2(0.2, 0.25);
+            (ctx, canvas, at)
+        };
+
+        let (ctx, mut canvas, at) = ready();
+        assert!(
+            frame(&mut canvas, &ctx, &figure, pointer(at, true))
+                .1
+                .is_none()
+        );
+        assert!(selected(
+            frame(&mut canvas, &ctx, &figure, pointer(at, false)).1
+        ));
+
+        // The figure is busy for some frames: the click counts afterwards, once.
+        let (ctx, mut canvas, at) = ready();
+        assert!(busy_frame(&mut canvas, &ctx, &figure, pointer(at, true)).is_none());
+        assert!(busy_frame(&mut canvas, &ctx, &figure, pointer(at, false)).is_none());
+        for _ in 0..10 {
+            assert!(busy_frame(&mut canvas, &ctx, &figure, vec![]).is_none());
+        }
+        assert!(selected(frame(&mut canvas, &ctx, &figure, vec![]).1));
+        assert!(frame(&mut canvas, &ctx, &figure, vec![]).1.is_none());
+
+        // Too long ago: nobody expects this click any more.
+        let (ctx, mut canvas, at) = ready();
+        busy_frame(&mut canvas, &ctx, &figure, pointer(at, true));
+        busy_frame(&mut canvas, &ctx, &figure, pointer(at, false));
+        for _ in 0..90 {
+            busy_frame(&mut canvas, &ctx, &figure, vec![]);
+        }
+        assert!(frame(&mut canvas, &ctx, &figure, vec![]).1.is_none());
+    }
+    #[test]
+    fn a_double_click_resets_all_linked_panels_to_one_range() {
+        let mut e = matrust::Engine::default();
+        e.execute("a=subplot(2,1,1);plot(a,0:10,0:10);b=subplot(2,1,2);plot(b,0:20,10:-0.5:0);linkaxes([a b],'x');xlim(a,[4 5]);ylim(a,[0 1]);")
+            .unwrap();
+        let mut figure = e.figure.unwrap();
+        let ctx = egui::Context::default();
+        let mut canvas = Canvas::default();
+        for _ in 0..3 {
+            frame(&mut canvas, &ctx, &figure, vec![]);
+        }
+        let area = data_box(&ctx, linked_panels(&figure)[0].0);
+        let at = area.min + area.size() * egui::vec2(0.2, 0.25);
+        for pressed in [true, false, true, false] {
+            if let Some(changed) = frame(&mut canvas, &ctx, &figure, pointer(at, pressed)).1 {
+                figure = changed;
+            }
+        }
+        for _ in 0..5 {
+            if let Some(changed) = frame(&mut canvas, &ctx, &figure, vec![]).1 {
+                figure = changed;
+            }
+        }
+        let [upper, lower] = linked_panels(&figure);
+        assert_eq!(upper.1.xlim, Some([0., 20.]));
+        assert_eq!(lower.1.xlim, Some([0., 20.]));
+        assert_eq!(upper.1.ylim, None);
+        assert_eq!(x_view(&ctx, upper.0), x_view(&ctx, lower.0));
+        // Again, now that the figure has nothing left to change: it takes no
+        // new view and the panels stay on the common range.
+        for pressed in [true, false, true, false] {
+            frame(&mut canvas, &ctx, &figure, pointer(at, pressed));
+        }
+        for wait in 0..6 {
+            let changed = frame(&mut canvas, &ctx, &figure, vec![]).1;
+            assert!(wait < 2 || changed.is_none(), "frame {wait}");
+        }
+        let [upper, lower] = linked_panels(&figure);
+        assert_eq!(x_view(&ctx, upper.0), [0., 20.]);
+        assert_eq!(x_view(&ctx, lower.0), [0., 20.]);
+    }
+    /// A stripe of background stayed above and below the picture of a tile.
+    #[test]
+    fn an_image_fills_the_box_of_its_tile() {
+        let mut e = matrust::Engine::default();
+        e.execute("subplot(2,2,1);plot(1:3);subplot(2,2,2);bar([3 5 2]);subplot(2,2,3);plot(3:-1:1);subplot(2,2,4);imagesc(peaks(30));axis image;colorbar;title('Image');")
+            .unwrap();
+        let figure = e.figure.unwrap();
+        let ctx = egui::Context::default();
+        let mut canvas = Canvas::default();
+        for _ in 0..8 {
+            frame(&mut canvas, &ctx, &figure, vec![]);
+        }
+        let (position, _) = figure
+            .all_axes()
+            .find(|(_, a)| !a.extras.images.is_empty())
+            .unwrap();
+        let area = data_box(&ctx, egui::Id::new(("subplot", 1_u32, position)));
+        assert!((area.width() - area.height()).abs() < 0.5, "{area:?}");
+    }
     #[test]
     fn subplot_canvas_selection_and_pan_preserve_neighboring_axes_and_buffers() {
         let mut e = matrust::Engine::default();
@@ -1218,7 +1637,7 @@ mod tests {
                 .flat_map(|c| &c.points)
                 .map(Vec::len)
                 .sum::<usize>()
-                <= 8192
+                <= 65536
         );
     }
 }

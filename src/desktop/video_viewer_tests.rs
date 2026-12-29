@@ -7,7 +7,10 @@ mod video_viewer_tests {
         video_viewer::{self as vv, CACHE_CAP, Source, VideoViewer},
     };
     use matrust::engine::implay::{self, Launch};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    };
 
     fn fixture(name: &str) -> String {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -35,7 +38,7 @@ mod video_viewer_tests {
         events: Vec<egui::Event>,
     ) -> (egui::FullOutput, Option<toolkits::Action>) {
         let mut action = None;
-        let output = crate::headless::run(
+        let output = crate::headless::run_with_uploads(
             ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -320,7 +323,7 @@ mod video_viewer_tests {
         // decoder's completed-but-unpolled delivery is retired by Runner.
         h.app.path = fixture("mjpeg.avi");
         h.app.open_requested = true;
-        h.app.task_gate = Some(Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        h.app.task_gate = Some(Default::default());
         frame(&mut h, &ws, &ctx, 1., 1600., vec![]);
         assert!(h.running());
         frame(&mut h, &ws, &ctx, 1., 1600., vec![]);
@@ -414,20 +417,23 @@ mod video_viewer_tests {
         let mut h = host();
         h.app.fps = 10.;
         open_array(&mut h, &ws, &ctx, 0.);
-        let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let gate = Arc::new(AtomicUsize::new(0));
         h.app.task_gate = Some(gate.clone());
         h.app.seek(10);
         frame(&mut h, &ws, &ctx, 1., 1600., vec![]);
         assert!(h.running());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while h.app.reads() != Some(10) {
+            assert!(Instant::now() < deadline, "frame 10 is not being read");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         h.app.playing = true;
         h.app.speed = 2.;
         frame(&mut h, &ws, &ctx, 1., 1600., vec![]);
         frame(&mut h, &ws, &ctx, 2., 1600., vec![]);
         assert_eq!(h.app.index, 30);
         assert_eq!(h.app.shown_index, 4);
-        let next_gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        h.app.task_gate = Some(next_gate.clone());
-        gate.store(true, std::sync::atomic::Ordering::Relaxed);
+        gate.store(1, Relaxed);
         let deadline = Instant::now() + Duration::from_secs(30);
         while h.app.shown_index == 4 {
             frame(&mut h, &ws, &ctx, 2., 1600., vec![]);
@@ -435,7 +441,7 @@ mod video_viewer_tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(
-            h.app.shown_index, 13,
+            h.app.shown_index, 10,
             "present the newest decoded frame even behind the clock"
         );
         assert_eq!(h.app.index, 30);
@@ -443,13 +449,19 @@ mod video_viewer_tests {
             h.app.achieved_fps <= 2.,
             "reports displayed frames, not target fps"
         );
+        // The next read must have begun before Pause takes its target away.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while h.app.reads() != Some(30) {
+            frame(&mut h, &ws, &ctx, 2., 1600., vec![]);
+            assert!(Instant::now() < deadline, "frame 30 is not being read");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         click(&mut h, &ws, &ctx, 2., "Pause");
-        assert_eq!(h.app.index, 13);
-        next_gate.store(true, std::sync::atomic::Ordering::Relaxed);
-        h.app.task_gate = None;
+        assert_eq!(h.app.index, 10);
+        gate.store(1000, Relaxed);
         wait(&mut h, &ws, &ctx, 2.);
         assert_eq!(
-            h.app.shown_index, 13,
+            h.app.shown_index, 10,
             "Pause holds the displayed frame while a read finishes"
         );
         assert!(
@@ -465,6 +477,198 @@ mod video_viewer_tests {
         assert_eq!(h.app.index, 4);
         h.app.playing = false;
         wait(&mut h, &ws, &ctx, 4.);
+    }
+
+    /// The value of a pixel of the picture on the screen.
+    fn first_pixel(h: &Host<VideoViewer>) -> f64 {
+        let shown = h.app.shown.as_ref().unwrap();
+        let mut e = matrust::Engine::default();
+        e.insert_array("shown", shown.array.clone()).unwrap();
+        e.execute("pixel = double(shown(1));").unwrap();
+        scalar(&e, "pixel")
+    }
+    /// The middle pixels of the pictures of this size that went to the screen.
+    fn uploads(output: &egui::FullOutput, size: [usize; 2]) -> Vec<egui::Color32> {
+        let updates = output.textures_delta.set.values().flatten();
+        updates
+            .filter_map(|update| {
+                let egui::ImageData::Color(image) = &update.image;
+                (image.size == size).then(|| image[(size[0] / 2, size[1] / 2)])
+            })
+            .collect()
+    }
+    fn starting(output: &egui::FullOutput, start: &str) -> Vec<String> {
+        crate::headless::texts(output)
+            .into_iter()
+            .map(|(text, _)| text)
+            .filter(|text| text.starts_with(start))
+            .collect()
+    }
+
+    /// Frame k of the sequence has the value k. The reader works while the
+    /// video plays, so each tick of the clock finds its frame ready.
+    #[test]
+    fn video_viewer_reads_ahead_so_no_frame_is_missed() {
+        let ctx = egui::Context::default();
+        let (_, ws) = workspace("V=repmat(reshape(uint8(1:90),1,1,90),4,6);");
+        let mut h = host();
+        h.app.fps = 15.;
+        open_array(&mut h, &ws, &ctx, 0.);
+        wait(&mut h, &ws, &ctx, 0.);
+        click(&mut h, &ws, &ctx, 0., "Play");
+        let textures = ctx.tex_manager().read().num_allocated();
+        for tick in 0..85_u32 {
+            // One frame of the window per tick, and the time until the next
+            // one is enough to read. Nothing here waits for a wanted frame.
+            let time = f64::from(tick) / 15. + 1e-3;
+            let (output, _) = frame(&mut h, &ws, &ctx, time, 1600., vec![]);
+            assert_eq!(h.app.index, tick as usize + 1);
+            assert_eq!(h.app.shown_index, h.app.index, "at tick {tick}");
+            assert_eq!(first_pixel(&h), f64::from(tick + 1));
+            // The screen got this picture, once, in the place of the last one.
+            if tick > 0 {
+                let gray = egui::Color32::from_gray(tick as u8 + 1);
+                assert_eq!(uploads(&output, [6, 4]), [gray], "at tick {tick}");
+            }
+            assert_eq!(ctx.tex_manager().read().num_allocated(), textures);
+            let counter = starting(&output, &format!("{} / 90 ", tick + 1));
+            assert_eq!(counter.len(), 1, "at tick {tick}");
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while h.running() {
+                vv::refresh(&mut h, &ctx, &ws);
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert!((h.app.achieved_fps - 15.).abs() < 0.5, "{}", h.app.achieved_fps);
+    }
+
+    /// A reader that needs four ticks of the clock for a frame: frames are left
+    /// out, but the number is always that of the picture above it.
+    #[test]
+    fn video_viewer_counter_belongs_to_the_picture_of_a_slow_reader() {
+        let ctx = egui::Context::default();
+        let (_, ws) = workspace("V=repmat(reshape(uint8(1:200),1,1,200),4,6);");
+        let mut h = host();
+        h.app.fps = 10.;
+        open_array(&mut h, &ws, &ctx, 0.);
+        wait(&mut h, &ws, &ctx, 0.);
+        // Nothing was played yet: there is no rate to report.
+        let (output, _) = frame(&mut h, &ws, &ctx, 0., 1600., vec![]);
+        assert_eq!(starting(&output, "1 / 200"), ["1 / 200    0.000 s"]);
+        let gate = Arc::new(AtomicUsize::new(0));
+        h.app.task_gate = Some(gate.clone());
+        click(&mut h, &ws, &ctx, 0., "Play");
+        let mut pictures = Vec::new();
+        for tick in 0..80 {
+            if tick % 4 == 3 {
+                gate.store(1, Relaxed);
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while gate.load(Relaxed) > 0 && h.running() {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let time = f64::from(tick) / 10. + 1e-3;
+            let (output, _) = frame(&mut h, &ws, &ctx, time, 1600., vec![]);
+            let picture = first_pixel(&h) as usize;
+            assert_eq!(h.app.shown_index, picture);
+            let counter = starting(&output, &format!("{picture} / 200 "));
+            assert_eq!(counter.len(), 1, "picture {picture} at tick {tick}");
+            assert!(starting(&output, "Reading frame").is_empty());
+            if pictures.last() != Some(&picture) {
+                pictures.push(picture);
+            }
+        }
+        // 80 ticks, and a picture for each of the 20 frames that were read.
+        assert!(pictures.len() >= 15, "{pictures:?}");
+        assert!(pictures.windows(2).all(|p| p[0] < p[1]), "{pictures:?}");
+        // Pause keeps the rate that was reached.
+        click(&mut h, &ws, &ctx, 8., "Pause");
+        let (output, _) = frame(&mut h, &ws, &ctx, 9., 1600., vec![]);
+        let last = *pictures.last().unwrap();
+        let counter = starting(&output, &format!("{last} / 200 "));
+        let rate = counter[0].split_whitespace().nth(5).unwrap();
+        let rate: f64 = rate.parse().unwrap();
+        assert!((1.5..3.5).contains(&rate), "{counter:?}");
+        assert!(counter[0].ends_with(" fps achieved"), "{counter:?}");
+        gate.store(1000, Relaxed);
+        wait(&mut h, &ws, &ctx, 9.);
+        // No cross follows the mouse over the picture.
+        let at = egui::pos2(700., 300.);
+        for _ in 0..2 {
+            let hover = vec![egui::Event::PointerMoved(at)];
+            let (output, _) = frame(&mut h, &ws, &ctx, 9., 1600., hover);
+            assert_eq!(crate::headless::lines_through(&output, at), 0);
+        }
+    }
+
+    /// The reader makes the pixels itself where it can: they must be those that
+    /// `imshow` draws, for every kind of sequence.
+    #[test]
+    fn video_viewer_pictures_are_those_of_imshow() {
+        let ctx = egui::Context::default();
+        for (code, index) in [
+            ("V=uint8(mod(reshape(0:359,5,6,3,4)*7,256));", ":,:,:,3"),
+            ("V=uint8(mod(reshape(0:119,5,6,4)*7,256));", ":,:,3"),
+            ("V=uint16(reshape(0:359,5,6,3,4)*180);", ":,:,:,3"),
+            ("V=uint16(reshape(0:119,5,6,4)*540);", ":,:,3"),
+            ("V=reshape((0:359)/300,5,6,3,4);", ":,:,:,3"),
+            ("V=single(reshape((0:119)/100,5,6,4));", ":,:,3"),
+            ("V=mod(reshape(0:119,5,6,4),7)>3;", ":,:,3"),
+        ] {
+            let (mut engine, ws) = workspace(code);
+            let mut h = host();
+            open_array(&mut h, &ws, &ctx, 0.);
+            h.app.seek(3);
+            wait(&mut h, &ws, &ctx, 0.);
+            assert_eq!(h.app.shown_index, 3);
+            let picture = h.app.shown.as_ref().unwrap().picture.clone();
+            engine.execute(&format!("imshow(V({index}));")).unwrap();
+            let axes = &engine.figures().next().unwrap().1.axes;
+            let image = &axes.extras.images[0];
+            let expected = matrust::plot::screen_raster(
+                image,
+                &axes.extras.effective_colormap(),
+                axes.extras.color_limits(),
+                false,
+                false,
+            );
+            assert_eq!(picture.size, [6, 5], "{code}");
+            let shown: Vec<u8> = picture
+                .pixels
+                .iter()
+                .flat_map(|pixel| [pixel.r(), pixel.g(), pixel.b()])
+                .collect();
+            assert_eq!(shown, expected, "{code}");
+        }
+    }
+
+    #[test]
+    fn video_viewer_note_after_an_export_is_no_error() {
+        let ctx = egui::Context::default();
+        let (mut engine, ws) = workspace("V=reshape(uint8(0:59),2,3,10); taken = 1;");
+        let mut h = host();
+        open_array(&mut h, &ws, &ctx, 0.);
+        let exists = "video_frame exists; choose another name or enable Replace";
+        let next = "Another export needs a new name or Replace";
+        let Some(toolkits::Action::ExportScript(export)) =
+            click(&mut h, &ws, &ctx, 0., "Export")
+        else {
+            panic!("export action")
+        };
+        apps::execute_export(&mut engine, &export).unwrap();
+        let mut ws = Snapshot::default();
+        ws.sync(&engine.workspace());
+        let (output, _) = frame(&mut h, &ws, &ctx, 0., 1600., vec![]);
+        assert_eq!(starting(&output, "Exported video_frame").len(), 1);
+        assert!(starting(&output, exists).is_empty());
+        // The name of a variable from elsewhere is still refused as before.
+        h.app.output_name = "taken".into();
+        let (output, _) = frame(&mut h, &ws, &ctx, 0., 1600., vec![]);
+        assert_eq!(starting(&output, "taken exists; choose another").len(), 1);
+        assert!(starting(&output, next).is_empty());
     }
 
     #[test]
@@ -701,5 +905,31 @@ mod video_viewer_tests {
             .insert_array("preview", h.app.shown.as_ref().unwrap().array.clone())
             .unwrap();
         assert_equal(&mut fresh, &h.app.output_name, "preview");
+    }
+
+    #[test]
+    fn video_viewer_exports_its_own_name_again() {
+        let ctx = egui::Context::default();
+        let (mut engine, mut ws) = workspace("V=reshape(uint8(0:59),2,3,10);");
+        let mut h = host();
+        open_array(&mut h, &ws, &ctx, 0.);
+        for _ in 0..2 {
+            let Some(toolkits::Action::ExportScript(script)) =
+                click(&mut h, &ws, &ctx, 0., "Export")
+            else {
+                panic!("no export: {:?}", h.app.script(&ws))
+            };
+            engine.execute(&script).unwrap();
+            ws.sync(&engine.workspace());
+            frame(&mut h, &ws, &ctx, 0., 1600., vec![]);
+            assert!(h.app.script(&ws).is_ok(), "{:?}", h.app.script(&ws));
+        }
+        // A value that came from elsewhere is the user's own.
+        engine
+            .execute(&format!("{} = 7;", h.app.output_name))
+            .unwrap();
+        ws.sync(&engine.workspace());
+        frame(&mut h, &ws, &ctx, 0., 1600., vec![]);
+        assert!(h.app.script(&ws).unwrap_err().contains("exists"));
     }
 }

@@ -192,6 +192,20 @@ fn video_native_palette_gray_and_formats() {
 }
 
 #[test]
+fn read_without_a_handle_names_both_object_types() {
+    let mut e = Engine::default();
+    for code in ["read(123);", "read();"] {
+        let err = e.execute(code).unwrap_err();
+        assert!(
+            err.contains("read: expected a VideoReader or Tiff object"),
+            "{code}: {err}"
+        );
+    }
+    let err = e.execute("readFrame(123);").unwrap_err();
+    assert!(err.contains("expected a video handle object"), "{err}");
+}
+
+#[test]
 fn video_corruption_truncation_and_unsupported() {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".crew/video-corrupt");
     std::fs::create_dir_all(&dir).unwrap();

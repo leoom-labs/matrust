@@ -354,6 +354,131 @@ mod window_designer_tests {
         }
     }
 
+    /// Fault 195: Export left sixteen `wd_...` variables beside the windows.
+    /// Fault 193: a second window was called "window", with no number.
+    #[test]
+    fn window_designer_export_leaves_only_the_windows() {
+        let ws = workspace("wd_keep = 5; window3 = 7;");
+        let mut host = Host::new(WindowDesigner::default());
+        for kind in [Kind::Rectangular, Kind::Hann] {
+            host.app.add(kind, &ws).unwrap();
+        }
+        let names: Vec<_> = host.app.windows.iter().map(|w| w.name.clone()).collect();
+        assert_eq!(names, ["window1", "window2", "window4"]);
+        compute(&mut host, &ws).unwrap();
+        let export = match host.export(&ws).unwrap() {
+            toolkits::Action::ExportScript(s) => s,
+            _ => panic!("wrong export"),
+        };
+        let mut engine = matrust::Engine::default();
+        engine.execute("wd_keep = 5; window3 = 7;").unwrap();
+        engine.execute(&export).unwrap();
+        let left: Vec<_> = engine.workspace().into_keys().collect();
+        assert_eq!(left, ["wd_keep", "window1", "window2", "window3", "window4"]);
+        assert_eq!(values(&engine, "wd_keep"), [5.]);
+        for c in &host.app.current {
+            assert_eq!(values(&engine, &c.name), c.samples);
+        }
+    }
+
+    /// The numbers beside the left plot, from below, and where its legend and
+    /// curves stand.
+    fn amplitude_plot(windows: &[(&str, Kind)]) -> (Vec<f64>, Vec<(String, egui::Pos2)>, String) {
+        let ws = Snapshot::default();
+        let ctx = egui::Context::default();
+        let mut desktop = Workspace::with_context(ctx.clone(), true);
+        let kind = AppKind::WindowDesigner;
+        desktop.toolkits.open_tool(Tool::App(kind));
+        let host = &mut desktop.toolkits.apps.window;
+        host.app.windows.clear();
+        for (name, kind) in windows {
+            host.app.add(*kind, &ws).unwrap();
+            host.app.windows.last_mut().unwrap().name = (*name).into();
+        }
+        let size = egui::vec2(1536., 787.);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut output = frame_at(&mut desktop, &ctx, size, vec![]);
+        while desktop.toolkits.apps.window.running()
+            || desktop.toolkits.apps.window.app.current.len() != windows.len()
+        {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            output = frame_at(&mut desktop, &ctx, size, vec![]);
+        }
+        for _ in 0..4 {
+            output = frame_at(&mut desktop, &ctx, size, vec![]);
+        }
+        fn walk(shape: &egui::Shape, found: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Text(t) => found.push((t.galley.text().to_owned(), t.pos)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, found)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for s in &output.shapes {
+            walk(&s.shape, &mut texts);
+        }
+        // The amplitude numbers: one column right of the word Amplitude.
+        let label = texts.iter().find(|(t, _)| t == "Amplitude").expect("label").1;
+        let mut numbers: Vec<(f32, f64)> = texts
+            .iter()
+            .filter(|(_, pos)| pos.x > label.x && pos.x < label.x + 70.)
+            .filter_map(|(t, pos)| Some((-pos.y, t.parse().ok()?)))
+            .collect();
+        numbers.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let status = desktop.toolkits.app_status(Tool::App(kind), false).unwrap().0;
+        let numbers = numbers.into_iter().map(|(_, v)| v).collect();
+        (numbers, texts, status)
+    }
+
+    /// Faults 188 and 190: rectwin alone had an axis from -35 to 35 and the
+    /// status line said "1 windows".
+    #[test]
+    fn window_designer_rectangular_window_alone_has_an_axis_from_zero_to_one() {
+        let (numbers, _, status) = amplitude_plot(&[("window1", Kind::Rectangular)]);
+        assert!(numbers.len() >= 4, "{numbers:?}");
+        assert!(numbers.iter().all(|v| (-0.2..=1.2).contains(v)), "{numbers:?}");
+        assert!(numbers.contains(&0.) && numbers.contains(&1.), "{numbers:?}");
+        assert!(status.contains(": 1 window ·"), "{status}");
+        let two = [("window1", Kind::Rectangular), ("window2", Kind::Hann)];
+        let (_, _, status) = amplitude_plot(&two);
+        assert!(status.contains(": 2 windows ·"), "{status}");
+    }
+
+    /// Fault 192: the legend stood on the end of the curve of rectwin and was
+    /// sorted by the alphabet.
+    #[test]
+    fn window_designer_legend_keeps_off_the_curves_in_the_order_of_the_list() {
+        let (numbers, texts, _) = amplitude_plot(&[
+            ("window2", Kind::Hamming),
+            ("window3", Kind::Rectangular),
+            ("window1", Kind::Blackman),
+        ]);
+        // The value at the height of a text, from the axis numbers.
+        let label = texts.iter().find(|(t, _)| t == "Amplitude").unwrap().1;
+        let height = |value: f64| {
+            let near = |(t, pos): &&(String, egui::Pos2)| {
+                pos.x > label.x && pos.x < label.x + 70. && t.parse() == Ok(value)
+            };
+            texts.iter().find(near).expect("an axis number").1.y
+        };
+        let one = height(1.);
+        let zero = height(0.);
+        let legend: Vec<_> = texts
+            .iter()
+            .filter(|(t, pos)| {
+                t.starts_with("window") && t.len() == 7 && pos.x > label.x && pos.y < zero
+            })
+            .collect();
+        assert!(legend.len() >= 3, "{legend:?} {numbers:?}");
+        let mut left: Vec<_> = legend.iter().filter(|(_, p)| p.x < 900.).collect();
+        left.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+        let names: Vec<_> = left.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(names, ["window2", "window3", "window1"]);
+        assert!(left[2].1.y < one, "{left:?} over the curve at {one}");
+    }
+
     #[test]
     fn window_designer_release_workload_1_and_n_workers() {
         // Gate profile is release optimisation without LTO. Use isolated

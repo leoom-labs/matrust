@@ -1,9 +1,10 @@
 //! Regression model comparison. Every numerical result is computed by the same
 //! MATLAB script used for preview, workspace export and saved scripts.
 use super::{App, AppKind, Host, Outputs, Request, Runner, Snapshot, field, name_field, short};
+use crate::egui;
+use crate::response_plot::BoxZoom;
 use crate::theme::ThemedScrollArea;
 use crate::toolkits::{Action, AppStatus};
-use eframe::egui;
 use matrust::Array;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -315,8 +316,14 @@ fn parameter(text: &str, label: &str, min: f64, max: f64, integer: bool) -> Resu
         .parse()
         .map_err(|_| format!("Regression Learner: {label} must be a number"))?;
     if !n.is_finite() || n < min || n > max || (integer && n.fract() != 0.) {
+        // The smallest number stands for "above 0"; written out it has 300 zeros.
+        let range = if min == f64::MIN_POSITIVE {
+            format!("above 0, at most {max}")
+        } else {
+            format!("between {min} and {max}")
+        };
         return Err(format!(
-            "Regression Learner: {label} must be {}between {min} and {max}",
+            "Regression Learner: {label} must be {}{range}",
             if integer { "an integer " } else { "" }
         ));
     }
@@ -329,6 +336,9 @@ impl Spec {
     fn data(&self, ws: &Snapshot) -> Result<(String, String), String> {
         if !self.use_table {
             return Ok((expression(&self.x)?.into(), expression(&self.y)?.into()));
+        }
+        if self.table.is_empty() {
+            return Err("Regression Learner: choose a workspace table".into());
         }
         expression(&self.table)?;
         let columns = super::curve_fitter::table_columns(ws, &self.table);
@@ -375,8 +385,15 @@ impl Spec {
     }
 }
 
-/// The only numerical program builder. The local function isolates temporary
-/// names from workspace data; preprocessing is learnt separately in each fold.
+/// The local functions of the script; no output may have such a name.
+const HELPERS: [&str; 3] = [
+    "regressionLearnerRun",
+    "regressionLearnerPrepare",
+    "regressionLearnerRobust",
+];
+
+/// The script of Export and Generate script: one call that gives the outputs
+/// the user chose, then the functions that do the work.
 pub fn script_text(
     spec: &Spec,
     model: &ModelSpec,
@@ -384,15 +401,12 @@ pub fn script_text(
     model_name: &str,
     prediction_name: Option<&str>,
 ) -> Result<String, String> {
-    let (x, y) = spec.data(ws)?;
+    spec.data(ws)?;
     let inputs = spec.inputs();
     for name in std::iter::once(model_name).chain(prediction_name) {
         expression(name)?;
         if !matrust::files::valid_name(name)
-            || name.starts_with("rl_")
-            || name == "regressionLearnerRun"
-            || name == "regressionLearnerPrepare"
-            || name == "regressionLearnerRobust"
+            || HELPERS.contains(&name)
             || inputs.iter().any(|n| n == name)
         {
             return Err("Regression Learner: output names must be valid and distinct from input and helper names".into());
@@ -402,6 +416,52 @@ pub fn script_text(
     if prediction_name == Some(model_name) {
         return Err("Regression Learner: output names must differ".into());
     }
+    let outputs = match prediction_name {
+        Some(prediction_name) => format!("[{model_name}, {prediction_name}]"),
+        None => model_name.to_owned(),
+    };
+    program(spec, model, ws, &outputs, "")
+}
+
+/// The script of the preview: the same functions, whose third output holds the
+/// validation results that the app shows.
+pub fn preview_text(spec: &Spec, model: &ModelSpec, ws: &Snapshot) -> Result<String, String> {
+    program(
+        spec,
+        model,
+        ws,
+        "[rl_model, rl_predictions, rl_result]",
+        "rl_warning = lastwarn;\n\
+         rl_metrics = [rl_result.rmse rl_result.rsquared rl_result.mse rl_result.mae rl_result.seconds rl_result.dropped];\n\
+         rl_actual = rl_result.actual; rl_predicted = rl_result.predicted; rl_residual = rl_result.residual;\n\
+         rl_records = rl_result.records; rl_x = rl_result.X; rl_fold = rl_result.fold;\n",
+    )
+}
+fn probe_names() -> Vec<String> {
+    [
+        "rl_metrics",
+        "rl_actual",
+        "rl_predicted",
+        "rl_residual",
+        "rl_records",
+        "rl_x",
+        "rl_fold",
+        "rl_warning",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// The only numerical program builder. Local functions keep the temporary
+/// names out of the workspace; preprocessing is learnt separately in each fold.
+fn program(
+    spec: &Spec,
+    model: &ModelSpec,
+    ws: &Snapshot,
+    outputs: &str,
+    after: &str,
+) -> Result<String, String> {
+    let (x, y) = spec.data(ws)?;
     let seed = parameter(&spec.seed, "Seed", 0., u32::MAX as f64, true)?;
     let partition = match spec.validation {
         Validation::KFold => format!(
@@ -427,22 +487,10 @@ pub fn script_text(
     };
     let fit = model.fit_call("trainX", "y(trainRows)")?;
     let final_fit = model.fit_call("allX", "y")?;
-    let result_name = super::unused_name("rl_result", |n| {
-        ws.contains(n) || n == model_name || prediction_name == Some(n)
-    });
-    let predictions = super::unused_name("rl_predictions", |n| {
-        ws.contains(n) || n == model_name || prediction_name == Some(n)
-    });
     let mut code = format!(
-        "% {} — {}\n% Preprocessing uses training rows only. Holdout predictions are NaN outside the test set.\n[{model_name}, {predictions}, {result_name}] = regressionLearnerRun(({x}), ({y}));\n",
+        "% {} — {}\n% Preprocessing uses training rows only. Holdout predictions are NaN outside the test set.\n{outputs} = regressionLearnerRun(({x}), ({y}));\n{after}",
         model.preset.label(),
         spec.description()
-    );
-    if let Some(name) = prediction_name {
-        code += &format!("{name} = {predictions};\n");
-    }
-    code += &format!(
-        "figure; subplot(1,2,1); plot({result_name}.actual, {result_name}.predicted, 'o');\nhold on; plot({result_name}.actual, {result_name}.actual); hold off; xlabel('Actual'); ylabel('Predicted');\nsubplot(1,2,2); plot({result_name}.predicted, {result_name}.residual, 'o'); xlabel('Predicted'); ylabel('Residual');\n"
     );
     code += &format!(
         "function [trained, predictions, result] = regressionLearnerRun(X, y)\n\
@@ -475,6 +523,9 @@ pub fn script_text(
         trained.NumObservations = numel(y); trained.Validation = {};\n\
         result.seconds = toc; result.actual = actual; result.predicted = predicted; result.residual = residual;\n\
         result.X = X(valid,:); result.records = result.records(valid);\n\
+        figure; subplot(1,2,1); plot(actual, predicted, 'o'); hold on; plot(actual, actual); hold off;\n\
+        xlabel('Actual'); ylabel('Predicted'); title(sprintf('Validation RMSE %.5g', result.rmse));\n\
+        subplot(1,2,2); plot(predicted, residual, 'o'); xlabel('Predicted'); ylabel('Residual');\n\
         end\n\
         function [A, B, mu, scale, center, coefficients] = regressionLearnerPrepare(A, B)\n\
         mu = zeros(1,size(A,2)); scale = ones(1,size(A,2));\n",
@@ -539,6 +590,8 @@ pub struct FitResult {
     pub residual: Vec<f64>,
     pub records: Vec<f64>,
     pub x: Vec<Vec<f64>>,
+    /// The last warning of the fits.
+    pub warning: Option<String>,
 }
 fn numbers(outputs: &Outputs, name: &str) -> Result<Vec<f64>, String> {
     match outputs.get(name) {
@@ -571,6 +624,7 @@ impl FitResult {
             residual: numbers(outputs, "rl_residual")?,
             records: numbers(outputs, "rl_records")?,
             x,
+            warning: super::run_warning(outputs, "rl_warning"),
         })
     }
 }
@@ -615,6 +669,8 @@ pub struct ModelEntry {
     trained_spec: Option<Spec>,
     trained_model: Option<ModelSpec>,
     trained_inputs: BTreeMap<String, Array>,
+    /// Whether the data, the settings or the model changed since the training.
+    outdated: bool,
 }
 impl ModelEntry {
     pub fn new(preset: Preset) -> Self {
@@ -625,9 +681,38 @@ impl ModelEntry {
             trained_spec: None,
             trained_model: None,
             trained_inputs: BTreeMap::new(),
+            outdated: false,
         }
     }
+    /// The data variable that changed since the training.
+    fn changed_input(&self, ws: &Snapshot) -> Option<&str> {
+        self.trained_inputs
+            .iter()
+            .find(|(name, old)| !ws.get(name).is_some_and(|now| now.same_snapshot(old)))
+            .map(|(name, _)| name.as_str())
+    }
+    fn changed(&self, spec: &Spec, ws: &Snapshot) -> bool {
+        self.trained_spec.as_ref().is_some_and(|trained| {
+            trained != spec
+                || self.trained_model.as_ref() != Some(&self.model)
+                || self.changed_input(ws).is_some()
+        })
+    }
+    fn shown_status(&self) -> &str {
+        if self.outdated && self.status.starts_with(TRAINED) {
+            "Out of date"
+        } else {
+            &self.status
+        }
+    }
+    /// The call that fits the trained model, or the one that will.
+    fn call(&self) -> Option<String> {
+        let model = self.trained_model.as_ref().unwrap_or(&self.model);
+        model.fit_call("X", "y").ok()
+    }
 }
+const TRAINED: &str = "Trained";
+const TRAINED_WITH_WARNING: &str = "Trained with a warning";
 struct Job {
     index: usize,
     spec: Spec,
@@ -679,34 +764,6 @@ impl Default for RegressionLearner {
         }
     }
 }
-fn probe(
-    script: &str,
-    ws: &Snapshot,
-    model_name: &str,
-    prediction_name: Option<&str>,
-) -> (String, Vec<String>) {
-    let result = super::unused_name("rl_result", |n| {
-        ws.contains(n) || n == model_name || prediction_name == Some(n)
-    });
-    let code = format!(
-        "rl_metrics = [{result}.rmse {result}.rsquared {result}.mse {result}.mae {result}.seconds {result}.dropped];\nrl_actual = {result}.actual; rl_predicted = {result}.predicted; rl_residual = {result}.residual; rl_records = {result}.records; rl_x = {result}.X; rl_fold = {result}.fold;\n"
-    );
-    let (body, functions) = super::split_local_functions(script);
-    (
-        format!("{body}{code}{functions}"),
-        [
-            "rl_metrics",
-            "rl_actual",
-            "rl_predicted",
-            "rl_residual",
-            "rl_records",
-            "rl_x",
-            "rl_fold",
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-    )
-}
 impl RegressionLearner {
     pub fn running(&self) -> bool {
         self.active.is_some() || !self.queue.is_empty() || self.runner.running()
@@ -733,23 +790,13 @@ impl RegressionLearner {
         } else {
             vec![self.selected]
         };
-        let prediction_name = self
-            .export_predictions
-            .then_some(self.prediction_name.as_str());
         for index in ids {
             let Some(entry) = self.models.get_mut(index) else {
                 continue;
             };
-            match script_text(
-                &self.spec,
-                &entry.model,
-                ws,
-                &self.model_name,
-                prediction_name,
-            ) {
-                Ok(script) => {
+            match preview_text(&self.spec, &entry.model, ws) {
+                Ok(code) => {
                     self.serial += 1;
-                    let (code, outputs) = probe(&script, ws, &self.model_name, prediction_name);
                     entry.status = "Queued".into();
                     self.queue.push_back(Job {
                         index,
@@ -760,7 +807,7 @@ impl RegressionLearner {
                             key: self.serial,
                             inputs: inputs.iter().map(|(n, a)| (n.clone(), a.clone())).collect(),
                             code,
-                            outputs,
+                            outputs: probe_names(),
                         },
                     });
                 }
@@ -793,12 +840,19 @@ impl RegressionLearner {
                 Ok(result) => {
                     let dropped = result.dropped;
                     let retained = result.folds.len();
+                    let warned = result.warning.is_some();
                     entry.result = Some(result);
                     entry.trained_spec = Some(job.spec);
                     entry.trained_model = Some(job.model);
                     entry.trained_inputs = job.inputs;
-                    entry.status =
-                        format!("Trained · {retained} rows · {dropped} missing responses dropped");
+                    let trained = if warned {
+                        TRAINED_WITH_WARNING
+                    } else {
+                        TRAINED
+                    };
+                    entry.status = format!(
+                        "{trained} · {retained} rows · {dropped} missing responses dropped"
+                    );
                     if !self.error {
                         self.message = entry.status.clone();
                     }
@@ -869,22 +923,21 @@ impl RegressionLearner {
     fn selected_result(&self) -> Option<&FitResult> {
         self.models.get(self.selected)?.result.as_ref()
     }
-    fn export_current(&self, ws: &Snapshot) -> Result<(), String> {
-        let entry = self
-            .models
-            .get(self.selected)
-            .ok_or("Regression Learner: select a model")?;
+    /// The warning that came with the shown result.
+    fn warning(&self) -> Option<&str> {
+        self.selected_result()?.warning.as_deref()
+    }
+    /// What to do before there is a model to export. A request, not an error.
+    fn request(&self, ws: &Snapshot) -> Option<String> {
+        let Some(entry) = self.models.get(self.selected) else {
+            return Some("Add a model, then train it".into());
+        };
         if entry.result.is_none() || entry.trained_spec.is_none() || entry.trained_model.is_none() {
-            return Err("Regression Learner: train the selected model first".into());
+            return Some("Train the selected model".into());
         }
-        for (name, old) in &entry.trained_inputs {
-            if !ws.get(name).is_some_and(|now| now.same_snapshot(old)) {
-                return Err(format!(
-                    "Regression Learner: {name} changed; retrain before exporting"
-                ));
-            }
-        }
-        Ok(())
+        entry
+            .changed_input(ws)
+            .map(|name| format!("{name} changed. Train again before exporting"))
     }
 }
 
@@ -893,7 +946,9 @@ impl App for RegressionLearner {
         AppKind::RegressionLearner
     }
     fn script(&self, ws: &Snapshot) -> Result<String, String> {
-        self.export_current(ws)?;
+        if let Some(request) = self.request(ws) {
+            return Err(request);
+        }
         let entry = &self.models[self.selected];
         script_text(
             entry.trained_spec.as_ref().unwrap(),
@@ -911,20 +966,21 @@ impl App for RegressionLearner {
             .unwrap_or(&self.spec)
             .inputs()
     }
-    fn probe(&self, ws: &Snapshot) -> (String, Vec<String>) {
-        let Ok(script) = self.script(ws) else {
-            return (String::new(), Vec::new());
-        };
-        let (code, outputs) = probe(
-            &script,
+    fn execution_script(&self, ws: &Snapshot) -> Result<String, String> {
+        self.script(ws)?;
+        let entry = &self.models[self.selected];
+        preview_text(
+            entry.trained_spec.as_ref().unwrap(),
+            entry.trained_model.as_ref().unwrap(),
             ws,
-            &self.model_name,
-            self.export_predictions
-                .then_some(self.prediction_name.as_str()),
-        );
-        let (body, _) = super::split_local_functions(&code);
-        let (original, _) = super::split_local_functions(&script);
-        (body[original.len()..].into(), outputs)
+        )
+    }
+    /// Only the preview reads the helper values; Export leaves the chosen names.
+    fn export_code(&self, ws: &Snapshot) -> Result<String, String> {
+        self.script(ws)
+    }
+    fn probe(&self, _ws: &Snapshot) -> (String, Vec<String>) {
+        (String::new(), probe_names())
     }
     fn receive(&mut self, outputs: &Outputs) -> Result<(), String> {
         let result = FitResult::from_outputs(outputs)?;
@@ -938,24 +994,30 @@ impl App for RegressionLearner {
         ui.add_enabled_ui(!running, |ui| {
             ui.checkbox(&mut self.spec.use_table, "Use workspace table");
             if self.spec.use_table {
+                let tables: Vec<_> = super::curve_fitter::tables(ws)
+                    .into_iter()
+                    .map(|(n, _)| n)
+                    .collect();
+                super::take_only(&mut self.spec.table, tables.iter());
+                let shown = super::table_choice(&self.spec.table, tables.is_empty()).to_owned();
                 picker(
                     ui,
                     "rl_table",
                     "Table",
+                    &shown,
                     &mut self.spec.table,
-                    &super::curve_fitter::tables(ws)
-                        .into_iter()
-                        .map(|(n, _)| n)
-                        .collect::<Vec<_>>(),
+                    &tables,
                 );
                 let columns = super::curve_fitter::table_columns(ws, &self.spec.table)
                     .into_iter()
                     .map(|(n, _)| n)
                     .collect::<Vec<_>>();
+                let shown = super::choice(&self.spec.response).to_owned();
                 picker(
                     ui,
                     "rl_response",
                     "Response",
+                    &shown,
                     &mut self.spec.response,
                     &columns,
                 );
@@ -1154,7 +1216,7 @@ impl App for RegressionLearner {
                                 {
                                     ui.label(value);
                                 }
-                                ui.label(&entry.status);
+                                ui.label(entry.shown_status());
                                 ui.end_row();
                             }
                         });
@@ -1223,19 +1285,20 @@ impl App for RegressionLearner {
             } else {
                 &choices[*axis]
             };
-            let ylabel = if self.view == View::Residuals {
-                "Residual"
-            } else {
-                "Response"
+            let ylabel = match self.view {
+                View::Residuals => "Residual",
+                View::PredictedActual => "Predicted",
+                _ => "Response",
             };
-            egui_plot::Plot::new("rl_validation_plot")
+            let legend = super::ChartLegend::new(ui, "rl_validation");
+            let chart_shown = crate::response_plot::new_plot("rl_validation_plot")
                 .height(ui.available_height().max(160.))
                 .allow_scroll(false)
                 .show_background(false)
                 .x_axis_label(xlabel)
                 .y_axis_label(ylabel)
-                .legend(egui_plot::Legend::default())
-                .show(ui, |plot| {
+                .legend(legend.place())
+                .show_box_zoom(ui, |plot| {
                     plot.points(
                         egui_plot::Points::new(
                             if self.view == View::Residuals {
@@ -1271,6 +1334,7 @@ impl App for RegressionLearner {
                         plot.hline(egui_plot::HLine::new("Zero", 0.).color(p.text_muted));
                     }
                 });
+            legend.settle(ui, &chart_shown.transform);
         }
     }
     fn results(&self) -> Vec<(&'static str, String)> {
@@ -1300,18 +1364,16 @@ impl App for RegressionLearner {
                     .as_ref()
                     .map_or_else(String::new, Spec::description),
             ),
-            (
-                "Hyperparameters",
-                entry
-                    .trained_model
-                    .as_ref()
-                    .unwrap_or(&entry.model)
-                    .fit_call("X", "y")
-                    .unwrap_or_default(),
-            ),
         ]
     }
     fn names_ui(&mut self, ui: &mut egui::Ui, ws: &Snapshot) {
+        // Over the whole width: beside a label the call broke inside words.
+        if self.selected_result().is_some()
+            && let Some(call) = self.models[self.selected].call()
+        {
+            crate::tokens::helper(ui, call);
+            ui.add_space(crate::tokens::L);
+        }
         name_field(ui, "Trained model", &mut self.model_name, ws);
         ui.checkbox(
             &mut self.export_predictions,
@@ -1324,7 +1386,12 @@ impl App for RegressionLearner {
             ui,
             "Exports a model fitted on every retained row, with a predictFcn that applies its preprocessing.",
         );
-        super::expression_message(ui, self.script(ws).map(|_| ()));
+        match self.request(ws) {
+            Some(request) => {
+                crate::tokens::helper(ui, request);
+            }
+            None => super::expression_message(ui, self.script(ws).map(|_| ())),
+        }
     }
     fn exported(&self, _ws: &Snapshot) -> Vec<String> {
         let mut names = vec![self.model_name.clone()];
@@ -1346,14 +1413,17 @@ fn text_field(ui: &mut egui::Ui, label: &str, text: &mut String) {
         super::expression_message(ui, expression(text).map(|_| ()));
     });
 }
-fn picker(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, options: &[String]) {
+fn picker(
+    ui: &mut egui::Ui,
+    id: &str,
+    label: &str,
+    shown: &str,
+    value: &mut String,
+    options: &[String],
+) {
     field(ui, label, |ui| {
         egui::ComboBox::from_id_salt(id)
-            .selected_text(if value.is_empty() {
-                "Choose a variable"
-            } else {
-                value.as_str()
-            })
+            .selected_text(shown)
             .show_ui(ui, |ui| {
                 for name in options {
                     ui.selectable_value(value, name.clone(), name);
@@ -1369,6 +1439,10 @@ pub(crate) fn show(
     action: &mut Option<Action>,
 ) {
     host.app.poll(ui.ctx());
+    host.publish(ui, ws, busy);
+    for entry in &mut host.app.models {
+        entry.outdated = entry.changed(&host.app.spec, ws);
+    }
     let ready = !busy && !host.saving && !host.app.running() && host.app.script(ws).is_ok();
     let mut clicked = None;
     super::three_areas(
@@ -1380,6 +1454,9 @@ pub(crate) fn show(
             super::Area::Main => host.app.main_ui(ui),
             super::Area::Output => {
                 super::result_block(ui, &host.app.results());
+                if let Some(warning) = host.app.warning() {
+                    super::warning_line(ui, warning);
+                }
                 ui.add_space(crate::tokens::M);
                 host.app.names_ui(ui, ws);
                 clicked = super::output_buttons(ui, ready);
@@ -1412,7 +1489,7 @@ pub(crate) fn status(host: &Host<RegressionLearner>) -> (String, AppStatus) {
     }
     (
         app.message.clone(),
-        if app.selected_result().is_some() {
+        if app.selected_result().is_some_and(|r| r.warning.is_none()) {
             AppStatus::Success
         } else {
             AppStatus::Plain

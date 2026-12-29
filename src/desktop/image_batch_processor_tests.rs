@@ -5,7 +5,7 @@
 mod image_batch_processor_tests {
     use super::*;
     use apps::image_batch_processor::{
-        Function, ImageBatchProcessor, Returns, Status, contained_target,
+        Function, ImageBatchProcessor, Returns, Status, contained_target, duration,
     };
     use apps::{AppKind, Snapshot};
     use std::path::Path;
@@ -710,5 +710,227 @@ mod image_batch_processor_tests {
                 desktop.close_tool_tab(Tool::App(kind));
             }
         }
+    }
+
+    #[test]
+    fn image_batch_processor_times_are_short() {
+        for (seconds, text) in [
+            (0., "<0.1 ms"),
+            (2.5449e-4, "0.3 ms"),
+            (0.00994, "9.9 ms"),
+            (0.00996, "10 ms"),
+            (0.63629, "636 ms"),
+            (0.9996, "1.00 s"),
+            (2.5449, "2.54 s"),
+            (9.996, "10.0 s"),
+            (83.27, "83.3 s"),
+        ] {
+            assert_eq!(duration(seconds), text);
+        }
+    }
+
+    #[test]
+    fn image_batch_processor_a_cut_off_file_is_ok_with_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, output) = (dir.path().join("in"), dir.path().join("out"));
+        std::fs::create_dir(&input).unwrap();
+        let whole = input.join("a.jpg");
+        let mut engine = matrust::Engine::default();
+        let code = format!("{} imwrite(imresize(rgb, 8), '{}');", rgb_code(3), path(&whole));
+        engine.execute(&code).unwrap();
+        let bytes = std::fs::read(&whole).unwrap();
+        std::fs::write(input.join("b.jpg"), &bytes[..bytes.len() * 3 / 4]).unwrap();
+        let ws = Snapshot::default();
+        let ctx = egui::Context::default();
+        let mut app = batch(&input, &output);
+        listed(&mut app, &ctx, &ws, 2);
+        run_all(&mut app, &ctx, &ws);
+        assert_eq!(app.counts(), (2, 0, 0), "{:?}", app.status());
+        assert_eq!(app.files[0].warning, None);
+        let warning = app.files[1].warning.as_deref().unwrap();
+        assert!(warning.contains("ends before"), "{warning}");
+        assert!(app.status().0.contains("2 ok (1 with a warning)"), "{:?}", app.status());
+        assert!(output.join("b.jpg").is_file());
+    }
+
+    #[test]
+    fn image_batch_processor_asks_for_the_function_name_without_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in");
+        std::fs::create_dir(&input).unwrap();
+        images(&input, false);
+        let ctx = egui::Context::default();
+        let mut desktop = Workspace::with_context(ctx.clone(), true);
+        desktop
+            .toolkits
+            .open_tool(Tool::App(AppKind::ImageBatchProcessor));
+        desktop.toolkits.apps.batch = batch(&input, &dir.path().join("out"));
+        desktop.toolkits.apps.batch.function = Function::Named;
+        let settled = |desktop: &mut Workspace| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let output = frame_at(desktop, &ctx, egui::vec2(1536., 787.), vec![]);
+                let app = &desktop.toolkits.apps.batch;
+                if app.files.len() == 5 && !app.listing_running() {
+                    return (app_framework_tests::red_texts(&ctx, &output), app.status());
+                }
+                assert!(Instant::now() < deadline, "{:?}", app.status());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let (red, status) = settled(&mut desktop);
+        assert_eq!(red, [""; 0]);
+        assert!(status.0.contains("enter a function name"), "{}", status.0);
+        assert_eq!(status.1, toolkits::AppStatus::Plain);
+        // A wrong name is a mistake.
+        desktop.toolkits.apps.batch.name = "two words".into();
+        let (red, status) = settled(&mut desktop);
+        assert!(!red.is_empty());
+        assert_eq!(status.1, toolkits::AppStatus::Error);
+    }
+
+    #[test]
+    fn image_batch_processor_window_follows_the_run_and_changed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, output) = (dir.path().join("in"), dir.path().join("out"));
+        std::fs::create_dir(&input).unwrap();
+        images(&input, false);
+        for k in 1..=12 {
+            let from = input.join(format!("img{}.png", k % 5 + 1));
+            std::fs::copy(from, input.join(format!("plate-{k:02}.png"))).unwrap();
+        }
+        for k in 1..=5 {
+            std::fs::remove_file(input.join(format!("img{k}.png"))).unwrap();
+        }
+        std::fs::write(dir.path().join("both_fn.m"), BOTH).unwrap();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1536., 787.);
+        let mut desktop = Workspace::with_context(ctx.clone(), true);
+        assert!(desktop.change_folder(dir.path().to_owned()));
+        desktop
+            .toolkits
+            .open_tool(Tool::App(AppKind::ImageBatchProcessor));
+        let app = &mut desktop.toolkits.apps.batch;
+        app.input = input.to_string_lossy().into_owned();
+        app.output = output.to_string_lossy().into_owned();
+        app.function = Function::Named;
+        app.name = "both_fn".into();
+        app.returns = Returns::Both;
+        let wait = |desktop: &mut Workspace, done: &dyn Fn(&Workspace) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let output = frame_at(desktop, &ctx, size, vec![]);
+                if done(desktop) {
+                    return output;
+                }
+                let status = desktop.toolkits.apps.batch.status();
+                assert!(Instant::now() < deadline, "{status:?}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let listed = |desktop: &Workspace, name: &str| {
+            let entries = desktop.entries.iter();
+            entries.map(|e| &e.name).any(|n| n.trim_end_matches('/') == name)
+        };
+        wait(&mut desktop, &|d| {
+            d.toolkits.apps.batch.files.len() == 12 && listed(d, "in")
+        });
+        assert!(!listed(&desktop, "out"));
+        desktop.toolkits.apps.batch.run_all();
+        wait(&mut desktop, &|d| !d.toolkits.apps.batch.running());
+        assert_eq!(desktop.toolkits.apps.batch.counts(), (12, 0, 0));
+        // The Files panel shows the new output folder by itself.
+        wait(&mut desktop, &|d| listed(d, "out"));
+
+        // Every file name in the results table is whole, and the list scrolls
+        // down to the last one.
+        let left = size.x - 280.;
+        let names = |output: &egui::FullOutput| -> Vec<String> {
+            let texts = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => {
+                    let middle = t.pos + t.galley.size() * 0.5;
+                    let shown = t.pos.x > left && s.clip_rect.contains(middle);
+                    (shown && !t.galley.elided).then(|| t.galley.text().to_owned())
+                }
+                _ => None,
+            });
+            texts.filter(|t| t.starts_with("plate-")).collect()
+        };
+        let output = wait(&mut desktop, &|d| {
+            !d.toolkits.apps.batch.thumbs_running()
+        });
+        let first = names(&output);
+        assert!(first.len() >= 8, "{first:?}");
+        assert_eq!(first[..2], ["plate-01.png", "plate-02.png"]);
+        let table = output
+            .shapes
+            .iter()
+            .filter(|s| s.clip_rect.left() >= left)
+            .find_map(|s| text_position(&s.shape, "plate-04.png"))
+            .unwrap();
+        frame_at(
+            &mut desktop,
+            &ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(table),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -2000.),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let mut last = Vec::new();
+        for _ in 0..60 {
+            last = names(&frame_at(&mut desktop, &ctx, size, vec![]));
+            if last.iter().any(|n| n == "plate-12.png") {
+                break;
+            }
+        }
+        assert_eq!(last.last().unwrap(), "plate-12.png");
+
+        // A changed file is pending again after Refresh list; the others keep
+        // their results, and the next run takes only that file.
+        let ten = std::fs::read(input.join("plate-10.png")).unwrap();
+        std::fs::write(input.join("plate-02.png"), ten).unwrap();
+        app_framework_tests::click_left(&mut desktop, &ctx, size, "Refresh list");
+        wait(&mut desktop, &|d| {
+            d.toolkits.apps.batch.files[1].status == Status::Pending
+        });
+        let app = &mut desktop.toolkits.apps.batch;
+        assert_eq!(app.counts(), (11, 0, 1));
+        assert!(app.files[1].values.is_empty() && app.files[1].seconds.is_none());
+        assert!(!app.table().files.iter().any(|f| f == "plate-02.png"));
+        let tenth = app.files[9].values.clone();
+        app.run_all();
+        wait(&mut desktop, &|d| !d.toolkits.apps.batch.running());
+        let app = &desktop.toolkits.apps.batch;
+        assert_eq!((app.skipped, app.counts()), (11, (12, 0, 0)));
+        assert_eq!(app.files[1].values, tenth);
+
+        // The preview says what is wrong with a file, not where in the app's
+        // own script.
+        std::fs::write(input.join("zz_corrupt.png"), b"not a png file").unwrap();
+        app_framework_tests::click_left(&mut desktop, &ctx, size, "Refresh list");
+        wait(&mut desktop, &|d| d.toolkits.apps.batch.files.len() == 13);
+        desktop.toolkits.apps.batch.selected = Some(12);
+        let preview = |output: &egui::FullOutput| {
+            let mut texts = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            });
+            texts.find(|t| t.starts_with("Preview: "))
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let message = loop {
+            if let Some(message) = preview(&frame_at(&mut desktop, &ctx, size, vec![])) {
+                break message;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(!message.contains("Line "), "{message}");
     }
 }

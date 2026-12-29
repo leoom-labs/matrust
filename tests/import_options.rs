@@ -860,3 +860,369 @@ fn row_times_omitted_by_import_error_rule_is_an_error() {
         "omitted",
     );
 }
+
+#[test]
+fn variable_descriptions_come_from_a_line_or_a_sheet_range() {
+    let (mut e, dir) = engine();
+    fs::write(
+        dir.path().join("d.csv"),
+        "a,b,c\ndescA,,descC\n1,2,3\n4,5,6\n",
+    )
+    .unwrap();
+    run(
+        &mut e,
+        "o = detectImportOptions('d.csv'); o.VariableDescriptionsLine = 2; o.DataLines = [3 Inf]; o = setvartype(o, 'double'); T = readtable('d.csv', o);",
+    );
+    check(
+        &mut e,
+        "isequal(T.Properties.VariableDescriptions, {'descA', '', 'descC'}) && isequal(T.a, [1; 4])",
+    );
+    // Descriptions follow their variable through the selection.
+    run(
+        &mut e,
+        "o.SelectedVariableNames = {'c', 'a'}; T = readtable('d.csv', o);",
+    );
+    check(
+        &mut e,
+        "isequal(T.Properties.VariableDescriptions, {'descC', 'descA'})",
+    );
+    // As a detection option the line is neither names nor data.
+    run(
+        &mut e,
+        "o = detectImportOptions('d.csv', 'VariableDescriptionsLine', 2);",
+    );
+    check(
+        &mut e,
+        "o.VariableDescriptionsLine == 2 && isequal(o.DataLines, [3 Inf]) && isequal(o.VariableTypes, {'double', 'double', 'double'})",
+    );
+    run(
+        &mut e,
+        "T = readtable('d.csv', 'VariableDescriptionsLine', 2);",
+    );
+    check(
+        &mut e,
+        "isequal(T{:, :}, [1 2 3; 4 5 6]) && strcmp(T.Properties.VariableDescriptions{3}, 'descC')",
+    );
+    // No descriptions line: the property stays empty.
+    run(
+        &mut e,
+        "T = readtable('long.csv', detectImportOptions('long.csv'));",
+    );
+    check(&mut e, "isempty(T.Properties.VariableDescriptions)");
+    run(
+        &mut e,
+        "writetable(table({'descA'; '1'; '2'}, {'descB'; '3'; '4'}, 'VariableNames', {'a', 'b'}), 'desc.xlsx'); o = detectImportOptions('desc.xlsx'); o.VariableDescriptionsRange = 'A2:B2'; o.DataRange = 'A3:B4'; o = setvartype(o, 'double'); T = readtable('desc.xlsx', o);",
+    );
+    check(
+        &mut e,
+        "isequal(T.Properties.VariableDescriptions, {'descA', 'descB'}) && isequal(T{:, :}, [1 3; 2 4])",
+    );
+    // A whole row lines up with the data's columns.
+    run(
+        &mut e,
+        "o = detectImportOptions('desc.xlsx', 'Range', 'B1:B4'); o.VariableDescriptionsRange = '2:2'; o.DataRange = 'B3:B4'; o = setvartype(o, 'double'); T = readtable('desc.xlsx', o);",
+    );
+    check(
+        &mut e,
+        "isequal(T.Properties.VariableDescriptions, {'descB'}) && isequal(T{:, 1}, [3; 4])",
+    );
+    fails(
+        &mut e,
+        "detectImportOptions('desc.xlsx', 'VariableDescriptionsLine', 2)",
+        "text files only",
+    );
+}
+
+#[test]
+fn line_ending_splits_the_records() {
+    let (mut e, dir) = engine();
+    fs::write(dir.path().join("pipe.csv"), "a,b|1,2|3,4|").unwrap();
+    fs::write(dir.path().join("pipe_nl.csv"), "a,b|1,2|3,4|\n").unwrap();
+    fs::write(dir.path().join("pipe_quote.csv"), "s,n|\"x|y\",1|z,2|").unwrap();
+    fs::write(dir.path().join("mixed.csv"), "a,b\r\n1,2\n3,4\r5,6\r\n").unwrap();
+    // Set on existing options.
+    run(
+        &mut e,
+        "o = detectImportOptions('pipe.csv'); o.LineEnding = {'|'}; T = readtable('pipe.csv', o);",
+    );
+    check(&mut e, "isequal(o.LineEnding, {'|'}) && height(T) == 3");
+    // Given to detection, names, types and data follow; a last newline is
+    // not a row.
+    for file in ["pipe.csv", "pipe_nl.csv"] {
+        run(
+            &mut e,
+            &format!(
+                "o = detectImportOptions('{file}', 'LineEnding', '|'); T = readtable('{file}', o);"
+            ),
+        );
+        check(
+            &mut e,
+            "isequal(o.VariableNames, {'a', 'b'}) && isequal(o.DataLines, [2 Inf]) && isequal(o.Delimiter, {','})",
+        );
+        check(&mut e, "isequal(T{:, :}, [1 2; 3 4])");
+    }
+    run(&mut e, "T = readtable('pipe.csv', 'LineEnding', '|');");
+    check(&mut e, "isequal(T.b, [2; 4])");
+    // Absent alternatives and overlapping Unicode record separators.
+    fs::write(dir.path().join("multi.csv"), "a,b§§1,2§3,4§§").unwrap();
+    run(
+        &mut e,
+        "T = readtable('multi.csv', 'LineEnding', {'§', '§§', '~'});",
+    );
+    check(&mut e, "isequal(T{:, :}, [1 2; 3 4])");
+    // Inside quotes the ending is text.
+    run(
+        &mut e,
+        "T = readtable('pipe_quote.csv', 'LineEnding', '|');",
+    );
+    check(&mut e, "isequal(T.s, {'x|y'; 'z'}) && isequal(T.n, [1; 2])");
+    // The usual endings, mixed in one file.
+    run(
+        &mut e,
+        "T = readtable('mixed.csv', detectImportOptions('mixed.csv'));",
+    );
+    check(&mut e, "isequal(T{:, :}, [1 2; 3 4; 5 6])");
+    run(
+        &mut e,
+        "o = detectImportOptions('pipe.csv'); o.LineEnding = '|'; o.Delimiter = '|';",
+    );
+    fails(
+        &mut e,
+        "readtable('pipe.csv', o)",
+        "both a LineEnding and a Delimiter",
+    );
+    fails(&mut e, "o.LineEnding = '';", "LineEnding cannot be empty");
+}
+
+#[test]
+fn extra_columns_follow_selected_variables_in_readmatrix_and_readcell() {
+    let (mut e, dir) = engine();
+    fs::write(dir.path().join("extra.csv"), "a,b\n1,2\n3,4,5\n").unwrap();
+    run(&mut e, "o = detectImportOptions('extra.csv');");
+    check(
+        &mut e,
+        "isequaln(readmatrix('extra.csv', o), [1 2 NaN; 3 4 5])",
+    );
+    // ExtraVar1 is text in readtable and readcell, numeric in readmatrix.
+    check(
+        &mut e,
+        "isequal(readcell('extra.csv', o), {1, 2, ''; 3, 4, '5'})",
+    );
+    run(
+        &mut e,
+        "o.SelectedVariableNames = {'b'}; M = readmatrix('extra.csv', o, 'OutputType', 'single');",
+    );
+    check(
+        &mut e,
+        "isa(M, 'single') && isequaln(double(M), [2 NaN; 4 5])",
+    );
+    check(
+        &mut e,
+        "isequal(readmatrix('extra.csv', o, 'OutputType', 'logical'), logical([1 0; 1 1]))",
+    );
+    fs::write(dir.path().join("text.csv"), "a,b\n1,2,\"x,y\",z\n3,4\n").unwrap();
+    check(
+        &mut e,
+        "isequal(readcell('text.csv', o), {2, 'x,y', 'z'; 4, '', ''})",
+    );
+    run(&mut e, "o.ExtraColumnsRule = 'ignore';");
+    check(&mut e, "isequal(readmatrix('extra.csv', o), [2; 4])");
+    check(&mut e, "isequal(readcell('extra.csv', o), {2; 4})");
+    run(&mut e, "o.ExtraColumnsRule = 'error';");
+    for reader in ["readmatrix", "readcell"] {
+        fails(
+            &mut e,
+            &format!("{reader}('extra.csv', o)"),
+            "ExtraColumnsRule is 'error'",
+        );
+    }
+}
+
+#[test]
+fn extra_columns_wrap_onto_new_rows() {
+    let (mut e, dir) = engine();
+    fs::write(dir.path().join("extra.csv"), "a,b\n1,2\n3,4,5\n").unwrap();
+    let wide: Vec<String> = (1..=40).map(|k| k.to_string()).collect();
+    fs::write(
+        dir.path().join("wide.csv"),
+        format!("a,b\n{}\n", wide.join(",")),
+    )
+    .unwrap();
+    run(
+        &mut e,
+        "o = detectImportOptions('extra.csv'); o.ExtraColumnsRule = 'wrap'; T = readtable('extra.csv', o);",
+    );
+    check(
+        &mut e,
+        "isequal(T.Properties.VariableNames, {'a', 'b'}) && isequaln(T{:, :}, [1 2; 3 4; 5 NaN])",
+    );
+    check(
+        &mut e,
+        "isequaln(readmatrix('extra.csv', o), [1 2; 3 4; 5 NaN])",
+    );
+    run(&mut e, "C = readcell('extra.csv', o);");
+    check(&mut e, "isequal(size(C), [3 2]) && C{3, 1} == 5");
+    // One long line gives many rows; preview still stops at 8.
+    check(
+        &mut e,
+        "isequal(readmatrix('wide.csv', o), reshape(1:40, 2, 20)')",
+    );
+    check(&mut e, "height(preview('wide.csv', o)) == 8");
+}
+
+#[test]
+fn read_row_names_applies_to_spreadsheet_options() {
+    let (mut e, _dir) = engine();
+    run(
+        &mut e,
+        "writetable(table({'r1'; 'r2'}, [10; 20], [3; 4], 'VariableNames', {'ID', 'Val', 'W'}), 'rn.xlsx'); o = detectImportOptions('rn.xlsx'); T = readtable('rn.xlsx', o, 'ReadRowNames', true);",
+    );
+    check(
+        &mut e,
+        "isequal(T.Properties.RowNames, {'r1'; 'r2'}) && isequal(T.Properties.VariableNames, {'Val', 'W'}) && T{'r2', 'Val'} == 20",
+    );
+    // The options object itself is unchanged.
+    check(
+        &mut e,
+        "isempty(o.RowNamesRange) && width(readtable('rn.xlsx', o)) == 3",
+    );
+    // A RowNamesRange already set is used; false reads no row names.
+    run(
+        &mut e,
+        "o = detectImportOptions('rn.xlsx', 'Range', 'B1:C3'); o.RowNamesRange = 'A2:A3'; T = readtable('rn.xlsx', o, 'ReadRowNames', true); U = readtable('rn.xlsx', o, 'ReadRowNames', false);",
+    );
+    check(
+        &mut e,
+        "isequal(T.Properties.RowNames, {'r1'; 'r2'}) && width(T) == 2",
+    );
+    check(&mut e, "isempty(U.Properties.RowNames) && width(U) == 2");
+}
+
+#[test]
+fn datetime_format_defaultdate_shows_the_date_only() {
+    let (mut e, dir) = engine();
+    fs::write(
+        dir.path().join("ts.csv"),
+        "t,y\n2024-01-15 08:30:45,1\n2024-02-20 14:15:00,2\n",
+    )
+    .unwrap();
+    run(
+        &mut e,
+        "o = detectImportOptions('ts.csv'); T = readtable('ts.csv', setvaropts(o, 't', 'DatetimeFormat', 'defaultdate')); D = readtable('ts.csv', setvaropts(o, 't', 'DatetimeFormat', 'default'));",
+    );
+    // Only the display changes: the time of day is kept.
+    check(
+        &mut e,
+        "strcmp(T.t.Format, 'dd-MMM-yyyy') && isequal(hour(T.t), [8; 14]) && isequal(T.t, D.t)",
+    );
+    check(&mut e, "strcmp(D.t.Format, 'dd-MMM-yyyy HH:mm:ss')");
+}
+
+#[test]
+fn duration_separators_apply_with_and_without_an_input_format() {
+    let (mut e, dir) = engine();
+    fs::write(
+        dir.path().join("dot.csv"),
+        "d;y\n01.02.03;1\n-00.00.10;2\n00:00:10;3\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("comma.csv"), "d;y\n01.02.03,5;1\n").unwrap();
+    fs::write(dir.path().join("same.csv"), "d;y\n01.02.03.500;1\n").unwrap();
+    let options = |file: &str, rest: &str| {
+        format!(
+            "o = setvartype(detectImportOptions('{file}', 'Delimiter', ';'), 'd', 'duration'); T = readtable('{file}', setvaropts(o, 'd', 'FieldSeparator', '.'{rest}));"
+        )
+    };
+    // Text with another separator is an import error.
+    for rest in ["", ", 'InputFormat', 'hh:mm:ss'"] {
+        run(&mut e, &options("dot.csv", rest));
+        check(&mut e, "isequaln(seconds(T.d), [3723; -10; NaN])");
+    }
+    for rest in ["", ", 'InputFormat', 'hh:mm:ss.S'"] {
+        run(
+            &mut e,
+            &options("comma.csv", &format!(", 'DecimalSeparator', ','{rest}")),
+        );
+        check(&mut e, "abs(seconds(T.d) - 3723.5) < 1e-9");
+    }
+    // One character for both: the format tells them apart.
+    run(
+        &mut e,
+        &options("same.csv", ", 'InputFormat', 'hh:mm:ss.SSS'"),
+    );
+    check(&mut e, "abs(seconds(T.d) - 3723.5) < 1e-9");
+}
+
+#[test]
+fn logical_text_must_be_a_listed_symbol() {
+    let (mut e, dir) = engine();
+    fs::write(
+        dir.path().join("lnum.csv"),
+        "f,id\nyes,1\nno,2\n2,3\n0,4\n1.0,5\n",
+    )
+    .unwrap();
+    run(
+        &mut e,
+        "o = setvartype(detectImportOptions('lnum.csv'), 'f', 'logical'); a = setvaropts(o, 'f', 'TrueSymbols', {'yes'}, 'FalseSymbols', {'no'}); a.ImportErrorRule = 'omitrow'; T = readtable('lnum.csv', a);",
+    );
+    check(
+        &mut e,
+        "isequal(T.id, [1; 2]) && isequal(T.f, logical([1; 0]))",
+    );
+    run(&mut e, "a.ImportErrorRule = 'error';");
+    fails(
+        &mut e,
+        "readtable('lnum.csv', a)",
+        "unable to convert '2' on line 4",
+    );
+    // The default symbols include '1' and '0', in any spelling of the number.
+    run(
+        &mut e,
+        "o.ImportErrorRule = 'omitrow'; T = readtable('lnum.csv', o);",
+    );
+    check(
+        &mut e,
+        "isequal(T.id, [4; 5]) && isequal(T.f, logical([0; 1]))",
+    );
+    // readmatrix's OutputType converts numbers, not symbols.
+    check(
+        &mut e,
+        "isequal(double(readmatrix('long.csv', detectImportOptions('long.csv'), 'OutputType', 'logical')), ones(12, 2))",
+    );
+}
+
+#[test]
+fn protected_categories_stay_protected_after_the_import() {
+    let (mut e, dir) = engine();
+    fs::write(dir.path().join("cat.csv"), "g,y\nlow,1\nhigh,2\n").unwrap();
+    run(
+        &mut e,
+        "o = setvartype(detectImportOptions('cat.csv'), 'g', 'categorical'); U = readtable('cat.csv', o);",
+    );
+    // With and without listed Categories.
+    for categories in ["'Categories', {'low', 'high'}, ", ""] {
+        run(
+            &mut e,
+            &format!(
+                "T = readtable('cat.csv', setvaropts(o, 'g', {categories}'Protected', true)); g = T.g;"
+            ),
+        );
+        fails(&mut e, "T.g(1) = 'new';", "protected categories");
+        fails(&mut e, "g(3) = 'new';", "protected categories");
+        // Indexing, reshaping and concatenation keep the protection.
+        fails(&mut e, "h = g(1:2)'; h(1) = 'new';", "protected categories");
+        fails(&mut e, "[g; categorical({'new'})]", "protected categories");
+        run(
+            &mut e,
+            "T.g(1) = 'high'; j = [g; categorical({'low'})]; g(2) = 'low';",
+        );
+        check(
+            &mut e,
+            "all(T.g == 'high') && all(g == 'low') && numel(j) == 3 && numel(categories(j)) == 2",
+        );
+        fails(&mut e, "j(1) = 'new';", "protected categories");
+    }
+    // Unprotected imports still take new categories.
+    run(&mut e, "U.g(1) = 'new';");
+    check(&mut e, "any(strcmp(categories(U.g), 'new'))");
+}

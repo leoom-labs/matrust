@@ -26,6 +26,9 @@ pub(super) struct BdCloseState {
     /// Main-window status text to apply right after `Workspace::receive` finishes a BD run
     /// (e.g. `"Stopped"` when the user pressed Stop, instead of `"Completed in ... ms"`).
     pub pending_status: Option<String>,
+    /// The error of a finished BD run, for the Command Window below the warnings
+    /// of the same run.
+    pub pending_error: Option<String>,
 }
 
 /// Legacy session model payload preserved until converted into the Registry.
@@ -521,7 +524,7 @@ impl Workspace {
                     }
                     self.toolkits
                         .bd
-                        .receive_save_snapshot(&model, snapshot, revision);
+                        .receive_save_snapshot(&model, *snapshot, revision);
                     self.recovery_dirty = true;
                 }
                 Ok(bd_view::BdSaveOutcome::Conflict(conflict)) => {
@@ -657,6 +660,8 @@ impl Workspace {
                             Some(t) => self.toolkits.select_tool(t),
                             None => self.toolkits.deselect_tool(),
                         }
+                        // Loaded in the background: the windows stay as they are.
+                        self.toolkits.raise_window = false;
                     }
                     self.status = outcome.status;
                     for w in warnings_for_console {
@@ -668,8 +673,12 @@ impl Workspace {
                     if was_legacy {
                         self.recovery_blocked = true;
                     }
-                    self.status = error.clone();
-                    self.console.push(error);
+                    self.status = error.lines().next().unwrap_or_default().into();
+                    self.console.push(format!("Error: {error}"));
+                    // Whoever chose the file in the window reads it there.
+                    if self.toolkits.bd.open {
+                        self.toolkits.bd.error = Some(error);
+                    }
                     self.toolkits.bd.note_revision(revision);
                 }
             }
@@ -684,7 +693,15 @@ impl Workspace {
             self.toolkits
                 .bd
                 .receive_run_finished(finished, err_text.as_deref(), revision);
-            if err_text.is_some() {
+            if let Some(err) = &err_text {
+                if run_error.is_none() {
+                    let err = bd_view::clean_tool_error(err);
+                    self.bd_close.pending_error = Some(if err.starts_with("Error") {
+                        err
+                    } else {
+                        format!("Error: {err}")
+                    });
+                }
                 self.bd_close.pending_status = Some("Run failed".into());
             } else if was_stopped {
                 self.bd_close.pending_status = Some("Stopped".into());
@@ -746,6 +763,10 @@ impl Workspace {
     pub(super) fn bd_advance(&mut self) {
         if let Some(st) = self.bd_close.pending_status.take() {
             self.status = st;
+        }
+        if let Some(error) = self.bd_close.pending_error.take() {
+            self.console.push(error);
+            self.console_rows.retain_output(&mut self.console);
         }
         if self.toolkits.bd.workspace_folder.as_deref() != Some(self.folder.as_path()) {
             self.toolkits.bd.workspace_folder = Some(self.folder.clone());
@@ -1161,7 +1182,7 @@ pub(super) fn perform_bd_save(
     let snapshot = engine.blocksim_snapshot(Some(&new_name), 0);
     Ok(bd_view::BdSaveOutcome::Saved {
         model: model.to_string(),
-        snapshot,
+        snapshot: Box::new(snapshot),
     })
 }
 
@@ -1401,7 +1422,7 @@ pub(super) fn sync_bd_versions(
 mod tests {
     use super::*;
 
-    fn finish(app: &mut Workspace) {
+    pub(super) fn finish(app: &mut Workspace) {
         let until = Instant::now() + Duration::from_secs(10);
         while app.busy && Instant::now() < until {
             app.receive();
@@ -1410,7 +1431,7 @@ mod tests {
         assert!(!app.busy, "{}", app.status);
     }
 
-    fn frame(app: &mut Workspace, ctx: &egui::Context) -> egui::FullOutput {
+    pub(super) fn frame(app: &mut Workspace, ctx: &egui::Context) -> egui::FullOutput {
         crate::headless::run(
             ctx,
             egui::RawInput {
@@ -1426,7 +1447,7 @@ mod tests {
 
     /// Runs `source` in the Command Window and lets the Block Diagram
     /// refresh (finish, frame, finish, frame).
-    fn command(app: &mut Workspace, ctx: &egui::Context, source: &str) {
+    pub(super) fn command(app: &mut Workspace, ctx: &egui::Context, source: &str) {
         app.run(source.into());
         finish(app);
         for _ in 0..3 {
@@ -1695,7 +1716,7 @@ mod tests {
         );
     }
 
-    fn pump(app: &mut Workspace, ctx: &egui::Context) {
+    pub(super) fn pump(app: &mut Workspace, ctx: &egui::Context) {
         for _ in 0..4 {
             frame(app, ctx);
             finish(app);
@@ -2239,14 +2260,17 @@ mod tests {
             "status line must not repeat run error: {}",
             app.toolkits.bd.status()
         );
+        // The Command Window has the message once, without the position of
+        // the hidden command.
         assert!(
             !app.console
                 .iter()
-                .any(|line| line.contains("Line 1, column 1:")
-                    || (line.contains("Error:") && line.contains("StopTime"))),
-            "failed toolbar Run must not echo raw error to Command Window: {:?}",
+                .any(|line| line.contains("Line 1, column 1")),
+            "{:?}",
             app.console
         );
+        let lines = app.console.iter().filter(|l| l.contains("StopTime"));
+        assert_eq!(lines.count(), 1, "{:?}", app.console);
         assert_eq!(app.toolkits.bd.run.status_text(), "stopped");
     }
 
@@ -4500,6 +4524,7 @@ out = sim(m);
         assert_eq!(
             untitled_filters,
             &[
+                ("Models (.mrsim, .slx)", &["mrsim", "slx"][..]),
                 ("MatRust Model (.mrsim)", &["mrsim"][..]),
                 ("Simulink Model (.slx)", &["slx"][..]),
             ]
@@ -4508,8 +4533,7 @@ out = sim(m);
         let (mrsim_filters, mrsim_ext) =
             bd_view::save_as_filters_for(Some(std::path::Path::new("dir/plant.mrsim")));
         assert_eq!(mrsim_ext, "mrsim");
-        assert_eq!(mrsim_filters[0].1, &["mrsim"]);
-        assert_eq!(mrsim_filters[1].1, &["slx"]);
+        assert_eq!(mrsim_filters, untitled_filters);
 
         let (slx_filters, slx_ext) =
             bd_view::save_as_filters_for(Some(std::path::Path::new("dir/plant.slx")));
@@ -4517,6 +4541,7 @@ out = sim(m);
         assert_eq!(
             slx_filters,
             &[
+                ("Models (.slx, .mrsim)", &["slx", "mrsim"][..]),
                 ("Simulink Model (.slx)", &["slx"][..]),
                 ("MatRust Model (.mrsim)", &["mrsim"][..]),
             ]
@@ -5191,6 +5216,90 @@ out = sim(m);
         );
     }
 
+    /// A model with blocks that MatRust does not have says so in the Block
+    /// Diagram window, and the model shown before stays.
+    #[test]
+    fn a_model_with_foreign_blocks_says_so_in_the_block_diagram_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shaft.mdl");
+        std::fs::write(
+            &path,
+            r#"Model { Name "shaft" System { Name "shaft"
+                Block { BlockType Constant Name "Torque" }
+                Block { BlockType Reference Name "Shaft"
+                    SourceBlock "fl_lib/Mechanical/Rotational Elements/Inertia"
+                    SourceType "Inertia" } } }"#,
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        frame(&mut app, &ctx);
+        command(
+            &mut app,
+            &ctx,
+            "new_system('before'); add_block('simulink/Sources/Constant','before/C'); \
+             open_system('before');",
+        );
+        app.open_path(path.clone());
+        pump(&mut app, &ctx);
+        assert_eq!(app.toolkits.bd.model.as_deref(), Some("before"));
+        assert_eq!(app.toolkits.bd.diagram.as_ref().unwrap().blocks.len(), 1);
+
+        let shown = app.toolkits.bd.error.clone().expect("a message");
+        let shown_path = path.display().to_string();
+        assert_eq!(shown.matches(&shown_path).count(), 1, "{shown}");
+        assert!(
+            shown.contains("'Shaft' (Inertia) comes from Simscape."),
+            "{shown}"
+        );
+        assert!(shown.contains("Remove this block"), "{shown}");
+        // The status line of the main window keeps to one line.
+        assert!(!app.status.contains('\n'), "{}", app.status);
+        assert!(
+            app.console
+                .iter()
+                .any(|entry| *entry == format!("Error: {shown}")),
+            "{:?}",
+            app.console
+        );
+        let mut painted = Vec::new();
+        for clipped in &frame(&mut app, &ctx).shapes {
+            collect_painted_texts(&clipped.shape, &mut painted);
+        }
+        assert!(
+            painted
+                .iter()
+                .any(|text| text.contains("comes from Simscape")),
+            "{painted:?}"
+        );
+    }
+
+    /// The status line names the file with its ending, and says that it was
+    /// saved until the model is changed.
+    #[test]
+    fn the_status_line_names_the_saved_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        frame(&mut app, &ctx);
+        command(
+            &mut app,
+            &ctx,
+            "new_system('drive'); add_block('simulink/Sources/Constant','drive/C'); \
+             open_system('drive');",
+        );
+        let before = app.toolkits.bd.status();
+        assert!(before.starts_with("drive ·"), "{before}");
+        bd_view::BdView::set_test_save_as_choice(Some(dir.path().join("drive.slx")));
+        assert!(app.bd_handle_save_shortcut(true));
+        pump(&mut app, &ctx);
+        let saved = app.toolkits.bd.status();
+        assert!(saved.starts_with("Saved drive.slx ·"), "{saved}");
+        command(&mut app, &ctx, "set_param('drive/C','Value','3');");
+        let changed = app.toolkits.bd.status();
+        assert!(changed.starts_with("drive.slx ·"), "{changed}");
+    }
+
     // Review item 13 — Simulink Model Callbacks reference: desktop file opening must run
     // PreLoadFcn / PostLoadFcn (initializing workspace variables such as Gain K), and
     // clean desktop close must run CloseFcn while preserving unsaved .mdl import handling
@@ -5755,12 +5864,10 @@ out = sim(m);
             "BD tool must display cleaned error: {:?}",
             app.toolkits.bd.error
         );
-        assert_eq!(
-            app.console.len(),
-            console_before,
-            "failed toolbar Run must not echo raw parse-style error to Command Window: {:?}",
-            &app.console[console_before..]
-        );
+        // One clean line in the Command Window, no raw parse-style error.
+        let new = &app.console[console_before..];
+        assert_eq!(new.len(), 1, "{new:?}");
+        assert!(new[0].starts_with("Error in 'badrun/C'"), "{new:?}");
     }
 
     #[test]
@@ -5887,3 +5994,6 @@ out = sim(m);
         );
     }
 }
+#[cfg(test)]
+#[path = "bd_app_course_tests.rs"]
+mod course_tests;

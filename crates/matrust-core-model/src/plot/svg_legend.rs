@@ -1,6 +1,6 @@
 //! Bounded export legends. Original labels and samples remain in the figure.
 use super::{color_hex, draw_marker, escape};
-use crate::plot::{Axes, LegendOrientation, LinePattern, PlotKind, ResolvedAppearance};
+use crate::plot::{Axes, LegendOrientation, LinePattern, PlotKind, ResolvedAppearance, Series};
 use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -15,7 +15,7 @@ struct Layout {
 impl Layout {
     #[cfg(test)]
     fn new(count: usize, width: f64, height: f64) -> Self {
-        Self::with_options(count, width, height, None, LegendOrientation::Vertical, 12.)
+        Self::full_width(count, width, height, None, LegendOrientation::Vertical, 12.)
     }
     fn row_pitch_for(font_size: f32) -> f64 {
         if font_size > 12. {
@@ -25,6 +25,21 @@ impl Layout {
         }
     }
     fn with_options(
+        count: usize,
+        width: f64,
+        height: f64,
+        num_columns: Option<usize>,
+        orientation: LegendOrientation,
+        font_size: f32,
+        content_width: f64,
+    ) -> Self {
+        let mut layout =
+            Self::full_width(count, width, height, num_columns, orientation, font_size);
+        // The entries decide the width of the box; the layout only bounds it.
+        layout.column_width = layout.column_width.min(content_width);
+        layout
+    }
+    fn full_width(
         count: usize,
         width: f64,
         height: f64,
@@ -93,21 +108,27 @@ fn fit_label(label: &str, width: f64) -> Cow<'_, str> {
     fit_label_for_size(label, width, 12.)
 }
 
+/// Generous width of one character at 12px: the font that draws the picture is
+/// not known here.
+fn advance(grapheme: &str) -> f64 {
+    if !grapheme.is_ascii() {
+        return 12.;
+    }
+    match grapheme.as_bytes()[0] {
+        b'i' | b'j' | b'l' | b'I' | b' ' | b'.' | b',' | b'\'' | b':' | b';' | b'|' => 4.,
+        b'm' | b'w' | b'M' | b'W' | b'@' | b'%' => 12.,
+        b'A'..=b'Z' => 9.,
+        _ => 7.,
+    }
+}
+
 fn fit_label_for_size(label: &str, width: f64, font_size: f32) -> Cow<'_, str> {
     let mut used = 0.;
     let mut end = 0;
     let budget = (width - 12.).max(0.);
     let font_scale = (f64::from(font_size) / 12.).max(1.);
     for (index, grapheme) in label.grapheme_indices(true) {
-        let advance = if grapheme.is_ascii() {
-            match grapheme.as_bytes()[0] {
-                b'i' | b'l' | b'I' | b' ' | b'.' | b',' => 4.,
-                b'W' | b'M' | b'@' => 11.,
-                _ => 7.,
-            }
-        } else {
-            12.
-        } * font_scale;
+        let advance = advance(grapheme) * font_scale;
         if used + advance > budget || index + grapheme.len() > 512 {
             return Cow::Owned(format!("{}\u{2026}", &label[..end]));
         }
@@ -131,8 +152,36 @@ fn title_height(axes: &Axes) -> f64 {
         })
 }
 
+/// Width of one column that shows the longest entry (or the title) in full:
+/// margin, sample line, label. `fit_label` abbreviates with the same widths.
+fn content_width(axes: &Axes, entries: &[(usize, Cow<'_, Series>)], font_size: f32) -> f64 {
+    let estimate = |text: &str, size: f64| {
+        let units: f64 = text.graphemes(true).take(512).map(advance).sum();
+        units * size / 12.
+    };
+    let label = entries
+        .iter()
+        .map(|(_, series)| estimate(&series.label, f64::from(font_size).max(12.)))
+        .fold(0., f64::max);
+    // One more unit, so that rounding never abbreviates the longest entry.
+    let mut width = label + 65.;
+    if title_height(axes) > 0.
+        && let Some(title) = &axes.extras.legend_title
+    {
+        let size = title.font_size * f64::from(super::svg::EXPORT_PX_PER_POINT);
+        let longest = title
+            .string
+            .lines()
+            .map(|line| estimate(line, size))
+            .fold(0., f64::max);
+        width = width.max(longest + 20.);
+    }
+    width
+}
+
 pub(super) fn extent(axes: &Axes, available: [f64; 2]) -> Option<[f64; 2]> {
-    let count = axes.legend_entries().count();
+    let entries: Vec<_> = axes.legend_entries().collect();
+    let count = entries.len();
     if !axes.legend || count == 0 || available.iter().any(|v| !v.is_finite() || *v <= 0.) {
         return None;
     }
@@ -147,6 +196,7 @@ pub(super) fn extent(axes: &Axes, available: [f64; 2]) -> Option<[f64; 2]> {
         axes.extras.legend_num_columns,
         axes.extras.legend_orientation,
         legend_font_size,
+        content_width(axes, &entries, legend_font_size),
     );
     let title_height = title_height(axes);
     layout.scale = layout
@@ -198,6 +248,7 @@ pub(super) fn draw(
         axes.extras.legend_num_columns,
         axes.extras.legend_orientation,
         legend_font_size,
+        content_width(axes, &entries, legend_font_size),
     );
     let title_height = title_height(axes);
     layout.scale = layout
@@ -283,7 +334,8 @@ pub(super) fn draw(
         );
     }
     let pitch_extra = (layout.row_pitch - 22.) / 2.;
-    for (i, (index, series)) in entries.into_iter().enumerate() {
+    for (i, (index, series)) in entries.iter().enumerate() {
+        let series = series.as_ref();
         let y =
             top + title_height + 20. + pitch_extra + (i / layout.columns) as f64 * layout.row_pitch;
         let x = left + 10. + (i % layout.columns) as f64 * layout.column_width;

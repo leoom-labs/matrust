@@ -1,11 +1,13 @@
 //! Clean-room type-1 fuzzy editor. Public MathWorks contracts are linked in the
 //! task notes; the UI uses MatRust's ordinary app layout and plot widgets.
 //! One canonical builder serves preview, workspace export and saved scripts.
+use super::signal_analyzer::{SCALE_WIDTH, colour_scale};
 use super::{
     App, AppKind, Host, Outputs, Request, Runner, Snapshot, field, name_field, number, short,
 };
+use crate::egui;
+use crate::response_plot::BoxZoom;
 use crate::{theme::ThemedScrollArea, toolkits::Action};
-use eframe::egui;
 use matrust::{
     Array,
     engine::fuzzy_app_hooks::{self, System, Variable},
@@ -20,7 +22,7 @@ const METHODS: [&str; 5] = [
     "AggregationMethod",
     "DefuzzificationMethod",
 ];
-const MFS: [&str; 13] = [
+pub const MFS: [&str; 13] = [
     "trimf", "trapmf", "gaussmf", "gauss2mf", "gbellmf", "sigmf", "dsigmf", "psigmf", "zmf", "smf",
     "pimf", "linsmf", "linzmf",
 ];
@@ -88,6 +90,49 @@ pub fn numeric_text(s: &str) -> Result<Vec<f64>, String> {
         .collect::<Result<Vec<_>, _>>()?;
     vector(&values)?;
     Ok(values)
+}
+/// Numbers for a membership function of another kind over the whole `range`.
+fn starting_parameters(kind: &str, range: [f64; 2], inputs: usize) -> Vec<f64> {
+    let [lo, hi] = range;
+    let width = hi - lo;
+    // Four digits of the range are enough to start from.
+    let unit = 10f64.powf(width.abs().log10().floor() - 3.);
+    let tidy = |v: f64, unit: f64| {
+        let v = (v / unit).round() * unit;
+        format!("{v:.9e}").parse().unwrap_or(v)
+    };
+    let at = |share: f64| match share {
+        0. => lo,
+        1. => hi,
+        _ => tidy(lo + share * width, unit),
+    };
+    let wide = |share: f64| tidy(share * width, unit);
+    let steep = |rise: f64| {
+        let slope = rise / width;
+        tidy(slope, 10f64.powf(slope.abs().log10().floor() - 3.))
+    };
+    match kind {
+        "trimf" => vec![lo, at(0.5), hi],
+        "trapmf" | "pimf" => vec![lo, at(0.25), at(0.75), hi],
+        "gaussmf" => vec![wide(0.2), at(0.5)],
+        "gauss2mf" => vec![wide(0.1), at(0.4), wide(0.1), at(0.6)],
+        "gbellmf" => vec![wide(0.25), 2., at(0.5)],
+        "sigmf" => vec![steep(10.), at(0.5)],
+        "dsigmf" => vec![steep(20.), at(0.25), steep(20.), at(0.75)],
+        "psigmf" => vec![steep(20.), at(0.25), steep(-20.), at(0.75)],
+        "constant" => vec![0.],
+        "linear" => vec![0.; inputs + 1],
+        _ => vec![lo, hi],
+    }
+}
+/// A list inside the scrolled form. egui leaves a nested one 64 points,
+/// whatever its largest height is, and that is two entries.
+fn list(id: &str, height: f32) -> egui::ScrollArea {
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(height)
+        .min_scrolled_height(height)
+        .auto_shrink([false, true])
 }
 fn allowed_methods(sugeno: bool, index: usize) -> &'static [&'static str] {
     match index {
@@ -196,6 +241,11 @@ pub enum View {
     Surface,
     System,
 }
+#[derive(Clone, Copy, PartialEq)]
+enum Added {
+    Member,
+    Rule,
+}
 #[derive(Clone)]
 enum Pending {
     Edit(String),
@@ -243,6 +293,11 @@ pub struct FuzzyDesigner {
     pub system_name: String,
     pub methods: [String; 5],
     rule: Option<usize>,
+    /// The entry that was just added; its list scrolls to it once.
+    added: Option<Added>,
+    /// The name of the opened or saved file.
+    file: Option<String>,
+    saving: Option<String>,
     picks: Vec<(usize, bool)>,
     weight: f64,
     or_rule: bool,
@@ -284,6 +339,9 @@ impl Default for FuzzyDesigner {
             mf_name: "mf1".into(),
             mf_kind: "trimf".into(),
             rule: None,
+            added: None,
+            file: None,
+            saving: None,
             picks: vec![],
             weight: 1.,
             or_rule: false,
@@ -339,17 +397,63 @@ impl FuzzyDesigner {
                 let sugeno_output = self.output_variable && self.system.sugeno;
                 self.mf_name = "mf1".into();
                 self.mf_kind = if sugeno_output { "constant" } else { "trimf" }.into();
-                self.mf_parameters = if sugeno_output {
-                    "[0]".into()
-                } else {
-                    vector(&[v.range[0], (v.range[0] + v.range[1]) / 2., v.range[1]]).unwrap()
-                };
+                self.mf_parameters = self.fitting_parameters();
             }
         }
         self.picks.resize(
             self.system.inputs.len() + self.system.outputs.len(),
             (0, false),
         );
+    }
+    /// Numbers that fit the chosen kind: the member's own where it has that
+    /// kind, otherwise a shape over the variable's range.
+    fn fitting_parameters(&self) -> String {
+        let Some(v) = self.selected() else {
+            return String::new();
+        };
+        let numbers = match v.members.get(self.member) {
+            Some(m) if m.kind == self.mf_kind => m.parameters.clone(),
+            _ => starting_parameters(&self.mf_kind, v.range, self.system.inputs.len()),
+        };
+        vector(&numbers).unwrap_or_default()
+    }
+    /// What an edit added is what the next fields are about.
+    fn select_added(&mut self, before: &System) {
+        let now = &self.system;
+        if now.inputs.len() == before.inputs.len() + 1 {
+            (self.output_variable, self.variable, self.member) = (false, before.inputs.len(), 0);
+        } else if now.outputs.len() == before.outputs.len() + 1 {
+            (self.output_variable, self.variable, self.member) = (true, before.outputs.len(), 0);
+        } else if now.rules.len() == before.rules.len() + 1 {
+            self.rule = Some(before.rules.len());
+            self.added = Some(Added::Rule);
+        } else if let Some(v) = self.selected() {
+            let variables = if self.output_variable {
+                &before.outputs
+            } else {
+                &before.inputs
+            };
+            let count = variables.get(self.variable).map_or(0, |v| v.members.len());
+            if v.members.len() == count + 1 {
+                self.member = count;
+                self.added = Some(Added::Member);
+            }
+        }
+    }
+    /// The name that Save .fis proposes: that of the file, or of the system.
+    pub fn file_name(&self) -> String {
+        self.file.clone().unwrap_or_else(|| {
+            let name: String = self
+                .system
+                .name
+                .chars()
+                .map(|c| if r#"/\:*?"<>|"#.contains(c) { '_' } else { c })
+                .collect();
+            match name.trim() {
+                "" => "controller.fis".into(),
+                name => format!("{name}.fis"),
+            }
+        })
     }
     fn queue(&mut self, operation: Result<String, String>) -> Result<(), String> {
         match operation {
@@ -688,9 +792,28 @@ impl App for FuzzyDesigner {
             .take()
             .ok_or("Missing fuzzy view")?;
         let changed = self.system != p.system || self.pending.is_some();
-        self.system = p.system;
+        let before = std::mem::replace(&mut self.system, p.system);
         self.current = Some(p.result);
-        self.pending = None;
+        let shown = (self.output_variable, self.variable);
+        match self.pending.take() {
+            Some(Pending::Edit(_)) => self.select_added(&before),
+            Some(Pending::Open(path)) => {
+                // The path as it stands in the script, in quotes.
+                let path = path[1..path.len() - 1].replace("''", "'");
+                self.file = std::path::Path::new(&path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned());
+            }
+            Some(Pending::Import(_)) => self.file = None,
+            None => {}
+        }
+        self.rule = self.rule.filter(|i| *i < self.system.rules.len());
+        if shown != (self.output_variable, self.variable)
+            && let Some(result) = &mut self.current
+        {
+            // These curves belong to the variable that was selected before.
+            result.mf_rows = 0;
+        }
         self.error = None;
         if self.input_values.len() != self.system.inputs.len() {
             self.input_values = self
@@ -823,9 +946,7 @@ fn combo(
 }
 impl FuzzyDesigner {
     fn editor(&mut self, ui: &mut egui::Ui) {
-        if let Some(error) = &self.error {
-            super::expression_message(ui, Err(error.clone()));
-        }
+        super::expression_message(ui, self.error.clone().map_or(Ok(()), Err));
         ui.add_enabled_ui(!self.running, |ui| {
             ui.label("System");
             ui.horizontal(|ui| {
@@ -860,7 +981,7 @@ impl FuzzyDesigner {
                 let _ = self.import(system.clone());
             }
             if ui.button("Open .fis").clicked()
-                && let Some(path) = rfd::FileDialog::new()
+                && let Some(path) = crate::file_dialogs::FileDialog::new()
                     .add_filter("Fuzzy system", &["fis"])
                     .pick_file()
                 && let Err(e) = self.open_file(&path.to_string_lossy())
@@ -951,24 +1072,30 @@ impl FuzzyDesigner {
                 ui.add_space(crate::tokens::M);
                 ui.label("Membership functions");
                 let v = self.selected().unwrap().clone();
-                egui::ScrollArea::vertical()
-                    .id_salt("fuzzy_mfs")
-                    .max_height(160.)
-                    .show_themed(ui, |ui| {
-                        for (i, m) in v.members.iter().enumerate() {
-                            if ui.selectable_label(self.member == i, &m.name).clicked() {
-                                self.member = i;
-                                self.sync_fields();
-                            }
+                list("fuzzy_mfs", 160.).show_themed(ui, |ui| {
+                    for (i, m) in v.members.iter().enumerate() {
+                        let entry = ui.selectable_label(self.member == i, &m.name);
+                        if entry.clicked() {
+                            self.member = i;
+                            self.sync_fields();
                         }
-                    });
+                        if self.member == i && self.added == Some(Added::Member) {
+                            entry.scroll_to_me(None);
+                            self.added = None;
+                        }
+                    }
+                });
                 edit_text(ui, "MF name", &mut self.mf_name);
                 let types: &[&str] = if self.output_variable && self.system.sugeno {
                     &["constant", "linear"]
                 } else {
                     &MFS
                 };
+                let kind = self.mf_kind.clone();
                 combo(ui, "fuzzy_mf_type", &mut self.mf_kind, types);
+                if self.mf_kind != kind {
+                    self.mf_parameters = self.fitting_parameters();
+                }
                 edit_text(ui, "Parameters", &mut self.mf_parameters);
                 let count = match self.mf_kind.as_str() {
                     "trimf" | "gbellmf" => 3,
@@ -1024,20 +1151,20 @@ impl FuzzyDesigner {
                 .current
                 .as_ref()
                 .map_or_else(Vec::new, |r| r.rules.clone());
-            egui::ScrollArea::vertical()
-                .id_salt("fuzzy_rules")
-                .max_height(160.)
-                .show_rows(ui, crate::tokens::ROW, rules.len(), |ui, range| {
-                    for i in range {
-                        if ui
-                            .selectable_label(self.rule == Some(i), &rules[i])
-                            .clicked()
-                        {
-                            self.rule = Some(i);
-                            self.rule_text = rules[i].clone();
-                        }
+            let added = self.added == Some(Added::Rule) && !rules.is_empty();
+            // A rule takes two lines or more, so its rows have no fixed height.
+            list("fuzzy_rules", 240.).show_themed(ui, |ui| {
+                for (i, rule) in rules.iter().enumerate() {
+                    let entry = ui.selectable_label(self.rule == Some(i), rule);
+                    if entry.clicked() {
+                        self.rule = Some(i);
+                        self.rule_text = rule.clone();
                     }
-                });
+                    if added && self.rule == Some(i) {
+                        entry.scroll_to_me(None);
+                    }
+                }
+            });
             field(ui, "Rule text", |ui| {
                 ui.add(
                     crate::tokens::input(
@@ -1047,7 +1174,7 @@ impl FuzzyDesigner {
                     .desired_width(ui.available_width()),
                 );
             });
-            ui.horizontal(|ui| {
+            let buttons = ui.horizontal(|ui| {
                 if ui.button("Add rule").clicked() {
                     let _ = self.set_rule(&self.rule_text.clone(), None);
                 }
@@ -1069,6 +1196,11 @@ impl FuzzyDesigner {
                     self.rule = None;
                 }
             });
+            if added {
+                // The list grew: the buttons stay in view for the next rule.
+                buttons.response.scroll_to_me(None);
+                self.added = None;
+            }
             ui.collapsing("Build a rule", |ui| {
                 self.picks.resize(
                     self.system.inputs.len() + self.system.outputs.len(),
@@ -1214,32 +1346,35 @@ impl FuzzyDesigner {
                                 }
                             }
                         } else if r.mf_rows > 0 {
-                            let palette = crate::tokens::palette(ui.ctx());
-                            plot("fuzzy_memberships", "Variable value", "Membership").show(
-                                ui,
-                                |p| {
-                                    for (i, (xs, ys)) in r
-                                        .mf_x
-                                        .chunks(r.mf_rows)
-                                        .zip(r.mf_y.chunks(r.mf_rows))
-                                        .enumerate()
-                                    {
-                                        let label = self
-                                            .selected()
-                                            .and_then(|v| v.members.get(i))
-                                            .map_or("MF", |m| m.name.as_str());
-                                        p.line(
-                                            egui_plot::Line::new(label, pairs(xs, ys))
-                                                .color(if i == self.member {
-                                                    palette.accent
-                                                } else {
-                                                    palette.text_muted
-                                                })
-                                                .width(if i == self.member { 3. } else { 1. }),
-                                        );
-                                    }
-                                },
-                            );
+                            let shown = ("memberships", self.output_variable, self.variable);
+                            let legend = super::ChartLegend::new(ui, shown);
+                            let chart = plot("fuzzy_memberships", "Variable value", "Membership")
+                                .legend(legend.place());
+                            let ends = [r.mf_x[0], r.mf_x[r.mf_rows - 1]];
+                            let chart = legend.beside(chart, ends).show(ui, |p| {
+                                let count = r.mf_x.len() / r.mf_rows;
+                                let name = |i: usize| {
+                                    self.selected()
+                                        .and_then(|v| v.members.get(i))
+                                        .map_or("MF", |m| m.name.as_str())
+                                };
+                                let colour = crate::response_plot::series_color;
+                                legend.list(p, (0..count).map(|i| (name(i).to_owned(), colour(i))));
+                                for (i, (xs, ys)) in r
+                                    .mf_x
+                                    .chunks(r.mf_rows)
+                                    .zip(r.mf_y.chunks(r.mf_rows))
+                                    .enumerate()
+                                {
+                                    p.line(
+                                        egui_plot::Line::new(name(i), pairs(xs, ys))
+                                            .color(colour(i))
+                                            // The selected one stands out by its width.
+                                            .width(if i == self.member { 3. } else { 1.5 }),
+                                    );
+                                }
+                            });
+                            legend.settle(ui, &chart.transform);
                         } else {
                             ui.label("Select a variable and add membership functions.");
                         }
@@ -1260,12 +1395,11 @@ impl FuzzyDesigner {
                                                     / (n - 1).max(1) as f64
                                         })
                                         .collect::<Vec<_>>();
-                                    plot(
-                                        &format!("fuzzy_aggregate_{i}"),
-                                        &v.name,
-                                        "Aggregated membership",
-                                    )
-                                    .show(ui, |p| {
+                                    let id = format!("fuzzy_aggregate_{i}");
+                                    let legend = super::ChartLegend::new(ui, &id);
+                                    let chart = plot(&id, &v.name, "Aggregated membership")
+                                        .legend(legend.place());
+                                    let chart = legend.beside(chart, v.range).show(ui, |p| {
                                         p.line(
                                             egui_plot::Line::new("Aggregate", pairs(&xs, ys))
                                                 .color(palette.accent),
@@ -1275,23 +1409,26 @@ impl FuzzyDesigner {
                                                 .color(palette.text),
                                         );
                                     });
+                                    legend.settle(ui, &chart.transform);
                                 }
                             }
                         }
                         ui.label("Rule firing strengths");
-                        egui::ScrollArea::vertical()
-                            .id_salt("fuzzy_firing")
-                            .max_height(192.)
-                            .show_rows(ui, crate::tokens::ROW, r.firing.len(), |ui, range| {
+                        list("fuzzy_firing", 192.).show_rows(
+                            ui,
+                            crate::tokens::ROW,
+                            r.firing.len(),
+                            |ui, range| {
                                 for i in range {
                                     ui.label(format!("Rule {}: {}", i + 1, short(r.firing[i])));
                                 }
-                            });
+                            },
+                        );
                     }
                     View::Surface => {
                         if r.surface_y.is_empty() {
                             let accent = crate::tokens::palette(ui.ctx()).accent;
-                            plot("fuzzy_surface_curve", "Input", "Output").show(ui, |p| {
+                            plot("fuzzy_surface_curve", "Input", "Output").show_box_zoom(ui, |p| {
                                 p.line(
                                     egui_plot::Line::new(
                                         "Response",
@@ -1301,7 +1438,13 @@ impl FuzzyDesigner {
                                 );
                             });
                         } else {
-                            surface_plot(ui, r, &self.system, self.surface_inputs);
+                            surface_plot(
+                                ui,
+                                r,
+                                &self.system,
+                                self.surface_inputs,
+                                self.surface_output,
+                            );
                         }
                     }
                     View::System => diagram(ui, &self.system),
@@ -1312,18 +1455,24 @@ impl FuzzyDesigner {
 fn pairs(x: &[f64], y: &[f64]) -> Vec<[f64; 2]> {
     x.iter().zip(y).map(|(x, y)| [*x, *y]).collect()
 }
+const PLOT_HEIGHT: f32 = 240.;
 fn plot<'a>(id: &str, x: &str, y: &str) -> egui_plot::Plot<'a> {
-    egui_plot::Plot::new(id.to_owned())
-        .height(240.)
+    crate::response_plot::new_plot(id.to_owned())
+        .height(PLOT_HEIGHT)
         .allow_scroll(false)
         .allow_drag(false)
         .allow_zoom(false)
         .show_background(false)
-        .legend(egui_plot::Legend::default())
         .x_axis_label(x.to_owned())
         .y_axis_label(y.to_owned())
 }
-fn surface_plot(ui: &mut egui::Ui, r: &ResultView, system: &System, inputs: [usize; 2]) {
+fn surface_plot(
+    ui: &mut egui::Ui,
+    r: &ResultView,
+    system: &System,
+    inputs: [usize; 2],
+    output: usize,
+) {
     let n = r.surface_rows;
     if n < 2 || r.surface_x.len() < n * n {
         return;
@@ -1344,26 +1493,42 @@ fn surface_plot(ui: &mut egui::Ui, r: &ResultView, system: &System, inputs: [usi
         .map(|k| r.surface_z[k / n + (k % n) * n])
         .collect();
     let palette = crate::tokens::palette(ui.ctx());
-    crate::tokens::helper(ui, format!("Output range: {} to {}", short(lo), short(hi)));
-    let labels = inputs.map(|i| system.inputs.get(i).map_or("Input", |v| v.name.as_str()));
-    plot("fuzzy_surface", labels[0], labels[1]).show(ui, |p| {
-        p.heatmap(
-            egui_plot::Heatmap::new(data, n)
-                .at(egui_plot::PlotPoint::new(xmin - dx / 2., ymin - dy / 2.))
-                .tile_size(dx as f32, dy as f32)
-                .show_labels(false)
-                .custom_mapping(Box::new(move |v| {
-                    let t = if hi > lo {
-                        ((v - lo) / (hi - lo)).clamp(0., 1.) as f32
-                    } else {
-                        0.5
-                    };
-                    egui::ecolor::tint_color_towards(
-                        palette.surface,
-                        palette.accent.gamma_multiply(0.2 + 0.8 * t),
-                    )
-                })),
-        );
+    let name = |v: Option<&Variable>, or: &str| v.map_or(or.to_owned(), |v| v.name.clone());
+    crate::tokens::helper(
+        ui,
+        format!(
+            "Colour: {} from {} to {}",
+            name(system.outputs.get(output), "output"),
+            short(lo),
+            short(hi)
+        ),
+    );
+    let labels = inputs.map(|i| name(system.inputs.get(i), "Input"));
+    // The colours of the figures, whose ends are far apart, with their scale.
+    let map = matrust::plot::colormap::default_map();
+    let limits = if hi > lo {
+        [lo, hi]
+    } else {
+        [lo - 1., hi + 1.]
+    };
+    let bar = map.clone();
+    let width = ui.available_width() - SCALE_WIDTH - crate::tokens::S;
+    ui.horizontal(|ui| {
+        plot("fuzzy_surface", &labels[0], &labels[1])
+            .width(width.max(120.))
+            .show_box_zoom(ui, |p| {
+                p.heatmap(
+                    egui_plot::Heatmap::new(data, n)
+                        .at(egui_plot::PlotPoint::new(xmin - dx / 2., ymin - dy / 2.))
+                        .tile_size(dx as f32, dy as f32)
+                        .show_labels(false)
+                        .custom_mapping(Box::new(move |v| {
+                            let [r, g, b] = matrust::plot::colormap::scaled_rgb(&map, limits, v);
+                            egui::Color32::from_rgb(r, g, b)
+                        })),
+                );
+            });
+        colour_scale(ui, &bar, limits, PLOT_HEIGHT, "", palette);
     });
 }
 fn diagram(ui: &mut egui::Ui, s: &System) {
@@ -1454,12 +1619,13 @@ pub(crate) fn show(
     }
     if std::mem::take(&mut host.app.save_requested) {
         let path = host.app.save_path.take().or_else(|| {
-            rfd::FileDialog::new()
+            crate::file_dialogs::FileDialog::new()
                 .add_filter("Fuzzy system", &["fis"])
-                .set_file_name("controller.fis")
+                .set_file_name(host.app.file_name())
                 .save_file()
         });
         if let Some(path) = path {
+            host.app.saving = path.file_name().map(|n| n.to_string_lossy().into_owned());
             host.app.serial += 1;
             let request = host.app.save_request(&path, host.app.serial);
             match request {
@@ -1479,6 +1645,7 @@ pub(crate) fn show(
         match result {
             Ok(_) => {
                 host.message = "Saved fuzzy system".into();
+                host.app.file = host.app.saving.take().or(host.app.file.take());
                 host.run_error = None;
                 host.app.error = None;
             }

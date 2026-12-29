@@ -165,6 +165,23 @@ impl Axes {
             series.display_points_axes_indexed_cancellable(max_points, axes, cancel)
         }
     }
+    /// [`super::Series::display_points_in_view`] with the axes-owned base of a stem series.
+    pub fn display_series_points_in_view(
+        &self,
+        index: usize,
+        max_points: usize,
+        axes: [AxisTransform; 2],
+        x: [f64; 2],
+    ) -> Option<super::IndexedDisplayPoints> {
+        let series = self.series.get(index)?;
+        if series.kind == PlotKind::Stem && self.baseline_for_series(&series.identity).is_some() {
+            let mut descriptor = series.clone();
+            descriptor.base_value = Some(self.effective_baseline(index, axes[1]).ok()?);
+            descriptor.display_points_in_view(max_points, axes, x)
+        } else {
+            series.display_points_in_view(max_points, axes, x)
+        }
+    }
     pub fn display_series_points(
         &self,
         index: usize,

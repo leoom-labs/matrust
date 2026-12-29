@@ -813,9 +813,20 @@ fn horizon(v: Option<&Value>, who: &str, default: usize) -> Result<usize> {
     }
     Ok(k.min(1e15) as usize)
 }
-/// yp = predict(sys, data, k)
+/// 'e' (estimate the start of the model from the data, default) or 'z' (zero).
+fn estimates_start(v: Option<&Value>, who: &str) -> Result<bool> {
+    let Some(v) = v else { return Ok(true) };
+    match text_of(v).map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("e" | "estimate" | "auto") => Ok(true),
+        Some("z" | "zero") => Ok(false),
+        _ => Err(format!(
+            "{who}: InitialCondition must be 'e' (estimate) or 'z' (zero)"
+        )),
+    }
+}
+/// yp = predict(sys, data, k, 'InitialCondition', ic)
 pub(super) fn predict(e: &Engine, args: &[Value]) -> Result<Value> {
-    if args.len() < 2 || args.len() > 3 {
+    if args.len() < 2 {
         return Err("predict: use yp = predict(sys, data, k)".into());
     }
     let (mv, dv) = if is_model(&args[0]) {
@@ -827,8 +838,19 @@ pub(super) fn predict(e: &Engine, args: &[Value]) -> Result<Value> {
     proc_ready(&m, "predict")?;
     let d = data_of(dv, "predict")?;
     let (y, u) = d.siso("predict", false)?;
-    let k = horizon(args.get(2), "predict", 1)?;
-    let yp = m.model.predict(&y, &u, d.ts, k, &|| e.check_cancel())?;
+    let mut rest = &args[2..];
+    let mut k = 1;
+    if let Some(v) = rest.first()
+        && text_of(v).is_none()
+    {
+        k = horizon(Some(v), "predict", 1)?;
+        rest = &rest[1..];
+    }
+    let opts = super::est::options(rest, "predict", &["InitialCondition"])?;
+    let estimate = estimates_start(opts.last().map(|(_, v)| v), "predict")?;
+    let yp = m
+        .model
+        .predict(&y, &u, d.ts, k, estimate, &|| e.check_cancel())?;
     output_data(e, &d, yp)
 }
 fn fit_percent(y: &[f64], yh: &[f64]) -> f64 {
@@ -884,7 +906,12 @@ pub(super) fn compare(e: &Engine, args: &[Value]) -> Result<Vec<Value>> {
     }
     let mut x0 = DVector::zeros(n);
     let yhat = if k < y.len() {
-        m.model.predict(&y, &u, d.ts, k, &|| e.check_cancel())?
+        if text_of(&ic).is_none() {
+            return Err("compare: a state vector needs the prediction horizon Inf".into());
+        }
+        let estimate = estimates_start(Some(&ic), "compare")?;
+        m.model
+            .predict(&y, &u, d.ts, k, estimate, &|| e.check_cancel())?
     } else {
         match text_of(&ic).map(|s| s.to_ascii_lowercase()) {
             Some(s) if s == "z" || s == "zero" => dss.simulate(&u, None),
@@ -931,7 +958,7 @@ fn cov(a: &[f64], b: &[f64], lag: isize) -> f64 {
     }
     s / n as f64
 }
-/// [E, R, S] = resid(data, sys, M)
+/// [E, R, S] = resid(data, sys, M, 'InitialCondition', ic)
 pub(super) fn resid(e: &Engine, args: &[Value]) -> Result<Vec<Value>> {
     if args.len() < 2 {
         return Err("resid: use [E, R] = resid(data, sys)".into());
@@ -962,7 +989,12 @@ pub(super) fn resid(e: &Engine, args: &[Value]) -> Result<Vec<Value>> {
         lags = x as usize;
         rest = &rest[1..];
     }
-    for (_, v) in super::est::options(rest, "resid", &["MaxLag"])? {
+    let mut estimate = true;
+    for (name, v) in super::est::options(rest, "resid", &["MaxLag", "InitialCondition"])? {
+        if name == "InitialCondition" {
+            estimate = estimates_start(Some(&v), "resid")?;
+            continue;
+        }
         let x = scalar_of(&v, "resid: MaxLag")?;
         if !(x >= 1. && x.fract() == 0. && x <= 10_000.) {
             return Err("resid: MaxLag must be a positive integer".into());
@@ -983,7 +1015,11 @@ pub(super) fn resid(e: &Engine, args: &[Value]) -> Result<Vec<Value>> {
             "resid: samples times lags exceeds the work bound ({RESID_WORK}); use fewer lags"
         ));
     }
-    let eps = m.model.innovations(&y, &u, d.ts)?;
+    let eps = if estimate {
+        m.model.residuals(&y, &u, d.ts, &|| e.check_cancel())?
+    } else {
+        m.model.innovations(&y, &u, d.ts)?
+    };
     let z: Vec<&[f64]> = if has_u { vec![&eps, &u] } else { vec![&eps] };
     let k = z.len();
     let mut r = vec![0.; (lags + 1) * k * k];

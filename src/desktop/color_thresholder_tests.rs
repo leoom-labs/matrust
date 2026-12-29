@@ -685,4 +685,38 @@ mod color_thresholder_tests {
         // The failed run does not replace the last good view.
         assert_eq!(h.app.current.as_ref().unwrap().selected, 8);
     }
+
+    #[test]
+    fn color_thresholder_quick_pull_moves_the_limit_at_which_it_began() {
+        let ctx = egui::Context::default();
+        let mut limits = ["50".to_owned(), "200".to_owned()];
+        let mut area = egui::Rect::NOTHING;
+        let mut frame = |limits: &mut [String; 2], events| {
+            crate::headless::run(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 200.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    area = ui.available_rect_before_wrap();
+                    let bins = [1.; 64];
+                    apps::color_thresholder::range_histogram(ui, 0, &bins, [0., 255.], limits);
+                },
+            );
+            area
+        };
+        let area = frame(&mut limits, vec![]);
+        let width = area.width() - 184. - crate::tokens::S;
+        let at = |v: f32| area.left_top() + egui::vec2(v / 255. * width, 36.);
+        for events in crate::headless::quick_pull(at(50.), at(170.)) {
+            frame(&mut limits, events);
+        }
+        assert!((limits[0].parse::<f64>().unwrap() - 170.).abs() < 1.5);
+        assert_eq!(limits[1], "200");
+    }
 }

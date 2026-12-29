@@ -68,9 +68,11 @@ fn blocksim_algloop_linear_feedback_is_solved_in_every_step() {
     // One warning, naming the blocks of the loop and its unknown.
     holds(
         &mut e,
-        "strcmp(msg, ['Block diagram ''m'' contains 1 algebraic loop(s). Found algebraic loop containing: ''m/Sum'' (algebraic variable) and ''m/Gain''. Each loop is solved by Newton''s method in every step. To eliminate this message, set the model parameter AlgebraicLoopMsg to ''none''.'])",
+        "strcmp(strrep(msg, newline, ' '), ['Block diagram ''m'' contains 1 algebraic loop(s). Found algebraic loop containing: ''m/Sum'' (algebraic variable) and ''m/Gain''. In such a loop the blocks need each other''s outputs in the same step. To open it, put a block with a state or a delay into the loop, for example a Transfer Fcn, a Unit Delay or a Memory block. As it is, the loop is solved by Newton''s method in every step; if that is intended, set the model parameter AlgebraicLoopMsg to ''none''.'])",
     );
     assert_eq!(shown.matches("algebraic loop(s)").count(), 1, "{shown}");
+    // Fault 336: it was one line of 460 characters.
+    assert!(shown.lines().all(|l| l.len() <= 100), "{shown}");
     // 'none': the same numbers and no warning.
     let shown = printed(
         &mut e,

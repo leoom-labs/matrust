@@ -10,6 +10,8 @@ const WIDTH: f32 = 640.;
 /// Result row height and the rows shown before the list scrolls.
 const ROW: f32 = 28.;
 const MAX_ROWS: usize = 10;
+/// Functions listed for one query; a longer query narrows them down.
+const MAX_FUNCTIONS: usize = 50;
 /// Query characters quoted in the empty-result line.
 const QUOTED_QUERY_CHARS: usize = 24;
 
@@ -29,6 +31,8 @@ enum Entry {
     Theme(DesktopTheme),
     Scale(u16),
     Help,
+    /// Shows the help page of a built-in function.
+    Function(&'static str),
     UndockFigure,
     Settings,
 }
@@ -46,6 +50,14 @@ impl Entry {
             Self::UndockFigure => "Undock figure",
             Self::Settings => "Settings",
             Self::Help => "Help: MatRust syntax and supported commands",
+            Self::Function(name) => name,
+        }
+    }
+    /// What a function does, after its name in the row.
+    fn detail(self) -> Option<&'static str> {
+        match self {
+            Self::Function(name) => matrust::help::summary(name),
+            _ => None,
         }
     }
     /// Extra words the entry answers to; the label stays as shown.
@@ -71,6 +83,7 @@ impl Entry {
             Self::Action(_) | Self::UndockFigure => "Action",
             Self::Theme(_) | Self::Scale(_) | Self::Settings => "Setting",
             Self::Help => "Help",
+            Self::Function(_) => "Function help",
         }
     }
     fn enabled(self, app: &Workspace) -> bool {
@@ -90,11 +103,52 @@ impl Entry {
             Self::UndockFigure => app.undock_figure(app.current_figure, ctx),
             Self::Settings => theme::open_settings(ctx),
             Self::Help => {
-                app.console.push(matrust::engine::HELP.into());
-                app.queue_pane_focus(ctx, navigation::FocusPane::Command);
+                app.show_help_text(ctx, "help", matrust::engine::HELP);
+            }
+            Self::Function(name) => {
+                if let Some(page) = matrust::help::page(name) {
+                    app.show_help_text(ctx, &format!("help {name}"), &page);
+                }
             }
         }
     }
+}
+
+impl Workspace {
+    /// Prints a help page as the typed command would, wrapped to the console.
+    fn show_help_text(&mut self, ctx: &egui::Context, command: &str, text: &str) {
+        self.console.push(format!(">> {command}"));
+        let width = self.worker.console_width;
+        self.console.push(matrust::help::wrap_prose(text, width));
+        self.queue_pane_focus(ctx, navigation::FocusPane::Command);
+    }
+}
+
+/// Functions for a query of at least two characters: the exact name first, then
+/// names that start with it, then names that contain it.
+fn function_matches(query: &str) -> impl Iterator<Item = Entry> {
+    let mut found = if query.chars().count() < 2 {
+        Vec::new()
+    } else {
+        matrust::session::FUNCTIONS
+            .iter()
+            .filter_map(|&name| {
+                let lower = name.to_lowercase();
+                let rank = match lower.find(query)? {
+                    0 if lower.len() == query.len() => 0,
+                    0 => 1,
+                    _ => 2,
+                };
+                matrust::help::summary(name).map(|_| (rank, lower, name))
+            })
+            .collect::<Vec<_>>()
+    };
+    found.sort();
+    found.dedup();
+    found
+        .into_iter()
+        .take(MAX_FUNCTIONS)
+        .map(|(_, _, name)| Entry::Function(name))
 }
 
 #[cfg(test)]
@@ -134,8 +188,14 @@ fn matches(query: &str) -> Vec<Entry> {
         })
         .collect::<Vec<_>>();
     // Entries whose label holds the query come first: "dark" selects
-    // "Appearance: Dark", not "Appearance: Light" matched by a keyword.
-    found.sort_by_key(|entry| !entry.label().to_lowercase().contains(&query));
+    // "Appearance: Dark", not "Appearance: Light" matched by a keyword. Before
+    // them stand those where a word starts a label: "window" selects the
+    // Window Designer, not "Command Window only", which would change the layout.
+    found.sort_by_key(|entry| {
+        let label = entry.label().to_lowercase();
+        (!label.starts_with(&query), !label.contains(&query))
+    });
+    found.extend(function_matches(&query));
     found
 }
 
@@ -263,7 +323,18 @@ fn result_row(
     job.wrap = egui::text::TextWrapping::truncate_at_width((right - inner.left()).max(0.));
     let galley = painter.layout_job(job);
     let at = egui::pos2(inner.left(), inner.center().y - galley.size().y / 2.);
+    let left = at.x + galley.size().x + tokens::S;
     painter.galley(at, galley, color);
+    if let Some(detail) = entry.detail() {
+        let mut job = egui::text::LayoutJob::single_section(
+            detail.into(),
+            egui::TextFormat::simple(egui::FontId::proportional(tokens::CAPTION), muted),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(0.));
+        let galley = painter.layout_job(job);
+        let at = egui::pos2(left, inner.center().y - galley.size().y / 2.);
+        painter.galley(at, galley, muted);
+    }
     response
 }
 
@@ -336,17 +407,19 @@ impl Authority {
 
 #[derive(Clone, Copy)]
 enum Intent {
-    Close,
+    Close { restore_focus: bool },
     Execute(Entry),
 }
 #[derive(Default)]
 pub(super) struct State {
     authority: Option<Authority>,
+    prior_focus: Option<egui::Id>,
     anchor: Option<(egui::Rect, egui::LayerId)>,
     query: String,
     generation: u64,
     selected: usize,
     reveal: bool,
+    scroll_offset: f32,
     /// Move a fresh selection off disabled rows (set when the list resets).
     preselect: bool,
     focus_query: bool,
@@ -373,7 +446,7 @@ impl State {
         }
         if let Some((queued, _, action)) = self.pending
             && queued == frame
-            && (matches!(action, Intent::Close) || !matches!(intent, Intent::Close))
+            && (matches!(action, Intent::Close { .. }) || !matches!(intent, Intent::Close { .. }))
         {
             return false;
         }
@@ -386,6 +459,7 @@ impl State {
             self.finished_frame = Some(frame);
         }
         self.authority = None;
+        self.prior_focus = None;
         self.pending = None;
         self.anchor = None;
         self.focus_query = false;
@@ -419,6 +493,18 @@ impl Workspace {
             // on the replayed pointer release. That release cannot renew consent.
             self.global_search.pending = None;
             self.global_search.finished_frame = Some(frame);
+        } else if let Some((queued, _, Intent::Close { restore_focus })) =
+            &mut self.global_search.pending
+            && *restore_focus
+            && (*queued != frame
+                || ctx.memory(|memory| {
+                    memory
+                        .focused()
+                        .is_some_and(|id| id != query_id() && id != list_id())
+                }))
+        {
+            // Never restore prior focus if another surface claimed focus before final pass.
+            *restore_focus = false;
         }
     }
     fn global_search_available(&self, ctx: &egui::Context) -> bool {
@@ -444,16 +530,25 @@ impl Workspace {
         };
         response
             .clone()
-            .on_hover_text("Search MatRust actions, appearance, scale and syntax help · Ctrl+K");
+            .on_hover_text("Search functions, actions and settings · Ctrl+K");
         let shortcut = enabled
             && !self.global_search.is_open()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::K));
         if response.clicked() || shortcut {
             if self.global_search.is_open() {
-                self.global_search.queue(ui.ctx(), Intent::Close);
+                self.global_search.queue(
+                    ui.ctx(),
+                    Intent::Close {
+                        restore_focus: false,
+                    },
+                );
             } else if self.global_search_available(ui.ctx()) {
                 // Capture before moving focus to the palette; no text/sample snapshot.
                 self.global_search.authority = Some(Authority::capture(self));
+                self.global_search.prior_focus = ui
+                    .ctx()
+                    .memory(|memory| memory.focused())
+                    .filter(|&id| id != query_id() && id != list_id());
                 self.global_search.anchor = Some((response.rect, response.layer_id));
                 self.global_search.query.clear();
                 self.global_search.selected = 0;
@@ -523,8 +618,14 @@ impl Workspace {
                         .font(body.clone())
                         .desired_width(width)
                         .margin(egui::Margin::symmetric(tokens::S as i8, tokens::XS as i8))
+                        .event_filter(egui::EventFilter {
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            escape: true,
+                            ..Default::default()
+                        })
                         .hint_text(
-                            RichText::new("Search actions and settings")
+                            RichText::new("Search functions, actions and settings")
                                 .font(body.clone())
                                 .color(palette.text_disabled),
                         ),
@@ -589,6 +690,7 @@ impl Workspace {
                         list_id(),
                         egui::EventFilter {
                             vertical_arrows: true,
+                            escape: true,
                             ..Default::default()
                         },
                     )
@@ -605,13 +707,13 @@ impl Workspace {
                         .auto_shrink([false, true])
                         .max_height(height);
                     if self.global_search.reveal {
-                        // Keyboard selection must be visible in this paint, without depending
-                        // on wall-clock animation or a later input frame. ScrollArea clamps
-                        // the bounded row offset against its finite content and viewport.
-                        area =
-                            area.vertical_scroll_offset(self.global_search.selected as f32 * ROW);
+                        let top = self.global_search.selected as f32 * ROW;
+                        let offset = self.global_search.scroll_offset;
+                        area = area.vertical_scroll_offset(
+                            offset.clamp((top + ROW - list_height).min(top), top),
+                        );
                     }
-                    area.show_themed(ui, |ui| {
+                    let shown = area.show_themed(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.;
                         let row_width = ui.available_width();
                         for (index, entry) in entries.iter().copied().enumerate() {
@@ -637,6 +739,7 @@ impl Workspace {
                             }
                         }
                     });
+                    self.global_search.scroll_offset = shown.state.offset.y;
                 }
                 self.global_search.reveal = false;
                 let caption = |text: &str| {
@@ -654,13 +757,61 @@ impl Workspace {
 
     fn global_search_keys(&mut self, ctx: &egui::Context, entries: &[Entry], allowed: bool) {
         let frame = ctx.cumulative_frame_nr();
-        if self.global_search.key_frame == Some(frame)
-            || !ctx.input(|input| input.modifiers.is_none())
-        {
+        if self.global_search.key_frame == Some(frame) {
             return;
         }
         let focused = ctx.memory(|memory| memory.focused());
         if focused != Some(query_id()) && focused != Some(list_id()) {
+            // Focus::begin_pass clears focus on Escape during the first frame a
+            // newly focused palette widget owns it, before set_focus_lock_filter
+            // applies. Handle that dismissal here so finish_global_search can
+            // close and restore prior focus safely.
+            let escape_from_palette = focused.is_none()
+                && ctx.memory(|memory| {
+                    memory.had_focus_last_frame(query_id())
+                        || memory.had_focus_last_frame(list_id())
+                })
+                && ctx.input(|input| {
+                    input.modifiers.is_none()
+                        && !input.pointer.any_pressed()
+                        && !input.pointer.any_released()
+                        && !input.pointer.any_click()
+                })
+                && ctx
+                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            if escape_from_palette {
+                self.global_search.key_frame = Some(frame);
+                self.global_search.queue(
+                    ctx,
+                    Intent::Close {
+                        restore_focus: true,
+                    },
+                );
+            }
+            return;
+        }
+        // Keep Home/End and arrow navigation on the list. Give text editing
+        // back to the query before TextEdit consumes this frame's events.
+        if focused == Some(list_id())
+            && ctx.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Text(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::Key {
+                                key: egui::Key::Backspace,
+                                pressed: true,
+                                ..
+                            }
+                    )
+                })
+            })
+        {
+            ctx.memory_mut(|memory| memory.request_focus(query_id()));
+            return;
+        }
+        if !ctx.input(|input| input.modifiers.is_none()) {
             return;
         }
         self.global_search.key_frame = Some(frame);
@@ -684,7 +835,12 @@ impl Workspace {
         }
         match key {
             Some(egui::Key::Escape) => {
-                self.global_search.queue(ctx, Intent::Close);
+                self.global_search.queue(
+                    ctx,
+                    Intent::Close {
+                        restore_focus: true,
+                    },
+                );
             }
             Some(egui::Key::Enter) if allowed => {
                 if let Some(entry) = entries.get(self.global_search.selected).copied()
@@ -711,6 +867,27 @@ impl Workspace {
         }
     }
 
+    fn can_restore_global_search_focus(&self, ctx: &egui::Context, target: egui::Id) -> bool {
+        target != query_id()
+            && target != list_id()
+            && egui::Popup::is_id_open(ctx, popup_id())
+            && self.global_search_available(ctx)
+            && ctx.input(|input| input.focused)
+            && self
+                .global_search
+                .authority
+                .as_ref()
+                .is_some_and(|a| a.valid(self))
+            && ctx.memory(|memory| {
+                memory
+                    .focused()
+                    .is_none_or(|id| id == query_id() || id == list_id())
+            })
+            && ctx
+                .read_response(target)
+                .is_some_and(|response| response.enabled() && response.sense.is_focusable())
+    }
+
     pub(super) fn finish_global_search(&mut self, ctx: &egui::Context) {
         if ctx.will_discard() {
             return;
@@ -722,8 +899,15 @@ impl Workspace {
             return;
         }
         self.global_search.finished_frame = Some(frame);
-        if matches!(intent, Intent::Close) {
+        if let Intent::Close { restore_focus } = intent {
+            let restore_target = restore_focus
+                .then_some(self.global_search.prior_focus)
+                .flatten()
+                .filter(|&target| self.can_restore_global_search_focus(ctx, target));
             self.global_search.close(ctx);
+            if let Some(target) = restore_target {
+                ctx.memory_mut(|memory| memory.request_focus(target));
+            }
             return;
         }
         let Intent::Execute(entry) = intent else {
@@ -745,5 +929,302 @@ impl Workspace {
         }
         self.global_search.close(ctx);
         entry.invoke(self, ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        crate::headless::run(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events: std::iter::once(egui::Event::ModifiersChanged(
+                    events
+                        .iter()
+                        .find_map(|e| {
+                            if let egui::Event::Key { modifiers, .. } = e {
+                                Some(*modifiers)
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or_default(),
+                ))
+                .chain(events)
+                .collect(),
+                ..Default::default()
+            },
+            |root| app.ui(root),
+        )
+    }
+
+    fn press_key(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        for pressed in [true, false] {
+            frame(
+                app,
+                ctx,
+                size,
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                }],
+            );
+        }
+    }
+
+    fn click_point(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, pos: egui::Pos2) {
+        for pressed in [true, false] {
+            frame(
+                app,
+                ctx,
+                size,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_k_then_escape_restores_command_and_editor_focus_for_typing() {
+        let size = egui::vec2(1440., 900.);
+        let command_id = egui::Id::new("command_input");
+
+        // Command input: settled Ctrl+K then Escape restores focus and receives typing.
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        let command_pos = ctx.read_response(command_id).unwrap().rect.center();
+        click_point(&mut app, &ctx, size, command_pos);
+        assert!(ctx.memory(|m| m.has_focus(command_id)));
+        press_key(&mut app, &ctx, size, egui::Key::K, egui::Modifiers::CTRL);
+        assert!(app.global_search.is_open());
+        assert!(ctx.memory(|m| m.has_focus(query_id())));
+        press_key(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.global_search.is_open());
+        assert!(ctx.memory(|m| m.has_focus(command_id)));
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::Text("x = 42".into())],
+        );
+        assert_eq!(app.command, "x = 42");
+
+        // Immediate Escape on the frame right after Ctrl+K press also restores focus.
+        app.command.clear();
+        frame(&mut app, &ctx, size, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(command_id)));
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::Key {
+                key: egui::Key::K,
+                physical_key: Some(egui::Key::K),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+        );
+        assert!(app.global_search.is_open());
+        assert!(ctx.memory(|m| m.has_focus(query_id())));
+        press_key(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.global_search.is_open());
+        assert!(ctx.memory(|m| m.has_focus(command_id)));
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::Text("y = 7".into())],
+        );
+        assert_eq!(app.command, "y = 7");
+
+        // Editor: Ctrl+K -> ArrowDown (results list) -> Escape restores editor focus.
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.new_document("a = 1;\n");
+        app.reveal_editor();
+        let editor_id = editor::id(app.documents[app.active].id);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        let editor_pos = ctx.read_response(editor_id).unwrap().interact_rect.center();
+        click_point(&mut app, &ctx, size, editor_pos);
+        assert!(ctx.memory(|m| m.has_focus(editor_id)));
+        press_key(&mut app, &ctx, size, egui::Key::K, egui::Modifiers::CTRL);
+        assert!(app.global_search.is_open());
+        assert!(ctx.memory(|m| m.has_focus(query_id())));
+        press_key(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::ArrowDown,
+            egui::Modifiers::NONE,
+        );
+        assert!(ctx.memory(|m| m.has_focus(list_id())));
+        press_key(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.global_search.is_open());
+        assert!(ctx.memory(|m| m.has_focus(editor_id)));
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::Text("% kept".into())],
+        );
+        assert!(app.documents[app.active].text.contains("% kept"));
+    }
+
+    #[test]
+    fn dismissal_preserves_nonsteal_when_clicked_outside_busy_discarded_or_changed() {
+        let size = egui::vec2(1440., 900.);
+        let command_id = egui::Id::new("command_input");
+
+        // Click outside closes without restoring prior command focus.
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        let command_pos = ctx.read_response(command_id).unwrap().rect.center();
+        click_point(&mut app, &ctx, size, command_pos);
+        assert!(ctx.memory(|m| m.has_focus(command_id)));
+        press_key(&mut app, &ctx, size, egui::Key::K, egui::Modifiers::CTRL);
+        assert!(app.global_search.is_open());
+        click_point(&mut app, &ctx, size, egui::pos2(size.x * 0.5, size.y - 4.));
+        for _ in 0..2 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        assert!(!app.global_search.is_open());
+        assert!(!ctx.memory(|m| m.has_focus(command_id)));
+
+        // Becoming busy before Escape closes without restoring prior focus.
+        click_point(&mut app, &ctx, size, command_pos);
+        assert!(ctx.memory(|m| m.has_focus(command_id)));
+        press_key(&mut app, &ctx, size, egui::Key::K, egui::Modifiers::CTRL);
+        assert!(app.global_search.is_open());
+        app.busy = true;
+        press_key(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.global_search.is_open());
+        assert!(ctx.memory(|m| m.focused()).is_none());
+        app.busy = false;
+        frame(&mut app, &ctx, size, vec![]);
+
+        // A later focus owner on a discarded Escape pass is never stolen from.
+        click_point(&mut app, &ctx, size, command_pos);
+        assert!(ctx.memory(|m| m.has_focus(command_id)));
+        press_key(&mut app, &ctx, size, egui::Key::K, egui::Modifiers::CTRL);
+        assert!(app.global_search.is_open());
+        let other_id = egui::Id::new("unrelated_focus_owner");
+        let mut passes = 0;
+        crate::headless::run(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |root| {
+                passes += 1;
+                if passes == 1 {
+                    root.ctx()
+                        .request_discard("escape close waits for final pass");
+                }
+                app.ui(root);
+                if passes == 1 {
+                    assert!(app.global_search.is_open());
+                    root.ctx().memory_mut(|m| m.request_focus(other_id));
+                } else {
+                    assert!(!app.global_search.is_open());
+                    assert!(root.ctx().memory(|m| m.has_focus(other_id)));
+                }
+            },
+        );
+        assert!(passes >= 2);
+        assert!(!app.global_search.is_open());
+        assert!(!ctx.memory(|m| m.has_focus(command_id)));
+
+        // Active document change before Escape closes without refocusing the old editor.
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.new_document("first = 1;\n");
+        app.reveal_editor();
+        let first_editor = editor::id(app.documents[app.active].id);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        let editor_pos = ctx
+            .read_response(first_editor)
+            .unwrap()
+            .interact_rect
+            .center();
+        click_point(&mut app, &ctx, size, editor_pos);
+        press_key(&mut app, &ctx, size, egui::Key::K, egui::Modifiers::CTRL);
+        assert!(app.global_search.is_open());
+        app.new_document("second = 2;\n");
+        press_key(
+            &mut app,
+            &ctx,
+            size,
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.global_search.is_open());
+        assert!(!ctx.memory(|m| m.has_focus(first_editor)));
     }
 }

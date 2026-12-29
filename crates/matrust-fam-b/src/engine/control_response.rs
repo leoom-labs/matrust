@@ -19,6 +19,7 @@ use std::{
 
 mod delayed_time;
 mod freq;
+pub(super) mod names;
 use delayed_time::{CtrDelayedTime, ctr_delayed_time, ctr_time_paths};
 
 const CTR_POINTS: usize = 10_000;
@@ -1591,7 +1592,10 @@ enum CtrPlot {
 /// split that cell instead of laying out the whole figure, so the other cells
 /// stay. Any other state (no cells, a tiled layout, hold on, axes that already
 /// show data, as after an earlier response plot) keeps the whole-figure grid.
-fn ctr_host_cell(e: &Engine, rows: usize, cols: usize) -> Option<crate::plot::Position> {
+fn ctr_host_cell(e: &mut Engine, rows: usize, cols: usize) -> Option<crate::plot::Position> {
+    if let Some(host) = e.held_picture() {
+        return host;
+    }
     let f = e.figure.as_ref()?;
     let layout = f.layout.as_ref()?;
     let p = layout.active;
@@ -1615,28 +1619,32 @@ fn ctr_select_axes(
     if rows * cols > 1 {
         let scalar = |v: usize| Value::Matrix(Matrix::scalar(v as f64));
         let args = match host {
-            // Panel (i, j) of the grid inside the host cell, on the host's
-            // grid refined rows-by-cols times.
-            Some(p) => {
-                let (i, j) = ((index - 1) / cols, (index - 1) % cols);
-                let (h, w) = (usize::from(p.bottom - p.top), usize::from(p.right - p.left));
-                let columns = usize::from(p.columns) * cols;
-                let top = usize::from(p.top) * rows + i * h;
-                let left = usize::from(p.left) * cols + j * w;
-                let cells: Vec<f64> = (top..top + h)
-                    .flat_map(|r| (left..left + w).map(move |c| (r * columns + c + 1) as f64))
-                    .collect();
-                vec![
-                    scalar(usize::from(p.rows) * rows),
-                    scalar(columns),
-                    Value::Matrix(Matrix::from_column_vec(1, cells.len(), cells)?),
-                ]
-            }
+            Some(cell) => super::graphics_pictures::subplot_arguments(cell, rows, cols, index)?,
             None => vec![scalar(rows), scalar(cols), scalar(index)],
         };
         e.call("subplot", args, out)?;
     }
     e.call("gca", vec![], out)
+}
+/// The axes that `gca` or `subplot` has just returned.
+fn ctr_axes_identity(ax: &Value) -> Result<Option<matrust_core_model::ObjectIdentity>> {
+    Ok(match ax {
+        Value::Container(Array::Graphics(handles)) => Some(handles.get_linear(0)?.object.clone()),
+        _ => None,
+    })
+}
+/// The title of a picture of several axes that has the figure for itself. In a
+/// subplot cell it would stand over the neighbours as well.
+fn ctr_picture_title(
+    e: &mut Engine,
+    title: &str,
+    host: Option<crate::plot::Position>,
+    out: &mut Execution,
+) -> Result<()> {
+    if host.is_none() {
+        e.call("sgtitle", vec![Value::Text(title.into())], out)?;
+    }
+    Ok(())
 }
 fn ctr_is_line_spec(text: &str) -> bool {
     !text.is_empty()
@@ -1712,8 +1720,20 @@ fn ctr_plot_inner(
             })
         })
         .collect::<Result<_>>()?;
+    e.replace_picture(out)?;
     let host = ctr_host_cell(e, rows, m);
-    let mut time_axes = Vec::new();
+    let names = names::names(name);
+    let mut all_axes = Vec::new();
+    let mut title = names.title.to_owned();
+    for item in data {
+        if let CtrPlot::Frequency(_, Some(r)) = item {
+            title.push_str(&format!(
+                "\n{}, {}",
+                names::margin("Gm", 20. * r.gm.log10(), "dB", r.wcg),
+                names::margin("Pm", r.pm, "deg", r.wcp)
+            ));
+        }
+    }
     for i in 0..p {
         for j in 0..m {
             for panel in 0..if bode { 2 } else { 1 } {
@@ -1725,12 +1745,7 @@ fn ctr_plot_inner(
                     host,
                     out,
                 )?;
-                if p * m > 1
-                    && matches!(name, "step" | "impulse")
-                    && let Value::Container(Array::Graphics(handles)) = &ax
-                {
-                    time_axes.push(handles.get_linear(0)?.object.clone());
-                }
+                all_axes.extend(ctr_axes_identity(&ax)?);
                 let old_hold = e.figure.as_ref().is_some_and(|f| f.hold);
                 for (system, item) in data.iter().enumerate() {
                     if system > 0 {
@@ -1791,21 +1806,14 @@ fn ctr_plot_inner(
                     ctr_draw_line(e, &ax, &[-1.], vec![0.], false, Some("x"), out)?;
                 }
                 ctr_hold(e, &ax, old_hold, out)?;
-                let (x, y) = if bode {
-                    (
-                        "Frequency (rad / time unit)",
-                        if panel == 0 {
-                            "Magnitude (dB)"
-                        } else {
-                            "Phase (deg)"
-                        },
-                    )
-                } else if name == "nyquist" {
-                    ("Real", "Imaginary")
+                let y = if panel == 0 { names.y } else { names::PHASE };
+                if bode && panel == 0 {
+                    // The phase below stands on the same frequency axis.
+                    let none = Value::Matrix(Matrix::filled(0, 0, 0.)?);
+                    e.call("xticklabels", vec![ax.clone(), none], out)?;
                 } else {
-                    ("Time", "Amplitude")
-                };
-                e.call("xlabel", vec![ax.clone(), Value::Text(x.into())], out)?;
+                    e.call("xlabel", vec![ax.clone(), Value::Text(names.x.into())], out)?;
+                }
                 let ylabel = match labels {
                     Some((_, outputs)) if j == 0 && panel == 0 => {
                         format!("To: {}\n{y}", outputs[i])
@@ -1830,32 +1838,24 @@ fn ctr_plot_inner(
                         ],
                         out,
                     )?;
+                } else if panel == 0 {
+                    e.call("title", vec![ax, Value::Text(title.clone())], out)?;
                 }
             }
         }
     }
-    if time_axes.len() > 1 {
-        if let Some(figure) = e.figure.as_mut() {
-            figure.set_linked_axes(&time_axes, true, false);
-        }
-        super::graphics::set_engine_linked_axes(e, &time_axes, true, false)?;
+    if p * m > 1 {
+        ctr_picture_title(e, names.title, host, out)?;
     }
-    if name == "margin" {
-        let title = data
-            .iter()
-            .filter_map(|d| {
-                if let CtrPlot::Frequency(_, Some(r)) = d {
-                    Some(format!(
-                        "Gm={:.6}, Pm={:.6} deg; Wcg={:.6}, Wcp={:.6}",
-                        r.gm, r.pm, r.wcg, r.wcp
-                    ))
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" | ");
-        e.call("sgtitle", vec![Value::Text(title)], out)?;
+    // Channels of one time or frequency axis are read against each other.
+    if all_axes.len() > 1 && (bode || matches!(name, "step" | "impulse")) {
+        if let Some(figure) = e.figure.as_mut() {
+            figure.set_linked_axes(&all_axes, true, false);
+        }
+        super::graphics::set_engine_linked_axes(e, &all_axes, true, false)?;
+    }
+    if all_axes.len() > 1 {
+        e.keep_picture(all_axes, host);
     }
     Ok(())
 }
@@ -1984,7 +1984,57 @@ fn ctr_plot(e: &mut Engine, name: &str, args: &[Value], out: &mut Execution) -> 
         data.push(item);
         styles.push(style);
     }
+    let automatic = match name {
+        "step" | "impulse" => args.len() == systems,
+        "initial" => args.len() == systems + 1,
+        _ => false,
+    };
+    if automatic && systems > 1 {
+        ctr_common_end(e, name, args, &mut data, out)?;
+    }
     ctr_render_plot(e, name, &data, &styles, tail, labels.as_ref(), out)
+}
+/// Systems drawn together go on to the same time, the longest of their own
+/// automatic ones. A system that grows without bound stops where it did: the
+/// others would be a flat line beside it.
+fn ctr_common_end(
+    e: &mut Engine,
+    name: &str,
+    args: &[Value],
+    data: &mut [CtrPlot],
+    out: &mut Execution,
+) -> Result<()> {
+    let systems = data.len();
+    let last = |item: &CtrPlot| match item {
+        CtrPlot::Time(r) => r.t.last().copied().unwrap_or(0.),
+        CtrPlot::Frequency(..) => 0.,
+    };
+    let end = data.iter().map(last).fold(0., f64::max);
+    for (system, item) in args[..systems].iter().zip(data) {
+        let ts = ctr_lti(e, system)?.sample_period();
+        if last(item) >= end * (1. - 1e-9) - ts || (ts > 0. && end / ts > CTR_POINTS as f64) {
+            continue;
+        }
+        let grows = ctr_poles(e, system, out)?.iter().any(|p| {
+            if ts > 0. {
+                p.norm() > 1. + CTR_IMAGINARY_REL_RATE
+            } else {
+                p.re > CTR_IMAGINARY_REL_RATE * p.norm() && p.norm() > CTR_ZERO_RATE
+            }
+        });
+        if grows {
+            continue;
+        }
+        let mut a = vec![system.clone()];
+        a.extend_from_slice(&args[systems..]);
+        a.push(Value::Matrix(Matrix::scalar(end)));
+        match ctr_time_response(e, name, &a, false, out) {
+            Ok(longer) => *item = CtrPlot::Time(longer),
+            // Too many samples for this model: it keeps its own end.
+            Err(_) => e.check_cancel()?,
+        }
+    }
+    Ok(())
 }
 fn ctr_render_plot(
     e: &mut Engine,
@@ -2056,7 +2106,10 @@ fn ctr_pzmap(
         e,
         args.get(..skip).and_then(|a| a.first()),
         &roots,
-        ["Pole-Zero Map", "Real Axis", "Imaginary Axis"],
+        {
+            let names = names::names("pzmap");
+            [names.title, names.x, names.y]
+        },
         out,
     );
     if result.is_err() {
@@ -2083,7 +2136,10 @@ fn ctr_pzmap_draw(
 ) -> Result<()> {
     let ax = match ax {
         Some(ax) => ax.clone(),
-        None => e.call("gca", vec![], out)?,
+        None => {
+            e.replace_picture(out)?;
+            e.call("gca", vec![], out)?
+        }
     };
     let old_hold = e.figure.as_ref().is_some_and(|f| f.hold);
     let mut extent = 0_f64;

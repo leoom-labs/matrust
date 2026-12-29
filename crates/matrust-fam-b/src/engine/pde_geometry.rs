@@ -1,4 +1,5 @@
-//! Constructive solid geometry for 2-D PDE domains: `decsg` and `csgdel`.
+//! Constructive solid geometry for 2-D PDE domains: `decsg` and `csgdel`,
+//! and geometry functions such as `squareg` (`functions.rs`).
 //! Matrix formats follow the public decsg/csgdel documentation: the geometry
 //! description matrix gd (one shape per column), the set formula sf, the name
 //! space ns (one name per column), the decomposed geometry matrix dl (one
@@ -7,6 +8,8 @@
 //! `arrangement.rs`; this file holds the shared geometry type, the dl
 //! conversion and the builtins.
 mod arrangement;
+mod functions;
+pub(crate) use functions::function_dl;
 
 use super::{Engine, Execution, Value};
 use crate::{Array, LogicalMatrix, Matrix, Result};
@@ -22,7 +25,12 @@ const MAX_DL_COLUMNS: usize = 200_000;
 const MAX_FORMULA: usize = 4096;
 
 pub fn handles(name: &str) -> bool {
-    matches!(name, "decsg" | "csgdel")
+    matches!(name, "decsg" | "csgdel" | "squareg" | "circleg")
+}
+
+/// `ne = squareg` without parentheses.
+pub fn bare(name: &str) -> bool {
+    matches!(name, "squareg" | "circleg")
 }
 
 pub fn call(
@@ -34,6 +42,9 @@ pub fn call(
 ) -> Result<Vec<Value>> {
     if count > 2 {
         return Err(format!("{name}: too many output arguments"));
+    }
+    if matches!(name, "squareg" | "circleg") {
+        return functions::call(name, args, count);
     }
     let (dl, bt) = match name {
         "decsg" => decsg(e, args)?,

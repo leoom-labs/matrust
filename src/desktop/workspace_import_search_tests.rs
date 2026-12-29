@@ -91,7 +91,14 @@ fn mat_search_catalog_index_borrows_and_filter_preserves_hidden_selection() {
     }
     assert!(catalog.variable(10000).is_none() && catalog.variable(usize::MAX).is_none());
     let mut import = Import::new(catalog);
+    assert_eq!(
+        import.selected.len(),
+        10000,
+        "All loadable variables start ticked"
+    );
+    import.selected.clear();
     import.selected.insert("signal_00000".into());
+    import.untouched = false; // As after a click on a tick box.
     import.query = " SIGNAL_0999 ".into();
     assert!(import.update_filter());
     assert_eq!(import.visible.len(), 10);
@@ -149,6 +156,7 @@ fn mat_search_virtual_rows_and_actions_fit_with_long_errors() {
     }
     let size = Vec2::new(480., 320.);
     let import = app.workspace_import.as_mut().unwrap();
+    import.selected.clear();
     import.selected.insert("signal_00000".into());
     import.query = "signal_00001".into();
     for _ in 0..4 {
@@ -180,6 +188,13 @@ fn mat_search_real_typed_filter_loads_selected_only_and_preserves_workspace() {
     for _ in 0..4 {
         frame(&ctx, &mut app, size, vec![]);
     }
+    let output = frame(&ctx, &mut app, size, vec![]);
+    click(
+        &ctx,
+        &mut app,
+        size,
+        point(&output, "Clear selection", size),
+    );
     let output = frame(&ctx, &mut app, size, vec![]);
     click(
         &ctx,
@@ -219,6 +234,7 @@ fn mat_search_struct_matches_are_selected_and_busy_escape_stops() {
     let ctx = egui::Context::default();
     let mut app = Workspace::with_context(ctx.clone(), true);
     let mut import = Import::new(catalog);
+    import.selected.clear();
     // struct_data loads since fix line 1 (struct MAT save/load), like three_d and sparse_data.
     import.query = "struct_data".into();
     import.update_filter();
@@ -260,6 +276,7 @@ fn mat_search_compact_table_scrolls_horizontally_to_status_column() {
     let size = Vec2::new(640., 480.);
     let mut app = Workspace::with_context(ctx.clone(), true);
     app.workspace_import = Some(Import::new(catalog));
+    app.workspace_import.as_mut().unwrap().selected.clear();
     for _ in 0..4 {
         frame(&ctx, &mut app, size, vec![]);
     }
@@ -465,7 +482,10 @@ fn mat_import_complex_type_is_not_elided_and_controls_remain_visible() {
         ] {
             point(&output, label, size);
         }
-        assert!(!app.busy && app.workspace_import.as_ref().unwrap().selected.is_empty());
+        // Everything that can be loaded starts ticked.
+        let import = app.workspace_import.as_mut().unwrap();
+        assert!(!app.busy && import.selected.len() == 5);
+        import.selected.clear();
         click(
             &ctx,
             &mut app,

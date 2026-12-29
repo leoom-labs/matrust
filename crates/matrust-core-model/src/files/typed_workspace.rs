@@ -111,6 +111,9 @@ fn encoded_len(name: &str, a: &Array, cancel: &AtomicBool, depth: usize) -> Resu
     if matches!(a, Array::Handle(_)) {
         return Err("save: function handles are not supported yet".into());
     }
+    if matches!(a, Array::Character(c) if c.is_oversized()) {
+        return Err(super::LONG_TEXT_SAVE.into());
+    }
     let dimension_element = 8 + (a.dims().len() * 4).next_multiple_of(8);
     let mut len = 8 + 16 + dimension_element + 8 + name.len().next_multiple_of(8);
     if let Array::Sparse(s) = a {

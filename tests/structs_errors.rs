@@ -832,3 +832,29 @@ fn error_with_an_empty_message_takes_no_action() {
     // An uncaught empty error() is skipped; the next real one still stops the run.
     assert!(fails("error(''); error('stop here')").contains("stop here"));
 }
+
+#[test]
+fn unique_field_writes_reuse_storage_and_aliases_keep_their_values() {
+    let storage = |e: &Engine, name: &str| match e.array(name).unwrap() {
+        Array::Struct(s) => std::ptr::from_ref(s.slot(0).unwrap()) as usize,
+        other => panic!("{}", other.class()),
+    };
+    let mut e = Engine::default();
+    e.execute("s.a=0; s.b='x'; t=repmat(struct('v',0),2,2);")
+        .unwrap();
+    let (s, t) = (storage(&e, "s"), storage(&e, "t"));
+    e.execute("for k=1:4; s.a=s.a+k; t(k).v=k; end; t(2,1).v=20;")
+        .unwrap();
+    assert_eq!((storage(&e, "s"), storage(&e, "t")), (s, t));
+    e.execute("assert(s.a==10 && isequal([t.v],[1 20 3 4]));")
+        .unwrap();
+    e.execute("a=s; s.a=5; assert(a.a==10 && s.a==5); q={t}; t(1).v=9; assert(q{1}(1).v==1);")
+        .unwrap();
+    e.execute("s.b=s; assert(strcmp(s.b.b,'x') && s.b.a==5); s.a=[]; assert(isempty(s.a));")
+        .unwrap();
+    // Growth and new fields still take the rebuilding path.
+    e.execute("t(1,3).v=7; s.c=1; assert(isequal(size(t),[2 3]) && s.c==1);")
+        .unwrap();
+    let echoed = e.execute("s.c=2").unwrap().output;
+    assert_eq!(echoed, e.execute("s").unwrap().output);
+}

@@ -836,3 +836,41 @@ fn imformats_prints_its_table_and_rejects_bad_structs() {
     );
     yes(&mut e, "numel(imformats) == 13");
 }
+
+#[test]
+fn hdr_multi_strip_and_power_of_two_width_round_trip() {
+    let (mut e, _dir) = in_folder();
+    // 32x64 (width divisible by 64: exercises stride padding and two full 16-row strips)
+    // and 40x70 (non-multiple-of-16 height: exercises partial last strip of 8 rows),
+    // tested with both double and single inputs.
+    for (rows, cols, tag) in [(32usize, 64usize, "pow2"), (40usize, 70usize, "rect")] {
+        exec(
+            &mut e,
+            &format!(
+                "[cc, rr] = meshgrid(0:{}, 0:{}); \
+                 r = (rr + 1) / 32; \
+                 g = (cc + 0.5) / 16; \
+                 b = mod(rr + cc, 7) * 0.25; \
+                 img_d = cat(3, r, g, b); \
+                 hdrwrite(img_d, '{tag}_d.hdr'); \
+                 out_d = hdrread('{tag}_d.hdr'); \
+                 hdrwrite(out_d, '{tag}_s.hdr'); \
+                 out_s = hdrread('{tag}_s.hdr');",
+                cols - 1,
+                rows - 1
+            ),
+        );
+        assert_eq!(text(&mut e, "class(out_d)"), "single", "{tag}");
+        assert_eq!(
+            values(&mut e, "size(out_d)"),
+            [rows as f64, cols as f64, 3.],
+            "{tag}"
+        );
+        // RGBE quantization preserves each pixel to ~1/128 of its max channel,
+        // and re-encoding the decoded single image is an exact fixed point.
+        yes(
+            &mut e,
+            "max(abs(double(out_d(:)) - img_d(:))) <= 0.05 && isequal(out_s, out_d)",
+        );
+    }
+}

@@ -39,8 +39,12 @@ fn plot_inspection_hint(ui: &egui::Ui, response: &egui::Response) {
     );
     let pointer_over_caption =
         ui.input(|i| i.pointer.hover_pos().is_some_and(|p| left.contains(p)));
+    // The popup can gain a line in this frame (the name of a curve). Its bounds
+    // are still those of the frame before.
+    let line = ui.text_style_height(&egui::TextStyle::Body);
     let coordinates = plot
         .coordinates
+        .map(|r| r.with_max_y(r.bottom() + line))
         .filter(|r| r.y_range().intersects(left.y_range()));
     let move_right = pointer_over_caption || coordinates.is_some_and(|r| r.intersects(left));
     let mut available = inset;
@@ -186,6 +190,7 @@ impl Workspace {
             // An image or PDF preview is its own window: it never opens the
             // column, which would only show the empty "No figures" card.
             && self.figure.is_some()
+            && !self.figure_hidden
             && (self.central_command() || self.layout.mode != PaneMode::Figure)
             // Separate windows: a popped-out figure leaves no stub behind.
             && !(self.separate_windows() && self.detached.contains(self.current_figure))
@@ -221,7 +226,20 @@ impl Workspace {
         self.recovery_dirty = true;
     }
 
+    /// Command Window only (`None`), Editor only, Figure only or both.
+    pub(super) fn choose_layout_preset(&mut self, preset: Option<PaneMode>) {
+        match preset {
+            None => self.set_mode(modes::Mode::Command),
+            Some(mode) => self.select_document_layout(mode),
+        }
+        // "Only" means the docked figure leaves its column too.
+        self.figure_hidden = matches!(preset, None | Some(PaneMode::Editor));
+    }
+
     pub(super) fn select_document_layout(&mut self, mode: PaneMode) {
+        if mode != PaneMode::Editor {
+            self.figure_hidden = false;
+        }
         if self.docked_tool().is_some() {
             self.toolkits.deselect_tool();
         }
@@ -258,7 +276,7 @@ impl Workspace {
         if tool == toolkits::Tool::App(apps::AppKind::AppDesigner)
             && self.toolkits.apps.app_designer.is_dirty()
         {
-            self.toolkits.apps.app_designer.close_confirm = true;
+            self.toolkits.apps.app_designer.leaving = Some(apps::app_designer::Leaving::Close);
             self.select_tool_tab(tool);
             return;
         }
@@ -296,6 +314,7 @@ impl Workspace {
         self.toolkits.deselect_tool();
         self.apps_home = false;
         self.command_only = false;
+        self.figure_hidden = false;
         self.compact_figure = false;
         self.navigation = Default::default();
         self.collapse_editor_columns();
@@ -328,6 +347,13 @@ impl Workspace {
         self.command_only = false;
         if self.layout.center.is_some() {
             self.select_document_layout(PaneMode::Editor);
+            // An Editor in its own window leaves the main window to the prompt.
+            if self.separate_windows()
+                && self.editor_window.detached
+                && let Some(center) = self.layout.center.as_mut()
+            {
+                center.command = true;
+            }
             self.reveal_editor_window();
             return;
         }
@@ -658,15 +684,29 @@ impl Workspace {
             ));
             ui.close();
         }
+        let mut reset = None;
         if let Some(f) = &self.figure {
-            if ui.button("Reset view").clicked() {
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Reset view"))
+                .clicked()
+            {
                 self.reset_plot = true;
                 if f.layout.is_some() {
-                    *command = Some("axis auto".into());
+                    let mut updated = f.clone();
+                    updated.reset_view(&f.axes.identity);
+                    reset = Some(Box::new(worker::FigureEdit {
+                        view_before: None,
+                        id: self.current_figure,
+                        original: f.clone(),
+                        updated,
+                    }));
                 }
                 ui.close();
             }
             figure_view_options(ui, self.busy, f, command);
+        }
+        if let Some(edit) = reset {
+            self.submit(Job::ViewFigure(edit));
         }
         if ui
             .add_enabled(
@@ -1024,9 +1064,7 @@ impl Workspace {
                 && let Some(visible) = &view.visibility
             {
                 let mut updated = f.clone();
-                for (series, visible) in updated.series.iter_mut().zip(visible) {
-                    series.visible = *visible;
-                }
+                updated.set_legend_visibility(visible);
                 let mut edit = worker::FigureEdit {
                     view_before: None,
                     id: self.current_figure,

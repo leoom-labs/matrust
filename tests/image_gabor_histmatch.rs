@@ -90,7 +90,7 @@ fn gabor_daugman_jain_numpy_properties_kernels_order_and_value_objects() {
     let scalar = e.execute("disp(q)").unwrap().output.join("\n");
     let bank = e.execute("disp(g)").unwrap().output.join("\n");
     assert!(scalar.contains("gabor with properties"), "{scalar}");
-    assert!(bank.contains("1x4 gabor array with properties"), "{bank}");
+    assert!(bank.contains("1×4 gabor array with properties"), "{bank}");
     assert!(bank.contains("SpatialKernel") && !bank.contains("MatRustObjectKind"));
     run(
         &mut e,

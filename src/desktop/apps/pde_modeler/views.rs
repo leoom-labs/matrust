@@ -56,6 +56,36 @@ pub(crate) struct PreparedFigure {
     pub serial: u64,
 }
 
+impl PreparedFigure {
+    /// Turns a 3-D picture to the given azimuth and elevation.
+    pub(crate) fn turn_to(&mut self, view: [f64; 2]) {
+        if self.figure.axes.view == view {
+            return;
+        }
+        self.figure.axes.view = view;
+        if let Ok(geometry) = Geometry::prepare(1, &self.figure, &AtomicBool::new(false)) {
+            self.geometry = geometry;
+        }
+    }
+}
+
+/// The number of a solution picture. All steps and modes of one Solve share
+/// it, so the plot keeps its place, its zoom and the room of its axis numbers;
+/// the 2-D and the 3-D picture have one each.
+pub(crate) fn solution_serial(run: u64, opts: SolutionPlotOptions) -> u64 {
+    run * 2 + u64::from(opts.surface_3d)
+}
+
+/// Commands that give the pictures of all time steps the same colours and, for
+/// a 3-D surface, the same height.
+pub(crate) fn fixed_range([lo, hi]: [f64; 2], opts: SolutionPlotOptions) -> String {
+    let mut code = format!("clim([{lo:?}, {hi:?}]);\n");
+    if opts.surface_3d {
+        code.push_str(&format!("zlim([{lo:?}, {hi:?}]);\n"));
+    }
+    code
+}
+
 pub(crate) fn prepare_figure(
     figure: Figure,
     cancel: &AtomicBool,
@@ -96,11 +126,10 @@ pub(crate) fn show_prepared_figure(
         Geometry::Subplots(_) => None,
     };
     if let Some(delta) = rotate {
-        view.figure.axes.view = matrust::plot::view3d::drag_view(view.figure.axes.view, delta);
-        let no_cancel = AtomicBool::new(false);
-        if let Ok(geometry) = Geometry::prepare(1, &view.figure, &no_cancel) {
-            view.geometry = geometry;
-        }
+        view.turn_to(matrust::plot::view3d::drag_view(
+            view.figure.axes.view,
+            delta,
+        ));
     }
 }
 

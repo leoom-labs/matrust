@@ -123,6 +123,9 @@ mod comparison_tool_tests {
     fn comparison_tool_text_filters_and_unicode_inline_ranges() {
         for (a, b, whitespace, case, endings) in [
             ("a = 1;\n", "a  =  1;\n", true, false, false),
+            // A space that only one file has is spacing too.
+            ("speed,load\n", "speed, load\n", true, false, false),
+            ("\tx=[1,2];\n", "x = [1, 2];\n", true, false, false),
             ("Alpha\n", "alpha\n", false, true, false),
             ("ΟΣ\n", "οσ\n", false, true, false),
             ("a\r\nb\r\n", "a\nb\n", false, false, true),
@@ -150,12 +153,28 @@ mod comparison_tool_tests {
             assert_eq!(ranges.len(), 1);
             assert_eq!(ranges[0], 1..2);
         }
+        // Without spacing the marks still stand on the original characters.
+        let raw = compare::text_diff("a = 1;\n", "  a=25;\n", TextDiffOptions::default()).unwrap();
+        let v = View::build(
+            Spec {
+                ignore_whitespace: true,
+                ..Default::default()
+            },
+            Comparison::Text(raw),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let marks = v.rows[0].inline.each_ref().map(Vec::as_slice);
+        assert_eq!(marks[0], std::slice::from_ref(&(4..5)));
+        assert_eq!(marks[1], std::slice::from_ref(&(4..6)));
+        assert!(v.report.contains("-a = 1;\n+  a=25;\n"), "{}", v.report);
     }
 
     #[test]
     fn comparison_tool_generated_script_and_export_apply_text_filters() {
         for (left, right, whitespace, case, endings) in [
             ("a = 1;\n", "a  =  1;\n", true, false, false),
+            ("speed,load\n", "speed, load\n", true, false, false),
             ("Alpha\n", "alpha\n", false, true, false),
             ("ΟΣ\n", "οσ\n", false, true, false),
             ("a\r\nb\r\n", "a\nb\n", false, false, true),
@@ -214,7 +233,8 @@ mod comparison_tool_tests {
     fn comparison_tool_filtered_script_matches_counts_and_cleans_files() {
         for (left, right, changed, inserted, deleted, same) in [
             ("  a\t =  1; \n", "a = 1;\n", 0, 0, 0, 1),
-            ("ab\n", "a b\n", 1, 0, 0, 0),
+            ("ab\n", "a b\n", 0, 0, 0, 1),
+            ("ab\n", "a c\n", 1, 0, 0, 0),
             ("ΟΣ\n", "ος\n", 1, 0, 0, 0),
             ("a\nb\n", "a\nB\nextra\n", 0, 1, 0, 2),
             ("a\n", "a", 1, 0, 0, 0),
@@ -417,6 +437,63 @@ mod comparison_tool_tests {
     }
 
     #[test]
+    fn comparison_tool_mat_table_stands_level_under_its_headings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = matrust::Engine::default();
+        engine.set_file_directory(dir.path()).unwrap();
+        engine
+            .execute("speed=[1 2]; save('left.mat','speed'); speed=7; save('right.mat','speed');")
+            .unwrap();
+        let (mut host, ctx) = start(Spec {
+            left: dir.path().join("left.mat").to_str().unwrap().into(),
+            right: dir.path().join("right.mat").to_str().unwrap().into(),
+            ..Default::default()
+        });
+        let ws = Snapshot::default();
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(app_framework_tests::layout_frame(
+                &ctx,
+                egui::vec2(1200., 700.),
+                vec![],
+                |ui| host.show(ui, &ws, false, &mut None),
+            ));
+        }
+        let output = output.unwrap();
+        // The table is right of INPUTS and left of OUTPUT.
+        let at = |label: &str| {
+            let found = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos),
+                    _ => None,
+                })
+                .filter(|p| (280.0..920.).contains(&p.x))
+                .collect::<Vec<_>>();
+            assert_eq!(found.len(), 1, "{label}: {found:?}");
+            found[0]
+        };
+        let row = [
+            at("speed"),
+            at("double [1, 2]"),
+            at("double [1, 1]"),
+            at("Changed"),
+        ];
+        let heading = [
+            at("Variable"),
+            at("Left class / size"),
+            at("Right class / size"),
+            at("Status"),
+        ];
+        for (cell, title) in row.iter().zip(&heading) {
+            assert!((cell.y - row[0].y).abs() <= 0.5, "{row:?}");
+            assert!((title.y - heading[0].y).abs() <= 0.5, "{heading:?}");
+            assert!((cell.x - title.x).abs() <= 0.5, "{row:?} {heading:?}");
+        }
+    }
+
+    #[test]
     fn comparison_tool_mat_status_metadata_and_nested_reasons() {
         let dir = tempfile::tempdir().unwrap();
         let mut engine = matrust::Engine::default();
@@ -475,9 +552,15 @@ mod comparison_tool_tests {
         assert_eq!(values.first_index, 2);
         assert_eq!(values.count, 1);
         assert_eq!(values.max_abs_difference, Some(5.));
-        assert!(v.report.contains("nested"));
-        assert!(v.report.contains("first index 2"));
-        assert!(v.report.contains("max abs difference 7"));
+        // The report names both files and speaks the window's words.
+        assert!(v.report.starts_with(&format!("Left:  {}\n", v.spec.left)));
+        assert!(v.report.contains(&format!("Right: {}\n", v.spec.right)));
+        for line in ["added: Inserted", "removed: Deleted", "same: Unchanged"] {
+            assert!(v.report.lines().any(|l| l == line), "{}", v.report);
+        }
+        assert!(v.report.contains("nested: Changed"));
+        assert!(v.report.contains("first differing index: 2"));
+        assert!(v.report.contains("max abs diff: 7"));
         let details = v.details[2].join("\n");
         assert!(details.contains("nested.{1}"), "{details}");
         assert!(details.contains("first differing index: 2"));
@@ -530,6 +613,14 @@ mod comparison_tool_tests {
                 deleted: 1,
                 same: 1
             }
+        );
+        assert_eq!(
+            v.report,
+            format!(
+                "Left:  {}\nRight: {}\n\nInserted   added.txt\nChanged    changed.txt\n\
+                 Deleted    removed.txt\nUnchanged  same.txt\n",
+                v.spec.left, v.spec.right
+            )
         );
         assert!(!host.app.drill_down(0));
         assert!(host.app.drill_down(1));

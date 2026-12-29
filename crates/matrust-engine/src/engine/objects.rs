@@ -393,7 +393,7 @@ pub trait ObjectState: std::any::Any + Send + Sync {
     fn body(&self, _e: &Engine) -> String {
         format!("  {}\n", self.class_name())
     }
-    /// Class in `[1x1 class]` stand-ins; `None` falls through (obj_mask_label).
+    /// Class in `[1x1 class]` stand-ins when it is not `class_name` (obj_mask_label).
     fn mask_class(&self) -> Option<&'static str> {
         None
     }
@@ -401,7 +401,7 @@ pub trait ObjectState: std::any::Any + Send + Sync {
     fn value_class(&self) -> Option<&'static str> {
         None
     }
-    /// Noun in "concatenation is not supported by ..."; `None`: "an inputParser" (obj_eval).
+    /// Noun in "concatenation is not supported by ..."; `None`: the class name (obj_eval).
     fn concat_noun(&self) -> Option<String> {
         None
     }
@@ -942,7 +942,7 @@ fn sim_array_info(e: &Engine, a: &Array) -> Option<(&'static str, usize, usize)>
 /// Display body for a multi-element `SimulationOutput` or `SimulationInput` array.
 fn sim_array_body(class: &str, rows: usize, cols: usize) -> String {
     let short = class.rsplit('.').next().unwrap_or(class);
-    format!("  {rows}x{cols} {short} array\n")
+    format!("  {rows}\u{00d7}{cols} {short} array\n")
 }
 /// A new timeseries object.
 pub fn timeseries_new(e: &mut Engine, ts: super::timeseries::Timeseries) -> Result<Value> {
@@ -1111,7 +1111,31 @@ fn obj_sort_key(name: &str) -> (String, String) {
 pub fn obj_text(a: &Array) -> Option<String> {
     match a {
         Array::Character(c) if c.rows() <= 1 => Some(String::from_utf16_lossy(c.units())),
+        Array::Str(s) if s.len() == 1 => s.data()[0].as_deref().map(str::to_owned),
         _ => None,
+    }
+}
+/// Strings as map keys or options: one string is a character row, several are
+/// a cell array of them. A missing string stays and matches no key type.
+fn obj_string_keys(engine: &Engine, a: Array) -> Result<Array> {
+    let Array::Str(texts) = &a else {
+        return Ok(a);
+    };
+    let Some(rows) = texts
+        .data()
+        .iter()
+        .map(|text| {
+            text.as_ref()
+                .map(|text| engine.obj_char(text).map(Arc::new))
+        })
+        .collect::<Option<Result<Vec<_>>>>()
+        .transpose()?
+    else {
+        return Ok(a);
+    };
+    match rows.as_slice() {
+        [one] => Ok(one.as_ref().clone()),
+        _ => engine.obj_cell(texts.rows(), texts.cols(), rows),
     }
 }
 /// Numeric, logical or integer/single scalar class, if `a` is one.
@@ -1292,6 +1316,28 @@ impl Engine {
     /// Any containers.Map or inputParser alive (cheap guard for object-only paths).
     pub fn obj_live(&self) -> bool {
         !self.objects.entries.is_empty()
+    }
+    /// class() of any value. Objects are stored as tagged structs, so the array
+    /// alone cannot tell a containers.Map from a struct.
+    pub fn value_class(&self, a: &Array) -> std::borrow::Cow<'static, str> {
+        if let Some(id) = self.obj_id(a) {
+            self.obj_class_name(id).into()
+        } else if let Some((class, ..)) = sim_array_info(self, a) {
+            class.into()
+        } else {
+            super::lang_more::lng_class(a)
+        }
+    }
+    /// The class of every variable that is stored as a struct but is not one.
+    pub fn object_classes(&self) -> BTreeMap<String, String> {
+        self.container_variables
+            .iter()
+            .filter(|(name, a)| {
+                matches!(a, Array::Struct(_)) && !super::sparse_fns::is_hidden_name(name)
+            })
+            .map(|(name, a)| (name.clone(), self.value_class(a).into_owned()))
+            .filter(|(_, class)| class != "struct")
+            .collect()
     }
     fn obj_id(&self, a: &Array) -> Option<u64> {
         let Array::Struct(s) = a else { return None };
@@ -1925,40 +1971,8 @@ impl Engine {
             _ => {}
         }
         #[cfg(not(all(feature = "audio", not(target_arch = "wasm32"))))]
-        if matches!(
-            name,
-            "sound"
-                | "soundsc"
-                | "audioplayer"
-                | "audiorecorder"
-                | "play"
-                | "playblocking"
-                | "resume"
-                | "stop"
-                | "isplaying"
-                | "record"
-                | "recordblocking"
-                | "getaudiodata"
-                | "getplayer"
-        ) {
-            let value = audio::unavailable(self, out)?;
-            return Ok(Some(
-                if matches!(
-                    name,
-                    "sound"
-                        | "soundsc"
-                        | "play"
-                        | "playblocking"
-                        | "resume"
-                        | "stop"
-                        | "record"
-                        | "recordblocking"
-                ) {
-                    Value::Void
-                } else {
-                    value
-                },
-            ));
+        if let Some(value) = audio::call(self, name, args, out)? {
+            return Ok(Some(value));
         }
         if let Some(id) = args.first().and_then(|v| self.obj_value_id(v))
             && let Some(method) = match &self.objects.entries[&id].state {
@@ -2477,9 +2491,9 @@ impl Engine {
     /// The stored key for `a` in a map of `key_type`; None if the type differs.
     fn obj_key(&self, key_type: &str, a: &Array) -> Result<Option<(MapKey, Array)>> {
         if key_type == "char" {
-            return Ok(match a {
+            return Ok(match obj_string_keys(self, a.clone())? {
                 Array::Character(c) if c.rows() <= 1 => {
-                    Some((MapKey::Text(c.units().to_vec()), a.clone()))
+                    Some((MapKey::Text(c.units().to_vec()), Array::Character(c)))
                 }
                 _ => None,
             });
@@ -2510,10 +2524,16 @@ impl Engine {
         Ok(Some((MapKey::Number(number + 0.), array)))
     }
     fn obj_map_new(&mut self, args: Vec<Value>, out: &mut Execution) -> Result<Value> {
-        let args = args
+        let mut args = args
             .into_iter()
             .map(|v| v.array(&self.cancel))
             .collect::<Result<Vec<_>>>()?;
+        for (at, arg) in args.iter_mut().enumerate() {
+            // The second input is the values, unless the first is an option.
+            if at != 1 {
+                *arg = obj_string_keys(self, arg.clone())?;
+            }
+        }
         let mut state = MapState {
             key: "char",
             value: "any",
@@ -2543,7 +2563,7 @@ impl Engine {
             let Some(name) = obj_text(&pair[0]) else {
                 return Err("Parameter names must be character vectors.".into());
             };
-            let value = obj_text(&pair[1]);
+            let value = obj_text(&obj_string_keys(self, pair[1].clone())?);
             match name.to_ascii_lowercase().as_str() {
                 "keytype" if options => {
                     let value = value.unwrap_or_default();
@@ -2634,7 +2654,10 @@ impl Engine {
                         "MATLAB:Containers:Map:EmptyKey".into(),
                     ));
                 }
-                let list = elements(keys)?;
+                let list = elements(keys)?
+                    .into_iter()
+                    .map(|key| obj_string_keys(self, key))
+                    .collect::<Result<Vec<_>>>()?;
                 let class = key_class(&list[0]);
                 if list.iter().any(|k| key_class(k) != class) {
                     return Err(self.raise(
@@ -2727,6 +2750,11 @@ impl Engine {
             format!("No method '{name}' with matching signature found for class 'containers.Map'.")
         };
         let count = self.obj_map(id).entries.len();
+        let rest = rest
+            .iter()
+            .map(|key| obj_string_keys(self, key.clone()))
+            .collect::<Result<Vec<_>>>()?;
+        let rest = rest.as_slice();
         match name {
             "keys" | "values" if rest.is_empty() => {
                 let map = self.obj_map(id);
@@ -4740,7 +4768,7 @@ impl Engine {
     fn obj_mask_label(&self, id: u64) -> String {
         let class = match &self.objects.entries[&id].state {
             ObjState::Import(o) => o.class(),
-            ObjState::Ext(s) if s.mask_class().is_some() => s.mask_class().unwrap_or(PARSER),
+            ObjState::Ext(s) => s.mask_class().unwrap_or_else(|| s.class_name()),
             ObjState::Digest(_) => super::java_digest::CLASS,
             ObjState::Timeseries(_) => super::timeseries::CLASS,
             _ if self.obj_is_map(id) => MAP,
@@ -4966,10 +4994,12 @@ impl Engine {
                 let geo_class;
                 let class = if self.obj_is_map(id) {
                     "a containers.Map"
-                } else if let ObjState::Ext(s) = &self.objects.entries[&id].state
-                    && let Some(noun) = s.concat_noun()
-                {
-                    geo_class = noun;
+                } else if let ObjState::Ext(s) = &self.objects.entries[&id].state {
+                    geo_class = s.concat_noun().unwrap_or_else(|| {
+                        let class = s.class_name();
+                        let vowel = class.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']);
+                        format!("{} {class}", if vowel { "an" } else { "a" })
+                    });
                     geo_class.as_str()
                 } else if matches!(&self.objects.entries[&id].state, ObjState::Timeseries(_)) {
                     geo_class = format!("a {}", self.obj_class_name(id));

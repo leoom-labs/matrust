@@ -1,8 +1,8 @@
 //! Controller inputs on the ordinary app framework. All controller construction
 //! and validation runs as MATLAB code on the cancellable private Runner.
 use super::{App, AppKind, Host, Outputs, Request, Runner, Snapshot};
+use crate::egui;
 use crate::{theme::ThemedScrollArea, toolkits::Action};
-use eframe::egui;
 use matrust::{
     Array, Engine,
     engine::mpc_app_hooks::{self, Source},
@@ -654,9 +654,7 @@ impl App for MpcDesigner {
             }
         }
         super::expression_message(ui, self.script(ws).map(|_| ()));
-        if let Some(error) = &self.error {
-            super::expression_message(ui, Err(error.clone()));
-        }
+        super::expression_message(ui, self.error.clone().map_or(Ok(()), Err));
         ui.collapsing("Script preview", |ui| {
             if let Ok(code) = self.script(ws) {
                 egui::ScrollArea::both()

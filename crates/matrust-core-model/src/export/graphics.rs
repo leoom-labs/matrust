@@ -4,7 +4,7 @@ use super::{check_cancel, svg_render_options};
 use crate::{
     Result,
     files::atomic_write,
-    plot::{BaseTheme, Figure, Position},
+    plot::{Axes, BaseTheme, Figure, Position},
 };
 use std::{
     io::{Cursor, Seek, SeekFrom, Write},
@@ -153,7 +153,7 @@ pub fn export_graphics_in_theme_with_cancel(
 // This operates only on this module's generated SVG, never imported user SVG.
 fn add_axes_underlays(
     svg: &mut String,
-    colors: &[(String, [u8; 3])],
+    colors: &[(String, Option<[u8; 3]>)],
     cancel: &AtomicBool,
 ) -> Result<()> {
     let mut inserts = Vec::new();
@@ -206,11 +206,14 @@ fn add_axes_underlays(
             let body = raw
                 .strip_suffix("/>")
                 .ok_or("Unexpected data rectangle closing tag")?;
-            let color = colors
+            let Some(color) = colors
                 .iter()
                 .find(|(key, _)| key == id)
                 .map(|(_, color)| *color)
-                .ok_or("Generated axes background has no matching model identity")?;
+                .ok_or("Generated axes background has no matching model identity")?
+            else {
+                continue;
+            };
             let fill = if color == [255; 3] {
                 "white".to_owned()
             } else {
@@ -324,19 +327,18 @@ fn export_target_before_publish(
     let mut bounds = None::<[u32; 4]>;
     for (y, row) in coverage.data().chunks_exact(fig_w as usize * 4).enumerate() {
         check_cancel(cancel)?;
-        for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
-            if pixel[3] != 0 {
-                let (x, y) = (x as u32, y as u32);
-                let b = bounds.get_or_insert([x, y, x + 1, y + 1]);
-                b[0] = b[0].min(x);
-                b[1] = b[1].min(y);
-                b[2] = b[2].max(x + 1);
-                b[3] = b[3].max(y + 1);
-            }
+        // Only the two extreme ink pixels of each row can change the crop.
+        let pixels = row.as_chunks::<4>().0;
+        if let Some(left) = pixels.iter().position(|p| p[3] != 0) {
+            let right = pixels[left..].iter().rposition(|p| p[3] != 0).unwrap() + left + 1;
+            let (x0, x1, y) = (left as u32, right as u32, y as u32);
+            let b = bounds.get_or_insert([x0, y, x1, y + 1]);
+            b[0] = b[0].min(x0);
+            b[2] = b[2].max(x1);
+            b[3] = y + 1;
         }
     }
     drop(coverage);
-    drop(tree);
     let [left, top, right, bottom] = bounds.ok_or("Figure has no visible export content")?;
     let left = left.saturating_sub(2);
     let top = top.saturating_sub(2);
@@ -346,11 +348,17 @@ fn export_target_before_publish(
     let height = bottom - top;
     // Coverage above deliberately excludes every background. Adding data-area
     // backgrounds and the requested surrounding color cannot enlarge the crop.
+    // Hidden axes (`axis off` / `Visible = 'off'`, including image/slice viewers)
+    // do not paint an axes box, matching `Figure::svg` / `saveas`.
+    let axes_underlay = |panel: &Axes| -> Option<[u8; 3]> {
+        if panel.extras.axis_off {
+            return None;
+        }
+        let color = panel.resolve_colors(appearance).background;
+        (color != background_color).then_some(color)
+    };
     let axes_colors = if figure.layout.is_none() {
-        vec![(
-            "axes".to_owned(),
-            figure.axes.resolve_colors(appearance).background,
-        )]
+        vec![("axes".to_owned(), axes_underlay(&figure.axes))]
     } else {
         let mut panels: Vec<_> = figure.all_axes().collect();
         panels.sort_by_key(|(position, _)| *position);
@@ -358,19 +366,21 @@ fn export_target_before_publish(
             .into_iter()
             .enumerate()
             .filter(|(_, (position, _))| axes.is_none_or(|selected| selected == *position))
-            .map(|(index, (_, panel))| {
-                (
-                    format!("axes{index}"),
-                    panel.resolve_colors(appearance).background,
-                )
-            })
+            .map(|(index, (_, panel))| (format!("axes{index}"), axes_underlay(panel)))
             .collect()
     };
-    if !options.transparent
-        && axes_colors
-            .iter()
-            .any(|(_, color)| *color != background_color)
-    {
+    let needs_underlay =
+        !options.transparent && axes_colors.iter().any(|(_, color)| color.is_some());
+    // Raster output already fills the surrounding background. When no additional
+    // axes fills are necessary the original scene only needs a crop translation.
+    // Drop the first tree before reparsing whenever the document itself changes.
+    let original = if !vector && !needs_underlay {
+        Some(tree)
+    } else {
+        drop(tree);
+        None
+    };
+    if needs_underlay {
         add_axes_underlays(&mut svg, &axes_colors, cancel)?;
     }
     let background = if vector && options.transparent {
@@ -409,8 +419,13 @@ fn export_target_before_publish(
     if format == "svg" {
         output.0 = Cursor::new(svg.into_bytes());
     } else {
-        let tree =
-            resvg::usvg::Tree::from_str(&svg, &svg_render_options()).map_err(|e| e.to_string())?;
+        let (tree, offset) = if let Some(tree) = original {
+            (tree, [-(left as f32), -(top as f32)])
+        } else {
+            let tree = resvg::usvg::Tree::from_str(&svg, &svg_render_options())
+                .map_err(|e| e.to_string())?;
+            (tree, [0., 0.])
+        };
         drop(svg);
         check_cancel(cancel)?;
         if format == "pdf" {
@@ -448,7 +463,8 @@ fn export_target_before_publish(
             ));
             resvg::render(
                 &tree,
-                resvg::tiny_skia::Transform::from_scale(scale, scale),
+                resvg::tiny_skia::Transform::from_scale(scale, scale)
+                    .pre_translate(offset[0], offset[1]),
                 &mut pixmap.as_mut(),
             );
             check_cancel(cancel)?;

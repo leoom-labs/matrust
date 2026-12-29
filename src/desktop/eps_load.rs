@@ -153,7 +153,7 @@ pub fn load(
     cancel: &AtomicBool,
 ) -> Result<Preview> {
     if !cfg!(windows) {
-        return Err("Configured EPS preview currently requires Windows".into());
+        return Err("EPS preview is unavailable on this platform. Use Windows for preview or export as SVG.".into());
     }
     check(cancel)?;
     let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;

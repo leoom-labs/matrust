@@ -721,15 +721,20 @@ fn mrfig_round_trip_and_crafted_colour_lists() {
 
 #[test]
 fn svg_pdf_and_png_exports_draw_the_surface() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut e = engine(&format!("{PEAKS} surf(Z); colorbar;"));
-    for ext in ["svg", "pdf", "png"] {
-        let path = dir.path().join(format!("s.{ext}"));
-        let quoted = path.display().to_string().replace('\'', "''");
-        e.execute(&format!("exportgraphics(gcf, '{quoted}');"))
-            .unwrap();
-        assert!(std::fs::metadata(&path).unwrap().len() > 1000, "{ext}");
-    }
+    let e = engine(&format!("{PEAKS} surf(Z); colorbar;"));
+    #[cfg(feature = "plot-export")]
+    let e = {
+        let mut e = e;
+        let dir = tempfile::tempdir().unwrap();
+        for ext in ["svg", "pdf", "png"] {
+            let path = dir.path().join(format!("s.{ext}"));
+            let quoted = path.display().to_string().replace('\'', "''");
+            e.execute(&format!("exportgraphics(gcf, '{quoted}');"))
+                .unwrap();
+            assert!(std::fs::metadata(&path).unwrap().len() > 1000, "{ext}");
+        }
+        e
+    };
     let svg = e.figure.as_ref().unwrap().svg();
     assert_eq!(polygon_fills(&svg).len(), 361);
     let f = e.figure.as_ref().unwrap();

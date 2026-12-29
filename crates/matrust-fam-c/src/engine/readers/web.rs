@@ -6,7 +6,7 @@
 //! differences are listed on the help pages.
 // The request helpers are unused where webread and websave only report an error.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
-use super::{ReadersLocalExt, rdx_number_text, rdx_pairs, rdx_text};
+use super::{rdx_number_text, rdx_pairs, rdx_text};
 use crate::{
     Array, CellArray, CharacterRow, Matrix, Result, StructArray, engine::Engine, engine::Value,
 };
@@ -281,19 +281,47 @@ fn web_request(function: &str, args: &[Value]) -> Result<(String, WebOptions)> {
     Ok((url, options))
 }
 
-/// Decoded text of a response body.
-fn web_text(body: &[u8], charset: Option<&str>, options: &WebOptions) -> String {
-    let encoding = if options.encoding.eq_ignore_ascii_case("auto") {
-        charset.unwrap_or("utf-8").to_ascii_lowercase()
-    } else {
-        options.encoding.to_ascii_lowercase()
-    };
+/// windows-1252 bytes 0x80..=0x9F (WHATWG Encoding Standard, index windows-1252).
+/// The five bytes without a character keep their C1 control code, as there. All
+/// other bytes equal ISO-8859-1.
+#[rustfmt::skip]
+const WINDOWS_1252_HIGH: [char; 32] = [
+    '\u{20AC}', '\u{81}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{8D}', '\u{017D}', '\u{8F}',
+    '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{9D}', '\u{017E}', '\u{0178}',
+];
+
+/// Decoded text of a response body. The CharacterEncoding option wins over the
+/// server's charset; without either the text is UTF-8. A character set that is
+/// not known is an error, never a guess.
+fn web_text(body: &[u8], charset: Option<&str>, options: &WebOptions) -> Result<String> {
+    let encoding = match options.encoding.trim() {
+        e if e.eq_ignore_ascii_case("auto") => charset.unwrap_or("utf-8"),
+        e => e,
+    }
+    .to_ascii_lowercase();
     let body = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
     match encoding.as_str() {
-        "iso-8859-1" | "latin1" | "latin-1" | "us-ascii" | "windows-1252" => {
-            body.iter().map(|&b| b as char).collect()
+        "utf-8" | "utf8" => Ok(String::from_utf8_lossy(body).into_owned()),
+        "iso-8859-1" | "iso8859-1" | "iso_8859-1" | "latin1" | "latin-1" | "us-ascii" | "ascii" => {
+            Ok(body.iter().map(|&b| b as char).collect())
         }
-        _ => String::from_utf8_lossy(body).into_owned(),
+        "windows-1252" | "cp1252" | "x-cp1252" => Ok(body
+            .iter()
+            .map(|&b| match b {
+                0x80..=0x9F => WINDOWS_1252_HIGH[usize::from(b - 0x80)],
+                _ => b as char,
+            })
+            .collect()),
+        _ => {
+            // The name can come from the server: keep it short and printable.
+            let name: String = encoding.chars().take(40).collect();
+            Err(format!(
+                "webread: the character encoding '{}' is not supported; supported are UTF-8, US-ASCII, ISO-8859-1 and windows-1252 (ContentType 'binary' returns the bytes)",
+                name.escape_default()
+            ))
+        }
     }
 }
 
@@ -405,14 +433,17 @@ impl ReadersWebExt for Engine {
                 Ok(Array::Typed(data).into())
             }
             "json" => {
-                let text = web_text(&body, response.charset.as_deref(), &options);
-                self.rdx_jsondecode(&[Value::Text(text)])
+                let text = web_text(&body, response.charset.as_deref(), &options)?;
+                super::rdx_json_value(&text, true, MAX_READ_BYTES as usize, &self.cancel)
                     .map_err(|e| format!("webread: the response is not valid JSON: {e}"))
             }
             _ => {
-                let text = web_text(&body, response.charset.as_deref(), &options);
-                Ok(Value::from(Array::from(CharacterRow::from_text(
+                let text = web_text(&body, response.charset.as_deref(), &options)?;
+                // The response is bounded already, so the text row limit does not
+                // apply; no encoding gives more UTF-16 units than bytes.
+                Ok(Value::from(Array::from(CharacterRow::from_bounded_text(
                     &text,
+                    MAX_READ_BYTES as usize,
                     &self.cancel,
                 )?)))
             }
@@ -619,7 +650,8 @@ impl ReadersWebLocalExt for Engine {
         let charset = parts.find_map(|p| {
             p.trim()
                 .strip_prefix("charset=")
-                .map(|c| c.trim_matches('"').to_owned())
+                .map(|c| c.trim_matches(['"', '\'', ' ']).to_owned())
+                .filter(|c| !c.is_empty())
         });
         Ok(WebResponse { media, charset })
     }
@@ -656,6 +688,51 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn character_sets_decode_or_fail() {
+        let auto = WebOptions::default();
+        let all: Vec<u8> = (0..=255).collect();
+        // Expected values: Python 3 bytes.decode("cp1252") / .decode("latin-1").
+        let text = web_text(&all, Some("windows-1252"), &auto).unwrap();
+        let codes: Vec<u32> = text.chars().map(u32::from).collect();
+        assert_eq!(codes.len(), 256);
+        for (byte, code) in [
+            (0x41, 0x41),
+            (0x80, 0x20AC),
+            (0x85, 0x2026),
+            (0x8E, 0x017D),
+            (0x92, 0x2019),
+            (0x99, 0x2122),
+            (0x9F, 0x0178),
+            (0xA0, 0xA0),
+            (0xE9, 0xE9),
+            (0xFF, 0xFF),
+        ] {
+            assert_eq!(codes[byte], code, "{byte:#x}");
+        }
+        let latin = web_text(&all, Some("iso-8859-1"), &auto).unwrap();
+        assert!(latin.chars().map(u32::from).eq(0..256));
+        assert_eq!(
+            web_text("h\u{e9}".as_bytes(), None, &auto).unwrap(),
+            "h\u{e9}"
+        );
+        for charset in ["shift_jis", "utf-16", "x\u{1b}[2J"] {
+            let error = web_text(b"\x82\xa0", Some(charset), &auto).unwrap_err();
+            assert!(error.contains("is not supported"), "{error}");
+            assert!(!error.contains('\u{1b}'), "{error:?}");
+        }
+        // The option wins over the server's charset, both ways.
+        let set = |encoding: &str| WebOptions {
+            encoding: encoding.into(),
+            ..WebOptions::default()
+        };
+        assert_eq!(
+            web_text(b"\x80", Some("shift_jis"), &set("Windows-1252")).unwrap(),
+            "\u{20ac}"
+        );
+        assert!(web_text(b"a", Some("utf-8"), &set("shift_jis")).is_err());
     }
 
     #[test]

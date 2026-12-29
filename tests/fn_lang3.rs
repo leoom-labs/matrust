@@ -7,7 +7,6 @@ use matrust::Engine;
 const REFERENCE: &str = include_str!("fixtures/fn/lang3-expected.txt");
 const CASES: usize = 188;
 
-const SCOPED: &str = "A handle to a local function records its file (functions reports it) but is still called by name, so it cannot run outside that file (function-handle core).";
 const MAP: &str =
     "containers.Map is added by another branch; this engine cannot construct one yet.";
 
@@ -22,7 +21,6 @@ const KNOWN: &[(usize, &str)] = &[
         108,
         "Cell display shows function handles as [1x1 function_handle] instead of @name (display code).",
     ),
-    (110, SCOPED),
     (
         144,
         "Engine-wide matrix power error wording differs from the reference's 'Inputs must be a scalar and a square matrix.'",
@@ -1058,6 +1056,14 @@ fn rev2_localfunctions_in_execute_document() {
         ("z_local".into(), "a_local".into())
     );
     assert_eq!(std::path::Path::new(&text(&e, "file")), path);
+    // The handles outlast the document, also when another file calls them.
+    std::fs::write(
+        folder.path().join("lg3_apply.m"),
+        "function y=lg3_apply(f)\ny=f();\nend\n",
+    )
+    .unwrap();
+    e.execute("v=[locals{1}() lg3_apply(locals{2})];").unwrap();
+    assert_eq!(number(&e, "v"), [1., 2.]);
     // The editor text wins over an older on-disk definition.
     std::fs::write(&path, "function lg3_document()\nend\n").unwrap();
     e.execute_document(source, &path).unwrap();
@@ -1070,6 +1076,52 @@ fn rev2_localfunctions_in_execute_document() {
         (e.array("x").unwrap().rows(), e.array("x").unwrap().cols()),
         (0, 0)
     );
+}
+
+/// Handles from `localfunctions` keep the functions of their file, as `@name` does.
+#[test]
+fn localfunctions_handles_run_outside_their_file() {
+    let folder = tempfile::tempdir_in(test_root()).unwrap();
+    let path = folder.path().join("lg3_export.m");
+    std::fs::write(
+        &path,
+        "function h=lg3_export()\nh=localfunctions;\nend\nfunction y=sq(x)\ny=twice(x)*x/2;\nend\nfunction y=twice(x)\ny=2*x;\nend\n",
+    )
+    .unwrap();
+    // The caller's own `sq` must not be picked up.
+    std::fs::write(
+        folder.path().join("lg3_caller.m"),
+        "function y=lg3_caller(f)\ny=[f(5) sq(5)];\nend\nfunction y=sq(x)\ny=-x;\nend\n",
+    )
+    .unwrap();
+    let mut e = engine_in(folder.path());
+    e.execute("h=lg3_export(); f=h{1}; a=f(3); b=h{2}(3); c=feval(f,4); d=arrayfun(f,1:3); g=lg3_caller(f); s=functions(f); type=s.type; file=s.file;")
+        .unwrap();
+    assert_eq!(number(&e, "a"), [9.]);
+    assert_eq!(number(&e, "b"), [6.]);
+    assert_eq!(number(&e, "c"), [16.]);
+    assert_eq!(number(&e, "d"), [1., 4., 9.]);
+    assert_eq!(number(&e, "g"), [25., -5.]);
+    assert_eq!(text(&e, "type"), "scopedfunction");
+    assert_eq!(
+        std::path::Path::new(&text(&e, "file"))
+            .canonicalize()
+            .unwrap(),
+        path.canonicalize().unwrap()
+    );
+    // The names stay local, and the handles work in a later run without the file.
+    assert!(
+        e.execute("sq(3)")
+            .unwrap_err()
+            .contains("Undefined function")
+    );
+    std::fs::remove_file(&path).unwrap();
+    e.execute("k=f(6);").unwrap();
+    assert_eq!(number(&e, "k"), [36.]);
+    // Text run without a file: another file can call the handle it is given.
+    e.execute("t=locals(); u=lg3_caller(t{2});\nfunction h=locals()\nh=localfunctions;\nend\nfunction y=thrice(x)\ny=3*x;\nend\n")
+        .unwrap();
+    assert_eq!(number(&e, "u"), [15., -5.]);
 }
 
 /// Review 4: `feval` of an inline object as a statement.
@@ -1098,6 +1150,96 @@ fn diary_records_text_without_newline() {
         .unwrap();
     let written = std::fs::read_to_string(folder.path().join("d.txt")).unwrap();
     assert_eq!(written, "abcy\n");
+}
+
+#[test]
+fn row_broadcast_preserves_order_and_polls_between_groups_of_columns() {
+    use matrust::Matrix;
+    use std::cell::Cell;
+
+    let verify = |rows: usize, cols: usize, cancel_at: usize| {
+        let caller = std::thread::current().id();
+        let a = Matrix::from_column_vec(
+            rows,
+            cols,
+            (0..rows * cols)
+                .map(|i| match i {
+                    0 => -0.0,
+                    1 => f64::from_bits(1),
+                    2 => f64::INFINITY,
+                    _ => i as f64 * 0.25,
+                })
+                .collect(),
+        )
+        .unwrap();
+        let b = Matrix::from_column_vec(1, cols, (0..cols).map(|i| i as f64).collect()).unwrap();
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let result = x.zip(y, |x, y| x - y).unwrap();
+            assert_eq!((result.rows(), result.cols()), (rows, cols));
+            for (i, &value) in result.data().iter().enumerate() {
+                let (a, b) = (a.data()[i], b.data()[i / rows]);
+                let expected = if x.rows() == 1 { b - a } else { a - b };
+                assert_eq!(value.to_bits(), expected.to_bits());
+            }
+            let polls = Cell::new(0);
+            let result = x.zip_checked(
+                y,
+                |x, y| x - y,
+                || {
+                    assert_eq!(std::thread::current().id(), caller);
+                    polls.set(polls.get() + 1);
+                    if polls.get() == cancel_at {
+                        Err("cancelled".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert_eq!(result.unwrap_err(), "cancelled");
+        }
+    };
+    for rows in [63, 64, 65, 1000, 8192, 8193] {
+        verify(rows, 17000_usize.div_ceil(rows), 2);
+    }
+    // Odd column length and a partial last group above the parallel threshold.
+    for workers in [1, 4] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(|| verify(1001, 527, 3));
+    }
+}
+
+#[test]
+fn bsxfun_broadcast_slices_preserve_operand_order_across_chunks() {
+    let mut e = Engine::default();
+    e.execute(
+        "a=reshape(1:24579,8193,3); b=[2 3 5]; c=(1:8193)';
+         x=bsxfun(@minus,a,b); y=bsxfun(@minus,b,a);
+         z=bsxfun(@minus,a,c); w=bsxfun(@minus,c,a);
+         p=bsxfun(@minus,b,c); q=bsxfun(@minus,c,b);",
+    )
+    .unwrap();
+    for name in ["x", "y", "z", "w", "p", "q"] {
+        let result = &e.variables[name];
+        assert_eq!((result.rows(), result.cols()), (8193, 3));
+        for (i, &v) in result.data().iter().enumerate() {
+            let a = (i + 1) as f64;
+            let b = [2., 3., 5.][i / 8193];
+            let c = (i % 8193 + 1) as f64;
+            let expected = match name {
+                "x" => a - b,
+                "y" => b - a,
+                "z" => a - c,
+                "w" => c - a,
+                "p" => b - c,
+                "q" => c - b,
+                _ => unreachable!(),
+            };
+            assert_eq!(v, expected);
+        }
+    }
 }
 
 /// Review 6: a named handle to a user function gets the column contract, not
@@ -1443,6 +1585,22 @@ fn fix14_whos_arguments_and_wildcards() {
     assert!(bare.contains("beta"));
     assert!(bare.contains("apple"));
 
+    // Headings, an empty line, and the sizes level at their "x". The bytes are
+    // the element sizes: 4 doubles, 2 characters of 2 bytes, 2 parts of 8.
+    e.execute("global gain; gain = 7; longer = ones(100, 2);")
+        .unwrap();
+    assert_eq!(
+        e.execute("whos").unwrap().output.join("\n"),
+        concat!(
+            "  Name     Size   Bytes  Class   Attributes\n",
+            "\n",
+            "  alpha     2x2      32  double\n",
+            "  apple     1x1      16  double  complex\n",
+            "  beta      1x2       4  char\n",
+            "  gain      1x1       8  double  global\n",
+            "  longer  100x2    1600  double"
+        )
+    );
     let cmd = e.execute("whos alpha beta").unwrap().output.join("\n");
     assert!(cmd.contains("alpha"));
     assert!(cmd.contains("beta"));

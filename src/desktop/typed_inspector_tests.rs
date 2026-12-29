@@ -278,7 +278,7 @@ fn large_typed_inspector_is_virtualized_and_modal_guards_block_navigation() {
 
 #[test]
 fn table_disp_text_splits_into_a_caption_grid_with_numeric_columns() {
-    let text = "  2x3 table\n\n    name       height    group\n    _______    ______    _____\n\n    {'Ana'}     1.62     {'A'}\n    {'Ben'}       64     {'B'}\n";
+    let text = "  2×3 table\n\n    name       height    group\n    _______    ______    _____\n\n    {'Ana'}     1.62     {'A'}\n    {'Ben'}       64     {'B'}\n";
     let grid = typed_inspector::text_grid(text).expect("rule line found");
     assert_eq!(grid.header, ["name", "height", "group"]);
     assert_eq!(
@@ -293,4 +293,63 @@ fn table_disp_text_splits_into_a_caption_grid_with_numeric_columns() {
     assert_eq!(grid.rows, [["r1", "1"], ["r2", "2"]]);
     // Plain values have no rule line.
     assert!(typed_inspector::text_grid("  1x1 struct\n    a: 1\n").is_none());
+}
+
+#[test]
+fn a_struct_array_opens_down_to_its_values_without_changing_it() {
+    let ctx = egui::Context::default();
+    let mut app = Workspace::with_context(ctx.clone(), true);
+    app.run("S=struct('name',{'Ana','Ben'},'data',{magic(4),struct('deep',7)});".into());
+    finish(&mut app);
+    let original = app.variables["S"].clone();
+    app.inspect_variable("S".into());
+    let shows = |out: &egui::FullOutput, text: &str| labels(out).iter().any(|(s, _)| s == text);
+    let out = settle(&mut app, &ctx);
+    // One row per element, one column per field.
+    for text in [
+        "(1)",
+        "(2)",
+        "name",
+        "data",
+        "'Ana'",
+        "'Ben'",
+        "4x4 double",
+        "1x1 struct",
+    ] {
+        assert!(shows(&out, text), "{text}: {:?}", labels(&out));
+    }
+    let double = |app: &mut Workspace, label: &str| {
+        // Long enough after the last click to count as new ones.
+        for _ in 0..60 {
+            frame(app, &ctx, vec![]);
+        }
+        click(app, &ctx, label);
+        let place = labels(&frame(app, &ctx, vec![]))
+            .into_iter()
+            .find(|(s, _)| s == label);
+        if let Some((_, rect)) = place {
+            click_at(app, &ctx, rect.center());
+        }
+        settle(app, &ctx)
+    };
+    // A single struct lists its fields; the breadcrumb is the code that reads it.
+    let out = double(&mut app, "1x1 struct");
+    for text in ["(2).data", "Field", "Value", "deep", "7"] {
+        assert!(shows(&out, text), "{text}: {:?}", labels(&out));
+    }
+    let out = double(&mut app, "7");
+    assert!(shows(&out, ".deep"), "{:?}", labels(&out));
+    click(&mut app, &ctx, "Root");
+    let out = double(&mut app, "4x4 double");
+    assert!(shows(&out, "(1).data"));
+    // First row of magic(4), as text: values inside a struct are read-only here.
+    assert!(
+        labels(&out)
+            .iter()
+            .any(|(s, _)| s.split_whitespace().eq(["16", "2", "3", "13"])),
+        "{:?}",
+        labels(&out)
+    );
+    assert!(!shows(&out, "Apply cell"));
+    assert!(app.variables["S"].same_snapshot(&original));
 }

@@ -12,7 +12,7 @@ pub struct Evaluation {
 }
 pub struct Objective<'a> {
     pub kind: &'a str,
-    pub started: std::time::Instant,
+    pub started: matrust_core_model::clock::Instant,
     time_limit: f64,
     pub cancel: &'a AtomicBool,
     pub indices: &'a [usize],
@@ -76,7 +76,7 @@ impl<'a> Objective<'a> {
         }
         Ok(Self {
             kind: &opts.perform_fcn,
-            started: std::time::Instant::now(),
+            started: matrust_core_model::clock::Instant::now(),
             time_limit: opts
                 .parameters
                 .get("time")

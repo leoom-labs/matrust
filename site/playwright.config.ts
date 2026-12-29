@@ -11,6 +11,8 @@ async function freePort(): Promise<number> {
 }
 process.env.SITE_TEST_PORT ||= String(await freePort());
 const baseURL = `http://127.0.0.1:${process.env.SITE_TEST_PORT}`;
+const browserName = process.env.SITE_TEST_BROWSER || 'chromium';
+if (!['chromium', 'firefox', 'webkit'].includes(browserName)) throw new Error('Unknown SITE_TEST_BROWSER');
 export default defineConfig({
   testDir: './tests',
   testMatch: '**/*.spec.ts',
@@ -21,7 +23,7 @@ export default defineConfig({
   expect: { timeout: 10000 },
   reporter: [['list']],
   outputDir: './test-results/artifacts',
-  use: { browserName: 'chromium', headless: true, baseURL, trace: 'retain-on-failure' },
+  use: { browserName: browserName as 'chromium' | 'firefox' | 'webkit', headless: true, baseURL, trace: 'retain-on-failure' },
   // --ignore-lock keeps Astro's preview in the foreground (it backgrounds itself when run by an agent).
   webServer: { command: `npm run preview -- --host 127.0.0.1 --port ${process.env.SITE_TEST_PORT} --ignore-lock`, url: baseURL, reuseExistingServer: false, timeout: 30000 },
 });

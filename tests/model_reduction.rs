@@ -1,4 +1,4 @@
-//! gram, hsvd, balreal, balred, modred and filtord. Expected numbers come from
+//! gram, hsvd, balreal, balred, modred, canon and filtord. Expected numbers come from
 //! SciPy/NumPy (solve_continuous_lyapunov, solve_discrete_lyapunov,
 //! sqrt(eig(Wc*Wo)), an independent NumPy balanced truncation/residualization);
 //! regenerate with tool/refs/model_reduction/model_reduction.py. Never MATLAB.
@@ -410,4 +410,130 @@ fn review_b6_balancing_scratch_respects_a_small_memory_budget() {
         .execute("s = ss(-1, 1, 1, 0); h = hsvd(s); g = gram(s,'c'); r = balred(s, 0); m = modred(s, 1);")
         .unwrap_or_else(|err| panic!("{err}"));
     close(&real(&small, "h"), &[0.5], 1e-12, "h");
+}
+
+/// A geared motor, a sprung mass on two springs and a sensor lag: the
+/// coefficients of the denominator run over twenty decades, and so do the
+/// states of the companion form.
+const BADLY_SCALED: &str = "K=0.115; R=4.5; L=4.5e-3; J=5.8e-4; r=0.06; gear=10; \
+     motor=tf(r/(K*gear),[L*J/K^2,R*J/K^2,1]); mb=6.7; mw=0.8; k=3000; kt=40000; c=60; \
+     den=conv([mb,c,k],[mw,c,k+kt]); den(3:5)=den(3:5)-conv([c k],[c k]); \
+     sys=motor*tf(kt*[c k],den)*tf(1,[0.05 1]);";
+
+/// Expected numbers: 60 digit mpmath, tool/refs/model_reduction/badly_scaled.py.
+#[test]
+#[rustfmt::skip]
+fn badly_scaled_transfer_function_keeps_every_hankel_singular_value() {
+    let hsv = [0.0337215501185, 0.01543177216761, 0.008368209484261, 0.0005727615259124, 6.097269327106e-6, 4.36585399013e-6, 8.028400299465e-10];
+    let wc = [0.0007589240298533, 5.913691949366e-9, 1.220552639036e-13, 1.499984461102e-17, 2.222208763865e-20, 6.375886941149e-23, 5.513537331937e-25];
+    let wo = [0.008083109263175, 9852.041736824, 220698975.5295, 2.702879346096e13, 3.031007329973e16, 1.2519123461e19, 2.185416639209e21];
+    let mut e = run(&format!(
+        "{BADLY_SCALED} h=hsvd(sys); w=ss(sys); Wc=gram(sys,'c'); Wo=gram(sys,'o'); pc=diag(Wc); po=diag(Wo); \
+         pl=diag(lyap(w.A,w.B*w.B')); h2=[sqrt(w.C*Wc*w.C') sqrt(w.B'*Wo*w.B)]; [b,g]=balreal(sys); \
+         bc=gram(b,'c')-diag(g); bo=gram(b,'o')-diag(g); off=max(abs([bc(:);bo(:)]));"));
+    let relative = |actual: Vec<f64>, expected: &[f64], tol: f64, what: &str| {
+        assert_eq!(actual.len(), expected.len(), "{what}");
+        for (i, (a, x)) in actual.iter().zip(expected).enumerate() {
+            assert!((a / x - 1.).abs() < tol, "{what}[{i}]: {a} != {x}");
+        }
+    };
+    let singular = |e: &Engine, name: &str, tol: f64| {
+        let values = real(e, name);
+        relative(values[..6].to_vec(), &hsv[..6], tol, name);
+        // The last one is 4e7 times smaller than the first: only the rounding
+        // of the large ones limits it.
+        assert_eq!(values.len(), 7, "{name}");
+        assert!((values[6] - hsv[6]).abs() < 1e-10 * hsv[0], "{name}: {}", values[6]);
+    };
+    singular(&e, "h", 1e-7);
+    singular(&e, "g", 1e-7);
+    relative(real(&e, "pc"), &wc, 1e-9, "gram c");
+    relative(real(&e, "pl"), &wc, 1e-9, "lyap");
+    relative(real(&e, "po"), &wo, 1e-9, "gram o");
+    relative(real(&e, "h2"), &[0.08990611360289; 2], 1e-10, "h2");
+    assert!(scalar(&e, "off") < 1e-10, "{}", scalar(&e, "off"));
+    // The same chain put together in other ways has the same values.
+    e.execute("d=tf(kt*[c k],den); f=tf(1,[0.05 1]); a=hsvd(zpk(motor)*zpk(d)*zpk(f)); s=hsvd(ss(motor)*ss(d)*ss(f));").unwrap();
+    singular(&e, "a", 1e-6);
+    singular(&e, "s", 1e-6);
+    // Largest error of the reduced models over 401 frequencies.
+    let errors = [0.02744726367835, 0.01685654744721, 0.001145970068573, 1.066891020037e-5, 8.710446313126e-6];
+    e.execute("wv=logspace(-2,4,401); full=freqresp(sys,wv); err=zeros(1,5); n=zeros(1,5); \
+               for i=1:5, q=balred(sys,i); err(i)=max(abs(full(:)-reshape(freqresp(q,wv),[],1))); n(i)=order(q); end").unwrap();
+    assert_eq!(real(&e, "n"), [1., 2., 3., 4., 5.]);
+    relative(real(&e, "err"), &errors, 1e-4, "balred");
+}
+
+/// Expected numbers: NumPy, tool/refs/model_reduction/canon.py.
+#[test]
+#[rustfmt::skip]
+fn canon_gives_modal_and_companion_forms() {
+    let setup = "A=[-2 1 0 0.5;0 -3 4 0;0.2 -4 -1.5 1;0 0.4 0 -4]; B=[1 0;0 1;1 0.5;0.5 -1]; \
+                 C=[1 0.5 0 1;0 1 1 0]; D=[0 0.1;0 0]; sys=ss(A,B,C,D); ";
+    let check = "[Ac,Bc,Cc,Dc]=ssdata(cs); w=[0.1 1 4 20]; \
+                 e1=norm(T*A-Ac*T)/norm(T); e2=norm(T*B-Bc); e3=norm(Cc*T-C); e4=norm(Dc-D); \
+                 e5=max(abs(reshape(freqresp(cs,w)-freqresp(sys,w),[],1)));";
+    let mut e = run(&format!("{setup}[cs,T]=canon(sys,'companion'); {check}"));
+    let small = |e: &Engine, tol: f64| for name in ["e1", "e2", "e3", "e4", "e5"] {
+        assert!(scalar(e, name) < tol, "{name} = {}", scalar(e, name));
+    };
+    small(&e, 1e-10);
+    let a = real(&e, "Ac");
+    close(&a[..12], &[0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.], 0., "shifted identity");
+    close(&a[12..], &[-157.44, -156.6, -55.5, -10.5], 1e-11, "characteristic polynomial");
+    close(&real(&e, "Bc"), &[1., 0., 0., 0., 1.344707422956567, 0.9849149679225656, 0.15341580768920854, 0.02642346064409969], 1e-11, "B");
+    close(&real(&e, "Cc"), &[1.5, 1., -1.75, 3.2, 8.5, -32.35, -79.38, 74.425], 1e-11, "C");
+    e.execute(&format!("[cs,T]=canon(sys); {check} p=canon(sys,'modal'); same=double(isequal(p.A,Ac));")).unwrap();
+    small(&e, 1e-10);
+    assert_eq!(scalar(&e, "same"), 1.);
+    // Two real poles and one pair, each in its own block.
+    let a = real(&e, "Ac");
+    let mut single = Vec::new();
+    let mut i = 0;
+    while i < 4 {
+        let at = |r: usize, c: usize| a[c * 4 + r];
+        let pair = i < 3 && at(i, i + 1) != 0.;
+        if pair {
+            assert_eq!((at(i, i), at(i, i + 1)), (at(i + 1, i + 1), -at(i + 1, i)));
+            close(&[at(i, i), at(i, i + 1).abs()], &[-2.3204234757814253, 3.9140789268150975], 1e-11, "pair");
+        } else {
+            single.push(at(i, i));
+        }
+        let size = 1 + usize::from(pair);
+        for r in 0..4 {
+            for c in i..i + size {
+                assert!((i..i + size).contains(&r) || at(r, c) == 0., "A({r},{c}) = {}", at(r, c));
+            }
+        }
+        // Input and output of a mode share its gain.
+        let length = |m: &str, code: &str| scalar(&run(&format!("{setup}[cs,T]=canon(sys); {m}=cs.{code}; n=norm({m},'fro');")), "n");
+        let (first, last) = (i + 1, i + size);
+        assert!((length("b", &format!("B({first}:{last},:)")) - length("c", &format!("C(:,{first}:{last})"))).abs() < 1e-11);
+        i += size;
+    }
+    single.sort_by(f64::total_cmp);
+    close(&single, &[-3.918631693118608, -1.940521355318543], 1e-11, "real poles");
+    // The states of a badly scaled companion form: every pole keeps its place.
+    let mut e = run(&format!("{BADLY_SCALED} [cs,T]=canon(sys,'modal'); w=logspace(-1,4,30); \
+        d=max(abs(reshape(freqresp(cs,w)-freqresp(sys,w),[],1))); p=sort(real(pole(cs))); g=dcgain(cs)/dcgain(sys);"));
+    assert!(scalar(&e, "d") < 1e-12, "{}", scalar(&e, "d"));
+    assert!((scalar(&e, "g") - 1.).abs() < 1e-10);
+    close(&real(&e, "p"), &[-994.9070116614, -38.0692236642, -38.0692236642, -20.0, -5.092988338647, -3.9083882761, -3.9083882761], 1e-7, "poles");
+    // A discrete model keeps its sample time; no states, no change.
+    e.execute("[m,T]=canon(tf([1 0.2],[1 -0.9 0.2],0.1),'modal'); a=m.A; ts=m.Ts; k=canon(tf(3)); ko=order(k); kd=k.D;").unwrap();
+    let mut a = real(&e, "a");
+    a.sort_by(f64::total_cmp);
+    close(&a, &[0., 0., 0.4, 0.5], 1e-12, "discrete");
+    assert_eq!((scalar(&e, "ts"), scalar(&e, "ko"), scalar(&e, "kd")), (0.1, 0., 3.));
+    for (code, message) in [
+        ("canon(tf(1,[1 2 1]),'modal')", "equal, or nearly so"),
+        ("canon(ss([-1 0;0 -2],[1;0],[1 1],0),'companion')", "first input controls fully"),
+        ("canon(tf(1,[1 1]),'jordan')", "'modal' or 'companion'"),
+        ("canon(3,'modal')", "must be a tf, zpk or ss model"),
+        ("canon()", "canon requires"),
+        ("[a,b,c]=canon(tf(1,[1 1]))", "too many output"),
+    ] {
+        let error = e.execute(code).unwrap_err();
+        assert!(error.contains(message), "{code}: {error}");
+    }
 }

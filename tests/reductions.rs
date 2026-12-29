@@ -1183,6 +1183,36 @@ fn sample(rows: usize, cols: usize) -> Matrix {
 }
 
 #[test]
+fn long_vector_sums_keep_the_first_value_and_serial_order() {
+    let cancel = AtomicBool::new(false);
+    for n in [262_144, 262_145, 262_148] {
+        for pattern in [
+            [1e16, 1., -1e16, 0.5],
+            [-0.; 4],
+            [1., INF, 2., -INF],
+            [1., 2., NAN, 3.],
+        ] {
+            let data: Vec<f64> = pattern.into_iter().cycle().take(n).collect();
+            let sum = data.iter().copied().reduce(|a, b| a + b).unwrap();
+            let col = Matrix::from_column_vec(n, 1, data).unwrap();
+            for a in [&col, &col.reshape(1, n).unwrap()] {
+                for mean in [false, true] {
+                    let result = a.sum_along(None, mean, &cancel).unwrap();
+                    assert_eq!((result.rows(), result.cols()), (1, 1));
+                    let expected = if mean { sum / n as f64 } else { sum };
+                    let value = result.data()[0];
+                    if expected.is_nan() {
+                        assert!(value.is_nan());
+                    } else {
+                        assert_eq!(value.to_bits(), expected.to_bits());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn every_worker_count_gives_identical_bits_above_the_parallel_threshold() {
     let cancel = AtomicBool::new(false);
     let pools = [1, 8].map(|n| {

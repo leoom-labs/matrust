@@ -155,3 +155,19 @@ fn worker_export_progress_wakes_root_before_reply_and_retains_stop() {
     assert!(request.is_none());
     worker.shutdown();
 }
+
+#[test]
+fn beep_rings_the_desktop_host_bell_only_while_enabled() {
+    let mut worker = Worker::new(egui::Context::default());
+    let owner = worker.thread.as_ref().unwrap().thread().id();
+    worker
+        .send
+        .send(Job::Script("beep; beep('OFF'); beep; beep On; beep;".into()).into())
+        .unwrap();
+    assert!(worker.receive.recv_timeout(WAIT).unwrap().result.is_ok());
+    // Other tests share the log; this worker's thread rang twice.
+    let rings = TEST_BELLS.lock().unwrap();
+    assert_eq!(rings.iter().filter(|&&id| id == owner).count(), 2);
+    drop(rings);
+    worker.shutdown();
+}

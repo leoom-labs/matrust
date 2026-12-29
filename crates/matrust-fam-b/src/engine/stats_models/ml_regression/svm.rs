@@ -1,6 +1,7 @@
 //! Epsilon-SVR dual SMO. The two nonnegative multipliers per observation
 //! obey sum(sign * alpha)=0, 0<=alpha<=C. Pair steps exactly minimize the
 //! restricted quadratic; convergence is checked against the dual KKT gap.
+use super::super::svm_margin::{self, Kept, MarginStep};
 use super::*;
 #[derive(Clone, Debug)]
 pub(super) struct Svm {
@@ -15,6 +16,13 @@ pub(super) struct Svm {
     epsilon: f64,
     c: f64,
     standardize: bool,
+    /// False when the solver ended before its tolerance.
+    pub converged: bool,
+}
+pub(super) struct Dual {
+    alpha: Vec<f64>,
+    bias: f64,
+    converged: bool,
 }
 fn kernel(a: &[f64], b: &[f64], name: &str, scale: f64, order: i32) -> f64 {
     if name == "rbf" {
@@ -102,7 +110,11 @@ pub(super) fn train(e: &mut Engine, x: &Matrix, y: &[f64], opts: &SvmOptions) ->
             gram[j * n + i] = v;
         }
     }
-    let (alpha, bias) = solve(e, &gram, y, c, epsilon)?;
+    let Dual {
+        alpha,
+        bias,
+        converged,
+    } = solve(e, &gram, y, c, epsilon)?;
     Ok(Svm {
         alpha,
         bias,
@@ -115,43 +127,59 @@ pub(super) fn train(e: &mut Engine, x: &Matrix, y: &[f64], opts: &SvmOptions) ->
         epsilon,
         c,
         standardize: opts.standardize,
+        converged,
     })
 }
-pub(super) fn solve(
-    e: &Engine,
-    k: &[f64],
-    y: &[f64],
-    c: f64,
-    epsilon: f64,
-) -> Result<(Vec<f64>, f64)> {
+pub(super) fn solve(e: &Engine, k: &[f64], y: &[f64], c: f64, epsilon: f64) -> Result<Dual> {
     let n = y.len();
     let mut a = vec![0.; 2 * n];
     let mut f: Vec<_> = y.iter().map(|v| -v).collect();
     let sign = |i: usize| if i < n { 1. } else { -1. };
-    let bound_tolerance = 1e-12 * c.min(1.);
-    for iteration in 0usize..1_000_000 {
+    let mut margin = MarginStep::new(k, n, c);
+    let mut kept = Kept::new(&a);
+    let refresh =
+        |kept: &mut Kept, a: &[f64], f: &mut [f64]| kept.refresh(k, a, sign, f, |i| -y[i]);
+    // Pair steps end at the tolerance, at the limit, or when no pair improves
+    // the dual any more within working precision. The last round only measures.
+    let rounds = 1_000_000usize.min(200_000_000 / n.max(1));
+    for iteration in 0..=rounds {
         if iteration.is_multiple_of(64) {
             e.check_cancel()?;
         }
-        if iteration * n > 200_000_000 {
-            return Err("fitrsvm: SMO work limit exceeded before KKT convergence".into());
+        if iteration == rounds {
+            refresh(&mut kept, &a, &mut f);
+        } else if iteration >= svm_margin::FIRST && iteration.is_multiple_of(svm_margin::EVERY) {
+            margin.run(e, &mut a, &mut f, sign, |f, i| {
+                -f[i % n] - sign(i) * epsilon
+            })?;
+            refresh(&mut kept, &a, &mut f);
         }
         let mut up = (f64::NEG_INFINITY, 0);
         let mut low = f64::INFINITY;
         for i in 0..2 * n {
             let s = sign(i);
             let v = -f[i % n] - s * epsilon;
-            if ((s > 0. && a[i] < c - bound_tolerance) || (s < 0. && a[i] > bound_tolerance))
-                && v > up.0
-            {
+            if ((s > 0. && a[i] < c) || (s < 0. && a[i] > 0.)) && v > up.0 {
                 up = (v, i);
             }
-            if (s > 0. && a[i] > bound_tolerance) || (s < 0. && a[i] < c - bound_tolerance) {
+            if (s > 0. && a[i] > 0.) || (s < 0. && a[i] < c) {
                 low = low.min(v);
             }
         }
-        if up.0 - low <= 1e-9 {
-            return Ok(((0..n).map(|i| a[i] - a[i + n]).collect(), (up.0 + low) / 2.));
+        let gap = up.0 - low;
+        if !gap.is_finite() {
+            return Err("fitrsvm: numerical overflow; rescale or standardize predictors".into());
+        }
+        kept.measure(&a, (up.0 + low) / 2., gap);
+        if iteration == rounds {
+            break;
+        }
+        if gap <= 1e-9 {
+            if kept.restart() {
+                refresh(&mut kept, &a, &mut f);
+                continue;
+            }
+            break;
         }
         let i = up.1;
         let ii = i % n;
@@ -163,7 +191,7 @@ pub(super) fn solve(
             if j == i {
                 continue;
             }
-            if !((sj > 0. && a[j] > bound_tolerance) || (sj < 0. && a[j] < c - bound_tolerance)) {
+            if !((sj > 0. && a[j] > 0.) || (sj < 0. && a[j] < c)) {
                 continue;
             }
             let gap = up.0 + f[j % n] + sj * epsilon;
@@ -185,30 +213,28 @@ pub(super) fn solve(
         }
         let (_, j, d) = best;
         if best.0 <= 0. || !d.is_finite() {
-            return Err("fitrsvm: SMO stalled before KKT convergence".into());
+            if kept.restart() {
+                refresh(&mut kept, &a, &mut f);
+                continue;
+            }
+            break;
         }
-        a[i] = (a[i] + si * d).clamp(0., c);
-        a[j] = (a[j] - sign(j) * d).clamp(0., c);
+        // A multiplier that reaches its bound gets exactly this value: 0 means
+        // that the row is no support vector.
+        for (i, s) in [(i, si), (j, -sign(j))] {
+            let (room, bound) = if s > 0. { (c - a[i], c) } else { (a[i], 0.) };
+            a[i] = if d >= room { bound } else { a[i] + s * d };
+        }
+        kept.moved();
         for r in 0..n {
             f[r] += d * (k[r * n + ii] - k[r * n + j % n]);
         }
     }
-    let up = (0..2 * n)
-        .filter(|&i| {
-            (sign(i) > 0. && a[i] < c - bound_tolerance) || (sign(i) < 0. && a[i] > bound_tolerance)
-        })
-        .map(|i| -f[i % n] - sign(i) * epsilon)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let low = (0..2 * n)
-        .filter(|&i| {
-            (sign(i) > 0. && a[i] > bound_tolerance) || (sign(i) < 0. && a[i] < c - bound_tolerance)
-        })
-        .map(|i| -f[i % n] - sign(i) * epsilon)
-        .fold(f64::INFINITY, f64::min);
-    Err(format!(
-        "fitrsvm: SMO iteration limit exceeded before KKT convergence (gap {})",
-        up - low
-    ))
+    Ok(Dual {
+        alpha: (0..n).map(|i| kept.theta[i] - kept.theta[i + n]).collect(),
+        bias: kept.bias,
+        converged: kept.gap <= svm_margin::ACCEPTED_GAP,
+    })
 }
 impl Svm {
     pub(super) fn predict(&self, q: &[f64]) -> f64 {
@@ -222,7 +248,7 @@ impl Svm {
                 .alpha
                 .iter()
                 .enumerate()
-                .filter(|(_, a)| a.abs() > 1e-12)
+                .filter(|(_, a)| **a != 0.)
                 .map(|(i, a)| {
                     a * kernel(&row(&self.x, i), &z, &self.kernel, self.scale, self.order)
                 })
@@ -230,7 +256,7 @@ impl Svm {
     }
     pub(super) fn property(&self, e: &Engine, name: &str) -> Result<Value> {
         let support: Vec<_> = (0..self.alpha.len())
-            .filter(|&i| self.alpha[i].abs() > 1e-12)
+            .filter(|&i| self.alpha[i] != 0.)
             .collect();
         match name {
             "Alpha" => value(
@@ -245,10 +271,7 @@ impl Svm {
             "IsSupportVector" => Ok(Value::Logical(LogicalMatrix::from_column_vec(
                 self.alpha.len(),
                 1,
-                self.alpha
-                    .iter()
-                    .map(|v| u8::from(v.abs() > 1e-12))
-                    .collect(),
+                self.alpha.iter().map(|v| u8::from(*v != 0.)).collect(),
                 &e.cancel,
             )?)),
             "Mu" if self.standardize => value(1, self.means.len(), self.means.clone()),

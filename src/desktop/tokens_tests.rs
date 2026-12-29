@@ -155,6 +155,34 @@ fn configure_installs_type_scale_spacing_and_fonts() {
     });
 }
 
+/// Code shows the signs that were typed: "==" is two equal signs, not one long
+/// one. The upstream font joins them, see tool/font-no-ligatures.py.
+#[test]
+fn the_code_font_draws_every_sign_on_its_own() {
+    let ctx = egui::Context::default();
+    theme::configure(&ctx);
+    let _ = crate::headless::run(&ctx, Default::default(), |_| {});
+    let glyphs = |text: &str| {
+        let font = egui::FontId::monospace(13.);
+        let ink = egui::Color32::BLACK;
+        let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, ink));
+        let row = &galley.rows[0];
+        row.glyphs.iter().map(|g| g.uv_rect).collect::<Vec<_>>()
+    };
+    for text in [
+        "==", "~=", "!=", "<=", ">=", "&&", "||", "++", "--", "->", "=>", "...", "://", "/*", "*/",
+        "%%", "{|", "::", ".*", "./", ".^", ".'", "0x1F", "[]",
+    ] {
+        // The same sign at the same place after plain letters.
+        let alone: Vec<_> = text
+            .chars()
+            .enumerate()
+            .map(|(k, c)| glyphs(&format!("{}{c}", "n".repeat(k)))[k])
+            .collect();
+        assert_eq!(glyphs(text), alone, "{text}");
+    }
+}
+
 #[test]
 fn figure_text_keeps_egui_default_glyphs() {
     let configured = egui::Context::default();
@@ -230,4 +258,37 @@ fn title_is_semibold_eighteen_and_survives_an_unconfigured_context() {
     let bare = egui::Context::default();
     let _ = crate::headless::run(&bare, Default::default(), |_| {});
     assert_eq!(tokens::title(&bare, "Dialog").text(), "Dialog");
+}
+
+/// egui takes the edge of a check box away inside of a menu. In a white menu an
+/// empty box could then not be seen.
+#[test]
+fn a_check_box_in_a_menu_has_an_edge() {
+    let ctx = egui::Context::default();
+    theme::configure(&ctx);
+    let edges = |own: bool| {
+        let mut edges = 0;
+        let output = crate::headless::run(&ctx, egui::RawInput::default(), |ui| {
+            egui::containers::menu::menu_style(ui.style_mut());
+            let mut on = false;
+            if own {
+                tokens::menu_checkbox(ui, &mut on, "Peak response");
+            } else {
+                ui.checkbox(&mut on, "Peak response");
+            }
+        });
+        for s in &output.shapes {
+            if let egui::Shape::Rect(r) = &s.shape
+                && r.rect.width() < 24.
+                && r.stroke.width > 0.
+                && r.stroke.color != Color32::TRANSPARENT
+            {
+                assert!(contrast(r.stroke.color, tokens::palette(&ctx).surface) >= 1.3);
+                edges += 1;
+            }
+        }
+        edges
+    };
+    assert_eq!(edges(false), 0, "the plain check box");
+    assert_eq!(edges(true), 1);
 }

@@ -106,7 +106,7 @@ fn fx2_algebraic_loop_warning_id() {
 
 // ----------------------------------------------------------------- Line 2
 // SimulationOutput and SimulationInput arrays: disp shows
-// "1x2 SimulationOutput array" / "1x2 SimulationInput array" style and
+// "1×2 SimulationOutput array" / "1x2 SimulationInput array" style and
 // class() returns the class name (not 'struct').
 #[test]
 fn fx2_simulation_output_array_disp_and_class() {
@@ -128,22 +128,22 @@ fn fx2_simulation_output_array_disp_and_class() {
     holds(&mut e, "isobject(ins) && ~isstruct(ins)");
 
     let d_out = printed(&mut e, "disp(outs)");
-    assert_contains(&d_out, "1x2 SimulationOutput array");
+    assert_contains(&d_out, "1×2 SimulationOutput array");
     assert!(!d_out.contains("struct array"), "{d_out}");
     assert!(!d_out.contains("MatRustHandle"), "{d_out}");
 
     let e_out = printed(&mut e, "outs");
-    assert_contains(&e_out, "1x2 SimulationOutput array");
+    assert_contains(&e_out, "1×2 SimulationOutput array");
     assert!(!e_out.contains("struct array"), "{e_out}");
 
     let d_in = printed(&mut e, "disp(ins)");
-    assert_contains(&d_in, "1x2 SimulationInput array");
+    assert_contains(&d_in, "1×2 SimulationInput array");
     assert!(!d_in.contains("struct array"), "{d_in}");
     assert!(!d_in.contains("MatRustHandle"), "{d_in}");
 
     // 2x1 column array preserves shape in disp.
     let col_out = printed(&mut e, "outs_col = sim([a; b]); disp(outs_col)");
-    assert_contains(&col_out, "2x1 SimulationOutput array");
+    assert_contains(&col_out, "2×1 SimulationOutput array");
     holds(
         &mut e,
         "isequal(size(outs_col), [2 1]) && strcmp(class(outs_col), 'Simulink.SimulationOutput')",

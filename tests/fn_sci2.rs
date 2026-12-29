@@ -1980,3 +1980,233 @@ fn interpn_nd_reference() {
         &[2., 3., 2.]
     );
 }
+
+#[test]
+fn tsearchn_preserves_first_match_degeneracy_tolerance_and_nans() {
+    let mut e = Engine::default();
+
+    // Exact first-match tie order on shared edges and overlapping simplices.
+    e.execute(
+        "X = [0 0; 1 0; 1 1; 0 1]; \
+         T = [1 2 3; 1 3 4; 1 2 4]; \
+         [ti, bp] = tsearchn(X, T, [0.5 0.5; 0.25 0.75; 0.75 0.25]);",
+    )
+    .unwrap();
+    assert_eq!(values(&mut e, "x = ti;"), [1., 2., 1.]);
+    let bp = values(&mut e, "x = bp;");
+    let expected_bp = [
+        0.5, 0.25, 0.25, // col 1
+        0.0, 0.25, 0.5, // col 2
+        0.5, 0.5, 0.25, // col 3
+    ];
+    for (got, want) in bp.iter().zip(expected_bp) {
+        assert!((got - want).abs() < 1e-12, "got {got}, want {want}");
+    }
+
+    // Singular simplices are skipped without shifting original 1-based indices.
+    e.execute(
+        "Xs = [0 0; 1 0; 2 0; 0 1]; \
+         Ts = [1 2 3; 1 1 4; 1 2 4]; \
+         [tis, bps] = tsearchn(Xs, Ts, [0.25 0.25; 0.5 0; 2 2]);",
+    )
+    .unwrap();
+    let tis = values(&mut e, "x = tis;");
+    assert_eq!(tis[0], 3.);
+    assert_eq!(tis[1], 3.);
+    assert!(tis[2].is_nan());
+    let bps = values(&mut e, "x = bps;");
+    assert!((bps[0] - 0.5).abs() < 1e-12);
+    assert!((bps[1] - 0.5).abs() < 1e-12);
+    assert!(bps[2].is_nan());
+    assert!((bps[3] - 0.25).abs() < 1e-12);
+    assert!((bps[4] - 0.5).abs() < 1e-12);
+    assert!(bps[5].is_nan());
+    assert!((bps[6] - 0.25).abs() < 1e-12);
+    assert!(bps[7].abs() < 1e-12);
+    assert!(bps[8].is_nan());
+
+    // All-singular triangulation yields NaN everywhere.
+    e.execute("[tia, bpa] = tsearchn(Xs, [1 2 3; 1 1 4], [0.5 0; 0.25 0.25]);")
+        .unwrap();
+    assert!(values(&mut e, "x = tia;").iter().all(|v| v.is_nan()));
+    assert!(values(&mut e, "x = bpa;").iter().all(|v| v.is_nan()));
+
+    // Boundary tolerance (-1e-12) just outside the exact simplex bounding box.
+    e.execute(
+        "Xu = [0 0; 1 0; 0 1]; Tu = [1 2 3]; \
+         [tit, bpt] = tsearchn(Xu, Tu, [0.25 -5e-13; -5e-13 0.25; 0.25 -5e-12]);",
+    )
+    .unwrap();
+    let tit = values(&mut e, "x = tit;");
+    assert_eq!(tit[0], 1.);
+    assert_eq!(tit[1], 1.);
+    assert!(tit[2].is_nan());
+    let bpt = values(&mut e, "x = bpt;");
+    assert!((bpt[6] - (-5e-13)).abs() < 1e-15);
+    assert!((bpt[4] - (-5e-13)).abs() < 1e-15);
+    assert!(bpt[2].is_nan() && bpt[5].is_nan() && bpt[8].is_nan());
+
+    // Shifted large coordinates keep accuracy and reject exterior points.
+    e.execute(
+        "Xb = [1e6 1e6; 1e6+1 1e6; 1e6 1e6+1]; \
+         [tib, bpb] = tsearchn(Xb, [1 2 3], [1e6+0.25 1e6+0.25; 1e6+0.9 1e6+0.9]);",
+    )
+    .unwrap();
+    let tib = values(&mut e, "x = tib;");
+    assert_eq!(tib[0], 1.);
+    assert!(tib[1].is_nan());
+    let bpb = values(&mut e, "x = bpb;");
+    assert!((bpb[0] - 0.5).abs() < 1e-9);
+    assert!((bpb[2] - 0.25).abs() < 1e-9);
+    assert!((bpb[4] - 0.25).abs() < 1e-9);
+    assert!(bpb[1].is_nan() && bpb[3].is_nan() && bpb[5].is_nan());
+
+    // NaN / Inf queries and empty query matrix.
+    e.execute(
+        "[tin, bpn] = tsearchn(Xu, Tu, [NaN 0.25; 0.25 NaN; Inf 0.25; -Inf 0.25; 0.25 0.25]); \
+         [tie, bpe] = tsearchn(Xu, Tu, zeros(0, 2));",
+    )
+    .unwrap();
+    let tin = values(&mut e, "x = tin;");
+    assert!(tin[..4].iter().all(|v| v.is_nan()));
+    assert_eq!(tin[4], 1.);
+    let bpn = values(&mut e, "x = bpn;");
+    for col in 0..3 {
+        assert!(bpn[col * 5..col * 5 + 4].iter().all(|v| v.is_nan()));
+    }
+    assert!((bpn[4] - 0.5).abs() < 1e-12);
+    assert!((bpn[9] - 0.25).abs() < 1e-12);
+    assert!((bpn[14] - 0.25).abs() < 1e-12);
+    assert_eq!(values(&mut e, "x = size(tie);"), [0., 1.]);
+    assert_eq!(values(&mut e, "x = size(bpe);"), [0., 3.]);
+
+    // 3-D tetrahedral search including shared-face first match.
+    e.execute(
+        "X3 = [0 0 0; 1 0 0; 0 1 0; 0 0 1; 1 1 1]; \
+         T3 = [1 2 3 4; 2 3 4 5]; \
+         [ti3, bp3] = tsearchn(X3, T3, [0.1 0.1 0.1; 1/3 1/3 1/3; 0.6 0.6 0.6; 2 2 2]);",
+    )
+    .unwrap();
+    let ti3 = values(&mut e, "x = ti3;");
+    assert_eq!(&ti3[..3], &[1., 1., 2.]);
+    assert!(ti3[3].is_nan());
+    let bp3 = values(&mut e, "x = bp3;");
+    for (col, want) in [0.2, 0.2, 0.2, 0.4].into_iter().enumerate() {
+        assert!((bp3[col * 4 + 2] - want).abs() < 1e-12);
+    }
+
+    // Multi-simplex grid reuse: every interior point reconstructs its coordinates.
+    e.execute(
+        "[GX, GY] = meshgrid(0:8); P = [GX(:) GY(:)]; TG = delaunayn(P); \
+         [QX, QY] = meshgrid(0.3:1:7.3); Q = [QX(:) QY(:); -1 -1; 9 9]; \
+         [tig, bpg] = tsearchn(P, TG, Q);",
+    )
+    .unwrap();
+    let tig = values(&mut e, "x = tig;");
+    assert_eq!(tig.len(), 66);
+    assert!(tig[..64].iter().all(|v| v.is_finite() && *v >= 1.));
+    assert!(tig[64].is_nan() && tig[65].is_nan());
+    e.execute(
+        "err = 0; \
+         for q = 1:64, \
+             verts = P(TG(tig(q), :), :); \
+             recon = bpg(q, :) * verts; \
+             err = max(err, max(abs(recon - Q(q, :)))); \
+         end",
+    )
+    .unwrap();
+    assert!(values(&mut e, "x = err;")[0] < 1e-12);
+
+    // Callers dsearchn(..., outval) and griddatan also share sc2_simplex_search.
+    e.execute(
+        "[kd, dd] = dsearchn(Xu, Tu, [0.25 0.25; 2 2], -9); \
+         yg = griddatan([0 0; 1 0; 0 1; 1 1], [0; 1; 2; 3], [0.25 0.25; 0.75 0.75; 2 2]);",
+    )
+    .unwrap();
+    let kd = values(&mut e, "x = kd;");
+    let dd = values(&mut e, "x = dd;");
+    assert_eq!(kd, [1., -9.]);
+    assert!((dd[0] - 0.125_f64.sqrt()).abs() < 1e-12);
+    assert_eq!(dd[1], -9.);
+    let yg = values(&mut e, "x = yg;");
+    assert!((yg[0] - 0.75).abs() < 1e-12);
+    assert!((yg[1] - 2.25).abs() < 1e-12);
+    assert!(yg[2].is_nan());
+}
+
+#[test]
+fn indexed_nearest_matches_direct_tie_order_and_hull_rules() {
+    let mut e = Engine::default();
+    e.execute(
+        "u=(0:255)'; X=[u u*0;u u*0+1]; Q=[u u*0+0.5]; V=(1:512)';
+       [k,d]=dsearchn(X,Q); [t,r]=dsearchn(X,[1 2 257],Q);
+       z=griddatan(X,V,Q,'nearest'); g=griddata(X(:,1),X(:,2),V,Q(:,1),Q(:,2),'nearest');
+       [a,b]=dsearchn([X V],[Q u+1]);",
+    )
+    .unwrap();
+    let first: Vec<f64> = (1..=256).map(f64::from).collect();
+    let last: Vec<f64> = (257..=512).map(f64::from).collect();
+    for name in ["k", "a"] {
+        assert_eq!(values(&mut e, &format!("x={name};")), first);
+    }
+    for name in ["t", "z", "g"] {
+        assert_eq!(values(&mut e, &format!("x={name};")), last);
+    }
+    for name in ["d", "r", "b"] {
+        assert_eq!(values(&mut e, &format!("x={name};")), vec![0.5; 256]);
+    }
+}
+
+#[test]
+fn dsearchn_extreme_scales_preserve_distances_and_tie_order() {
+    // High-precision distances from tool/refs/sci/extreme_distances.py.
+    let mut e = Engine::default();
+    e.execute(
+        "t=5e-324; [k,d]=dsearchn([t t;t 0],[0 0]);
+         [j,r]=dsearchn([-1.7e308 0;-1e308 0],[1e308 0]);",
+    )
+    .unwrap();
+    assert_eq!(e.variables["k"].data(), &[2.]);
+    assert_eq!(e.variables["d"].data(), &[f64::from_bits(1)]);
+    assert_eq!(e.variables["j"].data(), &[2.]);
+    assert_eq!(e.variables["r"].data(), &[f64::INFINITY]);
+    for scale in [1e200, 1e-200, 1e-160] {
+        let mut e = Engine::default();
+        e.execute(&format!(
+            "X={scale:e}*[9 0;3 4;-3 -4]; Q=[0 0]; T=[1 2 3];
+             [i,d]=dsearchn(X,Q); [j,r]=dsearchn(X,T,Q);
+             X=repmat(X,256,1); Q=zeros(256,2);
+             [a,b]=dsearchn(X,Q); [c,f]=dsearchn(X,T,Q);"
+        ))
+        .unwrap();
+        for (name, index, count) in [("i", 2., 1), ("j", 3., 1), ("a", 2., 256), ("c", 768., 256)] {
+            assert_eq!(e.variables[name].data(), vec![index; count]);
+        }
+        for name in ["d", "r", "b", "f"] {
+            for distance in e.variables[name].data() {
+                assert!((distance / scale - 5.).abs() < 1e-14);
+            }
+        }
+    }
+}
+
+#[test]
+fn tsearchn_group_bounds_keep_order_and_skip_degenerate_rows() {
+    let mut e = Engine::default();
+    // Compare a batch to identical single queries, which bypass grouped boxes.
+    // The first and last triangles reappear across block boundaries.
+    e.execute(
+        "u=(0:130)'; X=[u u*0;u u*0+1]; T=[u+1 u+2 u+132]; \
+         T=T(1:130,:); T=[T(1,:);1 1 2;T;T(130,:)]; \
+         q=[u+0.25 u*0+0.25; 0 0; 32 0; 129.5 0.5; 130 1; NaN 0.5]; \
+         [k,b]=tsearchn(X,T,q);",
+    )
+    .unwrap();
+    for i in 1..=136 {
+        e.execute(&format!(
+            "[ki,bi]=tsearchn(X,T,q({i},:)); assert(isequaln(ki,k({i}))); assert(isequaln(bi,b({i},:)));"
+        )).unwrap();
+    }
+    assert_eq!(e.variables["k"].data()[0], 1.);
+    assert_eq!(e.variables["k"].data()[129], 132.);
+}

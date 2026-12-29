@@ -384,6 +384,9 @@ mod image_region_analyzer_tests {
             engine.insert_array(name, a.clone()).unwrap();
         }
         engine.execute(&code).unwrap();
+        for leftover in ["ira_bw", "iraP_L", "iraP_view"] {
+            assert!(!engine.contains_array(leftover), "{leftover} stays behind");
+        }
         assert_eq!(values(&engine, "BW_out"), bw);
         assert_eq!(engine.array("BW_out").unwrap().class(), "logical");
         assert_eq!(engine.array("properties").unwrap().class(), "table");
@@ -637,5 +640,144 @@ mod image_region_analyzer_tests {
     #[test]
     fn image_region_analyzer_large_rgb_4000x3000_runs_off_thread_with_stop() {
         large_rgb_stays_responsive(3000, 4000);
+    }
+
+    /// Three rectangles: 2x2, 7x21 and 8x6 pixels. Regions are numbered by
+    /// their left edge.
+    const THREE: &str = "m = false(20, 30); m(2:3, 2:3) = true; \
+         m(12:18, 5:25) = true; m(2:9, 10:15) = true;";
+
+    #[test]
+    fn image_region_analyzer_selection_stays_with_its_object() {
+        let ws = workspace(&format!("{THREE} other = ~m; twin = m;"));
+        let mut host = analyzer("m");
+        compute(&mut host, &ws).unwrap();
+        assert_eq!(areas(&host), [4., 147., 48.]);
+        let area = |host: &Host<ImageRegionAnalyzer>| host.app.selected.map(|r| areas(host)[r]);
+        host.app.selected = Some(2);
+        host.app.filters[0].enabled = true;
+        assert_eq!(host.app.filters[0].property, Property::Area);
+        // The first region goes: the object is now region 2 instead of 3.
+        host.app.filters[0].min = "10".into();
+        compute(&mut host, &ws).unwrap();
+        assert_eq!(areas(&host), [147., 48.]);
+        assert_eq!(host.app.selected, Some(1));
+        assert_eq!(area(&host), Some(48.));
+        // All come back.
+        host.app.filters[0].min.clear();
+        compute(&mut host, &ws).unwrap();
+        assert_eq!((host.app.selected, area(&host)), (Some(2), Some(48.)));
+        // The object itself goes: nothing is selected, also afterwards.
+        host.app.filters[0].min = "100".into();
+        compute(&mut host, &ws).unwrap();
+        assert_eq!((areas(&host), host.app.selected), (vec![147.], None));
+        host.app.filters[0].min.clear();
+        compute(&mut host, &ws).unwrap();
+        assert_eq!(host.app.selected, None);
+        // Another picture of the same size has other objects.
+        for name in ["other", "twin"] {
+            host.app.variable = "m".into();
+            compute(&mut host, &ws).unwrap();
+            host.app.selected = Some(0);
+            host.app.variable = name.into();
+            compute(&mut host, &ws).unwrap();
+            assert_eq!(host.app.selected, None, "{name}");
+        }
+    }
+
+    /// The whole desktop with the analyzer open on `m`.
+    fn opened(ctx: &egui::Context, size: egui::Vec2, code: &str, count: usize) -> Workspace {
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.run(code.into());
+        finish(&mut app);
+        app.toolkits
+            .open_tool(Tool::App(AppKind::ImageRegionAnalyzer));
+        app.toolkits.apps.region.app.variable = "m".into();
+        regions(&mut app, ctx, size, count);
+        app
+    }
+    /// Frames until the table has `count` regions.
+    fn regions(app: &mut Workspace, ctx: &egui::Context, size: egui::Vec2, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            frame_at(app, ctx, size, vec![]);
+            let host = &app.toolkits.apps.region;
+            if !host.running() && host.app.current.as_ref().is_some_and(|a| a.count == count) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{count}: {:?}", host.status());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn image_region_analyzer_filter_field_keeps_the_keys_while_no_region_is_left() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1600., 1400.);
+        // A filled rectangle of a x b pixels has the eccentricity
+        // sqrt(1 - (a/b)^2): 0.436 for 9x10 and 0.943 for 7x21.
+        let two = "m = false(20, 40); m(2:10, 2:11) = true; m(12:18, 5:25) = true;";
+        let mut app = opened(&ctx, size, two, 2);
+        let host = &mut app.toolkits.apps.region;
+        host.app.selected = Some(0);
+        let mut filters = host.app.filters.iter_mut();
+        filters
+            .find(|f| f.property == Property::Eccentricity)
+            .unwrap()
+            .enabled = true;
+        app_framework_tests::click_left(&mut app, &ctx, size, "max");
+        for (key, text, count) in [("0", "0", 0), (".", "0.", 0), ("5", "0.5", 1)] {
+            frame_at(&mut app, &ctx, size, vec![egui::Event::Text(key.into())]);
+            regions(&mut app, &ctx, size, count);
+            let filters = &app.toolkits.apps.region.app.filters;
+            let typed = filters.iter().find(|f| f.enabled).unwrap();
+            assert_eq!(typed.max, text);
+        }
+    }
+
+    #[test]
+    fn image_region_analyzer_results_can_be_made_wider() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1536., 787.);
+        let mut app = opened(&ctx, size, THREE, 3);
+        let caption = |app: &mut Workspace| {
+            let output = frame_at(app, &ctx, size, vec![]);
+            let mut at = output
+                .shapes
+                .iter()
+                .filter_map(|s| text_position(&s.shape, "OUTPUT"));
+            at.next().expect("OUTPUT").x
+        };
+        let before = caption(&mut app);
+        // The column is 280 points wide and ends at the window's right edge.
+        let edge = egui::pos2(size.x - 280., 500.);
+        let drag = |app: &mut Workspace, to: egui::Pos2| {
+            pointer_frame(app, &ctx, size, edge, true);
+            for part in [0.5, 1.] {
+                let at = edge + (to - edge) * part;
+                frame_at(app, &ctx, size, vec![egui::Event::PointerMoved(at)]);
+            }
+            pointer_frame(app, &ctx, size, to, false);
+        };
+        drag(&mut app, edge - egui::vec2(300., 0.));
+        let moved = before - caption(&mut app);
+        assert!((moved - 300.).abs() < 12., "moved by {moved}");
+        // No column heading is cut at its left edge.
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        let headings: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "EquivDiameter" => {
+                    Some((t.pos.x + t.galley.rect.left(), s.clip_rect.left()))
+                }
+                _ => None,
+            })
+            .collect();
+        // The table's heading and the filter of the same name.
+        assert_eq!(headings.len(), 2, "{headings:?}");
+        for (text, clip) in headings {
+            assert!(text >= clip, "{text} starts before {clip}");
+        }
     }
 }

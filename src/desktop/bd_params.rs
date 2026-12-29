@@ -5,8 +5,9 @@
 //! path so undo and inline error reporting work through the engine.
 use super::bd_canvas;
 use super::bd_edit::{self, EditPlan};
+use super::bd_restore;
 use super::tokens;
-use eframe::egui::{self, RichText};
+use crate::egui::{self, RichText};
 use matrust::blocksim::diagram::{MAX_VALUE, PortKind, PortRef};
 use matrust::blocksim::library;
 use matrust::blocksim::{BlockRec, Diagram};
@@ -111,6 +112,63 @@ pub struct BdParamsDialog {
     pub anchor: Option<egui::Rect>,
     /// The block the dialog was last placed for.
     placed_for: Option<u64>,
+    /// The dialog has just opened: its size decides where it goes.
+    unsettled: bool,
+    /// The size it was last placed with; the first frames can still have the
+    /// size of the dialog before.
+    placed_size: Option<egui::Vec2>,
+    /// The width it opened with.
+    width: f32,
+    /// Opened since the last frame: it shows its first field, wherever the
+    /// dialog before was scrolled to.
+    just_opened: bool,
+}
+
+/// The space between a dialog and its block.
+const BLOCK_GAP: f32 = 12.;
+
+/// The width for a dialog whose block is at `block`: `widest`, or less where
+/// that lets it stand beside the block.
+fn width_beside_block(area: egui::Rect, block: Option<egui::Rect>, widest: f32) -> f32 {
+    const NARROWEST: f32 = 440.;
+    let Some(block) = block else {
+        return widest;
+    };
+    let room = (area.right() - block.right()).max(block.left() - area.left()) - 2. * BLOCK_GAP;
+    if room < NARROWEST {
+        return widest;
+    }
+    room.min(widest).floor()
+}
+
+/// The place for a dialog of `size` whose block is at `block`: `at`, unless it
+/// covers the block; then beside, below or above it, where there is room.
+fn place_off_block(
+    area: egui::Rect,
+    block: egui::Rect,
+    size: egui::Vec2,
+    at: egui::Pos2,
+) -> egui::Pos2 {
+    // The name of the block stands below it.
+    let block = egui::Rect::from_min_max(block.min, block.max + egui::vec2(0., 20.));
+    if !egui::Rect::from_min_size(at, size).intersects(block.expand(BLOCK_GAP * 0.5)) {
+        return at;
+    }
+    let below = block.bottom() + BLOCK_GAP;
+    let above = block.top() - BLOCK_GAP - size.y;
+    let right = block.right() + BLOCK_GAP;
+    let left = block.left() - BLOCK_GAP - size.x;
+    if right + size.x <= area.right() {
+        egui::pos2(right, at.y)
+    } else if left >= area.left() {
+        egui::pos2(left, at.y)
+    } else if below + size.y <= area.bottom() {
+        egui::pos2(at.x, below)
+    } else if above >= area.top() {
+        egui::pos2(at.x, above)
+    } else {
+        at
+    }
 }
 
 /// Where the Block Parameters dialog of a block at `anchor` opens: the left
@@ -343,7 +401,60 @@ pub fn param_label(block: &BlockRec, name: &str) -> String {
             Some("Previous output initial condition")
         }
         ("Lead or Lag Compensator", "ICPrevInput") => Some("Previous input initial condition"),
+        // Rate Transition & Memory
+        ("RateTransition", "Integrity") => Some("Ensure data integrity during transfer"),
+        ("RateTransition", "Deterministic") => Some("Ensure deterministic data transfer"),
+        ("RateTransition", "X0") => Some("Initial conditions"),
+        ("RateTransition", "OutPortSampleTimeOpt") => Some("Output port sample time options"),
+        ("RateTransition", "OutPortSampleTimeMultiple") => Some("Sample time multiple"),
         ("RateTransition", "OutPortSampleTime") => Some("Output port sample time"),
+        ("Memory", "X0") => Some("Initial condition"),
+        // Integrator, Second-Order
+        ("SecondOrderIntegrator", "ICSourceX") => Some("Initial condition source x"),
+        ("SecondOrderIntegrator", "ICX") => Some("Initial condition x"),
+        ("SecondOrderIntegrator", "ICSourceDXDT") => Some("Initial condition source dx/dt"),
+        ("SecondOrderIntegrator", "ICDXDT") => Some("Initial condition dx/dt"),
+        ("SecondOrderIntegrator", "LimitDXDT") => Some("Limit dx/dt"),
+        ("SecondOrderIntegrator", "UpperLimitDXDT") => Some("Upper limit dx/dt"),
+        ("SecondOrderIntegrator", "LowerLimitDXDT") => Some("Lower limit dx/dt"),
+        ("SecondOrderIntegrator", "AbsoluteToleranceDXDT") => Some("Absolute tolerance dx/dt"),
+        ("SecondOrderIntegrator", "StateNameDXDT") => Some("State name dx/dt"),
+        ("SecondOrderIntegrator", "ReinitDXDTwhenXreachesSaturation") => {
+            Some("Reinitialize dx/dt when x reaches saturation")
+        }
+        // Other blocks whose parameters have short or joined names
+        ("PID 2dof", "b") => Some("Setpoint weight (b)"),
+        ("PID 2dof", "c") => Some("Setpoint weight (c)"),
+        ("XYGraph", "xmin") => Some("x-axis minimum"),
+        ("XYGraph", "xmax") => Some("x-axis maximum"),
+        ("XYGraph", "ymin") => Some("y-axis minimum"),
+        ("XYGraph", "ymax") => Some("y-axis maximum"),
+        ("XYGraph", "st") => Some("Sample time"),
+        ("Band-Limited White Noise.", "Cov") => Some("Noise power"),
+        ("Band-Limited White Noise.", "Ts") => Some("Sample time"),
+        ("Compare To Constant", "const") => Some("Constant value"),
+        ("Counter Limited" | "Interval Test", "uplimit") => Some("Upper limit"),
+        ("Interval Test", "lowlimit") => Some("Lower limit"),
+        ("Discrete Derivative", "gainval") => Some("Gain value"),
+        ("Discrete Derivative", "ICPrevScaledInput") => {
+            Some("Previous weighted input initial condition")
+        }
+        ("Difference", "ICPrevInput") => Some("Previous input initial condition"),
+        ("Tapped Delay Line", "DelayOrder") => Some("Order output vector starting with"),
+        ("Tapped Delay Line", "includeCurrent") => Some("Include current input in output vector"),
+        ("SampleTimeMath", "TsampMathOp") => Some("Operation"),
+        ("SampleTimeMath", "TsampMathImp") => Some("Implement using"),
+        ("Polyval", "coefs") => Some("Polynomial coefficients"),
+        ("Fcn", "Expr") => Some("Expression"),
+        ("MATLABFcn", "MATLABFcn") => Some("MATLAB function"),
+        ("MATLABFcn", "Output1D") => Some("Collapse 2-D results to 1-D"),
+        ("ManualSwitch", "sw") => Some("Current setting"),
+        ("ManualSwitch", "varsize") => Some("Allow different data input sizes"),
+        ("WhileIterator", "MaxIters") => Some("Maximum number of iterations"),
+        ("WhileIterator", "WhileBlockType") => Some("While loop type"),
+        ("ArithShift", "BinPtShiftNumber") => Some("Binary points to shift"),
+        ("ArithShift", "DiagnosticForOORShift") => Some("Diagnostic for out-of-range shift"),
+        ("ArithShift", "CheckOORBitShift") => Some("Check for out-of-range bit shift"),
         _ => None,
     };
     if let Some(prompt) = specific {
@@ -379,6 +490,29 @@ pub fn param_label(block: &BlockRec, name: &str) -> String {
         "SaveFormat" => Some("Save format"),
         "Save2DSignal" => Some("Save 2-D signals as"),
         "MaxDataPoints" => Some("Limit data points to last"),
+        "AllowDiffInputSizes" => Some("Allow different data input sizes"),
+        "AllPortsSameDT" => Some("Require all inputs and output to have same data type"),
+        "BreakpointDataTypeStr" => Some("Breakpoint data type"),
+        "BreakpointsNumPoints" => Some("Breakpoints number of points"),
+        "ExtrapMethod" => Some("Extrapolation method"),
+        "FixptAsFi" => Some("Log fixed-point data as fi object"),
+        "FractionDataTypeStr" => Some("Fraction data type"),
+        "IndexDataTypeStr" => Some("Index data type"),
+        "IntermediateResultsDataTypeStr" => Some("Intermediate results data type"),
+        "InterpMethod" => Some("Interpolation method"),
+        "LookUpMeth" => Some("Lookup method"),
+        "NonVirtualBus" => Some("Output as nonvirtual bus"),
+        "NumDelays" => Some("Number of delays"),
+        "NumInputPorts" => Some("Number of input ports"),
+        "NumInputs" => Some("Number of inputs"),
+        "NumSelectionDims" => Some("Number of subtable selection dimensions"),
+        "PropagateVarSize" => Some("Propagate sizes of variable-size signals"),
+        "TableDataTypeStr" => Some("Table data type"),
+        "TransDelayFeedthrough" => Some("Direct feedthrough of input during linearization"),
+        "VarSizeSig" => Some("Variable-size signal"),
+        "logicop" | "relop" => Some("Operator"),
+        "samptime" | "tsamp" => Some("Sample time"),
+        "vinit" => Some("Initial condition"),
         _ => None,
     };
     match shared {
@@ -471,7 +605,10 @@ fn enum_choices(
             _ => Some(&["internal", "external"]),
         },
         "DataLoggingSaveFormat" => Some(&["Dataset", "Structure With Time", "Structure", "Array"]),
-        "SaveFormat" => Some(&["Timeseries", "Structure With Time", "Structure", "Array"]),
+        "SaveFormat" => match key {
+            "ToFile" => Some(&["Timeseries", "Array"]),
+            _ => Some(&["Timeseries", "Structure With Time", "Structure", "Array"]),
+        },
         "Save2DSignal" => Some(&[
             "3-D array (concatenate along third dimension)",
             "2-D array (concatenate along first dimension)",
@@ -500,8 +637,26 @@ fn enum_choices(
             ]),
             "Rounding" => Some(&["floor", "ceil", "round", "fix"]),
             "Sqrt" => Some(&["sqrt", "signedSqrt", "rSqrt"]),
+            "Math" => Some(&[
+                "exp",
+                "log",
+                "10^u",
+                "log10",
+                "magnitude^2",
+                "square",
+                "pow",
+                "conj",
+                "reciprocal",
+                "hypot",
+                "rem",
+                "mod",
+                "transpose",
+                "hermitian",
+            ]),
             _ => None,
         },
+        "relop" => Some(&["==", "~=", "<", "<=", ">=", ">"]),
+        "logicop" => Some(&["AND", "OR", "NAND", "NOR", "XOR", "NOT"]),
         "Function" if key == "MinMax" => Some(&["min", "max"]),
         "DelayLengthSource"
         | "NumeratorSource"
@@ -530,12 +685,24 @@ fn enum_choices(
             "Elements as channels (sample based)",
             "Columns as channels (frame based)",
         ]),
-        "DiagnosticForDelayLength" | "DiagnosticForDefault" | "DiagnosticForOORShift" => {
-            Some(&["None", "Warning", "Error"])
+        "DiagnosticForDelayLength"
+        | "DiagnosticForDefault"
+        | "DiagnosticForOORShift"
+        | "DiagnosticForOutOfRangeInput"
+        | "DiagnosticForDimensions" => Some(&["None", "Warning", "Error"]),
+        "StatesWhenEnabling" | "OutputWhenDisabled" | "ResetStates" | "InitializeStates" => {
+            Some(&["held", "reset"])
         }
-        "StatesWhenEnabling" | "OutputWhenDisabled" | "ResetStates" => Some(&["held", "reset"]),
         "Format" if key == "Display" => Some(&[
-            "short", "long", "short_e", "long_e", "bank", "hex", "binary",
+            "short",
+            "long",
+            "short_e",
+            "long_e",
+            "bank",
+            "hex (Stored Integer)",
+            "binary (Stored Integer)",
+            "decimal (Stored Integer)",
+            "octal (Stored Integer)",
         ]),
         "ShowPortLabels" => Some(&["FromPortIcon", "FromPortBlockName", "SignalName", "none"]),
         "Permissions" => Some(&["ReadWrite", "ReadOnly", "NoReadOrWrite"]),
@@ -543,6 +710,81 @@ fn enum_choices(
             Some(&["Normal", "Accelerator", "Rapid Accelerator"])
         }
         "VariantControlMode" => Some(&["expression", "label"]),
+        // Below, only what a run accepts: a block says "not supported yet" to
+        // the other choices of its reference page.
+        "OutPortSampleTimeOpt" => Some(&["Specify", "Inherit"]),
+        "SampleTimeMode" => Some(&["inherited", "continuous"]),
+        "OutputAfterFinalValue" => Some(&[
+            "Extrapolation",
+            "Setting to zero",
+            "Holding final value",
+            "Cyclic repetition",
+        ]),
+        "InterpMethod" if key != "Trigonometry" => {
+            Some(&["Flat", "Nearest", "Linear point-slope", "Linear Lagrange"])
+        }
+        "ExtrapMethod" => Some(&["Clip", "Linear"]),
+        "BreakpointsSpecification" => Some(&["Explicit values", "Even spacing"]),
+        "IndexSearchMethod" => Some(&["Evenly spaced points", "Linear search", "Binary search"]),
+        "OutputSelection" => Some(&["Index and fraction", "Index only"]),
+        "InputsSelectThisObjectFromTable" => Some(&["Element", "Column", "2-D Matrix"]),
+        "LookUpMeth" => match key {
+            "Repeating Sequence Interpolated" => Some(&[
+                "Interpolation-Use End Values",
+                "Use Input Nearest",
+                "Use Input Below",
+                "Use Input Above",
+            ]),
+            _ => Some(&[
+                "Interpolation-Extrapolation",
+                "Interpolation-Use End Values",
+                "Use Input Nearest",
+                "Use Input Below",
+                "Use Input Above",
+            ]),
+        },
+        "DataPortOrder" => Some(&[
+            "Zero-based contiguous",
+            "One-based contiguous",
+            "Specify indices",
+        ]),
+        "DataPortForDefault" => Some(&["Last data port", "Additional data port"]),
+        "IndexMode" => Some(&["Zero-based", "One-based"]),
+        "IndexOutputFormat" => Some(&["Linear indices", "Subscripts"]),
+        "Mode" if key == "Concatenate" => Some(&["Vector", "Multidimensional array"]),
+        "OutputDimensionality" => Some(&[
+            "1-D array",
+            "Column vector (2-D)",
+            "Row vector (2-D)",
+            "Customize",
+            "Derive from reference input",
+        ]),
+        "Input" | "Output" => match key {
+            "ComplexToRealImag" | "RealImagToComplex" => Some(&["Real and imag", "Real", "Imag"]),
+            "ComplexToMagnitudeAngle" | "MagnitudeAngleToComplex" => {
+                Some(&["Magnitude and angle", "Magnitude", "Angle"])
+            }
+            _ => None,
+        },
+        "AlgorithmType" => Some(&["Exact", "Newton-Raphson"]),
+        "Constraint" if key == "AlgebraicConstraint" => Some(&["f(z) = 0", "f(z) = z"]),
+        "Solver" if key == "AlgebraicConstraint" => Some(&["auto", "Line search"]),
+        "TsampMathOp" => Some(&["+", "-", "*", "/", "Ts Only", "1/Ts Only"]),
+        "DelayOrder" => Some(&["Oldest", "Newest"]),
+        "ConvertRealWorld" => Some(&["Real World Value (RWV)", "Stored Integer (SI)"]),
+        "BitMaskRealWorld" => Some(&["Stored Integer", "Real World Value"]),
+        "BitShiftDirection" => Some(&["Left", "Right", "Bidirectional"]),
+        "TagVisibility" => Some(&["local", "scoped", "global"]),
+        "IconDisplay" => match key {
+            "Goto" | "From" => Some(&["Tag", "Tag and signal name", "Signal name"]),
+            _ => Some(&["Port number", "Signal name", "Port number and signal name"]),
+        },
+        "TriggerType" => Some(&["rising", "falling", "either"]),
+        "VariableDelayType" => Some(&["Variable time delay", "Variable transport delay"]),
+        "IterationSource" => Some(&["internal", "external"]),
+        "WhileBlockType" => Some(&["while", "do-while"]),
+        "ChartUpdate" => Some(&["Inherited", "Discrete", "Continuous"]),
+        "NonTerminalUnstableBehavior" => Some(&["Throw Error", "Proceed"]),
         _ => None,
     };
     let opts = static_opts?;
@@ -744,12 +986,13 @@ fn field_is_enabled(block: &BlockRec, fields: &[ParamField], name: &str) -> bool
     } else {
         block.mask_type.as_str()
     };
-    let flag_on = |param: &str| -> bool {
+    let is_set = |param: &str, value: &str| -> bool {
         fields
             .iter()
             .find(|f| f.name == param)
-            .is_some_and(|f| f.value.trim().eq_ignore_ascii_case("on"))
+            .is_some_and(|f| f.value.trim().eq_ignore_ascii_case(value))
     };
+    let flag_on = |param: &str| is_set(param, "on");
     match (key, name) {
         (
             "Integrator" | "DiscreteIntegrator" | "PID 1dof" | "PID 2dof",
@@ -760,13 +1003,13 @@ fn field_is_enabled(block: &BlockRec, fields: &[ParamField], name: &str) -> bool
             | "AntiWindupMode",
         ) => flag_on("LimitOutput"),
         ("PID 1dof" | "PID 2dof", "Kb") => {
-            flag_on("LimitOutput")
-                && fields
-                    .iter()
-                    .find(|f| f.name == "AntiWindupMode")
-                    .is_some_and(|f| f.value.trim().eq_ignore_ascii_case("back-calculation"))
+            flag_on("LimitOutput") && is_set("AntiWindupMode", "back-calculation")
         }
         ("Integrator", "WrappedStateUpperValue" | "WrappedStateLowerValue") => flag_on("WrapState"),
+        ("RateTransition", "OutPortSampleTime") => is_set("OutPortSampleTimeOpt", "Specify"),
+        ("RateTransition", "OutPortSampleTimeMultiple") => {
+            is_set("OutPortSampleTimeOpt", "Multiple of input port sample time")
+        }
         _ => true,
     }
 }
@@ -869,7 +1112,6 @@ fn is_expression_param(block: &BlockRec, field: &ParamField) -> bool {
             | "CaseConditions"
             | "IndexOptions"
             | "IndexParamArray"
-            | "OutPortSampleTimeOpt"
             | "Operator"
             | "relop"
             | "logicop"
@@ -1195,6 +1437,12 @@ pub fn plan_set_params(
     }
 
     let mut undo = vec![format!("set_param({});", undo_pairs.join(", "))];
+    if library::ports_kept_on_block(rule) {
+        // Another used model or S-function can have fewer ports; only the
+        // engine finds out, so undo brings back whatever is missing then.
+        undo.extend(bd_restore::with_lines_statement(d, idx));
+        undo.extend(bd_edit::restore_block_signals(block, &block_path));
+    }
     for (kind, min_n, have_n) in [
         (PortKind::Outport, min_out, have_out),
         (PortKind::State, min_state, have_state),
@@ -1407,11 +1655,12 @@ impl DialogState {
 }
 
 impl BdParamsDialog {
-    /// Whether the dialog is currently open.
     /// Handle bits of the block whose dialog is open.
     pub fn block_handle(&self) -> Option<u64> {
         self.state.as_ref().map(|st| st.block_handle)
     }
+
+    /// Whether the dialog is currently open.
     pub fn is_open(&self) -> bool {
         self.state.is_some()
     }
@@ -1441,6 +1690,7 @@ impl BdParamsDialog {
                 }
             }
             self.state = Some(DialogState::from_block(d, idx, dirs));
+            self.just_opened = true;
         }
     }
 
@@ -1602,7 +1852,7 @@ impl BdParamsDialog {
         live_running: bool,
         base_vars: Option<&BTreeMap<String, matrust::Array>>,
     ) -> Option<ParamsAction> {
-        self.last_rect = None;
+        let shown = self.last_rect.take();
         self.state.as_ref()?;
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.state = None;
@@ -1645,6 +1895,7 @@ impl BdParamsDialog {
         let default_pos = egui::pos2(default_x, work_area.top() + 8.0);
         let handle = self.state.as_ref()?.block_handle;
         let first_show = self.placed_for != Some(handle);
+        let just_opened = std::mem::take(&mut self.just_opened);
         self.placed_for = Some(handle);
         let scroll_max_h = (work_area.height() - 140.0).clamp(120.0, 380.0);
 
@@ -1654,17 +1905,42 @@ impl BdParamsDialog {
         let mut clicked_cancel = false;
         let mut clicked_open_model: Option<String> = None;
 
+        // Every block has its own window: egui measures a new one before it
+        // draws it, and does not take over the size of the dialog before.
+        let id = egui::Id::new(("bd_block_params_dialog", handle));
+        let shown = shown.or_else(|| ctx.memory(|m| m.area_rect(id)));
+        let place = |shown: Option<egui::Rect>| match (shown, self.anchor) {
+            (Some(shown), Some(block)) => {
+                place_off_block(work_area, block, shown.size(), default_pos)
+            }
+            _ => default_pos,
+        };
         let mut window = egui::Window::new(title)
-            .id(egui::Id::new("bd_block_params_dialog"))
+            .id(id)
             .open(&mut window_open)
             .collapsible(false)
             .auto_sized()
             .constrain_to(work_area)
             .default_pos(default_pos);
+        // egui puts a window that is dragged by its title bar back to its old
+        // place, whatever `current_pos` says: not movable while it is placed.
         if first_show {
-            window = window.current_pos(default_pos);
+            window = window.current_pos(place(shown)).movable(false);
+            self.unsettled = true;
+            self.placed_size = None;
+            self.width = width_beside_block(work_area, self.anchor, max_w);
+        } else if self.unsettled
+            && let Some(size) = shown.map(|shown| shown.size())
+        {
+            window = window.current_pos(place(shown)).movable(false);
+            self.unsettled = self.placed_size.replace(size) != Some(size);
         }
-        let resp = window.min_width(min_w).max_width(max_w).show(ctx, |ui| {
+        if self.unsettled {
+            ctx.request_repaint();
+        }
+        // The contents fill the width they are given.
+        let width = self.width.clamp(min_w, max_w);
+        let resp = window.min_width(width).max_width(width).show(ctx, |ui| {
             let st = self.state.as_mut().unwrap();
             ui.spacing_mut().item_spacing = egui::vec2(tokens::S, tokens::S);
             ui.label(
@@ -1709,7 +1985,11 @@ impl BdParamsDialog {
                     .fold(140.0_f32, f32::max)
                     .min(240.0);
 
-                egui::ScrollArea::vertical()
+                let mut scroll = egui::ScrollArea::vertical();
+                if just_opened {
+                    scroll = scroll.vertical_scroll_offset(0.);
+                }
+                scroll
                     .max_height(scroll_max_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
@@ -2355,19 +2635,9 @@ mod tests {
     fn drain_edits(e: &mut Engine, v: &mut BdView) -> Vec<Vec<String>> {
         let mut sent = Vec::new();
         while let Some((model, stmts)) = v.take_pending_edit() {
-            sent.push(stmts.clone());
-            let mut err = None;
-            for s in &stmts {
-                if let Err(msg) = e.execute(s) {
-                    err = Some(msg);
-                    break;
-                }
-            }
+            let res = crate::worker::run_block_diagram_edit(e, &model, &stmts);
+            sent.push(stmts);
             let rev = e.blocksim_snapshot(None, 0).revision;
-            let res = match err {
-                Some(msg) => Err(msg),
-                None => Ok(e.blocksim_snapshot(Some(&model), 0)),
-            };
             v.receive_edit(res, rev);
         }
         sent
@@ -2452,6 +2722,82 @@ mod tests {
             matrust::Array::Character(c) => String::from_utf16_lossy(c.units()),
             other => panic!("expected char array for {block}/{param}, got {other:?}"),
         }
+    }
+
+    /// Fault 347: raw parameter names as labels, and text to type where the
+    /// block knows two choices.
+    #[test]
+    fn the_rate_transition_dialog_has_readable_labels_and_a_list() {
+        let mut e = engine(
+            "new_system('m'); add_block('simulink/Signal Attributes/Rate Transition','m/B');",
+        );
+        let d = e.blocksim_snapshot(Some("m"), 0).diagram.unwrap();
+        let mut dialog = BdParamsDialog::default();
+        dialog.open(&d, d.block_index("B").unwrap());
+        let labels: Vec<&str> = dialog.fields().iter().map(|f| &*f.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "Ensure data integrity during transfer",
+                "Ensure deterministic data transfer",
+                "Initial conditions",
+                "Output port sample time options",
+                "Sample time multiple",
+                "Output port sample time",
+            ]
+        );
+        assert_eq!(
+            dialog.fields()[3].kind,
+            FieldKind::Choice(vec!["Specify".into(), "Inherit".into()])
+        );
+        let block = &d.blocks[0];
+        let enabled = |fields: &[ParamField]| {
+            ["OutPortSampleTimeMultiple", "OutPortSampleTime"]
+                .map(|name| field_is_enabled(block, fields, name))
+        };
+        let mut fields = dialog.fields().to_vec();
+        assert_eq!(enabled(&fields), [false, true]);
+        fields[3].value = "Inherit".into();
+        assert_eq!(enabled(&fields), [false, false]);
+    }
+
+    /// A list offers nothing the block calls an invalid setting.
+    #[test]
+    fn every_choice_of_a_list_is_a_setting_of_the_block() {
+        let mut e = Engine::default();
+        let mut wrong = Vec::new();
+        for row in LIBRARY {
+            e.execute(&format!(
+                "bdclose('all'); new_system('m'); add_block({}, 'm/B');",
+                bd_edit::matlab_char(&row.path())
+            ))
+            .unwrap();
+            let d = e.blocksim_snapshot(Some("m"), 0).diagram.unwrap();
+            let (fields, _) = build_fields(&d, d.block_index("B").unwrap(), &[]);
+            for field in &fields {
+                let FieldKind::Choice(choices) = &field.kind else {
+                    continue;
+                };
+                if field.name.ends_with("DataTypeStr") || field.name == "RndMeth" {
+                    continue;
+                }
+                for choice in choices {
+                    let value = bd_edit::matlab_char(choice);
+                    let set = format!("set_param('m/B','{}',{value});", field.name);
+                    let refused = |err: &String| {
+                        err.contains("invalid setting") || err.contains(&format!("not '{choice}'"))
+                    };
+                    if let Err(err) = e.execute(&format!("{set} sim('m',0);"))
+                        && refused(&err)
+                    {
+                        wrong.push(format!("{}: {err}", row.name));
+                    }
+                }
+                let back = bd_edit::matlab_char(&field.value);
+                let _ = e.execute(&format!("set_param('m/B','{}',{back});", field.name));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

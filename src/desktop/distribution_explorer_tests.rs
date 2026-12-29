@@ -152,6 +152,9 @@ mod distribution_explorer_tests {
             let mut exported = matrust::Engine::default();
             apps::execute_export(&mut exported, &export).unwrap();
             assert_eq!(expected, values(&exported, "draws"));
+            // The helper variables of the script do not stay behind.
+            let names: Vec<String> = exported.workspace().keys().cloned().collect();
+            assert_eq!(names, ["distribution", "draws"], "{family:?}");
             let Action::SaveAppScript(_, saved) = host.generate(&Snapshot::default(), 0).unwrap()
             else {
                 panic!()
@@ -398,7 +401,70 @@ mod distribution_explorer_tests {
         assert!(host.app.script(&Snapshot::default()).is_err());
     }
     #[test]
-    fn distribution_explorer_tool_tab_headless_both_modes_and_truncation_capability() {
+    fn a_typed_value_moves_the_limit_of_its_slider() {
+        let size = egui::vec2(1440., 900.);
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        app.toolkits
+            .open_tool(Tool::App(AppKind::DistributionExplorer));
+        app.toolkits.apps.explorer.app.parameters[0].value = "1.2345".into();
+        app_framework_tests::click_left(&mut app, &ctx, size, "1.2345");
+        let select_all = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let control = |app: &Workspace| app.toolkits.apps.explorer.app.parameters[0].clone();
+        let before = control(&app);
+        assert!(before.upper < 250.);
+        frame_at(
+            &mut app,
+            &ctx,
+            size,
+            vec![select_all, egui::Event::Text("250".into())],
+        );
+        // The limits wait until the number is complete.
+        assert_eq!(control(&app).value, "250");
+        assert_eq!(control(&app).upper, before.upper);
+        let enter = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_at(&mut app, &ctx, size, vec![enter(true), enter(false)]);
+        frame_at(&mut app, &ctx, size, vec![]);
+        let after = control(&app);
+        assert_eq!((after.lower, after.upper), (before.lower, 250.));
+        // A click on the right end of the slider keeps the typed value.
+        let output = frame_at(&mut app, &ctx, size, vec![]);
+        let field = output
+            .shapes
+            .iter()
+            .filter_map(|s| text_position(&s.shape, "250"))
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap();
+        let lower = output
+            .shapes
+            .iter()
+            .filter_map(|s| text_position(&s.shape, "Lower"))
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .unwrap();
+        let end = egui::pos2(
+            field.x + apps::COLUMN - 2. * (tokens::L + tokens::S),
+            (field.y + lower.y) / 2.,
+        );
+        for pressed in [true, false] {
+            pointer_frame(&mut app, &ctx, size, end, pressed);
+        }
+        let value: f64 = control(&app).value.parse().unwrap();
+        assert!((200. ..=250.).contains(&value), "{value}");
+    }
+    #[test]
+    fn distribution_explorer_tool_tab_headless_both_modes() {
         let ctx = egui::Context::default();
         let mut workspace = Workspace::with_context(ctx.clone(), true);
         workspace
@@ -433,6 +499,17 @@ mod distribution_explorer_tests {
                     && !workspace.toolkits.apps.explorer.running()
                 {
                     assert!(!out.shapes.is_empty());
+                    // The probe line does not look like a grid line.
+                    assert_eq!(
+                        app_framework_tests::dashes(&out) > 5,
+                        mode == Mode::Explore
+                    );
+                    // What the app cannot do is no news on every frame.
+                    assert!(
+                        clear_panes_texts(&out)
+                            .iter()
+                            .all(|t| !t.text.contains("runcat"))
+                    );
                     break;
                 }
                 assert!(
@@ -443,8 +520,6 @@ mod distribution_explorer_tests {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
-        // The capability message is deliberate: no family supports truncate in this engine.
-        assert!(!matrust::session::FUNCTIONS.contains(&"truncate"));
         workspace.close_tool_tab(Tool::App(AppKind::DistributionExplorer));
         assert!(
             !workspace

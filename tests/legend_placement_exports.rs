@@ -96,10 +96,10 @@ fn svg_outside_legends_are_disjoint_from_data_and_keep_requested_locations() {
         assert_eq!(
             recreated
                 .legend_entries()
-                .map(|(i, s)| (i, s.label.as_str()))
+                .map(|(i, s)| (i, s.label.to_string()))
                 .collect::<Vec<_>>(),
             f.legend_entries()
-                .map(|(i, s)| (i, s.label.as_str()))
+                .map(|(i, s)| (i, s.label.to_string()))
                 .collect::<Vec<_>>()
         );
         assert_eq!(recreated.series.len(), f.series.len());

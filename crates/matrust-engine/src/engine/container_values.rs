@@ -176,12 +176,14 @@ impl Engine {
             ));
         }
         if name == "char" {
-            one()?;
+            let Some(first) = args.first() else {
+                return Err("Not enough input arguments.".into());
+            };
             return Ok(Some(
-                if matches!(args[0], Value::Container(Array::Cell(_))) {
+                if args.len() > 1 || matches!(first, Value::Container(Array::Cell(_))) {
                     self.padded_characters(args, false)?
                 } else {
-                    Value::Container(self.character_argument(&args[0])?.into())
+                    Value::Container(self.character_argument(first)?.into())
                 },
             ));
         }
@@ -409,6 +411,14 @@ impl Engine {
         self.check_cancel()?;
         Ok(values)
     }
+    /// The variable of `name{...}`.
+    pub(super) fn cell_variable(&mut self, name: &str) -> Result<Array> {
+        if let Some(value) = self.array(name) {
+            return Ok(value);
+        }
+        let error = "Unknown cell variable".into();
+        Err(super::user_functions::refused_call(self, name, &[], error))
+    }
     pub(super) fn eval_list(
         &mut self,
         expression: &Expr,
@@ -417,7 +427,7 @@ impl Engine {
     ) -> Result<Vec<Value>> {
         match expression {
             Expr::CellContents(name, args) => {
-                let a = self.array(name).ok_or("Unknown cell variable")?;
+                let a = self.cell_variable(name)?;
                 self.cell_contents(&a, args, out)
             }
             Expr::Field(..) | Expr::DynamicField(..) => self.field_values(expression, end, out),
@@ -508,14 +518,20 @@ impl Engine {
             {
                 return self.assign_indexed_value(name, args, value, deletion, quiet, out);
             }
-            let updated = self.cel_assign(
+            let value = value.array(&self.cancel)?;
+            let Some(updated) = self.cel_assign_bound(
                 old,
+                Some((name, quiet)),
+                false,
                 args,
                 content,
-                value.array(&self.cancel)?,
+                value,
                 deletion,
                 out,
-            )?;
+            )?
+            else {
+                return Ok(());
+            };
             return self.assign_workspace_array(name, updated, quiet, out);
         }
         let old=self.array(name).ok_or("Container assignment requires an existing variable; implicit cell growth is unsupported")?;

@@ -2,12 +2,16 @@
 use crate::{Array, Complex64, ComplexMatrix, Matrix, Result};
 use rayon::prelude::*;
 use rustfft::{Fft, FftDirection, FftPlanner};
-use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, atomic::AtomicBool};
 
 pub const MAX_FFT_LENGTH: usize = 1_048_576;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 const CHUNK: usize = 4096;
 const MAX_JOBS: usize = 8;
+// At most 1 MiB of staged complex samples, unless one lane per job
+// already needs more. Bound rows per batch even for one-point FFTs.
+const STAGED_ELEMENTS: usize = 65_536;
+const MAX_STAGED_LANES: usize = 512;
 // Provisional parallel admission. The release harness includes both sides;
 // measurements must precede a speed claim or threshold promotion.
 const PAR_ELEMENTS: usize = 262_144;
@@ -118,50 +122,78 @@ fn real_inverse(
     Ok(true)
 }
 
-struct Lane {
-    values: Vec<Complex64>,
-    scratch: Vec<Complex64>,
+// Contiguous input, optionally padded or truncated for a single vector.
+fn vector_buffer(input: &Array, n: usize, cancel: &AtomicBool) -> Result<Vec<Complex64>> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(n)
+        .map_err(|_| "Cannot allocate FFT output or scratch")?;
+    let used = n.min(input.rows() * input.cols());
+    for first in (0..used).step_by(CHUNK) {
+        super::check_cancel(cancel)?;
+        let part = first..used.min(first + CHUNK);
+        match input {
+            Array::Numeric(a) => data.extend(a.data()[part].iter().map(|&x| Complex64::new(x, 0.))),
+            Array::Logical(a) => {
+                data.extend(a.data()[part].iter().map(|&x| Complex64::new(x.into(), 0.)))
+            }
+            Array::Complex(a) => data.extend_from_slice(&a.data()[part]),
+            _ => unreachable!("numeric admission precedes payload access"),
+        }
+    }
+    for first in (used..n).step_by(CHUNK) {
+        super::check_cancel(cancel)?;
+        data.resize(n.min(first + CHUNK), Complex64::default());
+    }
+    Ok(data)
 }
-#[allow(clippy::too_many_arguments)]
-fn execute_lane(
-    lane: &mut Lane,
+
+fn load_lane(
+    values: &mut [Complex64],
     input: &Array,
     dim: usize,
     index: usize,
-    fft: &dyn Fft<f64>,
-    inverse: bool,
     symmetric: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    if inverse && symmetric {
-        let n = lane.values.len();
-        lane.values[0] = Complex64::new(entry(input, dim, index, 0).re, 0.);
+    if symmetric {
+        let n = values.len();
+        values[0] = Complex64::new(entry(input, dim, index, 0).re, 0.);
         for k in 1..n.div_ceil(2) {
             if k.is_multiple_of(CHUNK / 2) {
                 super::check_cancel(cancel)?;
             }
             let v = entry(input, dim, index, k);
-            lane.values[k] = v;
-            lane.values[n - k] = Complex64::new(v.re, -v.im);
+            values[k] = v;
+            values[n - k] = Complex64::new(v.re, -v.im);
         }
         if n.is_multiple_of(2) {
-            lane.values[n / 2] = Complex64::new(entry(input, dim, index, n / 2).re, 0.);
+            values[n / 2] = Complex64::new(entry(input, dim, index, n / 2).re, 0.);
         }
     } else {
-        for (block, values) in lane.values.chunks_mut(CHUNK).enumerate() {
+        for (block, values) in values.chunks_mut(CHUNK).enumerate() {
             super::check_cancel(cancel)?;
             for (j, value) in values.iter_mut().enumerate() {
                 *value = entry(input, dim, index, block * CHUNK + j);
             }
         }
     }
+    Ok(())
+}
+
+fn transform_lane(
+    values: &mut [Complex64],
+    scratch: &mut [Complex64],
+    fft: &dyn Fft<f64>,
+    inverse: bool,
+    cancel: &AtomicBool,
+) -> Result<()> {
     super::check_cancel(cancel)?;
     // Trusted bounded library call: not interruptible internally.
-    fft.process_with_scratch(&mut lane.values, &mut lane.scratch);
+    fft.process_with_scratch(values, scratch);
     super::check_cancel(cancel)?;
     if inverse {
-        let denominator = lane.values.len() as f64;
-        for chunk in lane.values.chunks_mut(CHUNK) {
+        let denominator = values.len() as f64;
+        for chunk in values.chunks_mut(CHUNK) {
             super::check_cancel(cancel)?;
             for z in chunk {
                 *z /= denominator;
@@ -184,7 +216,23 @@ pub fn fourier(
     available_bytes: usize,
     cancel: &AtomicBool,
 ) -> Result<Array> {
-    fourier_inner(input, options, direction, false, available_bytes, cancel)
+    options.fourier_with_plan(input, direction, available_bytes, cancel, &mut None)
+}
+
+impl FftOptions {
+    /// Like [`fourier`], with one caller-owned slot for a reusable RustFFT
+    /// plan. The caller starts with `None`. A hit still pays the full planning
+    /// allowance and actual scratch charge. No samples or scratch are retained.
+    pub fn fourier_with_plan(
+        self,
+        input: &Array,
+        direction: TransformDirection,
+        available_bytes: usize,
+        cancel: &AtomicBool,
+        plan: &mut Option<Arc<dyn Fft<f64>>>,
+    ) -> Result<Array> {
+        fourier_inner(input, self, direction, false, available_bytes, cancel, plan)
+    }
 }
 
 /// Inverse transform assuming conjugate-symmetric spectrum: retains bins
@@ -203,6 +251,7 @@ pub fn fourier_symmetric(
         true,
         available_bytes,
         cancel,
+        &mut None,
     )
 }
 
@@ -213,6 +262,7 @@ fn fourier_inner(
     symmetric: bool,
     available_bytes: usize,
     cancel: &AtomicBool,
+    plan: &mut Option<Arc<dyn Fft<f64>>>,
 ) -> Result<Array> {
     super::check_cancel(cancel)?;
     let (rows, cols) = fourier_shape(input, options)?;
@@ -254,16 +304,17 @@ fn fourier_inner(
         return Err("FFT exceeds remaining evaluation budget before planning".into());
     }
     super::check_cancel(cancel)?;
-    let mut planner = FftPlanner::<f64>::new();
-    let fft = planner.plan_fft(
-        n,
-        if inverse {
-            FftDirection::Inverse
-        } else {
-            FftDirection::Forward
-        },
-    );
-    drop(planner); // Retain only this call's plan; no global/cache retention.
+    let fft_direction = if inverse {
+        FftDirection::Inverse
+    } else {
+        FftDirection::Forward
+    };
+    // Drop a mismatched plan before constructing its replacement. Never keep
+    // the planner itself, which would accumulate recipes for other lengths.
+    let fft = plan
+        .take()
+        .filter(|p| p.len() == n && p.fft_direction() == fft_direction)
+        .unwrap_or_else(|| FftPlanner::<f64>::new().plan_fft(n, fft_direction));
     super::check_cancel(cancel)?;
     let scratch_len = fft.get_inplace_scratch_len();
     let per_job = n
@@ -277,24 +328,19 @@ fn fourier_inner(
                 .into(),
         );
     }
-    let wanted = if count >= PAR_ELEMENTS && n >= 32 {
-        rayon::current_num_threads().min(MAX_JOBS).min(lanes)
-    } else {
-        1
-    };
-    let jobs = wanted.min(affordable);
-    let mut buffers = Vec::new();
-    buffers
-        .try_reserve_exact(jobs)
-        .map_err(|_| "Cannot allocate FFT lane metadata")?;
-    for _ in 0..jobs {
-        buffers.push(Lane {
-            values: zeroed(n, cancel)?,
-            scratch: zeroed(scratch_len, cancel)?,
-        });
+    // Restrict reuse to the measured power-of-two range. In particular, do
+    // not retain the larger auxiliary transforms of prime-length plans.
+    if n >= 4096 && n.is_power_of_two() {
+        *plan = Some(Arc::clone(&fft));
     }
+    // A vector or a set of unpadded columns can be transformed in place in
+    // the freshly allocated result. Never borrow mutable input storage.
+    let direct = !real && (dim == 1 || lanes == 1);
+    let contiguous = direct && (lanes == 1 || n == input.rows());
     let mut complex_output = if real {
         Vec::new()
+    } else if contiguous {
+        vector_buffer(input, count, cancel)?
     } else {
         zeroed(count, cancel)?
     };
@@ -303,54 +349,117 @@ fn fourier_inner(
     } else {
         Vec::new()
     };
-    // A bounded batch of independent lanes; no full transposed temporary,
-    // nested pool, unsafe strided writes, or per-lane scratch allocation.
-    for first in (0..lanes).step_by(jobs) {
+    if direct && lanes == 1 {
+        let mut scratch = zeroed(scratch_len, cancel)?;
+        transform_lane(
+            &mut complex_output,
+            &mut scratch,
+            fft.as_ref(),
+            inverse,
+            cancel,
+        )?;
+        #[cfg(test)]
+        cancellation_probe::after_batch(cancel);
+        return Ok(ComplexMatrix::from_column_vec(rows, cols, complex_output, cancel)?.into());
+    }
+    let wanted = if count >= PAR_ELEMENTS && n >= 32 && lanes > 1 {
+        rayon::current_num_threads().min(MAX_JOBS).min(lanes)
+    } else {
+        1
+    };
+    let jobs = wanted.min(affordable);
+    let mut scratch = Vec::new();
+    scratch
+        .try_reserve_exact(jobs)
+        .map_err(|_| "Cannot allocate FFT lane metadata")?;
+    for _ in 0..jobs {
+        scratch.push(zeroed(scratch_len, cancel)?);
+    }
+    // For strided rows and real inverse output, stage a bounded block of
+    // adjacent lanes. Even at the tightest budget we can fit one per job.
+    let batch = if direct {
+        lanes
+    } else {
+        lanes
+            .min(affordable)
+            .min((STAGED_ELEMENTS / n).clamp(jobs, MAX_STAGED_LANES))
+    };
+    let mut staged = if direct {
+        Vec::new()
+    } else {
+        zeroed(batch * n, cancel)?
+    };
+    for first in (0..lanes).step_by(batch) {
         super::check_cancel(cancel)?;
-        let active = (lanes - first).min(jobs);
-        let work = |(j, buffer): (usize, &mut Lane)| {
-            execute_lane(
-                buffer,
-                input,
-                dim,
-                first + j,
-                fft.as_ref(),
-                inverse,
-                symmetric,
-                cancel,
-            )
+        let active = (lanes - first).min(batch);
+        let data = if direct {
+            &mut complex_output[..]
+        } else {
+            &mut staged[..active * n]
         };
-        if jobs > 1 {
-            buffers[..active]
-                .par_iter_mut()
+        // One dispatch covers the whole batch. Each job exclusively owns
+        // its scratch buffer across successive transforms.
+        let group = active.div_ceil(jobs);
+        let work = |(j, (part, temp)): (usize, (&mut [Complex64], &mut Vec<Complex64>))| {
+            for (offset, values) in part.chunks_exact_mut(n).enumerate() {
+                if !contiguous {
+                    load_lane(
+                        values,
+                        input,
+                        dim,
+                        first + j * group + offset,
+                        symmetric,
+                        cancel,
+                    )?;
+                }
+                transform_lane(values, temp, fft.as_ref(), inverse, cancel)?;
+            }
+            Ok::<_, String>(())
+        };
+        if jobs > 1 && active > 1 {
+            data.par_chunks_mut(group * n)
+                .zip(scratch.par_iter_mut())
                 .enumerate()
                 .try_for_each(work)?;
         } else {
-            buffers[..active]
-                .iter_mut()
-                .enumerate()
-                .try_for_each(work)?;
+            work((0, (data, &mut scratch[0])))?;
         }
-        for (j, lane) in buffers[..active].iter().enumerate() {
-            for (block, values) in lane.values.chunks(CHUNK).enumerate() {
+        #[cfg(test)]
+        cancellation_probe::after_batch(cancel);
+        if direct {
+            break;
+        }
+        if dim == 1 {
+            for (block, part) in staged[..active * n].chunks(CHUNK).enumerate() {
                 super::check_cancel(cancel)?;
-                for (k, z) in values.iter().enumerate() {
-                    let k = block * CHUNK + k;
-                    let i = if dim == 1 {
-                        (first + j) * rows + k
-                    } else {
-                        k * rows + first + j
-                    };
+                let start = first * n + block * CHUNK;
+                for (dest, z) in real_output[start..].iter_mut().zip(part) {
+                    *dest = z.re;
+                }
+            }
+        } else {
+            // Write adjacent rows together instead of revisiting every
+            // output cache line once per transform.
+            let columns = CHUNK / active;
+            for base in (0..n).step_by(columns) {
+                super::check_cancel(cancel)?;
+                for k in base..(base + columns).min(n) {
+                    let start = k * rows + first;
+                    let column = staged[k..active * n].iter().step_by(n);
                     if real {
-                        real_output[i] = z.re;
+                        for (dest, z) in real_output[start..start + active].iter_mut().zip(column) {
+                            *dest = z.re;
+                        }
                     } else {
-                        complex_output[i] = *z;
+                        for (dest, z) in
+                            complex_output[start..start + active].iter_mut().zip(column)
+                        {
+                            *dest = *z;
+                        }
                     }
                 }
             }
         }
-        #[cfg(test)]
-        cancellation_probe::after_batch(cancel);
     }
     super::check_cancel(cancel)?;
     if real {

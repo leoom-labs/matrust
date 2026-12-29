@@ -398,4 +398,43 @@ mod pid_tuner_tests {
         let shown = design(&app.toolkits.apps.pid).gains;
         assert_eq!(gains_of("", &saved, "C"), shown);
     }
+
+    #[test]
+    fn pid_tuner_takes_another_model_when_its_own_is_gone() {
+        let mut engine = matrust::Engine::default();
+        engine.execute("a = 1; motor = tf(1, [1 1]);").unwrap();
+        let mut ws = Snapshot::default();
+        ws.sync(&engine.workspace());
+        let mut host = Host::new(PidTuner::default());
+        host.app.use_variable = true;
+        host.app.variable = "delayed".into();
+        tune(&mut host, &ws).unwrap();
+        assert_eq!(host.app.variable, "motor");
+        // Typed coefficients leave the name alone.
+        host.app.use_variable = false;
+        host.app.variable = "delayed".into();
+        tune(&mut host, &ws).unwrap();
+        assert_eq!(host.app.variable, "delayed");
+    }
+
+    /// A first-order drive needs no lead: PID gives the gains of PI, Kd = 0,
+    /// at every position of the two sliders where PI has a design.
+    #[test]
+    fn pid_tuner_designs_a_pid_for_a_first_order_plant() {
+        let ws = Snapshot::default();
+        let mut host = Host::new(PidTuner::default());
+        host.app.numerator = "0.0522".into();
+        host.app.denominator = "0.197 1".into();
+        for factor in [0.1, 1., 10.] {
+            let mut gains = Vec::new();
+            for kind in [Kind::PI, Kind::PID] {
+                host.app.kind = kind;
+                host.app.factor = factor;
+                tune(&mut host, &ws).unwrap_or_else(|e| panic!("{kind:?} {factor}: {e}"));
+                gains.push(design(&host).gains);
+            }
+            assert_eq!(gains[0], gains[1], "{factor}");
+            assert!(gains[1][0] > 0. && gains[1][2] == 0., "{gains:?}");
+        }
+    }
 }

@@ -105,6 +105,7 @@ fn annotation_save_and_load_roundtrip() {
     assert_eq!(restored.annotations, fig.annotations);
 }
 
+#[cfg(feature = "plot-export")]
 #[test]
 fn rendered_png_arrow_and_red_rectangle() {
     let dir = tempfile::tempdir().unwrap();

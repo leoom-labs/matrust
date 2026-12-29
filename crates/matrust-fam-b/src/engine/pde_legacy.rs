@@ -28,9 +28,15 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     }
 }
 
-pub(super) fn call(e: &mut Engine, name: &str, args: &[Value], count: usize) -> Result<Vec<Value>> {
+pub(super) fn call(
+    e: &mut Engine,
+    name: &str,
+    args: &[Value],
+    count: usize,
+    out: &mut Execution,
+) -> Result<Vec<Value>> {
     match name {
-        "initmesh" => initmesh(e, args, count),
+        "initmesh" => initmesh(e, args, count, out),
         "refinemesh" => refinemesh(e, args, count),
         "pdeInterpolant" => {
             if count > 1 {
@@ -323,14 +329,22 @@ fn sptarn(e: &mut Engine, args: &[Value], count: usize) -> Result<Vec<Value>> {
 // ---------------------------------------------------------------------------
 // initmesh(g [, 'Hmax', h, 'Hgrad', x, 'Jiggle', ..., 'MesherVersion', ...])
 
-fn initmesh(_e: &mut Engine, args: &[Value], count: usize) -> Result<Vec<Value>> {
+fn initmesh(
+    e: &mut Engine,
+    args: &[Value],
+    count: usize,
+    out: &mut Execution,
+) -> Result<Vec<Value>> {
     if count > 3 {
         return Err("initmesh: too many output arguments".into());
     }
     if args.is_empty() {
         return Err("initmesh: expected initmesh(g, ...)".into());
     }
-    let dl = real_matrix(&args[0], "initmesh: g")?;
+    let dl = match super::pde_geometry::function_dl(e, &args[0], "initmesh", out)? {
+        Some(dl) => dl,
+        None => real_matrix(&args[0], "initmesh: g")?,
+    };
     let geom = Geometry2::from_dl(&dl).map_err(|msg| format!("initmesh: {msg}"))?;
 
     let opt_args = &args[1..];
@@ -1038,7 +1052,7 @@ fn interpolant_method(
     id: u64,
     name: &str,
     rest: &[Value],
-    _out: &mut Execution,
+    out: &mut Execution,
 ) -> Result<Option<Option<Value>>> {
     use super::pde_model::{obj_args, obj_isa, obj_properties};
     let Some(f) = objects::obj_ext_any::<Arc<PdeInterpolant>>(e, id) else {
@@ -1049,7 +1063,7 @@ fn interpolant_method(
         "get" => f.get_method(e, rest).map(|v| Some(Some(v))),
         "properties" | "fieldnames" => obj_properties(e, rest, &INTERPOLANT_PROPERTIES),
         "evaluate" => {
-            let mut vals = call(e, name, &obj_args(this, rest), 1)?;
+            let mut vals = call(e, name, &obj_args(this, rest), 1, out)?;
             Ok(Some(Some(vals.pop().unwrap_or(Value::Void))))
         }
         _ => Ok(None),

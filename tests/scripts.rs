@@ -354,3 +354,102 @@ fn function_file_uses_filename_when_declaration_differs() {
     assert_eq!(scalar(&e, "x"), 5.);
     assert!(e.execute("other(3);").is_err());
 }
+
+/// Error identifier and message of `call`, as `catch` sees them.
+fn caught(e: &mut Engine, call: &str) -> (String, String) {
+    e.execute(&format!(
+        "got = ''; id = ''; try, {call}; catch err, got = err.message; id = err.identifier; end"
+    ))
+    .unwrap_or_else(|error| panic!("{call}: {error}"));
+    (text(e, "id"), text(e, "got"))
+}
+
+#[test]
+fn an_unknown_name_is_reported_before_the_kind_of_its_arguments() {
+    let (_dir, mut e) = folder(&[("twice.m", "function y = twice(x)\ny = 2*x;\nend\n")]);
+    let usual = caught(&mut e, "y = find_boltz(1)");
+    assert_eq!(
+        (usual.0.as_str(), usual.1.as_str()),
+        (
+            "MATLAB:UndefinedFunction",
+            "Undefined function or variable 'find_boltz'."
+        )
+    );
+    for call in [
+        // A colour photo and other N-D arrays.
+        "y = find_boltz(uint8(ones(2, 2, 3)))",
+        "find_boltz(ones(2, 2, 2))",
+        "find_boltz(1, ones(2, 2, 2))",
+        "[p, q] = find_boltz(ones(2, 2, 2))",
+        "[p, q] = find_boltz(1)",
+        "[p, q] = find_boltz(ones(2))",
+        "n = ones(2, 2, 2); [p, q] = find_boltz(n)",
+        "s = struct('a', find_boltz(ones(2, 2, 2)))",
+        "feval('find_boltz', ones(2, 2, 2))",
+        "feval(@find_boltz, ones(2, 2, 2))",
+        "h = @find_boltz; h(ones(2, 2, 2))",
+        // String arrays.
+        "y = find_boltz([\"a\" \"b\"])",
+        "find_boltz([\"a\" \"b\"])",
+        // An index into something that does not exist.
+        "y = find_boltz(9, :)",
+        "find_boltz(9, :)",
+        "find_boltz(:)",
+        "[p, q] = find_boltz(9, :)",
+        "y = find_boltz{1}",
+        "y = find_boltz{:}",
+    ] {
+        assert_eq!(caught(&mut e, call), usual, "{call}");
+    }
+}
+
+#[test]
+fn feval_takes_the_nd_arrays_its_target_takes() {
+    let (_dir, mut e) = folder(&[("twice.m", "function y = twice(x)\ny = 2*x;\nend\n")]);
+    e.execute(
+        "A = reshape(1:8, 2, 2, 2); h = @(q) sum(q(:)); s = size(feval(@sum, A));
+         a = feval('twice', A); b = feval(@twice, A); c = feval(h, A); d = feval('numel', A);
+         ok = double(isequal(a, 2*A) && isequal(b, 2*A) && isequal(s, [1 2 2]));",
+    )
+    .unwrap();
+    assert_eq!((scalar(&e, "c"), scalar(&e, "d")), (36., 8.));
+    assert_eq!(scalar(&e, "ok"), 1.);
+    assert!(caught(&mut e, "feval(@det, A)").1.contains("N-D"));
+}
+
+#[test]
+fn a_known_name_keeps_its_own_errors_and_the_order_of_evaluation() {
+    let (_dir, mut e) = folder(&[("twice.m", "function y = twice(x)\ny = 2*x;\nend\n")]);
+    // Arguments come first, whatever the name.
+    for call in [
+        "find_boltz(find_nuts(1))",
+        "find_boltz(ones(2, 2, 2), find_nuts(1))",
+        "twice(find_nuts(1))",
+    ] {
+        let got = caught(&mut e, call);
+        assert_eq!(
+            got.1, "Undefined function or variable 'find_nuts'.",
+            "{call}"
+        );
+    }
+    // What exists says what is wrong with the arguments.
+    for (call, expected) in [
+        ("inv(ones(2, 2, 2))", "N-D"),
+        ("feval(@inv, ones(2, 2, 2))", "N-D"),
+        ("sin(:)", "inside indexing"),
+        ("twice(:)", "inside indexing"),
+    ] {
+        let got = caught(&mut e, call);
+        assert!(got.1.contains(expected), "{call}: {got:?}");
+    }
+    // A variable and a function file take the same arguments as before.
+    e.execute("x = reshape(1:12, 3, 4); r = sum(x(2, :)); t = twice(ones(2, 2, 2)); n = numel(t);")
+        .unwrap();
+    // 2 + 5 + 8 + 11
+    assert_eq!((scalar(&e, "r"), scalar(&e, "n")), (26., 8.));
+    e.execute("clear x").unwrap();
+    assert_eq!(
+        caught(&mut e, "y = x(2, :)").1,
+        "Undefined function or variable 'x'."
+    );
+}

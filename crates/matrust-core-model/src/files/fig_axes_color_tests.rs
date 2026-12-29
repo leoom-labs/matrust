@@ -139,7 +139,7 @@ fn explicit_light_rgb_fig_projection_keeps_colors_and_empty_label_through_two_sa
     dark.set_figure_theme(crate::plot::FigureTheme::Dark);
     dark.series[0].kind = PlotKind::Stairs; // Still outside the Dark static subset.
     let error = encode_matlab_figure(&dark).unwrap_err();
-    assert!(error.contains("stairs/stem"), "{error}");
+    assert!(error.contains("stairs and stem"), "{error}");
     assert_eq!(dark.colors, source.colors);
 }
 

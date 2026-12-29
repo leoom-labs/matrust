@@ -68,14 +68,32 @@ impl Engine {
                     "This table has no row names; select rows by number or logical mask.".into(),
                 );
             };
+            // Index only the requested names, so a short list never allocates
+            // a second copy of the table's entire name index.
+            let mut wanted = std::collections::HashMap::new();
+            self.preflight_elements(names.len().saturating_mul(6))?;
+            for (i, name) in names.iter().enumerate() {
+                if i % CANCEL_STRIDE == 0 {
+                    self.check_cancel()?;
+                }
+                wanted.insert(name.as_str(), None);
+            }
+            let mut remaining = wanted.len();
+            for (i, name) in row_names.iter().enumerate() {
+                if remaining == 0 {
+                    break;
+                }
+                if i % CANCEL_STRIDE == 0 {
+                    self.check_cancel()?;
+                }
+                if let Some(slot @ None) = wanted.get_mut(name.as_str()) {
+                    *slot = Some(i);
+                    remaining -= 1;
+                }
+            }
             return names
                 .iter()
-                .map(|n| {
-                    row_names
-                        .iter()
-                        .position(|r| r == n)
-                        .ok_or_else(|| format!("Unrecognized row name '{n}'."))
-                })
+                .map(|n| wanted[n.as_str()].ok_or_else(|| format!("Unrecognized row name '{n}'.")))
                 .collect();
         }
         if let Value::Logical(mask) = &value {
@@ -526,12 +544,37 @@ impl Engine {
         let rows = self.tbl_rows(t, row_arg, !deletion, out)?;
         let vars = self.tbl_vars(t, var_arg, out)?;
         if deletion && !brace {
-            let every_row = all_rows || rows.len() == t.height() && is_permutation(&rows);
             let every_var = all_vars || vars.len() == t.width() && is_permutation(&vars);
             if every_var {
-                let keep: Vec<usize> = (0..t.height()).filter(|r| !rows.contains(r)).collect();
+                if all_rows {
+                    return self.tbl_select(t, &[], None, out);
+                }
+                // tbl_rows validated the indices. Repeated deletions count once.
+                let h = t.height();
+                self.preflight_elements(h.div_ceil(8))?;
+                let mut removed = vec![false; h];
+                let mut count = h;
+                for (i, r) in rows.into_iter().enumerate() {
+                    if i % CANCEL_STRIDE == 0 {
+                        self.check_cancel()?;
+                    }
+                    if !std::mem::replace(&mut removed[r], true) {
+                        count -= 1;
+                    }
+                }
+                self.preflight_elements(count.saturating_add(h.div_ceil(8)))?;
+                let mut keep = Vec::with_capacity(count);
+                for (r, skip) in removed.into_iter().enumerate() {
+                    if r % CANCEL_STRIDE == 0 {
+                        self.check_cancel()?;
+                    }
+                    if !skip {
+                        keep.push(r);
+                    }
+                }
                 return self.tbl_select(t, &keep, None, out);
             }
+            let every_row = all_rows || rows.len() == t.height() && is_permutation(&rows);
             if every_row {
                 let mut parts = t.to_parts();
                 parts.remove_variables(&vars);

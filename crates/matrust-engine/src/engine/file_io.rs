@@ -134,31 +134,6 @@ impl OpenFile {
         Some(b)
     }
 
-    /// Scanners need contiguous input; binary mode borrows the original bytes.
-    fn scan_data(&self) -> Cow<'_, [u8]> {
-        let rest = &self.data[self.pos..];
-        if !self.text || !rest.windows(2).any(|w| w == b"\r\n") {
-            return Cow::Borrowed(rest);
-        }
-        Cow::Owned(
-            rest.iter()
-                .enumerate()
-                .filter(|&(i, &b)| b != b'\r' || rest.get(i + 1) != Some(&b'\n'))
-                .map(|(_, &b)| b)
-                .collect(),
-        )
-    }
-
-    fn advance_scanned(&mut self, consumed: usize) {
-        if self.text {
-            for _ in 0..consumed {
-                self.read_byte();
-            }
-        } else {
-            self.pos += consumed;
-        }
-    }
-
     fn text_bom_len(&self) -> usize {
         if self.pos == 0 && self.text && !self.latin1 {
             self.data.len() - strip_utf8_bom(&self.data).len()
@@ -482,7 +457,7 @@ impl Engine {
         if name.contains("://") || name.starts_with("\\\\") || name.starts_with("//") {
             return Err(format!("{who}: network paths and URLs are not supported"));
         }
-        let path = PathBuf::from(name);
+        let path = super::file_commands::home_path(name).unwrap_or_else(|| PathBuf::from(name));
         crate::files::read_fallback::reject_drive_relative(&path)?;
         if path.is_relative() {
             let base = self
@@ -1200,6 +1175,17 @@ impl Engine {
 
 // ---- fscanf -----------------------------------------------------------------
 
+/// The character at `at` and its raw length; with `crlf`, CR LF reads as one LF.
+/// Scanners walk the raw bytes this way, so a short read never touches the rest
+/// of the file and the consumed count is a file offset.
+fn logical_byte(data: &[u8], at: usize, crlf: bool) -> (u8, usize) {
+    if crlf && data[at] == b'\r' && data.get(at + 1) == Some(&b'\n') {
+        (b'\n', 2)
+    } else {
+        (data[at], 1)
+    }
+}
+
 pub(super) enum ScanItem {
     Space,
     Lit(u8),
@@ -1341,6 +1327,19 @@ pub(super) fn scan(
     latin1: bool,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Scanned> {
+    scan_bytes(data, items, limit, latin1, false, cancel)
+}
+
+/// `scan` over raw file bytes. CR and LF are both white space, so only `%c`
+/// can tell a text-mode CR LF from its two bytes.
+fn scan_bytes(
+    data: &[u8],
+    items: &[ScanItem],
+    limit: usize,
+    latin1: bool,
+    crlf: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Scanned> {
     let mut s = Scanned {
         values: Vec::new(),
         fields: 0,
@@ -1449,6 +1448,21 @@ pub(super) fn scan(
                             );
                             at = end;
                         }
+                        _ if crlf => {
+                            let count = if width == usize::MAX { 1 } else { width };
+                            let count = count.min(1 << 20);
+                            let mut text = Vec::new();
+                            while text.len() < count && at < data.len() {
+                                let (b, raw) = logical_byte(data, at, crlf);
+                                text.push(b);
+                                at += raw;
+                            }
+                            pushed.extend(
+                                decode(&text, latin1)
+                                    .chars()
+                                    .map(|c| f64::from(u32::from(c))),
+                            );
+                        }
                         _ => {
                             let end = data.len().min(at.saturating_add(width.min(1 << 20)));
                             let w = if width == usize::MAX { 1 } else { width };
@@ -1495,8 +1509,9 @@ impl Engine {
                     all_text: false,
                 });
             }
-            let s = scan(&f.scan_data(), &items, spec.limit, f.latin1, &cancel)?;
-            f.advance_scanned(s.consumed);
+            let rest = &f.data[f.pos..];
+            let s = scan_bytes(rest, &items, spec.limit, f.latin1, f.text, &cancel)?;
+            f.pos += s.consumed;
             if f.pos >= f.data.len() && s.values.len() < spec.limit {
                 f.end_of_file("fscanf");
             }
@@ -1548,12 +1563,20 @@ struct TextOptions {
     collect: bool,
     latin1: bool,
     end_of_line: Option<Vec<u8>>,
+    /// Text-mode file with the default line ends: CR LF reads as LF.
+    crlf: bool,
 }
 
-fn at_eol(data: &[u8], at: usize, eol: Option<&[u8]>) -> usize {
+/// Raw length of the line end at `at`, 0 when there is none. With `crlf` the
+/// LF after a lone CR may itself be a translated CR LF, so CR CR LF is one end.
+fn at_eol(data: &[u8], at: usize, eol: Option<&[u8]>, crlf: bool) -> usize {
     match eol {
         None => match data.get(at) {
-            Some(b'\r') => 1 + usize::from(data.get(at + 1) == Some(&b'\n')),
+            Some(b'\r') => match &data[at + 1..] {
+                [b'\n', ..] => 2,
+                [b'\r', b'\n', ..] if crlf => 3,
+                _ => 1,
+            },
             Some(b'\n') => 1,
             _ => 0,
         },
@@ -1624,14 +1647,13 @@ fn text_scan(
         .collect();
     let mut at = 0;
     let eol = options.end_of_line.as_deref();
+    let crlf = options.crlf;
     for _ in 0..options.header_lines {
         match eol {
             None => match data[at..].iter().position(|&b| b == b'\r' || b == b'\n') {
                 Some(i) => {
-                    at += i + 1;
-                    if data.get(at - 1) == Some(&b'\r') && data.get(at) == Some(&b'\n') {
-                        at += 1;
-                    }
+                    at += i;
+                    at += at_eol(data, at, eol, crlf);
                 }
                 None => {
                     at = data.len();
@@ -1662,8 +1684,12 @@ fn text_scan(
         crate::dsp::check_cancel(cancel)?;
         // Skip blank lines between records; trailing whitespace ends the data.
         let mut look = at;
-        while look < data.len() && (is_ws(data[look]) && !(delimited && is_delim(data[look]))) {
-            look += 1;
+        while look < data.len() {
+            let (b, raw) = logical_byte(data, look, crlf);
+            if !is_ws(b) || (delimited && is_delim(b)) {
+                break;
+            }
+            look += raw;
         }
         if look >= data.len() {
             at = data.len();
@@ -1675,7 +1701,7 @@ fn text_scan(
         let mut after_delim = false;
         for item in items {
             while at < data.len()
-                && at_eol(data, at, eol) == 0
+                && at_eol(data, at, eol, crlf) == 0
                 && (blank(data[at]) || (!delimited && is_ws(data[at])))
             {
                 at += 1;
@@ -1686,7 +1712,7 @@ fn text_scan(
                 break 'rows;
             }
             after_delim = false;
-            if at_eol(data, at, eol) > 0 {
+            if at_eol(data, at, eol, crlf) > 0 {
                 // End this record before reading anything from the next line.
                 for missing in &mut columns[column..] {
                     match missing {
@@ -1707,9 +1733,9 @@ fn text_scan(
             let start = at;
             while at < data.len()
                 && if delimited {
-                    !is_delim(data[at]) && at_eol(data, at, eol) == 0
+                    !is_delim(data[at]) && at_eol(data, at, eol, crlf) == 0
                 } else {
-                    !is_ws(data[at]) && at_eol(data, at, eol) == 0
+                    !is_ws(data[at]) && at_eol(data, at, eol, crlf) == 0
                 }
             {
                 at += 1;
@@ -1754,12 +1780,16 @@ fn text_scan(
                 column += 1;
             }
             // Keep a line break until the remaining fields have been filled.
-            if delimited && at < data.len() && is_delim(data[at]) && at_eol(data, at, eol) == 0 {
+            if delimited
+                && at < data.len()
+                && is_delim(data[at])
+                && at_eol(data, at, eol, crlf) == 0
+            {
                 at += 1;
                 after_delim = true;
             }
         }
-        at += at_eol(data, at, eol);
+        at += at_eol(data, at, eol, crlf);
         rows += 1;
     }
     Ok((columns, at, rows))
@@ -1796,6 +1826,7 @@ impl Engine {
             collect: false,
             latin1: false,
             end_of_line: None,
+            crlf: false,
         };
         if !rest.len().is_multiple_of(2) {
             return Err("textscan: options must be name/value pairs".into());
@@ -1851,16 +1882,11 @@ impl Engine {
                 } else {
                     f.text_bom_len()
                 };
-                let (columns, _used, rows) = if options.end_of_line.is_some() {
-                    let raw = &f.data[f.pos + bom..];
-                    let res = text_scan(raw, &items, &options, repeat, &cancel)?;
-                    f.pos += bom + res.1;
-                    res
-                } else {
-                    let res = text_scan(&f.scan_data()[bom..], &items, &options, repeat, &cancel)?;
-                    f.advance_scanned(bom + res.1);
-                    res
-                };
+                // A chosen EndOfLine character is matched against the raw bytes.
+                options.crlf = f.text && options.end_of_line.is_none();
+                let raw = &f.data[f.pos + bom..];
+                let (columns, used, rows) = text_scan(raw, &items, &options, repeat, &cancel)?;
+                f.pos += bom + used;
                 if f.pos >= f.data.len() && repeat.is_none_or(|r| rows < r) {
                     f.end_of_file("textscan");
                 }

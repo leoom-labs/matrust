@@ -30,6 +30,10 @@ pub use mat_catalog::{
 };
 pub mod bundle_relocation;
 
+/// `load` reads text of at most 65536 characters, so `save` must not write more.
+pub(crate) const LONG_TEXT_SAVE: &str =
+    "save: text longer than 65536 characters cannot be saved to MAT files yet";
+
 /// MAT-file v7.3 is HDF5, a C library; the browser build (web/) leaves it out.
 #[cfg(not(feature = "mat-v73"))]
 pub(crate) const NO_MAT_V73: &str =
@@ -587,7 +591,7 @@ fn normalize_mat(data: &[u8]) -> Result<Cow<'_, [u8]>> {
     Ok(out.map_or(Cow::Borrowed(data), Cow::Owned))
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 enum VolumeDataClass {
     #[default]
     Double,
@@ -1016,10 +1020,18 @@ struct FigureMetadata {
     color_order: Option<Vec<[f64; 3]>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     square_plot_box: bool,
+    #[serde(default, skip_serializing_if = "default_limit_methods")]
+    limit_methods: [crate::plot::LimitMethod; 3],
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    equal_aspect: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    tight_plot_box: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     axis_off: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     axes_tag: String,
+    #[serde(default, skip_serializing_if = "axes_look::Look::is_default")]
+    look: axes_look::Look,
 }
 fn view_2d() -> [f64; 2] {
     crate::plot::view3d::VIEW_2D
@@ -1032,6 +1044,9 @@ fn white_color() -> [u8; 3] {
 }
 fn is_white_color(color: &[u8; 3]) -> bool {
     *color == [255; 3]
+}
+fn default_limit_methods(methods: &[crate::plot::LimitMethod; 3]) -> bool {
+    *methods == <[crate::plot::LimitMethod; 3]>::default()
 }
 fn default_grid() -> bool {
     true
@@ -1063,7 +1078,7 @@ pub fn write_figure_csv_with_cancel(
             .any(|s| s.kind == crate::plot::PlotKind::Patch)
     }) {
         return Err(
-            "CSV figure export cannot preserve patch face topology; use MFIG or a plot script"
+            "CSV figure export cannot preserve patch face topology; use .mrfig or a plot script"
                 .into(),
         );
     }
@@ -1112,6 +1127,8 @@ struct SeriesMetadata {
     indexed_patch: Option<indexed_patch::Metadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     slice_contour_level: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data_range: Option<[[f64; 2]; 2]>,
     count: usize,
     label: String,
     kind: crate::plot::PlotKind,
@@ -1198,6 +1215,8 @@ fn is_default_face_color_mode(value: &crate::plot::FaceColorMode) -> bool {
     *value == crate::plot::FaceColorMode::Color
 }
 pub(crate) const NATIVE_FIGURE_LIMIT: usize = 17_000_000;
+/// Largest native figure file: packed images have their own budget.
+pub const NATIVE_FILE_LIMIT: usize = NATIVE_FIGURE_LIMIT + axes_look::NATIVE_IMAGE_LIMIT;
 const NATIVE_AXES_METADATA_LIMIT: usize = 1_048_576;
 const NATIVE_METADATA_LIMIT: usize = 65536;
 const NATIVE_EXTENDED_METADATA_LIMIT: usize =
@@ -1285,7 +1304,12 @@ pub fn save_figure_with_limit(path: &Path, figure: &Figure, limit: usize) -> Res
 pub fn encode_native_figure(figure: &Figure) -> Result<Vec<u8>> {
     encode_native_figure_with_limit(figure, NATIVE_FIGURE_LIMIT)
 }
+/// `limit` bounds everything but the packed images.
 pub fn encode_native_figure_with_limit(figure: &Figure, limit: usize) -> Result<Vec<u8>> {
+    Ok(encode_native_record(figure, limit)?.0)
+}
+/// The file and what its images take.
+fn encode_native_record(figure: &Figure, limit: usize) -> Result<(Vec<u8>, axes_look::Extent)> {
     let limit = limit.min(NATIVE_FIGURE_LIMIT);
     figure.validate()?;
     if figure.layout.is_some() {
@@ -1298,6 +1322,11 @@ pub fn encode_native_figure_with_limit(figure: &Figure, limit: usize) -> Result<
         .colormap
         .as_ref()
         .filter(|_| !slice_viewer_file::shares_colormap(&slice_viewers, 0));
+    let (look, look_payload) = axes_look::Look::capture(&figure.axes, |image| {
+        slice_viewer_file::owns_image(figure, image)
+    })?;
+    let look_extent = look.extent()?;
+    let image_bytes = look_extent.images;
     let emit_bar_groups = has_multiple_bar_groups(&figure.axes);
     let mut bar_groups: Vec<crate::ObjectIdentity> = Vec::new();
     let mut bar_group_index = |id: Option<&crate::ObjectIdentity>| -> Option<usize> {
@@ -1369,6 +1398,7 @@ pub fn encode_native_figure_with_limit(figure: &Figure, limit: usize) -> Result<
                 patch: s.patch,
                 indexed_patch: s.indexed_patch.as_ref().map(indexed_patch::Metadata::from),
                 slice_contour_level: s.slice_contour_level,
+                data_range: s.data_range,
                 base_value: s.base_value,
                 count: s.points.len(),
                 label: s.label.clone(),
@@ -1468,12 +1498,18 @@ pub fn encode_native_figure_with_limit(figure: &Figure, limit: usize) -> Result<
             .as_ref()
             .map(|order| order.as_ref().clone()),
         square_plot_box: figure.extras.square_plot_box,
+        limit_methods: figure.extras.limit_methods,
+        equal_aspect: figure.extras.equal_aspect,
+        tight_plot_box: figure.extras.tight_plot_box,
         axis_off: figure.extras.axis_off,
         axes_tag: figure.extras.tag.clone(),
+        look,
     };
     let json = serde_json::to_vec(&metadata).map_err(|e| e.to_string())?;
     let compact = metadata.series.iter().any(|s| s.coordinates.is_some());
-    let extended = !metadata.volumes.is_empty() || !metadata.slice_viewers.is_empty();
+    let extended = !metadata.volumes.is_empty()
+        || !metadata.slice_viewers.is_empty()
+        || !metadata.look.is_default();
     if json.len() > NATIVE_AXES_METADATA_LIMIT {
         return Err("Figure exceeds save metadata limit".into());
     }
@@ -1485,10 +1521,11 @@ pub fn encode_native_figure_with_limit(figure: &Figure, limit: usize) -> Result<
         .checked_add(json.len())
         .and_then(|n| n.checked_add(series_payload))
         .and_then(|n| n.checked_add(volume_payload))
+        .and_then(|n| n.checked_add(look_payload.len()))
         .and_then(|n| n.checked_add(colormap_bytes))
         .and_then(|n| n.checked_add(viewer_payload))
         .ok_or_else(limit_error)?;
-    if total_size > limit {
+    if total_size - image_bytes > limit {
         return Err(limit_error());
     }
     let mut bytes = Vec::with_capacity(total_size);
@@ -1625,14 +1662,15 @@ pub fn encode_native_figure_with_limit(figure: &Figure, limit: usize) -> Result<
         write_native_f64(&mut bytes, volume.overlay_colormap.iter().flatten());
         write_native_f64(&mut bytes, volume.overlay_alphamap.iter());
     }
+    bytes.extend_from_slice(&look_payload);
     if let Some(map) = axes_colormap {
         write_native_f64(&mut bytes, map.iter().flatten());
     }
     slice_viewer_file::write_payload(&mut bytes, figure);
-    if bytes.len() > limit {
+    if bytes.len() - image_bytes > limit {
         return Err(limit_error());
     }
-    Ok(bytes)
+    Ok((bytes, look_extent))
 }
 
 fn write_native_f64<'a>(bytes: &mut Vec<u8>, values: impl Iterator<Item = &'a f64>) {
@@ -1958,7 +1996,7 @@ pub fn load_figure(path: &Path) -> Result<Figure> {
     {
         return load_matlab_figure(path);
     }
-    let bytes = read_bounded(path, NATIVE_FIGURE_LIMIT)?;
+    let bytes = read_bounded(path, NATIVE_FILE_LIMIT)?;
     decode_native_figure(&bytes)
 }
 pub fn decode_native_figure(bytes: &[u8]) -> Result<Figure> {
@@ -1968,7 +2006,7 @@ fn decode_native_figure_with_ledger(
     bytes: &[u8],
     parent_ledger: Option<crate::plot::coordinates::GeometryLedger>,
 ) -> Result<Figure> {
-    if bytes.len() < 12 || bytes.len() > NATIVE_FIGURE_LIMIT {
+    if bytes.len() < 12 || bytes.len() > NATIVE_FILE_LIMIT {
         return Err("Invalid native figure length".into());
     }
     let magic = &bytes[..8];
@@ -2026,6 +2064,13 @@ fn decode_native_figure_with_ledger(
         if parent_ledger.is_some() {
             return Err("Slice viewers belong to the figure, not an embedded axes record".into());
         }
+    }
+    if !extended && !metadata.look.is_default() {
+        return Err("Images, regions and axes directions require MFIGc".into());
+    }
+    let look_extent = metadata.look.extent()?;
+    if bytes.len().saturating_sub(look_extent.images) > NATIVE_FIGURE_LIMIT {
+        return Err("Invalid native figure length".into());
     }
     let viewer_payload = slice_viewer_file::payload_size(&metadata.slice_viewers, 1)?;
     let palette_metadata = metadata.palette_cycle.is_some()
@@ -2186,9 +2231,9 @@ fn decode_native_figure_with_ledger(
         &metadata.series,
     )?;
     if let Some(state) = &metadata.legend_state {
-        if state.members.len() > metadata.series.len()
-            || state.members.iter().any(|&i| i >= metadata.series.len())
-        {
+        // The constant lines follow the series.
+        let entries = metadata.series.len() + metadata.constant_lines.len();
+        if state.members.len() > entries || state.members.iter().any(|&i| i >= entries) {
             return Err("Invalid native legend membership extent".into());
         }
         let mut seen = std::collections::HashSet::with_capacity(state.members.len());
@@ -2215,6 +2260,12 @@ fn decode_native_figure_with_ledger(
         {
             return Err("Invalid stem BaseValue metadata".into());
         }
+        if s.data_range.is_some_and(|r| {
+            r.iter()
+                .any(|[a, b]| !a.is_finite() || !b.is_finite() || a > b)
+        }) {
+            return Err("Invalid series data range".into());
+        }
         match (s.kind, s.patch) {
             (crate::plot::PlotKind::Patch, Some(p)) => {
                 p.face_count(s.count)?;
@@ -2238,6 +2289,7 @@ fn decode_native_figure_with_ledger(
             patch: None,
             indexed_patch: None,
             slice_contour_level: None,
+            data_range: None,
             base_value: None,
             count: metadata.count,
             label: "data1".into(),
@@ -2453,8 +2505,11 @@ fn decode_native_figure_with_ledger(
     let map_bytes = map_rows
         .checked_mul(24)
         .ok_or("Colormap payload overflow")?;
-    let viewer_offset = (12 + size)
+    let look_offset = (12 + size)
         .checked_add(expected_payload)
+        .ok_or("Figure payload extent overflow")?;
+    let viewer_offset = look_offset
+        .checked_add(look_extent.total())
         .and_then(|n| n.checked_add(map_bytes))
         .ok_or("Figure payload extent overflow")?;
     if viewer_offset.checked_add(viewer_payload) != Some(bytes.len()) {
@@ -2621,6 +2676,7 @@ fn decode_native_figure_with_ledger(
             patch: s.patch,
             indexed_patch,
             slice_contour_level: s.slice_contour_level,
+            data_range: s.data_range,
             base_value: s.base_value,
             label: s.label,
             kind: s.kind,
@@ -2734,6 +2790,9 @@ fn decode_native_figure_with_ledger(
                 texts: metadata.texts,
                 color_order: metadata.color_order.map(std::sync::Arc::new),
                 square_plot_box: metadata.square_plot_box,
+                limit_methods: metadata.limit_methods,
+                equal_aspect: metadata.equal_aspect,
+                tight_plot_box: metadata.tight_plot_box,
                 axis_off: metadata.axis_off,
                 tag: metadata.axes_tag,
                 ..Default::default()
@@ -2762,6 +2821,10 @@ fn decode_native_figure_with_ledger(
     if let Some(interpreter) = metadata.legend_interpreter {
         figure.axes.extras.legend_interpreter = interpreter;
     }
+    metadata.look.restore(
+        &mut figure.axes,
+        &bytes[look_offset..look_offset + look_extent.total()],
+    )?;
     let axes_id = figure.axes.identity.clone();
     slice_viewer_file::restore(
         metadata.slice_viewers,
@@ -2812,6 +2875,7 @@ fn infer_legacy_text_sizes(json: &[u8], texts: &mut [crate::plot::TextObject]) -
     Ok(())
 }
 
+mod axes_look;
 mod baseline_metadata;
 mod slice_viewer_file;
 mod subplot_file;

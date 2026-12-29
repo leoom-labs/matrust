@@ -463,3 +463,71 @@ fn large_masks_cover_parallel_chunks_tails_contiguous_sharing_and_transactions()
             });
     }
 }
+
+#[test]
+fn comparison_indexing_matches_stored_masks_bit_for_bit() {
+    for workers in [1, 4] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(|| {
+                for (rows, cols) in [(1, 8191), (8192, 1), (3, 2731), (1, 524_293)] {
+                    let samples = [
+                        f64::NEG_INFINITY,
+                        -1.,
+                        -0.,
+                        0.,
+                        f64::from_bits(1),
+                        1.,
+                        f64::INFINITY,
+                        f64::from_bits(0x7ff8_0000_0000_0123),
+                    ];
+                    let data = (0..rows * cols)
+                        .map(|i| samples[(i + i / 64) % samples.len()])
+                        .collect();
+                    let mut e = Engine::default();
+                    e.variables.insert(
+                        "x".into(),
+                        Matrix::from_column_vec(rows, cols, data).unwrap(),
+                    );
+                    e.execute("t=0; u=NaN;").unwrap();
+                    for predicate in [
+                        "x==t", "x~=t", "x<0", "x<=0", "x>t", "x>=t", "t==x", "t~=x", "0<x",
+                        "0<=x", "t>x", "t>=x", "x~=u", "x==u",
+                    ] {
+                        e.execute(&format!("a=x({predicate}); mask={predicate}; b=x(mask);"))
+                            .unwrap();
+                        let (a, b) = (&e.variables["a"], &e.variables["b"]);
+                        assert_eq!((a.rows(), a.cols()), (b.rows(), b.cols()), "{predicate}");
+                        assert!(
+                            a.data()
+                                .iter()
+                                .zip(b.data())
+                                .all(|(x, y)| x.to_bits() == y.to_bits()),
+                            "{predicate}"
+                        );
+                        if predicate == "x~=u" {
+                            assert_eq!(a.data().as_ptr(), e.variables["x"].data().as_ptr());
+                        }
+                    }
+                }
+            });
+    }
+}
+
+#[test]
+fn comparison_indexing_preserves_end_callbacks_and_budget() {
+    let mut e = Engine::default();
+    e.execute("x=1:8193; f=@() 8190; a=x(x>f()); b=x(x>=end); c=x(x>8190);")
+        .unwrap();
+    assert_eq!(e.variables["a"].data(), &[8191., 8192., 8193.]);
+    assert_eq!(e.variables["b"].data(), &[8193.]);
+    assert_eq!(e.variables["c"].data(), e.variables["a"].data());
+    // One scalar, a full logical comparison and three result elements.
+    e.limits.evaluation_units = Some(8193 + 1 + 3);
+    e.execute("ok=x(x>8190);").unwrap();
+    e.limits.evaluation_units = Some(8193 + 1 + 2);
+    assert!(e.execute("bad=x(x>8190);").is_err());
+    assert!(!e.variables.contains_key("bad"));
+}

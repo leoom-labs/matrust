@@ -269,6 +269,49 @@ fn differentiator_uses_endpoint_amplitudes() {
 }
 
 #[test]
+fn differentiators_for_narrow_bands_are_right_or_refused() {
+    // The gain in the band is checked against omega, not against another program.
+    let c = AtomicBool::new(false);
+    for (order, edge) in [(6, 0.1), (10, 0.2), (20, 0.8), (30, 0.8), (41, 0.9)] {
+        let h = td::firpm(
+            order,
+            &[0., edge],
+            &[0., std::f64::consts::PI * edge],
+            None,
+            td::RemezKind::Differentiator,
+            &c,
+        )
+        .unwrap();
+        for part in [0.1, 0.5, 0.9] {
+            let f = edge * part;
+            let z = dsp::response(&h, &[1.], &[f], &c).unwrap()[0];
+            let gain = z[0].hypot(z[1]);
+            let omega = std::f64::consts::PI * f;
+            assert!(
+                (gain / omega - 1.).abs() < 0.02,
+                "{order} {edge} {f}: {gain}"
+            );
+        }
+    }
+    // These came back with gains 1e15, 3e6 and 1.08 times too large.
+    for (order, edge) in [(20, 0.04), (20, 0.1), (20, 0.2), (30, 0.2)] {
+        let error = td::firpm(
+            order,
+            &[0., edge],
+            &[0., std::f64::consts::PI * edge],
+            None,
+            td::RemezKind::Differentiator,
+            &c,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("lower order or wider bands"),
+            "{order} {edge}: {error}"
+        );
+    }
+}
+
+#[test]
 fn peak_height_boundary_is_strict_including_plateaus() {
     let mut engine = Engine::default();
     engine
@@ -790,4 +833,117 @@ fn other_independent_kernels_match_serial_bit_for_bit() {
             td::decimate(&x, 4, None, false, &c).unwrap().data()
         );
     });
+}
+
+#[test]
+fn rolling_median_agrees_bitwise_with_individually_sorted_windows() {
+    let cancel = AtomicBool::new(false);
+    let samples = 523;
+    let x = Matrix::from_column_vec(
+        samples,
+        3,
+        (0..samples * 3)
+            .map(|i| match i % 9 {
+                0 | 1 => -0.0,
+                2 | 3 => 0.0,
+                _ => ((i * 59) % 117) as f64 - 58.,
+            })
+            .collect(),
+    )
+    .unwrap();
+    for n in [31usize, 32, 33, 96, 257, 2049] {
+        for truncate in [true, false] {
+            let y = td::medfilt1(&x, n, truncate, &cancel).unwrap();
+            for (lane, result) in x
+                .data()
+                .chunks_exact(samples)
+                .zip(y.data().chunks_exact(samples))
+            {
+                for (i, &actual) in result.iter().enumerate().step_by(19) {
+                    let mut window: Vec<_> = (0..n)
+                        .filter_map(|k| {
+                            (i + k)
+                                .checked_sub(n / 2)
+                                .and_then(|j| lane.get(j).copied())
+                                .or((!truncate).then_some(0.))
+                        })
+                        .collect();
+                    window.sort_by(f64::total_cmp);
+                    let mid = window.len() / 2;
+                    let expected = if window.len().is_multiple_of(2) {
+                        0.5 * window[mid - 1] + 0.5 * window[mid]
+                    } else {
+                        window[mid]
+                    };
+                    assert_eq!(
+                        actual.to_bits(),
+                        expected.to_bits(),
+                        "n={n} i={i} truncate={truncate}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn median_of_five_agrees_bitwise_with_sorted_windows_at_every_sample() {
+    let cancel = AtomicBool::new(false);
+    let values = [
+        -0.0,
+        0.0,
+        f64::MAX,
+        -f64::MAX,
+        f64::from_bits(1),
+        -f64::from_bits(1),
+        1.5,
+        -1.5,
+        -0.0,
+        7.,
+        0.0,
+    ];
+    // Lanes shorter than the window, then one long enough to be split.
+    for samples in [1usize, 2, 3, 4, 5, 6, 7, 50_021] {
+        let mut state = 12345u64;
+        let data: Vec<f64> = (0..samples * 2)
+            .map(|_| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                values[(state >> 33) as usize % values.len()]
+            })
+            .collect();
+        let x = Matrix::from_column_vec(samples, 2, data).unwrap();
+        for truncate in [true, false] {
+            let y = td::medfilt1(&x, 5, truncate, &cancel).unwrap();
+            // A single row is one channel, not two.
+            let lane_len = if samples == 1 { 2 } else { samples };
+            for (lane, result) in x
+                .data()
+                .chunks_exact(lane_len)
+                .zip(y.data().chunks_exact(lane_len))
+            {
+                for (i, actual) in result.iter().enumerate() {
+                    let mut window: Vec<f64> = (0..5)
+                        .filter_map(|k| {
+                            (i + k)
+                                .checked_sub(2)
+                                .and_then(|j| lane.get(j).copied())
+                                .or((!truncate).then_some(0.))
+                        })
+                        .collect();
+                    window.sort_by(f64::total_cmp);
+                    let mid = window.len() / 2;
+                    let expected = if window.len().is_multiple_of(2) {
+                        0.5 * window[mid - 1] + 0.5 * window[mid]
+                    } else {
+                        window[mid]
+                    };
+                    assert_eq!(
+                        actual.to_bits(),
+                        expected.to_bits(),
+                        "samples={samples} i={i} truncate={truncate}"
+                    );
+                }
+            }
+        }
+    }
 }

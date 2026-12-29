@@ -18,7 +18,21 @@ pub(super) fn props_decode(s: &StructArray) -> Result<LtiProperties> {
     props.state = optional("StateName")?;
     props.notes = optional("Notes")?;
     props.user_data = optional("UserData")?;
+    props.units = [optional("InputUnit")?, optional("OutputUnit")?];
+    props.time_unit = optional("TimeUnit")?
+        .map(|a| time_unit(&a.into()))
+        .transpose()?;
     Ok(props)
+}
+fn time_unit(value: &Value) -> Result<&'static str> {
+    text(value)
+        .ok()
+        .and_then(|unit| {
+            TIME_UNITS
+                .into_iter()
+                .find(|known| known.eq_ignore_ascii_case(&unit))
+        })
+        .ok_or_else(|| format!("TimeUnit must be one of: {}", TIME_UNITS.join(", ")))
 }
 pub(super) fn delay_check(sys: &Lti) -> Result<()> {
     for (name, delay) in DELAYS.into_iter().zip(sys.props.delay) {
@@ -96,7 +110,11 @@ pub fn property_facade(e: &Engine, a: &Array) -> Result<StructArray> {
     let Array::Struct(s) = a else {
         return Err("Expected an LTI model".into());
     };
-    if pid_kind(a).is_some() || s.field_index("Name").is_some() {
+    if pid_kind(a).is_some()
+        || ["Name", "TimeUnit"]
+            .iter()
+            .all(|name| s.field_index(name).is_some())
+    {
         return Ok(s.clone());
     }
     let system = decode(e, a)?.ok_or("Expected an LTI model")?;
@@ -214,7 +232,10 @@ pub(super) fn replace_properties(
                 e,
                 &text(&a.clone().into()).map_err(|_| "Name must be scalar text")?,
             )?,
-            "InputName" | "OutputName" | "StateName" => name_cells(e, a.clone())?,
+            "InputName" | "OutputName" | "StateName" | "InputUnit" | "OutputUnit" => {
+                name_cells(e, a.clone())?
+            }
+            "TimeUnit" => char_array(e, time_unit(&a.clone().into())?)?,
             "Notes" => {
                 notes_check(a)?;
                 a.clone()
@@ -294,6 +315,18 @@ pub(super) fn apply_options(e: &Engine, name: &str, s: Lti, options: &[Value]) -
     replace_properties(e, &facade, &updates)
 }
 
+/// The time unit of a connection. `timebase` made sure that all models except
+/// gains, which know no time, agree on it.
+pub(super) fn common_time_unit<'a>(
+    systems: impl IntoIterator<Item = &'a Lti>,
+) -> Option<&'static str> {
+    let mut systems = systems.into_iter().peekable();
+    let first = systems.peek().copied();
+    systems
+        .find(|s| !static_model(s) || s.delay() != 0.)
+        .or(first)
+        .and_then(|s| s.props.time_unit)
+}
 pub(super) fn copy_metadata(result: &mut Lti, a: &Lti, b: &Lti) {
     result.variable = [a, b]
         .into_iter()
@@ -302,6 +335,7 @@ pub(super) fn copy_metadata(result: &mut Lti, a: &Lti, b: &Lti) {
             || default_variable(result.ts).into(),
             |s| s.variable.clone(),
         );
+    result.props.time_unit = common_time_unit([a, b]);
     result.props.name = a
         .props
         .name

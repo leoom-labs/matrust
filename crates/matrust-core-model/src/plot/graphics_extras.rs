@@ -312,6 +312,10 @@ pub struct TextObject {
     pub rotation: f64,
     #[serde(default = "default_true")]
     pub visible: bool,
+    /// Moved back into the window where it would leave it: the axis names of a
+    /// 3-D view, whose place follows the rotation.
+    #[serde(skip)]
+    pub keep_inside: bool,
 }
 impl TextObject {
     pub const DEFAULT_FONT_SIZE: f64 = 10.;
@@ -332,6 +336,7 @@ impl TextObject {
             vertical: VerticalAlign::Middle,
             rotation: 0.,
             visible: true,
+            keep_inside: false,
         }
     }
     pub(super) fn same(&self, other: &Self) -> bool {
@@ -442,6 +447,8 @@ pub struct YyAxis {
     pub left_explicit: bool,
     pub right_explicit: bool,
     pub right_ylim: Option<[f64; 2]>,
+    /// How automatic limits of the right side follow its data.
+    pub right_limit_method: LimitMethod,
     pub right_label: String,
     pub right_label_style: LabelStyle,
     pub right_label_identity: ObjectIdentity,
@@ -458,6 +465,7 @@ impl YyAxis {
             left_explicit: false,
             right_explicit: false,
             right_ylim: None,
+            right_limit_method: LimitMethod::default(),
             right_label: String::new(),
             right_label_style: LabelStyle::default(),
             right_label_identity: ObjectIdentity::default(),
@@ -480,6 +488,7 @@ impl YyAxis {
             && self.left_explicit == other.left_explicit
             && self.right_explicit == other.right_explicit
             && self.right_ylim == other.right_ylim
+            && self.right_limit_method == other.right_limit_method
             && self.right_label == other.right_label
             && self.right_label_style == other.right_label_style
             && self.resolved == other.resolved
@@ -582,6 +591,33 @@ impl AxesLayer {
 
     pub fn is_top(self) -> bool {
         self == Self::Top
+    }
+}
+
+/// How automatic axis limits follow from the data (MATLAB `XLimitMethod`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LimitMethod {
+    /// On to the next number of the axis.
+    #[default]
+    TickAligned,
+    /// The data range itself.
+    Tight,
+    /// The data range and 7 % of it on each side.
+    Padded,
+}
+impl LimitMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TickAligned => "tickaligned",
+            Self::Tight => "tight",
+            Self::Padded => "padded",
+        }
+    }
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::TickAligned, Self::Tight, Self::Padded]
+            .into_iter()
+            .find(|method| method.as_str().eq_ignore_ascii_case(text))
     }
 }
 
@@ -812,6 +848,26 @@ impl Clone for AppendCache {
     }
 }
 
+/// The role of an object listed by [`AxesExtras::parts`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum AxesPart {
+    Title,
+    Subtitle,
+    XLabel,
+    YLabel,
+    ZLabel,
+    RightLabel,
+    LegendTitle,
+    Text,
+    Colorbar,
+    ColorbarLabel,
+    ColorbarTitle,
+    Image,
+    ConstantLine,
+    Rectangle,
+    Roi,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct AxesExtras {
     pub texts: Vec<TextObject>,
@@ -854,6 +910,9 @@ pub struct AxesExtras {
     pub z_reversed: bool,
     /// True for the perspective camera projection.
     pub perspective: bool,
+    /// `XLimitMethod`, `YLimitMethod`, `ZLimitMethod`: how automatic limits
+    /// follow from the data.
+    pub limit_methods: [LimitMethod; 3],
     /// `axis equal` / `axis image`: one data unit is as long in x as in y.
     pub equal_aspect: bool,
     /// `daspect` / `DataAspectRatio`: explicit `[dx dy dz]` when set.
@@ -867,6 +926,9 @@ pub struct AxesExtras {
     /// `axis off`: no frame, ticks, tick labels or axis labels.
     pub axis_off: bool,
     pub square_plot_box: bool,
+    /// `axis image`: the plot box takes the shape of the limits, so equal data
+    /// units leave no empty strips beside the data.
+    pub tight_plot_box: bool,
     pub tag: String,
     /// Per-axis NumericRuler settings: [X, Y, Z].
     pub rulers: [AxisRuler; 3],
@@ -943,6 +1005,7 @@ impl PartialEq for AxesExtras {
                     && Arc::ptr_eq(&a.data, &b.data)
                     && (a.rows, a.cols) == (b.rows, b.cols)
                     && a.mapping == b.mapping
+                    && a.data_class == b.data_class
                     && a.x == b.x
                     && a.y == b.y
                     && a.visible == b.visible
@@ -957,6 +1020,7 @@ impl PartialEq for AxesExtras {
             && self.x_reversed == other.x_reversed
             && self.z_reversed == other.z_reversed
             && self.perspective == other.perspective
+            && self.limit_methods == other.limit_methods
             && self.equal_aspect == other.equal_aspect
             && self.data_aspect_ratio == other.data_aspect_ratio
             && self.data_aspect_ratio_manual == other.data_aspect_ratio_manual
@@ -964,6 +1028,7 @@ impl PartialEq for AxesExtras {
             && self.plot_box_aspect_ratio_manual == other.plot_box_aspect_ratio_manual
             && self.axis_off == other.axis_off
             && self.square_plot_box == other.square_plot_box
+            && self.tight_plot_box == other.tight_plot_box
             && self.tag == other.tag
             && self.rulers == other.rulers
             && self.tick_dir == other.tick_dir
@@ -1149,34 +1214,59 @@ impl AxesExtras {
     }
     /// Identities of every object owned here (for handle lookup).
     pub fn owns(&self, id: &ObjectIdentity) -> bool {
-        self.title_identity.same_object(id)
-            || self.subtitle_identity.same_object(id)
-            || self.xlabel_identity.same_object(id)
-            || self.ylabel_identity.same_object(id)
-            || self.zlabel_identity.same_object(id)
-            || self.ruler_identities.iter().any(|r| r.same_object(id))
-            || self
-                .texts
+        self.parts()
+            .map(|(_, _, own)| own)
+            .chain(self.ruler_identities.iter())
+            .chain(self.volumes.iter().map(|v| &v.identity))
+            .any(|own| own.same_object(id))
+    }
+    /// The objects inside the axes apart from series, baselines, legend, rulers
+    /// and volumes, each with its place among the objects of the same part.
+    pub fn parts(&self) -> impl Iterator<Item = (AxesPart, usize, &ObjectIdentity)> {
+        fn list<'a>(
+            part: AxesPart,
+            ids: impl Iterator<Item = &'a ObjectIdentity>,
+        ) -> impl Iterator<Item = (AxesPart, usize, &'a ObjectIdentity)> {
+            ids.enumerate().map(move |(index, id)| (part, index, id))
+        }
+        [
+            (AxesPart::Title, 0, &self.title_identity),
+            (AxesPart::Subtitle, 0, &self.subtitle_identity),
+            (AxesPart::XLabel, 0, &self.xlabel_identity),
+            (AxesPart::YLabel, 0, &self.ylabel_identity),
+            (AxesPart::ZLabel, 0, &self.zlabel_identity),
+        ]
+        .into_iter()
+        .chain(self.colorbar.iter().flat_map(|c| {
+            [
+                (AxesPart::Colorbar, 0, &c.identity),
+                (AxesPart::ColorbarLabel, 0, &c.label_identity),
+                (AxesPart::ColorbarTitle, 0, &c.title_identity),
+            ]
+        }))
+        .chain(
+            self.yy
                 .iter()
-                .chain(self.legend_title.iter())
-                .any(|t| t.identity.same_object(id))
-            || self.images.iter().any(|i| i.identity.same_object(id))
-            || self.volumes.iter().any(|v| v.identity.same_object(id))
-            || self
-                .constant_lines
-                .iter()
-                .any(|c| c.identity.same_object(id))
-            || self.rectangles.iter().any(|r| r.identity.same_object(id))
-            || self.rois.iter().any(|r| r.identity.same_object(id))
-            || self.colorbar.as_ref().is_some_and(|c| {
-                c.identity.same_object(id)
-                    || c.label_identity.same_object(id)
-                    || c.title_identity.same_object(id)
-            })
-            || self
-                .yy
-                .as_ref()
-                .is_some_and(|y| y.right_label_identity.same_object(id))
+                .map(|y| (AxesPart::RightLabel, 0, &y.right_label_identity)),
+        )
+        .chain(list(
+            AxesPart::LegendTitle,
+            self.legend_title.iter().map(|t| &t.identity),
+        ))
+        .chain(list(AxesPart::Text, self.texts.iter().map(|t| &t.identity)))
+        .chain(list(
+            AxesPart::Image,
+            self.images.iter().map(|i| &i.identity),
+        ))
+        .chain(list(
+            AxesPart::ConstantLine,
+            self.constant_lines.iter().map(|c| &c.identity),
+        ))
+        .chain(list(
+            AxesPart::Rectangle,
+            self.rectangles.iter().map(|r| &r.identity),
+        ))
+        .chain(list(AxesPart::Roi, self.rois.iter().map(|r| &r.identity)))
     }
     pub fn ruler_index(&self, id: &ObjectIdentity) -> Option<usize> {
         self.ruler_identities.iter().position(|r| r.same_object(id))
@@ -1230,12 +1320,20 @@ impl Axes {
                 .filter(|s| yy.is_right(&s.identity) == right)
                 .cloned()
                 .collect();
+            let mut limit_methods = self.extras.limit_methods;
+            if right {
+                limit_methods[1] = yy.right_limit_method;
+            }
             Axes {
                 series,
                 xlim: self.xlim,
                 ylim,
                 xscale: self.xscale,
                 yscale: AxisScale::Linear,
+                extras: AxesExtras {
+                    limit_methods,
+                    ..Default::default()
+                },
                 ..Axes::default()
             }
             .bounds()

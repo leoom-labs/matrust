@@ -1,8 +1,10 @@
 //! Classifier fitting front end; all model state is immutable.
 use super::super::classifier_objects::ClassifierObjectsExt;
 use super::super::classifier_objects::{
-    Classifier, FitOptions, Kind, Labels, Node, predictor_matrix,
+    Classifier, FitOptions, KernelDensity, Kind, Labels, Metric, Node, SvmKernel, VoteWeight,
+    predictor_matrix,
 };
+use super::svm_margin::{self, Kept, MarginStep};
 use super::*;
 use crate::{Array, Matrix};
 use std::sync::Arc;
@@ -92,7 +94,98 @@ fn opt_text(e: &Engine, v: &Value, name: &str) -> Result<String> {
         .map(|s| s.to_ascii_lowercase())
         .map_err(|_| format!("{name}: expected text option"))
 }
-pub(super) fn fit(e: &mut Engine, name: &str, a: &[Value]) -> Result<Vec<Value>> {
+/// Options of the support vector learner, shared by fitcsvm and templateSVM.
+pub(super) const SVM_OPTIONS: &[&str] = &[
+    "boxconstraint",
+    "kernelfunction",
+    "kernelscale",
+    "polynomialorder",
+    "standardize",
+];
+pub(super) fn svm_options(
+    e: &Engine,
+    name: &str,
+    pairs: &[(String, &Value)],
+) -> Result<FitOptions> {
+    let mut c = 1.;
+    let mut kernel = "linear".to_string();
+    let mut scale = Some(1.);
+    let mut order = None;
+    let mut standardize = false;
+    for (k, v) in pairs {
+        match k.as_str() {
+            "boxconstraint" => {
+                c = scalar(e, name, v)?;
+                if c <= 0. {
+                    return Err(format!("{name}: BoxConstraint must be positive"));
+                }
+            }
+            "kernelfunction" => {
+                kernel = opt_text(e, v, name)?;
+                if kernel == "gaussian" {
+                    kernel = "rbf".into();
+                }
+            }
+            "kernelscale" => {
+                scale = if opt_text(e, v, name).is_ok_and(|s| s == "auto") {
+                    None
+                } else {
+                    let s = scalar(e, name, v)?;
+                    if s <= 0. || !(s * s).is_finite() || s * s == 0. {
+                        return Err(format!(
+                            "{name}: KernelScale must be 'auto' or have a finite positive square"
+                        ));
+                    }
+                    Some(s)
+                };
+            }
+            "polynomialorder" => {
+                let q = integer(e, name, v)?;
+                if q > 16 {
+                    return Err(format!("{name}: PolynomialOrder must be at most 16"));
+                }
+                order = Some(q as i32);
+            }
+            _ => standardize = boolean(e, name, v)?,
+        }
+    }
+    if !["linear", "rbf", "polynomial"].contains(&kernel.as_str()) {
+        return Err(format!(
+            "{name}: KernelFunction must be linear, gaussian, rbf or polynomial"
+        ));
+    }
+    if order.is_some() && kernel != "polynomial" {
+        return Err(format!(
+            "{name}: PolynomialOrder needs KernelFunction 'polynomial'"
+        ));
+    }
+    Ok(FitOptions::Svm {
+        c,
+        kernel,
+        scale,
+        order: order.unwrap_or(3),
+        standardize,
+    })
+}
+/// Shown when an SVM solver ended before its tolerance: the model is usable
+/// but approximate, as the documented fitting functions return it too.
+pub(super) fn warn_unconverged(
+    e: &mut Engine,
+    name: &str,
+    c: &Classifier,
+    out: &mut Execution,
+) -> Result<()> {
+    if c.converged() {
+        return Ok(());
+    }
+    svm_margin::warn(e, name, out)
+}
+pub(super) fn fit(
+    e: &mut Engine,
+    name: &str,
+    a: &[Value],
+    out: &mut Execution,
+) -> Result<Vec<Value>> {
     if a.len() < 2 {
         return Err(format!("{name}: expected predictors and response"));
     }
@@ -128,35 +221,44 @@ pub(super) fn fit(e: &mut Engine, name: &str, a: &[Value]) -> Result<Vec<Value>>
         return Err(format!("{name}: responses must be finite"));
     }
     let allowed: &[&str] = match name {
-        "fitcknn" => &["numneighbors", "distance", "standardize"],
+        "fitcknn" => &["numneighbors", "distance", "distanceweight", "standardize"],
         "fitctree" => &[
             "maxnumsplits",
             "minleafsize",
             "minparentsize",
             "splitcriterion",
         ],
-        "fitcsvm" => &[
-            "boxconstraint",
-            "kernelfunction",
-            "kernelscale",
-            "standardize",
-        ],
+        "fitcsvm" => SVM_OPTIONS,
         "fitcnb" => &["distributionnames", "prior"],
         _ => return Err(format!("{name}: unsupported classifier")),
     };
+    let pairs = options(name, &a[2..], allowed)?;
+    if name == "fitcsvm" {
+        let options = svm_options(e, name, &pairs)?;
+        let model = train(e, x, y, names, response, options)?;
+        warn_unconverged(e, name, &model, out)?;
+        return e.classifier_new(model).map(|v| vec![v]);
+    }
     let mut neighbors = 1;
-    let mut metric = "euclidean".to_string();
+    let mut metric = Metric::Euclidean;
+    let mut weight = VoteWeight::Equal;
     let mut standardize = false;
     let mut max_splits = x.rows().saturating_sub(1);
     let mut min_leaf = 1;
     let mut min_parent = 10;
-    let mut c = 1.;
-    let mut kernel = "linear".to_string();
-    let mut scale = 1.;
-    for (k, v) in options(name, &a[2..], allowed)? {
+    let mut density = false;
+    for (k, v) in pairs {
         match k.as_str() {
             "numneighbors" => neighbors = integer(e, name, v)?,
-            "distance" => metric = opt_text(e, v, name)?,
+            "distance" => {
+                metric = Metric::parse(&opt_text(e, v, name)?)
+                    .ok_or_else(|| format!("{name}: unsupported Distance"))?;
+            }
+            "distanceweight" => {
+                weight = VoteWeight::parse(&opt_text(e, v, name)?).ok_or_else(|| {
+                    format!("{name}: DistanceWeight must be equal, inverse or squaredinverse")
+                })?;
+            }
             "standardize" => standardize = boolean(e, name, v)?,
             "maxnumsplits" => {
                 let z = scalar(e, name, v)?;
@@ -179,27 +281,16 @@ pub(super) fn fit(e: &mut Engine, name: &str, a: &[Value]) -> Result<Vec<Value>>
                     return Err(format!("{name}: only SplitCriterion 'gdi' is supported"));
                 }
             }
-            "boxconstraint" => {
-                c = scalar(e, name, v)?;
-                if c <= 0. {
-                    return Err(format!("{name}: BoxConstraint must be positive"));
-                }
-            }
-            "kernelfunction" => kernel = opt_text(e, v, name)?,
-            "kernelscale" => {
-                scale = scalar(e, name, v)?;
-                if scale <= 0. || !(scale * scale).is_finite() || scale * scale == 0. {
-                    return Err(format!(
-                        "{name}: KernelScale must have a finite positive square"
-                    ));
-                }
-            }
             "distributionnames" => {
-                if !["normal", "gaussian"].contains(&opt_text(e, v, name)?.as_str()) {
-                    return Err(format!(
-                        "{name}: only Gaussian ('normal') distributions are supported; kernel and mn are not supported yet"
-                    ));
-                }
+                density = match opt_text(e, v, name)?.as_str() {
+                    "normal" | "gaussian" => false,
+                    "kernel" => true,
+                    _ => {
+                        return Err(format!(
+                            "{name}: DistributionNames must be 'normal' or 'kernel'; mn and mvmn are not supported yet"
+                        ));
+                    }
+                };
             }
             "prior" => {
                 if opt_text(e, v, name)? != "empirical" {
@@ -210,38 +301,18 @@ pub(super) fn fit(e: &mut Engine, name: &str, a: &[Value]) -> Result<Vec<Value>>
         }
     }
     let options = match name {
-        "fitcknn" => {
-            if !["euclidean", "cityblock", "chebychev", "minkowski"].contains(&metric.as_str()) {
-                return Err("fitcknn: unsupported Distance".into());
-            }
-            FitOptions::Knn {
-                neighbors,
-                metric,
-                standardize,
-            }
-        }
+        "fitcknn" => FitOptions::Knn {
+            neighbors,
+            metric,
+            weight,
+            standardize,
+        },
         "fitctree" => FitOptions::Tree {
             max_splits,
             min_leaf,
             min_parent,
         },
-        "fitcnb" => FitOptions::Nb,
-        "fitcsvm" => {
-            if !["linear", "rbf", "gaussian"].contains(&kernel.as_str()) {
-                return Err("fitcsvm: only linear, rbf and gaussian kernels are supported".into());
-            }
-            FitOptions::Svm {
-                c,
-                kernel: if kernel == "gaussian" {
-                    "rbf".into()
-                } else {
-                    kernel
-                },
-                scale,
-                standardize,
-            }
-        }
-        _ => unreachable!(),
+        _ => FitOptions::Nb { density },
     };
     let model = train(e, x, y, names, response, options)?;
     e.classifier_new(model).map(|v| vec![v])
@@ -322,17 +393,52 @@ pub(in crate::engine) fn train(
             Kind::Advanced(Arc::new(super::ml::train(e, &x, &codes, classes, config)?))
         }
         FitOptions::Knn {
-            neighbors, metric, ..
+            neighbors,
+            metric,
+            weight,
+            ..
         } => {
             if *neighbors > n {
                 return Err("fitcknn: NumNeighbors cannot exceed observations".into());
             }
+            // An all-zero row has no direction, hence no angle to any other row.
+            if *metric == Metric::Cosine
+                && (0..n).any(|i| (0..p).all(|j| standardized.data()[i + j * n] == 0.))
+            {
+                return Err(
+                    "fitcknn: Distance 'cosine' needs rows with at least one nonzero predictor"
+                        .into(),
+                );
+            }
             Kind::Knn {
                 neighbors: *neighbors,
-                metric: metric.clone(),
+                metric: *metric,
+                weight: *weight,
             }
         }
-        FitOptions::Nb => {
+        FitOptions::Nb { density: true } => {
+            let mut groups = vec![Vec::new(); classes];
+            for (i, &k) in codes.iter().enumerate() {
+                groups[k].push(i);
+            }
+            let mut widths = vec![vec![0.; p]; classes];
+            for (width, ids) in widths.iter_mut().zip(&groups) {
+                for (j, w) in width.iter_mut().enumerate() {
+                    e.check_cancel()?;
+                    let points: Vec<_> = ids.iter().map(|&i| x.data()[i + j * n]).collect();
+                    *w = kernel_width(points);
+                    if !w.is_finite() || *w <= 0. {
+                        return Err("fitcnb: numerical overflow in the kernel width".into());
+                    }
+                }
+            }
+            Kind::NbKernel(KernelDensity {
+                widths,
+                priors: groups.iter().map(|g| g.len() as f64 / n as f64).collect(),
+                groups,
+            })
+        }
+        FitOptions::Nb { density: false } => {
             let mut meansc = vec![vec![0.; p]; classes];
             let mut vars = vec![vec![0.; p]; classes];
             let mut counts = vec![0usize; classes];
@@ -380,17 +486,29 @@ pub(in crate::engine) fn train(
             )?,
         },
         FitOptions::Svm {
-            c, kernel, scale, ..
+            c,
+            kernel,
+            scale,
+            order,
+            ..
         } => {
             if classes != 2 {
                 return Err("fitcsvm: exactly two classes are required; use fitcecoc for multiclass classification".into());
             }
-            let (alpha, bias) = smo(e, &standardized, &codes, *c, kernel, *scale)?;
+            let kernel = SvmKernel {
+                name: kernel.clone(),
+                scale: match scale {
+                    Some(s) => *s,
+                    None => automatic_scale(e, &standardized)?,
+                },
+                order: *order,
+            };
+            let s = smo(e, &standardized, &codes, *c, &kernel)?;
             Kind::Svm {
-                alpha,
-                bias,
-                kernel: kernel.clone(),
-                scale: *scale,
+                alpha: s.alpha,
+                bias: s.bias,
+                kernel,
+                converged: s.converged,
             }
         }
     };
@@ -558,17 +676,86 @@ fn cart(
     Ok(nodes)
 }
 
+/// Width of the normal kernel for one predictor within one class: the value
+/// that is optimal for a Gaussian, sigma*(4/(3n))^(1/5), with the robust
+/// sigma = median(|x - median(x)|)/0.6745 (Bowman and Azzalini 1997, p. 31).
+/// It is the default width of fitdist and ksdensity as well.
+fn kernel_width(mut points: Vec<f64>) -> f64 {
+    fn median(v: &mut [f64]) -> f64 {
+        v.sort_by(f64::total_cmp);
+        let h = v.len() / 2;
+        if v.len().is_multiple_of(2) {
+            0.5 * v[h - 1] + 0.5 * v[h]
+        } else {
+            v[h]
+        }
+    }
+    let n = points.len();
+    let middle = median(&mut points);
+    let range = points[n - 1] - points[0];
+    for v in &mut points {
+        *v = (*v - middle).abs();
+    }
+    let mut sigma = median(&mut points) / 0.6745;
+    if sigma <= 0. {
+        sigma = range;
+    }
+    if sigma <= 0. {
+        sigma = 1.;
+    }
+    sigma * (4. / (3. * n as f64)).powf(0.2)
+}
+
+/// KernelScale 'auto': the median distance between two different training
+/// rows. Above 512 rows an even selection of 512 rows is compared, so the
+/// value never depends on the random stream.
+fn automatic_scale(e: &Engine, x: &Matrix) -> Result<f64> {
+    let (n, p) = (x.rows(), x.cols());
+    let m = n.min(512);
+    let rows: Vec<_> = (0..m).map(|i| i * n / m).collect();
+    e.preflight_elements(m * m / 2)?;
+    let mut distances = Vec::with_capacity(m * m / 2);
+    for (k, &a) in rows.iter().enumerate() {
+        e.check_cancel()?;
+        for &b in &rows[..k] {
+            let d = (0..p)
+                .map(|j| (x.data()[a + j * n] - x.data()[b + j * n]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            if d > 0. && d.is_finite() {
+                distances.push(d);
+            }
+        }
+    }
+    distances.sort_by(f64::total_cmp);
+    let h = distances.len() / 2;
+    Ok(match distances.len() {
+        0 => 1.,
+        n if n.is_multiple_of(2) => 0.5 * distances[h - 1] + 0.5 * distances[h],
+        _ => distances[h],
+    })
+}
+
+pub(super) struct Dual {
+    pub alpha: Vec<f64>,
+    pub bias: f64,
+    pub converged: bool,
+}
+/// KKT gap the solver aims at.
+const SMO_TOLERANCE: f64 = 1e-7;
+/// Most pair steps of one run; the round after them only measures.
+const SMO_ROUNDS: usize = 200_000;
 // Two-variable SMO on the C-SVC dual. Signed pair steps preserve sum(y*alpha)=0.
-// The working-set KKT gap provides an explicit convergence check; a bounded run
-// that cannot converge errors rather than returning an unfinished model.
+// The working-set KKT gap provides an explicit convergence check. Runs that
+// need more than a few thousand pair steps get a Newton step on the margin
+// vectors in between; a bounded run that still cannot converge says so.
 pub(super) fn smo(
     e: &Engine,
     x: &Matrix,
     codes: &[usize],
     c: f64,
-    kernel: &str,
-    scale: f64,
-) -> Result<(Vec<f64>, f64)> {
+    kernel: &SvmKernel,
+) -> Result<Dual> {
     let n = x.rows();
     if n > 2048 || (n as u128) * (n as u128) * x.cols() as u128 > 100_000_000 {
         return Err(
@@ -576,23 +763,12 @@ pub(super) fn smo(
         );
     }
     e.preflight_elements(Matrix::checked_len(n, n)?.saturating_add(n * 8))?;
+    let rows: Vec<_> = (0..n).map(|i| row(x, i)).collect();
     let mut gram = vec![0.; n * n];
     for i in 0..n {
         e.check_cancel()?;
         for j in 0..=i {
-            let mut v = 0.;
-            for k in 0..x.cols() {
-                let a = x.data()[i + k * n];
-                let b = x.data()[j + k * n];
-                v += if kernel == "linear" {
-                    (a / scale) * (b / scale)
-                } else {
-                    (a - b).powi(2)
-                };
-            }
-            if kernel != "linear" {
-                v = (-v / (scale * scale)).exp();
-            }
+            let v = kernel.value(&rows[i], &rows[j]);
             if !v.is_finite() {
                 return Err("fitcsvm: numerical overflow in kernel; use Standardize".into());
             }
@@ -606,9 +782,20 @@ pub(super) fn smo(
         .collect();
     let mut alpha = vec![0.; n];
     let mut gradient = vec![0.0f64; n]; // sum(alpha*y*K), without bias
-    for step in 0..200_000 {
-        if step % 64 == 0 {
+    let mut margin = MarginStep::new(&gram, n, c);
+    let mut kept = Kept::new(&alpha);
+    let refresh = |kept: &mut Kept, alpha: &[f64], gradient: &mut [f64]| {
+        kept.refresh(&gram, alpha, |i| y[i], gradient, |_| 0.)
+    };
+    for step in 0..=SMO_ROUNDS {
+        if step.is_multiple_of(64) {
             e.check_cancel()?;
+        }
+        if step == SMO_ROUNDS {
+            refresh(&mut kept, &alpha, &mut gradient);
+        } else if step >= svm_margin::FIRST && step.is_multiple_of(svm_margin::EVERY) {
+            margin.run(e, &mut alpha, &mut gradient, |i| y[i], |g, i| y[i] - g[i])?;
+            refresh(&mut kept, &alpha, &mut gradient);
         }
         let f = |i: usize| y[i] - gradient[i];
         let up = |i: usize| {
@@ -633,9 +820,20 @@ pub(super) fn smo(
             .filter(|&j| low(j))
             .map(f)
             .fold(f64::INFINITY, f64::min);
-        if f(i) - min_low <= 1e-7 {
-            let bias = (f(i) + min_low) * 0.5;
-            return Ok((alpha, bias));
+        let gap = f(i) - min_low;
+        if !gap.is_finite() {
+            return Err("fitcsvm: numerical overflow in kernel; use Standardize".into());
+        }
+        kept.measure(&alpha, (f(i) + min_low) * 0.5, gap);
+        if step == SMO_ROUNDS {
+            break;
+        }
+        if gap <= SMO_TOLERANCE {
+            if kept.restart() {
+                refresh(&mut kept, &alpha, &mut gradient);
+                continue;
+            }
+            break;
         }
         let cap_i = if y[i] > 0. { c - alpha[i] } else { alpha[i] };
         let mut best = None;
@@ -659,17 +857,24 @@ pub(super) fn smo(
                 best = Some((j, t, improvement));
             }
         }
-        let Some((j, t, improvement)) = best else {
-            return Err("fitcsvm: SMO stalled before KKT convergence".into());
+        let Some((j, t, _)) = best.filter(|&(_, t, improvement)| improvement > 0. && t > 0.) else {
+            // No pair improves the dual any more within working precision.
+            if kept.restart() {
+                refresh(&mut kept, &alpha, &mut gradient);
+                continue;
+            }
+            break;
         };
-        if improvement <= 0. || t <= 0. {
-            return Err("fitcsvm: SMO stalled before KKT convergence".into());
-        }
+        kept.moved();
         alpha[i] = (alpha[i] + y[i] * t).clamp(0., c);
         alpha[j] = (alpha[j] - y[j] * t).clamp(0., c);
         for k in 0..n {
             gradient[k] += t * (gram[i * n + k] - gram[j * n + k]);
         }
     }
-    Err("fitcsvm: SMO iteration limit exceeded before KKT convergence".into())
+    Ok(Dual {
+        converged: kept.gap <= svm_margin::ACCEPTED_GAP,
+        alpha: kept.theta,
+        bias: kept.bias,
+    })
 }

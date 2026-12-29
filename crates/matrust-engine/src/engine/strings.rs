@@ -7,9 +7,10 @@ use super::{
     text_format::{self as tf, Item, MAX_TEXT},
 };
 use crate::{
-    Array, CellArray, CharacterRow, LogicalMatrix, Matrix, Result,
+    Array, CellArray, CharacterRow, LogicalMatrix, Matrix, Result, StringArray,
     script_containers::MAX_CHARACTER_UNITS,
 };
+use std::borrow::Cow;
 use std::sync::Arc;
 
 mod num2cell;
@@ -94,6 +95,15 @@ impl Engine {
         if name == "fliplr" {
             return self.fliplr_text(&args);
         }
+        // Fast path for the hot scalar num2str(x) call (no custom format or precision).
+        if name == "num2str"
+            && let [Value::Matrix(m)] = args.as_slice()
+            && m.rows() == 1
+            && m.cols() == 1
+        {
+            self.check_cancel()?;
+            return Ok(Some(Value::Text(tf::num2str_scalar(m.data()[0], None))));
+        }
         // These operations understand character-array shape. Do not pass their
         // input through the row-only UTF-8 argument conversion.
         if let Some(Value::Container(Array::Character(chars))) = args.first() {
@@ -104,9 +114,13 @@ impl Engine {
                 "deblank" if !chars.is_text_row() => {
                     return self.deblank_call(&args).map(Some);
                 }
+                "strsplit" if chars.is_text_row() => {
+                    return strsplit_chars_call(self, chars, &args[1..]).map(Some);
+                }
                 _ => {}
             }
         }
+        super::character_values::preflight_text_arguments(self, &args)?;
         let args = self.text_arguments(args)?;
         self.check_cancel()?;
         let value = match name {
@@ -387,6 +401,25 @@ impl Engine {
         if rows * cols == 0 {
             return Ok(Value::Text(String::new()));
         }
+        // Scalar fast path when no custom format string is supplied.
+        if custom.is_none() && rows == 1 && cols == 1 {
+            match x {
+                Value::Matrix(m) => {
+                    let mut v = m.data()[0];
+                    if name == "int2str" {
+                        v = v.round();
+                    }
+                    return Ok(Value::Text(tf::num2str_scalar(v, precision)));
+                }
+                Value::Logical(m) => {
+                    return Ok(Value::Text(tf::num2str_scalar(
+                        f64::from(m.data()[0]),
+                        precision,
+                    )));
+                }
+                _ => {}
+            }
+        }
         // Bound the work before copying the data: a custom format through its
         // repeated row format, the default formats (at least one character per
         // element) through the character limit.
@@ -399,9 +432,12 @@ impl Engine {
             }
             None => None,
         };
-        let mut data: Vec<f64> = match x {
-            Value::Matrix(m) => m.data().to_vec(),
-            Value::Logical(m) => m.data().iter().map(|&v| f64::from(v)).collect(),
+        let data: Cow<'_, [f64]> = match x {
+            Value::Matrix(m) if name == "int2str" => {
+                Cow::Owned(m.data().iter().map(|v| v.round()).collect())
+            }
+            Value::Matrix(m) => Cow::Borrowed(m.data()),
+            Value::Logical(m) => Cow::Owned(m.data().iter().map(|&v| f64::from(v)).collect()),
             Value::Complex(m) => {
                 let parts: Vec<(f64, f64)> = m.data().iter().map(|z| (z.re, z.im)).collect();
                 let lines = tf::num2str_complex(&parts, rows, cols, precision, &self.cancel)?;
@@ -409,11 +445,6 @@ impl Engine {
             }
             _ => unreachable!("checked above"),
         };
-        if name == "int2str" {
-            for v in &mut data {
-                *v = v.round();
-            }
-        }
         let row = match custom_row {
             Some(row) => row,
             None => tf::row_format(&tf::num2str_format(&data, precision), rows, cols)?,
@@ -610,6 +641,40 @@ impl Engine {
         })
     }
 
+    /// `operand` of a comparison, which also reads strings: a missing string is
+    /// `None` and equals nothing.
+    fn compared_operand(&self, who: &str, v: &Value) -> Result<Operand> {
+        let text = |s: &StringArray| s.data()[0].as_deref().map(str::to_owned);
+        Ok(match v {
+            Value::QuotedString(s) => Operand::Text(s.clone()),
+            Value::Container(Array::Str(s)) => Operand::Cell {
+                rows: s.rows(),
+                cols: s.cols(),
+                items: s
+                    .data()
+                    .iter()
+                    .map(|s| s.as_deref().map(str::to_owned))
+                    .collect(),
+            },
+            Value::Container(Array::Cell(c)) => {
+                let mut items = self.cell_strings(who, c)?;
+                for (i, item) in items.iter_mut().enumerate() {
+                    if let Array::Str(s) = c.get_linear(i)?.as_ref()
+                        && s.len() == 1
+                    {
+                        *item = text(s);
+                    }
+                }
+                Operand::Cell {
+                    rows: c.rows(),
+                    cols: c.cols(),
+                    items,
+                }
+            }
+            _ => self.operand(who, v)?,
+        })
+    }
+
     /// Apply `f` to a character row, or to every string of a cell.
     fn map_strings(&self, who: &str, args: &[Value], f: impl Fn(&str) -> String) -> Result<Value> {
         let [value] = args else {
@@ -776,104 +841,23 @@ impl Engine {
         let Some(Value::Text(s)) = args.first() else {
             return Err("strsplit: first argument must be a character row".into());
         };
-        let mut rest = &args[1..];
-        // MATLAB's default: {' ','\f','\n','\r','\t','\v'}, collapsed.
-        let mut delimiters: Vec<Vec<char>> = [' ', '\u{c}', '\n', '\r', '\t', '\u{b}']
-            .into_iter()
-            .map(|c| vec![c])
-            .collect();
-        if let Some(first) = rest.first() {
-            let is_option = matches!(first, Value::Text(t) if t.eq_ignore_ascii_case("collapsedelimiters"))
-                && rest.len() == 2;
-            if !is_option {
-                delimiters = match first {
-                    Value::Text(d) => vec![tf::unescape(d).chars().collect()],
-                    Value::Container(Array::Cell(c)) => {
-                        let mut list = Vec::new();
-                        for item in self.cell_strings("strsplit", c)? {
-                            let Some(d) = item else {
-                                return Err("strsplit: delimiters must be strings".into());
-                            };
-                            list.push(tf::unescape(&d).chars().collect());
-                        }
-                        list
-                    }
-                    _ => {
-                        return Err(
-                            "strsplit: delimiter must be a string or cell array of strings".into(),
-                        );
-                    }
-                };
-                rest = &rest[1..];
-            }
-        }
-        let mut collapse = true;
-        match rest {
-            [] => {}
-            [Value::Text(name), value] if name.eq_ignore_ascii_case("collapsedelimiters") => {
-                collapse = match value {
-                    Value::Logical(m) if m.len() == 1 => m.data()[0] != 0,
-                    Value::Matrix(m) if m.len() == 1 => m.data()[0] != 0.,
-                    _ => return Err("strsplit: CollapseDelimiters must be true or false".into()),
-                };
-            }
-            [Value::Text(name), _] if name.eq_ignore_ascii_case("delimitertype") => {
-                return Err("strsplit: DelimiterType is not supported yet".into());
-            }
-            _ => return Err("strsplit: unsupported option".into()),
-        }
-        delimiters.retain(|d| !d.is_empty());
-        if delimiters.is_empty() {
-            return Err("strsplit: delimiters must not be empty".into());
-        }
-        delimiters.sort_by_key(|d| std::cmp::Reverse(d.len()));
-        let chars: Vec<char> = s.chars().collect();
-        let matching = |at: usize| {
-            delimiters
-                .iter()
-                .find(|d| chars[at..].starts_with(d))
-                .map(Vec::len)
-        };
-        let mut pieces: Vec<String> = Vec::new();
-        let mut current = String::new();
-        let mut i = 0;
-        while i < chars.len() {
-            if i.is_multiple_of(4096) {
-                self.check_cancel()?;
-            }
-            if let Some(len) = matching(i) {
-                if pieces.len() >= MAX_PIECES {
-                    return Err("strsplit: result exceeds 65536 cells".into());
-                }
-                pieces.push(std::mem::take(&mut current));
-                i += len;
-                while collapse && i < chars.len() {
-                    match matching(i) {
-                        Some(len) => i += len,
-                        None => break,
-                    }
-                }
-            } else {
-                current.push(chars[i]);
-                i += 1;
-            }
-        }
-        if pieces.len() >= MAX_PIECES {
-            return Err("strsplit: result exceeds 65536 cells".into());
-        }
-        pieces.push(current);
-        let items = pieces
-            .iter()
-            .map(|p| self.string_array(p))
-            .collect::<Result<Vec<_>>>()?;
-        self.cell_value(1, items.len(), items)
+        let (delimiters, collapse) = strsplit_options(self, &args[1..])?;
+        strsplit_str(self, s, &delimiters, collapse)
     }
 
     fn strjoin_call(&self, args: &[Value]) -> Result<Value> {
         let (cell, delimiter) = match args {
             [c] => (c, " ".to_owned()),
             [c, Value::Text(d)] => (c, tf::unescape(d)),
-            [_, _] => return Err("strjoin: a cell array of delimiters is not supported yet".into()),
+            // One delimiter per gap: the string form takes the list.
+            [c @ Value::Container(Array::Cell(_)), list] => {
+                let texts = super::string_class::value(self.str_convert(c)?);
+                let joined = self.str_join("strjoin", &[texts, list.clone()])?;
+                return Ok(match joined {
+                    Value::QuotedString(text) => Value::Text(text),
+                    other => other,
+                });
+            }
             _ => return Err("strjoin requires a cell array and an optional delimiter".into()),
         };
         let Value::Container(Array::Cell(c)) = cell else {
@@ -905,6 +889,11 @@ impl Engine {
             if old.is_empty() {
                 return Ok(s.to_owned());
             }
+            // The existing result bound includes the entire input. Reject
+            // oversized host text before buffering every overlapping match.
+            if s.len() > MAX_TEXT {
+                return Err("strrep: result exceeds 2 MiB".into());
+            }
             let mut starts = Vec::new();
             let mut from = 0;
             while let Some(found) = s[from..].find(old.as_str()) {
@@ -935,9 +924,10 @@ impl Engine {
             text.push_str(&s[copied..]);
             Ok(text)
         };
-        match self.operand("strrep", subject)? {
-            Operand::Text(s) => Ok(Value::Text(replace(&s)?)),
-            Operand::Cell { rows, cols, items } => {
+        match subject {
+            Value::Text(s) => Ok(Value::Text(replace(s)?)),
+            Value::Container(Array::Cell(cell)) => {
+                let items = self.cell_strings("strrep", cell)?;
                 let mut mapped = Vec::with_capacity(items.len());
                 for item in items {
                     let Some(s) = item else {
@@ -945,11 +935,9 @@ impl Engine {
                     };
                     mapped.push(self.string_array(&replace(&s)?)?);
                 }
-                self.cell_value(rows, cols, mapped)
+                self.cell_value(cell.rows(), cell.cols(), mapped)
             }
-            Operand::Other => {
-                Err("strrep: first argument must be a string or cell array of strings".into())
-            }
+            _ => Err("strrep: first argument must be a string or cell array of strings".into()),
         }
     }
 
@@ -988,7 +976,10 @@ impl Engine {
                 Some(n) => x.encode_utf16().take(n).eq(y.encode_utf16().take(n)),
             }
         };
-        let (left, right) = (self.operand(name, a)?, self.operand(name, b)?);
+        let (left, right) = (
+            self.compared_operand(name, a)?,
+            self.compared_operand(name, b)?,
+        );
         let single = |o: &Operand| match o {
             Operand::Text(s) => Some(s.clone()),
             _ => None,
@@ -1048,6 +1039,17 @@ impl Engine {
                 if positions.len() % 1024 == 0 {
                     self.check_cancel()?;
                 }
+                // Long host responses can have more matches than fit in a
+                // matrix. Cap growth before allocating the next buffer.
+                if positions.len() >= MAX_CHARACTER_UNITS && positions.len() == positions.capacity()
+                {
+                    Matrix::checked_len(1, positions.len() + 1)?;
+                    let next = (positions.len() * 2).min(crate::matrix::MAX_ELEMENTS);
+                    self.preflight_elements(next)?;
+                    positions
+                        .try_reserve_exact(next - positions.len())
+                        .map_err(|_| "strfind: cannot allocate match positions")?;
+                }
                 let at = byte + found;
                 seen_units += s[seen_bytes..at].encode_utf16().count();
                 seen_bytes = at;
@@ -1065,9 +1067,10 @@ impl Engine {
         let [subject, Value::Text(pattern)] = args else {
             return Err("strfind requires a string or cell array and a pattern string".into());
         };
-        match self.operand("strfind", subject)? {
-            Operand::Text(s) => Ok(Value::Matrix(self.find_positions(&s, pattern)?)),
-            Operand::Cell { rows, cols, items } => {
+        match subject {
+            Value::Text(s) => Ok(Value::Matrix(self.find_positions(s, pattern)?)),
+            Value::Container(Array::Cell(cell)) => {
+                let items = self.cell_strings("strfind", cell)?;
                 let mut found = Vec::with_capacity(items.len());
                 for item in items {
                     let Some(s) = item else {
@@ -1075,11 +1078,9 @@ impl Engine {
                     };
                     found.push(Array::Numeric(self.find_positions(&s, pattern)?));
                 }
-                self.cell_value(rows, cols, found)
+                self.cell_value(cell.rows(), cell.cols(), found)
             }
-            Operand::Other => {
-                Err("strfind: first argument must be a string or cell array of strings".into())
-            }
+            _ => Err("strfind: first argument must be a string or cell array of strings".into()),
         }
     }
 
@@ -1122,4 +1123,499 @@ impl Engine {
         }
         self.cell_value(rows, cols, items)
     }
+}
+
+const SPLIT_CACHE_LEN: usize = 64;
+const SPLIT_CACHE_MAX_UNITS: usize = 64;
+
+fn strsplit_hash_u16(slice: &[u16]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &u in slice {
+        h ^= u64::from(u);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn strsplit_hash_ascii(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn strsplit_validate_utf16(engine: &Engine, units: &[u16]) -> Result<()> {
+    let mut i = 0;
+    while i < units.len() {
+        engine.check_cancel()?;
+        let end = (i + 4096).min(units.len());
+        let Some(rel) = units[i..end].iter().position(|&u| (u & 0xF800) == 0xD800) else {
+            i = end;
+            continue;
+        };
+        i += rel;
+        let u = units[i];
+        if u <= 0xDBFF
+            && units
+                .get(i + 1)
+                .is_some_and(|&lo| (0xDC00..=0xDFFF).contains(&lo))
+        {
+            i += 2;
+            continue;
+        }
+        return Err("Character row contains an unpaired UTF-16 surrogate".into());
+    }
+    Ok(())
+}
+
+fn strsplit_chars_call(engine: &Engine, chars: &CharacterRow, rest_raw: &[Value]) -> Result<Value> {
+    strsplit_validate_utf16(engine, chars.units())?;
+    let converted;
+    let rest: &[Value] = if rest_raw.iter().any(|v| {
+        matches!(
+            v,
+            Value::QuotedString(_) | Value::Container(Array::Character(_))
+        )
+    }) {
+        converted = engine.text_arguments(rest_raw.to_vec())?;
+        &converted
+    } else {
+        rest_raw
+    };
+    let (delimiters, collapse) = strsplit_options(engine, rest)?;
+    strsplit_u16(engine, chars.units(), &delimiters, collapse)
+}
+
+fn strsplit_options(engine: &Engine, rest: &[Value]) -> Result<(Vec<String>, bool)> {
+    let mut rest = rest;
+    let mut delimiters: Option<Vec<String>> = None;
+    if let Some(first) = rest.first() {
+        let is_option = matches!(first, Value::Text(t) if t.eq_ignore_ascii_case("collapsedelimiters"))
+            && rest.len() == 2;
+        if !is_option {
+            let list = match first {
+                Value::Text(d) => vec![tf::unescape(d)],
+                Value::Container(Array::Cell(c)) => {
+                    let mut list = Vec::with_capacity(c.len());
+                    for item in engine.cell_strings("strsplit", c)? {
+                        let Some(d) = item else {
+                            return Err("strsplit: delimiters must be strings".into());
+                        };
+                        list.push(tf::unescape(&d));
+                    }
+                    list
+                }
+                _ => {
+                    return Err(
+                        "strsplit: delimiter must be a string or cell array of strings".into(),
+                    );
+                }
+            };
+            delimiters = Some(list);
+            rest = &rest[1..];
+        }
+    }
+    let mut collapse = true;
+    match rest {
+        [] => {}
+        [Value::Text(name), value] if name.eq_ignore_ascii_case("collapsedelimiters") => {
+            collapse = match value {
+                Value::Logical(m) if m.len() == 1 => m.data()[0] != 0,
+                Value::Matrix(m) if m.len() == 1 => m.data()[0] != 0.,
+                _ => return Err("strsplit: CollapseDelimiters must be true or false".into()),
+            };
+        }
+        [Value::Text(name), _] if name.eq_ignore_ascii_case("delimitertype") => {
+            return Err("strsplit: DelimiterType is not supported yet".into());
+        }
+        _ => return Err("strsplit: unsupported option".into()),
+    }
+    let mut delimiters = delimiters.unwrap_or_else(|| {
+        // MATLAB's default: {' ','\f','\n','\r','\t','\v'}, collapsed.
+        [" ", "\u{c}", "\n", "\r", "\t", "\u{b}"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    });
+    delimiters.retain(|d| !d.is_empty());
+    if delimiters.is_empty() {
+        return Err("strsplit: delimiters must not be empty".into());
+    }
+    if delimiters.len() > 1 {
+        delimiters.sort_by_key(|d| std::cmp::Reverse(d.chars().count()));
+    }
+    Ok((delimiters, collapse))
+}
+
+struct SplitSlots<'a> {
+    slots: Vec<Arc<Array>>,
+    empty: Option<Arc<Array>>,
+    use_cache: bool,
+    cache: [Option<(u64, Arc<Array>)>; SPLIT_CACHE_LEN],
+    engine: &'a Engine,
+}
+
+impl<'a> SplitSlots<'a> {
+    fn new(engine: &'a Engine, use_cache: bool) -> Self {
+        Self {
+            slots: Vec::new(),
+            empty: None,
+            use_cache,
+            cache: [const { None }; SPLIT_CACHE_LEN],
+            engine,
+        }
+    }
+
+    fn push_slot(&mut self, item: Arc<Array>) -> Result<()> {
+        if self.slots.len() >= MAX_PIECES {
+            return Err("strsplit: result exceeds 65536 cells".into());
+        }
+        if self.slots.len() == self.slots.capacity() {
+            // Keep capacity within MAX_PIECES (CellArray::from_shared enforces this bound).
+            let next = (self.slots.capacity().max(8) * 2).min(MAX_PIECES);
+            self.slots.reserve_exact(next - self.slots.len());
+        }
+        self.slots.push(item);
+        Ok(())
+    }
+
+    fn push_empty(&mut self) -> Result<()> {
+        let item = match &self.empty {
+            Some(empty) => empty.clone(),
+            None => {
+                let empty = Arc::new(Array::Character(CharacterRow::from_units(
+                    Vec::new(),
+                    &self.engine.cancel,
+                )?));
+                self.empty = Some(empty.clone());
+                empty
+            }
+        };
+        self.push_slot(item)
+    }
+
+    fn push_u16(&mut self, piece: &[u16]) -> Result<()> {
+        if self.slots.len() >= MAX_PIECES {
+            return Err("strsplit: result exceeds 65536 cells".into());
+        }
+        if self.slots.len().is_multiple_of(1024) {
+            self.engine.check_cancel()?;
+        }
+        if piece.is_empty() {
+            return self.push_empty();
+        }
+        if self.use_cache && piece.len() <= SPLIT_CACHE_MAX_UNITS {
+            let h = strsplit_hash_u16(piece);
+            let idx = (h as usize) & (SPLIT_CACHE_LEN - 1);
+            if let Some((cached_h, cached)) = &self.cache[idx]
+                && *cached_h == h
+                && let Array::Character(ch) = cached.as_ref()
+                && ch.units() == piece
+            {
+                return self.push_slot(cached.clone());
+            }
+            let item = Arc::new(Array::Character(CharacterRow::from_units(
+                piece.to_vec(),
+                &self.engine.cancel,
+            )?));
+            self.cache[idx] = Some((h, item.clone()));
+            return self.push_slot(item);
+        }
+        let item = Arc::new(Array::Character(CharacterRow::from_units(
+            piece.to_vec(),
+            &self.engine.cancel,
+        )?));
+        self.push_slot(item)
+    }
+
+    fn push_str(&mut self, piece: &str) -> Result<()> {
+        if self.slots.len() >= MAX_PIECES {
+            return Err("strsplit: result exceeds 65536 cells".into());
+        }
+        if self.slots.len().is_multiple_of(1024) {
+            self.engine.check_cancel()?;
+        }
+        if piece.is_empty() {
+            return self.push_empty();
+        }
+        if piece.is_ascii() && piece.len() <= MAX_CHARACTER_UNITS {
+            let bytes = piece.as_bytes();
+            if self.use_cache && bytes.len() <= SPLIT_CACHE_MAX_UNITS {
+                let h = strsplit_hash_ascii(bytes);
+                let idx = (h as usize) & (SPLIT_CACHE_LEN - 1);
+                if let Some((cached_h, cached)) = &self.cache[idx]
+                    && *cached_h == h
+                    && let Array::Character(ch) = cached.as_ref()
+                    && ch.units().len() == bytes.len()
+                    && ch
+                        .units()
+                        .iter()
+                        .zip(bytes)
+                        .all(|(&u, &b)| u == u16::from(b))
+                {
+                    return self.push_slot(cached.clone());
+                }
+                let mut units = Vec::with_capacity(bytes.len());
+                units.extend(bytes.iter().map(|&b| u16::from(b)));
+                let item = Arc::new(Array::Character(CharacterRow::from_units(
+                    units,
+                    &self.engine.cancel,
+                )?));
+                self.cache[idx] = Some((h, item.clone()));
+                return self.push_slot(item);
+            }
+            let mut units = Vec::with_capacity(bytes.len());
+            units.extend(bytes.iter().map(|&b| u16::from(b)));
+            let item = Arc::new(Array::Character(CharacterRow::from_units(
+                units,
+                &self.engine.cancel,
+            )?));
+            return self.push_slot(item);
+        }
+        let item = Arc::new(Array::Character(CharacterRow::from_text(
+            piece,
+            &self.engine.cancel,
+        )?));
+        self.push_slot(item)
+    }
+
+    fn finish(self) -> Result<Value> {
+        let cols = self.slots.len();
+        Ok(CellArray::from_shared(1, cols, self.slots, &self.engine.cancel)?.into_array_value())
+    }
+}
+
+fn strsplit_u16(
+    engine: &Engine,
+    units: &[u16],
+    delimiters: &[String],
+    collapse: bool,
+) -> Result<Value> {
+    let delims_u16: Vec<Vec<u16>> = delimiters
+        .iter()
+        .map(|d| d.encode_utf16().collect())
+        .collect();
+    let mut slots = SplitSlots::new(engine, units.len() >= 64);
+    if delims_u16.len() == 1 && delims_u16[0].len() == 1 {
+        let delim = delims_u16[0][0];
+        let mut pos = 0;
+        while pos < units.len() {
+            let mut scan = pos;
+            let found = loop {
+                let end = (scan + 4096).min(units.len());
+                if let Some(rel) = units[scan..end].iter().position(|&u| u == delim) {
+                    break Some(scan + rel);
+                }
+                scan = end;
+                if scan >= units.len() {
+                    break None;
+                }
+                engine.check_cancel()?;
+            };
+            let Some(at) = found else {
+                break;
+            };
+            slots.push_u16(&units[pos..at])?;
+            pos = at + 1;
+            if collapse {
+                while pos < units.len() && units[pos] == delim {
+                    pos += 1;
+                    if pos.is_multiple_of(4096) {
+                        engine.check_cancel()?;
+                    }
+                }
+            }
+        }
+        slots.push_u16(&units[pos..])?;
+    } else if delims_u16.iter().all(|d| d.len() == 1 && d[0] < 128) {
+        let mut mask = 0u128;
+        for d in &delims_u16 {
+            mask |= 1u128 << d[0];
+        }
+        let is_delim = |u: u16| u < 128 && (mask & (1u128 << u)) != 0;
+        let mut pos = 0;
+        while pos < units.len() {
+            let mut scan = pos;
+            let found = loop {
+                let end = (scan + 4096).min(units.len());
+                if let Some(rel) = units[scan..end].iter().position(|&u| is_delim(u)) {
+                    break Some(scan + rel);
+                }
+                scan = end;
+                if scan >= units.len() {
+                    break None;
+                }
+                engine.check_cancel()?;
+            };
+            let Some(at) = found else {
+                break;
+            };
+            slots.push_u16(&units[pos..at])?;
+            pos = at + 1;
+            if collapse {
+                while pos < units.len() && is_delim(units[pos]) {
+                    pos += 1;
+                    if pos.is_multiple_of(4096) {
+                        engine.check_cancel()?;
+                    }
+                }
+            }
+        }
+        slots.push_u16(&units[pos..])?;
+    } else {
+        let mut start = 0;
+        let mut i = 0;
+        let mut steps = 0usize;
+        while i < units.len() {
+            if steps.is_multiple_of(4096) {
+                engine.check_cancel()?;
+            }
+            steps += 1;
+            if let Some(len) = delims_u16
+                .iter()
+                .find(|d| units[i..].starts_with(d))
+                .map(Vec::len)
+            {
+                slots.push_u16(&units[start..i])?;
+                i += len;
+                if collapse {
+                    while i < units.len() {
+                        if steps.is_multiple_of(4096) {
+                            engine.check_cancel()?;
+                        }
+                        steps += 1;
+                        match delims_u16
+                            .iter()
+                            .find(|d| units[i..].starts_with(d))
+                            .map(Vec::len)
+                        {
+                            Some(len) => i += len,
+                            None => break,
+                        }
+                    }
+                }
+                start = i;
+            } else {
+                i += 1;
+            }
+        }
+        slots.push_u16(&units[start..])?;
+    }
+    slots.finish()
+}
+
+fn strsplit_str(engine: &Engine, s: &str, delimiters: &[String], collapse: bool) -> Result<Value> {
+    let bytes = s.as_bytes();
+    let mut slots = SplitSlots::new(engine, bytes.len() >= 64);
+    if delimiters.len() == 1 && delimiters[0].len() == 1 && delimiters[0].as_bytes()[0] < 128 {
+        let delim = delimiters[0].as_bytes()[0];
+        let mut pos = 0;
+        while pos < bytes.len() {
+            let mut scan = pos;
+            let found = loop {
+                let end = (scan + 4096).min(bytes.len());
+                if let Some(rel) = bytes[scan..end].iter().position(|&b| b == delim) {
+                    break Some(scan + rel);
+                }
+                scan = end;
+                if scan >= bytes.len() {
+                    break None;
+                }
+                engine.check_cancel()?;
+            };
+            let Some(at) = found else {
+                break;
+            };
+            slots.push_str(&s[pos..at])?;
+            pos = at + 1;
+            if collapse {
+                while pos < bytes.len() && bytes[pos] == delim {
+                    pos += 1;
+                    if pos.is_multiple_of(4096) {
+                        engine.check_cancel()?;
+                    }
+                }
+            }
+        }
+        slots.push_str(&s[pos..])?;
+    } else if delimiters
+        .iter()
+        .all(|d| d.len() == 1 && d.as_bytes()[0] < 128)
+    {
+        let mut mask = 0u128;
+        for d in delimiters {
+            mask |= 1u128 << d.as_bytes()[0];
+        }
+        let is_delim = |b: u8| b < 128 && (mask & (1u128 << b)) != 0;
+        let mut pos = 0;
+        while pos < bytes.len() {
+            let mut scan = pos;
+            let found = loop {
+                let end = (scan + 4096).min(bytes.len());
+                if let Some(rel) = bytes[scan..end].iter().position(|&b| is_delim(b)) {
+                    break Some(scan + rel);
+                }
+                scan = end;
+                if scan >= bytes.len() {
+                    break None;
+                }
+                engine.check_cancel()?;
+            };
+            let Some(at) = found else {
+                break;
+            };
+            slots.push_str(&s[pos..at])?;
+            pos = at + 1;
+            if collapse {
+                while pos < bytes.len() && is_delim(bytes[pos]) {
+                    pos += 1;
+                    if pos.is_multiple_of(4096) {
+                        engine.check_cancel()?;
+                    }
+                }
+            }
+        }
+        slots.push_str(&s[pos..])?;
+    } else {
+        let mut start = 0;
+        let mut i = 0;
+        let mut steps = 0usize;
+        while i < s.len() {
+            if steps.is_multiple_of(4096) {
+                engine.check_cancel()?;
+            }
+            steps += 1;
+            if let Some(len) = delimiters
+                .iter()
+                .find(|d| s[i..].starts_with(d.as_str()))
+                .map(String::len)
+            {
+                slots.push_str(&s[start..i])?;
+                i += len;
+                if collapse {
+                    while i < s.len() {
+                        if steps.is_multiple_of(4096) {
+                            engine.check_cancel()?;
+                        }
+                        steps += 1;
+                        match delimiters
+                            .iter()
+                            .find(|d| s[i..].starts_with(d.as_str()))
+                            .map(String::len)
+                        {
+                            Some(len) => i += len,
+                            None => break,
+                        }
+                    }
+                }
+                start = i;
+            } else {
+                i += s[i..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        slots.push_str(&s[start..])?;
+    }
+    slots.finish()
 }

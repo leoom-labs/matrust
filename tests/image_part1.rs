@@ -1048,6 +1048,154 @@ fn imfilter_and_medfilt2_bound_the_padded_copy_before_allocating() {
 }
 
 #[test]
+fn medfilt2_byte_histogram_matches_selection_on_odd_even_and_oversized_windows() {
+    let mut e = Engine::default();
+    run(
+        &mut e,
+        "A=uint8(reshape(mod((1:143)*79,256),13,11)); B=A>128;",
+    );
+    for (input, class) in [("A", "uint8"), ("B", "logical")] {
+        for window in ["[9 9]", "[12 8]", "[15 16]", "[81 1]"] {
+            for padding in ["zeros", "symmetric", "indexed"] {
+                let op = format!("medfilt2({input},{window},'{padding}')");
+                // Double images use a different indexed border. Select the
+                // equivalent zero border and explicitly truncate even pairs.
+                let border = if padding == "indexed" {
+                    "zeros"
+                } else {
+                    padding
+                };
+                let reference = format!("fix(medfilt2(double({input}),{window},'{border}'))");
+                assert!(class_is(&mut e, &op, class));
+                assert_eq!(values(&mut e, &op), values(&mut e, &reference), "{op}");
+            }
+        }
+    }
+}
+
+#[test]
+fn medfilt2_wide_byte_histograms_match_selection() {
+    let mut e = Engine::default();
+    // Compare against the single selection path, including an even pair
+    // across different high nibbles and the byte classes' zero indexed pad.
+    run(
+        &mut e,
+        "A=uint8(reshape(mod(mod((1:1155)*7919,100003),256),33,35)); B=A>128;",
+    );
+    for (input, class, window, padding) in [
+        ("A", "uint8", "[31 31]", "symmetric"),
+        ("A", "uint8", "[12 24]", "indexed"),
+        ("B", "logical", "[16 28]", "symmetric"),
+    ] {
+        let op = format!("medfilt2({input},{window},'{padding}')");
+        let border = if padding == "indexed" {
+            "zeros"
+        } else {
+            padding
+        };
+        let reference = format!("fix(double(medfilt2(single({input}),{window},'{border}')))");
+        assert!(class_is(&mut e, &op, class));
+        assert_eq!(values(&mut e, &op), values(&mut e, &reference), "{op}");
+    }
+    // The largest fast window has 65,025 identical samples after repeated
+    // reflections. The zero border dominates every 101x101 window here.
+    run(&mut e, "C=uint8(255*ones(32));");
+    assert_values(
+        &mut e,
+        "medfilt2(C,[255 255],'symmetric')",
+        &[32, 32],
+        &[255.; 1024],
+        0.,
+    );
+    assert_values(&mut e, "medfilt2(C,[101 101])", &[32, 32], &[0.; 1024], 0.);
+}
+
+#[test]
+fn medfilt2_wide_byte_histograms_cross_tile_boundaries() {
+    let mut e = Engine::default();
+    // Compare the final partial tiles and their adjoining rows/columns to a
+    // small selection run with the same neighbourhood at the image corner.
+    run(
+        &mut e,
+        "A=uint8(reshape(mod(mod((1:258*259)*7919,100003),256),258,259)); \
+         B=medfilt2(A,[101 101],'symmetric');",
+    );
+    let (dims, result) = values(&mut e, "B");
+    assert_eq!(dims, [258, 259]);
+    for j in 254..259 {
+        for i in 254..258 {
+            let mirror = |x: usize, n: usize| if x < n { x } else { 2 * n - x - 1 };
+            let mut window = Vec::with_capacity(101 * 101);
+            for c in j - 50..=j + 50 {
+                for r in i - 50..=i + 50 {
+                    let index = 1 + mirror(r, 258) + 258 * mirror(c, 259);
+                    window.push((index * 7919 % 100003 % 256) as u8);
+                }
+            }
+            window.sort_unstable();
+            assert_eq!(result[i + 258 * j], f64::from(window[window.len() / 2]));
+        }
+    }
+}
+
+#[test]
+fn medfilt2_byte_3x3_matches_selection_around_block_lengths() {
+    let mut e = Engine::default();
+    // Column heights below, at and above the 64-pixel block.
+    for (h, w) in [
+        (1, 1),
+        (1, 9),
+        (2, 2),
+        (9, 1),
+        (63, 5),
+        (64, 4),
+        (65, 7),
+        (130, 3),
+    ] {
+        run(
+            &mut e,
+            &format!("A=uint8(reshape(mod((1:{h}*{w}).^2*79+13,256),{h},{w})); B=A>128;"),
+        );
+        for (input, class) in [("A", "uint8"), ("B", "logical")] {
+            for padding in ["zeros", "symmetric", "indexed"] {
+                let op = format!("medfilt2({input},[3 3],'{padding}')");
+                // Double images take the selection path; their indexed border
+                // is 1, so the byte images' zero border is named instead.
+                let border = if padding == "indexed" {
+                    "zeros"
+                } else {
+                    padding
+                };
+                let reference = format!("medfilt2(double({input}),[3 3],'{border}')");
+                assert!(class_is(&mut e, &op, class));
+                assert_eq!(
+                    values(&mut e, &op),
+                    values(&mut e, &reference),
+                    "{h}x{w} {op}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn imfilter_integer_box_matches_direct_even_and_odd_boundaries() {
+    let mut e = Engine::default();
+    run(&mut e, "A=reshape(mod(1:143,17)-8,13,11);");
+    for kernel in ["ones(9)", "-2*ones(10,12)"] {
+        for shape in ["same", "full"] {
+            for padding in ["'replicate'", "'symmetric'", "'circular'", "3"] {
+                let op = format!("imfilter(A,{kernel},'{shape}',{padding})");
+                let border = if padding == "3" { "1.5" } else { padding };
+                // A dyadic scaling forces the direct path with exact sums.
+                let reference = format!("imfilter(A/2,2*({kernel}),'{shape}',{border})");
+                assert_eq!(values(&mut e, &op), values(&mut e, &reference), "{op}");
+            }
+        }
+    }
+}
+
+#[test]
 fn medfilt2_ranks_every_nan_after_every_number() {
     let mut e = Engine::default();
     // 0/0 is a NaN with the sign bit set on x86; abs clears it. Both must
@@ -1092,10 +1240,10 @@ fn large_filters_stop_promptly_when_cancelled() {
     let mut e = Engine::default();
     // Uncancelled these run for tens of seconds to minutes: imfilter does
     // 1024^2 x 90000 = 9.4e10 multiply-adds, medfilt2 sorts a 151x151 window
-    // at 512^2 pixels.
+    // at 512^2 pixels. Distinct levels keep the selection kernel active.
     run(
         &mut e,
-        "A = ones(1024); K = ones(300) / 90000; M = ones(512);",
+        "A = ones(1024); K = ones(300) / 90000; M = reshape(1:262144,512,512);",
     );
     for code in [
         "imfilter(A, K);",

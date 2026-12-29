@@ -45,6 +45,471 @@ mod app_framework_tests {
         (desktop, ctx, output)
     }
 
+    /// Clicks the left-most place that shows `label`: the field in INPUTS, not
+    /// the same text among the results.
+    pub(super) fn click_left(
+        app: &mut Workspace,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        label: &str,
+    ) {
+        for _ in 0..3 {
+            frame_at(app, ctx, size, vec![]);
+        }
+        let output = frame_at(app, ctx, size, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .filter_map(|s| text_position(&s.shape, label).filter(|p| s.clip_rect.contains(*p)))
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap_or_else(|| panic!("no {label}"));
+        for pressed in [true, false] {
+            pointer_frame(app, ctx, size, pos, pressed);
+        }
+    }
+
+    /// The pieces of the thick upright dashed line in a chart. A grid line is
+    /// one thin piece.
+    pub(super) fn dashes(output: &egui::FullOutput) -> usize {
+        fn pieces(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().map(pieces).sum(),
+                egui::Shape::LineSegment { points, stroke } => {
+                    usize::from(points[0].x == points[1].x && stroke.width == 2.)
+                }
+                _ => 0,
+            }
+        }
+        output.shapes.iter().map(|s| pieces(&s.shape)).sum()
+    }
+
+    pub(super) fn red_texts(ctx: &egui::Context, output: &egui::FullOutput) -> Vec<String> {
+        let red = tokens::palette(ctx).error;
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t)
+                    if t.galley.job.sections.iter().any(|s| s.format.color == red) =>
+                {
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_thing_is_named_in_the_singular() {
+        assert_eq!(apps::count(1, "data point"), "1 data point");
+        assert_eq!(apps::count(0, "data point"), "0 data points");
+        assert_eq!(apps::count(12, "data point"), "12 data points");
+    }
+
+    #[test]
+    fn axis_numbers_are_short_at_any_size() {
+        let tick = |value: f64, step_size: f64| {
+            apps::tick(egui_plot::GridMark { value, step_size })
+        };
+        // A search that ran away to -1e19, and steps of 1e-16.
+        assert_eq!(tick(-1e19, 1e19), "-1e19");
+        assert_eq!(tick(-2.5e20, 1e19), "-2.5e20");
+        assert_eq!(tick(2e-16, 1e-16), "2e-16");
+        // Ordinary axes keep the decimals of their step.
+        assert_eq!(tick(0., 1e19), "0");
+        assert_eq!(tick(1200., 100.), "1200");
+        assert_eq!(tick(0.5, 0.1), "0.5");
+        assert_eq!(tick(2., 0.25), "2.0");
+        assert_eq!(tick(0.0003, 0.0001), "0.0003");
+    }
+
+    /// The handles of the horizontal scroll bars.
+    fn wide_handles(ctx: &egui::Context, output: &egui::FullOutput) -> Vec<egui::Rect> {
+        let color = theme::scrollbar_handle(tokens::palette(ctx));
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == color => Some(r.rect),
+                _ => None,
+            })
+            .filter(|r| r.width() > r.height())
+            .collect()
+    }
+
+    /// On a screen at 125 % the column starts between two pixels. Fields as
+    /// wide as the column must not bring a scroll bar; a wide table must.
+    #[test]
+    fn output_column_scrolls_sideways_only_for_wide_content() {
+        for percent in [100., 125., 150., 175.] {
+            for wide in [false, true] {
+                let (ctx, _desktop) = redesign_app(session::DesktopTheme::Light);
+                ctx.set_zoom_factor(percent / 100.);
+                let mut draw = |ui: &mut egui::Ui| {
+                    apps::three_areas(ui, AppKind::Optimize, "SOLVER", |ui, area| {
+                        if area == apps::Area::Output {
+                            apps::output_buttons(ui, true);
+                            if wide {
+                                ui.allocate_space(egui::vec2(400., 24.));
+                            }
+                        }
+                    });
+                };
+                // A window of whole pixels, 1920 by 984.
+                let size = egui::vec2(1920., 984.) / (percent / 100.);
+                for _ in 0..3 {
+                    layout_frame(&ctx, size, vec![], &mut draw);
+                }
+                let output = layout_frame(&ctx, size, vec![], &mut draw);
+                assert_eq!(output.pixels_per_point, percent / 100.);
+                let bars = wide_handles(&ctx, &output);
+                assert_eq!(bars.len(), usize::from(wide), "{percent} %: {bars:?}");
+            }
+        }
+    }
+
+    /// Nobody has chosen anything yet, so nothing can be wrong yet: every app
+    /// opens with a sentence, never with an error.
+    #[test]
+    fn every_app_opens_without_an_error() {
+        let variables = "x=linspace(0,10,30); y=sin(x)+.1*x; A=magic(4); n=3; \
+             T=table((1:30)',y','VariableNames',{'k','v'}); \
+             img=uint8(repmat(reshape(0:15:225,4,4),1,1,3)); note='text';";
+        let mut wrong = Vec::new();
+        for source in ["", variables] {
+            let ctx = egui::Context::default();
+            let mut desktop = Workspace::with_context(ctx.clone(), true);
+            if !source.is_empty() {
+                desktop.run(source.into());
+                finish(&mut desktop);
+                assert!(desktop.variables.contains_key("note"), "{}", desktop.status);
+            }
+            for kind in AppKind::ALL.into_iter().filter(|kind| kind.is_built()) {
+                desktop.toolkits.open_tool(Tool::App(kind));
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let mut settled = 0;
+                while settled < 4 && Instant::now() < deadline {
+                    let output = frame(&mut desktop, &ctx, vec![]);
+                    let red = red_texts(&ctx, &output);
+                    let Some((text, status)) = desktop.toolkits.apps.status(kind) else {
+                        break;
+                    };
+                    if status == toolkits::AppStatus::Error || !red.is_empty() {
+                        wrong.push(format!("{kind:?}: {text} {red:?}"));
+                        break;
+                    }
+                    if text.ends_with('…') {
+                        settled = 0;
+                        std::thread::sleep(Duration::from_millis(5));
+                    } else {
+                        settled += 1;
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn the_chart_legend_leaves_a_corner_that_a_curve_runs_through() {
+        let corner_cut = |curves: Vec<Vec<[f64; 2]>>, cut: f32| {
+            let ctx = egui::Context::default();
+            let size = egui::vec2(600., 400.);
+            let mut draw = |ui: &mut egui::Ui| {
+                let mut seen = ui.clip_rect();
+                seen.max.y -= cut;
+                ui.set_clip_rect(seen);
+                let legend = apps::ChartLegend::new(ui, "chart");
+                let shown = egui_plot::Plot::new("chart")
+                    .legend(legend.place())
+                    .show(ui, |plot| {
+                        for points in &curves {
+                            plot.line(egui_plot::Line::new("curve", points.clone()));
+                        }
+                    });
+                legend.settle(ui, &shown.transform);
+            };
+            for _ in 0..6 {
+                layout_frame(&ctx, size, vec![], &mut draw);
+            }
+            let output = layout_frame(&ctx, size, vec![], &mut draw);
+            let texts = clear_panes_texts(&output);
+            let label = texts.iter().find(|t| t.text == "curve").unwrap().rect;
+            (
+                if label.center().x > size.x / 2. { "right" } else { "left" },
+                if label.center().y < size.y / 2. { "top" } else { "bottom" },
+            )
+        };
+        let corner = |curves| corner_cut(curves, 0.);
+        let line = |a: [f64; 2], b: [f64; 2]| vec![a, b];
+        // The usual corner stays when it is free.
+        assert_eq!(corner(vec![line([0., 1.], [1., 0.])]), ("right", "top"));
+        assert_eq!(corner(vec![line([0., 0.], [1., 1.])]), ("left", "top"));
+        // Both top corners taken: down to the right.
+        assert_eq!(
+            corner(vec![vec![[0., 1.], [0.5, 0.9], [1., 1.]], line([0., 0.], [0.1, 0.])]),
+            ("right", "bottom")
+        );
+        // No free corner: it does not wander about.
+        assert_eq!(
+            corner(vec![line([0., 0.], [1., 1.]), line([0., 1.], [1., 0.])]),
+            ("right", "top")
+        );
+        // The panel around the chart cuts off its lower edge.
+        assert_eq!(corner_cut(vec![line([0., 0.], [1., 1.])], 40.), ("left", "top"));
+    }
+
+    #[test]
+    fn the_chart_legend_does_not_take_shaded_ranges_for_curves() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(600., 400.);
+        let mut draw = |ui: &mut egui::Ui| {
+            let legend = apps::ChartLegend::new(ui, "chart");
+            let shown = egui_plot::Plot::new("chart")
+                .legend(legend.place())
+                .show(ui, |plot| {
+                    // Two ranges without a name side by side, a curve through
+                    // both top corners and one in the lower left corner.
+                    for range in [0. ..=0.5, 0.5..=1.] {
+                        let range = egui_plot::Span::new("", range).fill(egui::Color32::GRAY);
+                        plot.span(range.border_width(0.));
+                    }
+                    let top = vec![[0., 1.], [0.5, 0.9], [1., 1.]];
+                    plot.line(egui_plot::Line::new("curve", top));
+                    plot.line(egui_plot::Line::new("curve", vec![[0., 0.], [0.1, 0.]]));
+                });
+            legend.settle(ui, &shown.transform);
+        };
+        for _ in 0..6 {
+            layout_frame(&ctx, size, vec![], &mut draw);
+        }
+        let output = layout_frame(&ctx, size, vec![], &mut draw);
+        let texts = clear_panes_texts(&output);
+        let label = texts.iter().find(|t| t.text == "curve").unwrap().rect;
+        assert!(
+            label.center().x > size.x / 2. && label.center().y > size.y / 2.,
+            "the legend stands at {label:?}"
+        );
+    }
+
+    #[test]
+    fn a_chart_legend_lists_its_names_from_the_top_in_every_corner() {
+        let names = ["shake", "mean", "trend"];
+        let listed = |curve: [[f64; 2]; 3]| {
+            let ctx = egui::Context::default();
+            let size = egui::vec2(600., 400.);
+            let mut draw = |ui: &mut egui::Ui| {
+                let legend = apps::ChartLegend::new(ui, "chart");
+                let colour = egui::Color32::RED;
+                let shown = egui_plot::Plot::new("chart")
+                    .legend(legend.place())
+                    .show(ui, |plot| {
+                        legend.list(plot, names.iter().map(|n| (n.to_string(), colour)));
+                        for name in names {
+                            plot.line(egui_plot::Line::new(name, curve.to_vec()));
+                        }
+                    });
+                legend.settle(ui, &shown.transform);
+            };
+            for _ in 0..6 {
+                layout_frame(&ctx, size, vec![], &mut draw);
+            }
+            let output = layout_frame(&ctx, size, vec![], &mut draw);
+            let mut texts = clear_panes_texts(&output);
+            texts.retain(|t| names.contains(&t.text.as_str()));
+            texts.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+            let top = texts[0].rect.center().y < size.y / 2.;
+            (top, texts.into_iter().map(|t| t.text.to_string()).collect::<Vec<_>>())
+        };
+        let names = names.map(String::from).to_vec();
+        assert_eq!(listed([[0., 1.], [0.5, 0.5], [1., 0.]]), (true, names.clone()));
+        // Both top corners taken: the legend stands at the bottom.
+        assert_eq!(listed([[0., 1.], [0.5, 0.], [1., 1.]]), (false, names));
+    }
+
+    /// Curves through all four corners: a chart that calls `beside` gets a
+    /// longer axis, and the legend stands past the end of the curves.
+    #[test]
+    fn a_chart_legend_without_a_free_corner_stands_beside_the_curves() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(600., 400.);
+        let curves = [[[2., 0.], [6., 1.]], [[2., 1.], [6., 0.]]];
+        let mut ends = [0.; 2];
+        let mut draw = |ui: &mut egui::Ui| {
+            let legend = apps::ChartLegend::new(ui, "chart");
+            let chart = egui_plot::Plot::new("chart").legend(legend.place());
+            let shown = legend.beside(chart, [2., 6.]).show(ui, |plot| {
+                for points in curves {
+                    plot.line(egui_plot::Line::new("a curve", points.to_vec()));
+                }
+            });
+            ends = [2., 6.].map(|x| shown.transform.position_from_point_x(x));
+            legend.settle(ui, &shown.transform);
+        };
+        let mut lefts = vec![];
+        for _ in 0..10 {
+            let output = layout_frame(&ctx, size, vec![], &mut draw);
+            let texts = clear_panes_texts(&output);
+            lefts.push(texts.iter().find(|t| t.text == "a curve").unwrap().rect.left());
+        }
+        assert!(lefts[9] > ends[1], "{} is not past {}", lefts[9], ends[1]);
+        assert_eq!(lefts[9], lefts[6], "the legend wanders");
+        // The curves keep most of the chart.
+        assert!(ends[1] - ends[0] > 0.6 * size.x, "{ends:?}");
+    }
+
+    /// While somebody writes in a field, no message above it comes or goes: the
+    /// field stays where it is and keeps the keys. The verdict follows as soon
+    /// as the field is left.
+    #[test]
+    fn a_message_waits_until_the_field_is_left() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(300., 200.);
+        let text = std::cell::RefCell::new("1".to_owned());
+        let field = std::cell::Cell::new(egui::Rect::NOTHING);
+        let show = |events: Vec<egui::Event>| {
+            let output = layout_frame(&ctx, size, events, |ui| {
+                let mut text = text.borrow_mut();
+                let positive = text.parse::<f64>().is_ok_and(|v| v > 0.);
+                let verdict = if positive {
+                    Ok(())
+                } else {
+                    Err("Enter a positive number".into())
+                };
+                apps::expression_message(ui, verdict);
+                field.set(ui.add(egui::TextEdit::singleline(&mut *text)).rect);
+            });
+            let said = clear_panes_texts(&output)
+                .iter()
+                .any(|t| t.text == "Enter a positive number");
+            (field.get(), said)
+        };
+        let click = |pos: egui::Pos2, pressed: bool| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let key = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let all = || key(egui::Key::A, egui::Modifiers::COMMAND);
+        let outside = egui::pos2(150., 180.);
+        let (place, said) = show(vec![]);
+        assert!(!said);
+        for pressed in [true, false] {
+            show(click(place.center(), pressed));
+        }
+        show(vec![all()]);
+        for c in "0.05".chars() {
+            for events in [vec![egui::Event::Text(c.into())], vec![], vec![]] {
+                assert_eq!(show(events), (place, false), "at {c}");
+            }
+        }
+        assert_eq!(*text.borrow(), "0.05");
+
+        // Left with a mistake in it: now it is said, and the field moves once.
+        show(vec![all()]);
+        show(vec![egui::Event::Text("0".into())]);
+        for pressed in [true, false] {
+            show(click(outside, pressed));
+        }
+        show(vec![]);
+        let (lower, said) = show(vec![]);
+        assert!(said && lower.top() > place.top());
+
+        // The correction does not move the field either, although the message
+        // has no reason any more.
+        for pressed in [true, false] {
+            show(click(lower.center(), pressed));
+        }
+        show(vec![all()]);
+        for c in "0.2".chars() {
+            for events in [vec![egui::Event::Text(c.into())], vec![], vec![]] {
+                assert_eq!(show(events).0, lower, "at {c}");
+            }
+        }
+        assert_eq!(*text.borrow(), "0.2");
+        for pressed in [true, false] {
+            show(click(outside, pressed));
+        }
+        show(vec![]);
+        assert_eq!(show(vec![]), (place, false));
+    }
+
+    /// "Exported" is said when the variables are there, not at the click, and
+    /// not at all after a script that failed.
+    #[test]
+    fn an_export_says_so_when_the_variables_are_there() {
+        let mut engine = matrust::Engine::default();
+        let mut ws = apps::Snapshot::default();
+        let mut exports = apps::Exports::default();
+        let egui_ctx = egui::Context::default();
+        let publish = |exports: &mut apps::Exports, ws: &apps::Snapshot, busy: bool| {
+            let mut said = None;
+            layout_frame(&egui_ctx, egui::vec2(300., 200.), vec![], |ui| {
+                said = said.take().or(exports.publish(ui, ws, busy));
+            });
+            said
+        };
+        let names = || vec!["gain".to_owned(), "phase".to_owned()];
+        let good = "Exported gain, phase to the workspace".to_owned();
+        let bad = "The export failed. The Command Window says why.".to_owned();
+        for (script, failed, text) in [
+            ("gain = 1; error('no phase');", true, &bad),
+            ("gain = 1; phase = 2;", false, &good),
+            // The earlier values are still there, and still it failed.
+            ("gain = 3; error('no phase');", true, &bad),
+            // The same variables again: an alias has no new version.
+            ("gain = gain; phase = phase;", false, &good),
+        ] {
+            let running = exports.started(names(), &ws);
+            assert_eq!(running, "Writing gain, phase to the workspace…");
+            assert_eq!(publish(&mut exports, &ws, true), None);
+            let code = apps::all_or_nothing(script, &names());
+            ws.failed = apps::execute_export(&mut engine, &code).is_err();
+            assert_eq!(ws.failed, failed, "{script}");
+            ws.sync(&engine.workspace());
+            let said = publish(&mut exports, &ws, false);
+            assert_eq!(said, Some((text.clone(), !failed)), "{script}");
+            assert_eq!(publish(&mut exports, &ws, false), None);
+        }
+        // A command that took the place of the Export: nothing is there.
+        engine.execute("clear gain phase").unwrap();
+        ws.sync(&engine.workspace());
+        exports.started(names(), &ws);
+        assert_eq!(publish(&mut exports, &ws, false), Some((bad, false)));
+    }
+
+    #[test]
+    fn an_export_keeps_the_open_figures_and_apply_draws() {
+        let open = |engine: &matrust::Engine| {
+            (
+                engine.figure.is_some(),
+                engine.other_figures.keys().copied().collect::<Vec<_>>(),
+                engine.current_figure,
+            )
+        };
+        let mut engine = matrust::Engine::default();
+        engine.execute("figure(3); plot(1:3);").unwrap();
+        let before = open(&engine);
+        let code = "y = 2; figure; plot(1:5);";
+        apps::execute_export(&mut engine, code).unwrap();
+        assert_eq!(open(&engine), before);
+        assert!(engine.array("y").is_some());
+        apps::execute_apply(&mut engine, code).unwrap();
+        assert_ne!(open(&engine), before);
+    }
+
     #[test]
     fn image_viewer_waits_for_a_source_on_the_first_frame() {
         let (desktop, _, _) =
@@ -274,6 +739,53 @@ mod app_framework_tests {
                     "long label should wrap"
                 );
             }
+        }
+    }
+
+    /// The very first frame of new results: right after a run the names stand
+    /// beside the values, not over them, and nothing moves in the next frame.
+    #[test]
+    fn new_results_never_lie_over_each_other() {
+        let (ctx, _app) = redesign_app(session::DesktopTheme::Light);
+        let row = |label: &'static str, value: &str| (label, value.to_owned());
+        let states = [
+            vec![row("Result", "Not registered")],
+            vec![
+                row("Run", "1"),
+                row("Transformation", "Affine"),
+                row("Mean squares", "0.0012"),
+            ],
+            vec![
+                row("Run", "1"),
+                row("Transformation", &"a long value of many words ".repeat(6)),
+                row("Mean squares", "0.0012"),
+            ],
+            vec![row("Result", "Not registered"), row("Why", "No images")],
+        ];
+        for rows in &states {
+            let mut draw = |ui: &mut egui::Ui| {
+                apps::three_areas(ui, AppKind::VideoViewer, "Video", |ui, area| {
+                    if area == apps::Area::Output {
+                        apps::result_block(ui, rows);
+                    }
+                });
+            };
+            let mut places = || {
+                let output = layout_frame(&ctx, egui::vec2(1536., 787.), vec![], &mut draw);
+                let texts = crate::headless::texts(&output);
+                rows.iter()
+                    .flat_map(|(label, value)| [*label, value.as_str()])
+                    .map(|name| texts.iter().find(|(text, _)| text == name).unwrap().1)
+                    .collect::<Vec<_>>()
+            };
+            let first = places();
+            for (i, a) in first.iter().enumerate() {
+                for b in &first[i + 1..] {
+                    let both = a.intersect(*b);
+                    assert!(!both.is_positive(), "{a:?} and {b:?} of {rows:?}");
+                }
+            }
+            assert_eq!(first, places(), "{rows:?}");
         }
     }
 
@@ -775,6 +1287,41 @@ mod app_framework_tests {
         let ws = engine.workspace();
         assert_eq!(value(ws.get("C").unwrap()), vec![3.]);
         assert!(!ws.contains_key("mrexp_had"));
+    }
+
+    /// Export leaves the exported names in the workspace and nothing else, also
+    /// after an error. A variable that was there before stays.
+    #[test]
+    fn app_framework_export_clears_the_helper_variables_of_its_script() {
+        let exported = ["G".to_string()];
+        let script = "a = 1; b(2) = 2; c.d = 3; keep = 4;\n\
+                      for k = 1:2, e = k; end\n\
+                      if a, f = 1; else, g = 1; end\n\
+                      try, h = 1; catch m, n = 1; end\n\
+                      G = own(a);\n\
+                      function y = own(x)\ny = x + 1;\nend\n";
+        let mut engine = matrust::Engine::default();
+        engine.execute("keep = 0;").unwrap();
+        let mut ws = apps::Snapshot::default();
+        ws.sync(&engine.workspace());
+        let helpers = apps::helper_names(script, &exported, &ws);
+        assert_eq!(
+            helpers,
+            ["a", "b", "c", "e", "f", "g", "h", "k", "m", "n"].map(String::from)
+        );
+        for (script, names) in [
+            (script.to_string(), &["G", "keep"][..]),
+            (
+                script.replace("G = own(a);", "G = own(a); error('stop here');"),
+                &["keep", "matrust_export_error"][..],
+            ),
+        ] {
+            let mut engine = engine.clone();
+            let done = engine.execute(&apps::wrap_export(&script, &exported, &helpers));
+            assert_eq!(done.is_ok(), names.contains(&"G"));
+            let left: Vec<String> = engine.workspace().keys().cloned().collect();
+            assert_eq!(left, names);
+        }
     }
 
     #[test]

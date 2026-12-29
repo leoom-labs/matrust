@@ -67,6 +67,79 @@ mod topbar_narrow_tests {
     }
 
     #[test]
+    fn short_file_menu_keeps_first_and_last_actions_on_screen() {
+        for height in [325., 400.] {
+            let ctx = egui::Context::default();
+            let mut app = Workspace::with_context(ctx.clone(), true);
+            let size = egui::vec2(480., height);
+            click_label_at(&mut app, &ctx, size, "Menu");
+            click_label_at(&mut app, &ctx, size, "File");
+            for _ in 0..3 {
+                frame_at(&mut app, &ctx, size, vec![]);
+            }
+            let output = frame_at(&mut app, &ctx, size, vec![]);
+            for label in ["New script", "Run selection · F9"] {
+                assert!(
+                    output.shapes.iter().any(|s| {
+                        text_position(&s.shape, label).is_some_and(|p| {
+                            ctx.content_rect().shrink(10.).contains(p) && s.clip_rect.contains(p)
+                        })
+                    }),
+                    "{label} clipped at height {height}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn short_layout_menu_keeps_presets_and_inspector_reachable() {
+        for height in [325., 400., 420., 490., 600.] {
+            let ctx = egui::Context::default();
+            let mut app = Workspace::with_context(ctx.clone(), true);
+            let size = egui::vec2(480., height);
+            click_label_at(&mut app, &ctx, size, "Menu");
+            click_label_at(&mut app, &ctx, size, "Layout");
+            for _ in 0..3 {
+                frame_at(&mut app, &ctx, size, vec![]);
+            }
+            let output = frame_at(&mut app, &ctx, size, vec![]);
+            for label in ["Save layout...", "Workspace Inspector"] {
+                assert!(
+                    output.shapes.iter().any(|s| {
+                        text_position(&s.shape, label).is_some_and(|p| {
+                            ctx.content_rect().shrink(10.).contains(p) && s.clip_rect.contains(p)
+                        })
+                    }),
+                    "{label} clipped at height {height}"
+                );
+            }
+            if height < 420. {
+                click_label_at(&mut app, &ctx, size, "Layout presets");
+            }
+            click_label_at(&mut app, &ctx, size, "Editor only");
+            assert_eq!(app.mode(), modes::Mode::Editor);
+        }
+    }
+
+    #[test]
+    fn narrow_history_recall_accepts_typing_at_end_of_command() {
+        let ctx = egui::Context::default();
+        let mut app = Workspace::with_context(ctx.clone(), true);
+        let size = egui::vec2(480., 325.);
+        app.history.push("disp('α')".into());
+        app.command = "x".into();
+        for _ in 0..3 {
+            frame_at(&mut app, &ctx, size, vec![]);
+        }
+        command_window::set_cursor(&ctx, 0);
+        click_label_at(&mut app, &ctx, size, "History");
+        click_label_at(&mut app, &ctx, size, "disp('α')");
+        assert_eq!(app.command, "disp('α')");
+        frame_at(&mut app, &ctx, size, vec![egui::Event::Text(";".into())]);
+        assert_eq!(app.command, "disp('α');");
+    }
+
+    #[test]
     fn topbar_narrow_never_overlaps_or_clips_and_every_control_clicks_once() {
         let ctx = egui::Context::default();
         let mut app = Workspace::with_context(ctx.clone(), true);

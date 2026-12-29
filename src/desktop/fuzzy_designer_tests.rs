@@ -353,6 +353,43 @@ mod fuzzy_designer_tests {
         );
         assert!(!out.shapes.is_empty());
     }
+    /// Three functions, one of them selected: a colour each.
+    #[test]
+    fn fuzzy_designer_membership_functions_have_a_colour_each() {
+        use crate::response_plot::series_color;
+        let mut e = Engine::default();
+        e.execute("f=mamfis('NumInputs',1,'NumInputMFs',3,'NumOutputs',1);")
+            .unwrap();
+        let mut h = Host::new(FuzzyDesigner::default());
+        h.app
+            .import(fuzzy_app_hooks::snapshot(&e, "f").unwrap())
+            .unwrap();
+        h.app.view = View::Memberships;
+        settle(&mut h);
+        good(&h);
+        let ctx = egui::Context::default();
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out = crate::headless::run(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| h.app.main_ui(ui),
+            );
+        }
+        let (lines, _) = plot_colors(&out);
+        for function in 0..3 {
+            assert!(
+                lines.contains(&series_color(function)),
+                "{function}: {lines:?}"
+            );
+        }
+    }
     #[test]
     fn fuzzy_designer_headless_empty_27_rules_error_and_12_mfs() {
         let mut h = Host::new(FuzzyDesigner::default());
@@ -574,5 +611,343 @@ mod fuzzy_designer_tests {
         let r = h.app.current.as_ref().unwrap();
         close(&r.mf_x, &nums(&e, "x"));
         close(&r.mf_y, &nums(&e, "y"));
+    }
+
+    /// A usual window: 1920 x 984 pixels at 125 percent.
+    const WINDOW: egui::Vec2 = egui::vec2(1536., 787.);
+
+    fn look(
+        h: &mut Host<FuzzyDesigner>,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let ws = Snapshot::default();
+        crate::headless::run(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |ui| fuzzy_designer::show(h, ui, &ws, false, &mut None),
+        )
+    }
+    /// Draws until lists have scrolled and legends have found their place. egui
+    /// scrolls for 0.3 seconds at most, and a frame is a 60th of a second.
+    fn settled(h: &mut Host<FuzzyDesigner>, ctx: &egui::Context, size: egui::Vec2) -> egui::FullOutput {
+        let until = Instant::now() + Duration::from_secs(30);
+        let mut quiet = 0;
+        while quiet < 30 {
+            look(h, ctx, size, vec![]);
+            quiet = if h.running() { 0 } else { quiet + 1 };
+            assert!(Instant::now() < until, "{}", h.status().0);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        look(h, ctx, size, vec![])
+    }
+    fn click(h: &mut Host<FuzzyDesigner>, ctx: &egui::Context, size: egui::Vec2, label: &str) {
+        let out = look(h, ctx, size, vec![]);
+        let texts = clear_panes_texts(&out);
+        let pos = texts
+            .iter()
+            .find(|t| t.text == label && t.clip.contains_rect(t.glyphs))
+            .unwrap_or_else(|| panic!("Missing {label}"))
+            .rect
+            .center();
+        for pressed in [true, false] {
+            look(
+                h,
+                ctx,
+                size,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        settled(h, ctx, size);
+    }
+    fn import(code: &str) -> Host<FuzzyDesigner> {
+        let mut e = Engine::default();
+        e.execute(code).unwrap();
+        let mut h = Host::new(FuzzyDesigner::default());
+        h.app
+            .import(fuzzy_app_hooks::snapshot(&e, "f").unwrap())
+            .unwrap();
+        settle(&mut h);
+        good(&h);
+        h
+    }
+    fn visible(out: &egui::FullOutput) -> Vec<String> {
+        clear_panes_texts(out)
+            .into_iter()
+            .filter(|t| t.clip.contains_rect(t.glyphs.shrink(0.5)))
+            .map(|t| t.text)
+            .collect()
+    }
+
+    /// Every shape starts with numbers that fit it: as many as it takes, over
+    /// the range of the variable, with the value 1 somewhere inside.
+    #[test]
+    fn fuzzy_designer_another_shape_brings_numbers_that_fit() {
+        let mut e = Engine::default();
+        for range in ["[0 1]", "[-40 160]", "[0.002 0.005]"] {
+            let mut h = import(&format!(
+                "r={range}; f=mamfis; f=addInput(f,r,'Name','sensor'); f=addMF(f,'sensor','trimf',r(1)+[0 0.4 1]*diff(r),'Name','own');"
+            ));
+            let own = h.app.mf_parameters.clone();
+            let ctx = egui::Context::default();
+            // All shapes at once, so none has to be scrolled to.
+            ctx.all_styles_mut(|style| style.spacing.combo_height = 800.);
+            let mut current = "trimf";
+            for kind in fuzzy_designer::MFS.into_iter().skip(1).chain(["trimf"]) {
+                // As with the mouse: open the list, choose the entry.
+                click(&mut h, &ctx, egui::vec2(1536., 1800.), current);
+                click(&mut h, &ctx, egui::vec2(1536., 1800.), kind);
+                assert_eq!(h.app.mf_kind, kind);
+                assert!(h.app.error.is_none());
+                let out = look(&mut h, &ctx, egui::vec2(1536., 1800.), vec![]);
+                let red = tokens::palette(&ctx).error;
+                let mut wrong = vec![];
+                for shape in &out.shapes {
+                    if let egui::Shape::Text(t) = &shape.shape
+                        && t.galley.job.sections.iter().any(|s| s.format.color == red)
+                    {
+                        wrong.push(t.galley.text().to_owned());
+                    }
+                }
+                assert!(wrong.is_empty(), "{kind} over {range}: {wrong:?}");
+                e.execute(&format!(
+                    "r={range}; y={kind}(linspace(r(1),r(2),1001),{}); top=max(y); low=min(y);",
+                    h.app.mf_parameters
+                ))
+                .unwrap_or_else(|error| panic!("{kind} {}: {error}", h.app.mf_parameters));
+                assert!(nums(&e, "top")[0] > 0.95, "{kind} over {range}: {}", h.app.mf_parameters);
+                assert!(nums(&e, "low")[0] < 0.1, "{kind} over {range}: {}", h.app.mf_parameters);
+                current = kind;
+            }
+            // Back at its own shape the function has its own numbers.
+            assert_eq!(h.app.mf_parameters, own);
+        }
+    }
+
+    /// The next fields are about what was added last.
+    #[test]
+    fn fuzzy_designer_selects_what_was_added() {
+        let mut h = Host::new(FuzzyDesigner::default());
+        h.app.import(fuzzy_designer::empty(false)).unwrap();
+        settle(&mut h);
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1536., 1800.);
+        settled(&mut h, &ctx, size);
+        for count in 1..3 {
+            click(&mut h, &ctx, size, "+ Input");
+            assert_eq!((h.app.output_variable, h.app.variable), (false, count - 1));
+            assert_eq!(h.app.variable_name, h.app.system.inputs[count - 1].name);
+        }
+        for count in 1..4 {
+            h.app.mf_name = format!("word{count}");
+            click(&mut h, &ctx, size, "Add MF");
+            assert_eq!(h.app.system.inputs[1].members.len(), count);
+            assert_eq!(h.app.member, count - 1);
+            assert_eq!(h.app.mf_name, format!("word{count}"));
+        }
+        assert!(h.app.system.inputs[0].members.is_empty());
+        click(&mut h, &ctx, size, "+ Output");
+        assert_eq!((h.app.output_variable, h.app.variable, h.app.member), (true, 0, 0));
+        // A change of what is there leaves the selection alone.
+        h.app.output_variable = false;
+        h.app.variable = 1;
+        h.app.member = 1;
+        h.app
+            .add_member("renamed", "trimf", "[0 0.5 1]", true)
+            .unwrap();
+        settle(&mut h);
+        good(&h);
+        assert_eq!((h.app.output_variable, h.app.variable, h.app.member), (false, 1, 1));
+    }
+
+    #[test]
+    fn fuzzy_designer_lists_show_the_words_and_the_newest_rule() {
+        let mut h = import(
+            "f=mamfis('NumInputs',2,'NumInputMFs',3,'NumOutputs',1,'NumOutputMFs',3,'AddRules','none');",
+        );
+        h.app.output_variable = false;
+        h.app.variable = 0;
+        let ctx = egui::Context::default();
+        settled(&mut h, &ctx, WINDOW);
+        let rule = |i: usize| {
+            format!(
+                "If input1 is mf{} and input2 is mf{} then output1 is mf1",
+                i / 3 + 1,
+                i % 3 + 1
+            )
+        };
+        for i in 0..5 {
+            h.app.set_rule(&rule(i), None).unwrap();
+            let out = settled(&mut h, &ctx, WINDOW);
+            good(&h);
+            let rules = h.app.current.as_ref().unwrap().rules.clone();
+            assert_eq!(rules.len(), i + 1);
+            let seen = visible(&out);
+            assert!(seen.contains(&rules[i]), "rule {} is out of sight: {seen:?}", i + 1);
+            assert!(seen.contains(&"Add rule".into()), "Add rule is out of sight");
+        }
+        // Three rules of two lines or more at once, and three words.
+        let tall = settled(&mut h, &ctx, egui::vec2(1536., 1800.));
+        let seen = visible(&tall);
+        let rules = &h.app.current.as_ref().unwrap().rules;
+        assert!(rules.iter().filter(|r| seen.contains(r)).count() >= 3, "{seen:?}");
+        let words = clear_panes_texts(&tall)
+            .into_iter()
+            .filter(|t| t.rect.left() < 280. && t.clip.contains_rect(t.glyphs))
+            .filter(|t| ["mf1", "mf2", "mf3"].contains(&t.text.as_str()))
+            .map(|t| t.text)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(words.len(), 3, "{words:?}");
+    }
+
+    /// The legends of the word charts and of the inference charts stand where
+    /// no curve runs, also when every corner is taken.
+    #[test]
+    fn fuzzy_designer_legends_cover_no_curve() {
+        fn points(shape: &egui::Shape, found: &mut Vec<(egui::Color32, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| points(s, found)),
+                egui::Shape::Path(path) => {
+                    if let egui::epaint::ColorMode::Solid(colour) = path.stroke.color {
+                        found.extend(path.points.iter().map(|p| (colour, *p)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut h = import("f=mamfis('NumInputs',2,'NumInputMFs',3,'NumOutputs',1,'NumOutputMFs',3);");
+        h.app.output_variable = false;
+        h.app.variable = 0;
+        // With these values the aggregate reaches both ends of the range.
+        h.app.input_values = vec![0.75, 0.25];
+        for (view, names) in [
+            (View::Memberships, vec!["mf1", "mf2", "mf3"]),
+            (View::Inference, vec!["Aggregate", "Defuzzified"]),
+        ] {
+            h.app.view = view;
+            let ctx = egui::Context::default();
+            let out = settled(&mut h, &ctx, WINDOW);
+            let mut found = vec![];
+            out.shapes.iter().for_each(|s| points(&s.shape, &mut found));
+            // The names in INPUTS end at 280 points.
+            let legend = clear_panes_texts(&out)
+                .into_iter()
+                .filter(|t| t.rect.left() > 300. && names.contains(&t.text.as_str()))
+                .map(|t| t.rect)
+                .reduce(egui::Rect::union)
+                .expect("a legend");
+            let colours = if view == View::Memberships {
+                (0..3).map(crate::response_plot::series_color).collect()
+            } else {
+                vec![tokens::palette(&ctx).accent]
+            };
+            for colour in colours {
+                let curve: Vec<_> = found.iter().filter(|(c, _)| *c == colour).collect();
+                assert!(curve.len() > 20, "{names:?}: {colour:?} is not drawn");
+                assert!(
+                    curve.iter().all(|(_, p)| !legend.contains(*p)),
+                    "{names:?}: the legend {legend:?} covers a curve"
+                );
+            }
+        }
+    }
+
+    /// The smallest and the largest value of the surface are far apart in
+    /// colour, and a scale says which colour is which number.
+    #[test]
+    fn fuzzy_designer_surface_has_a_colour_scale() {
+        let mut h = import("f=mamfis('NumInputs',2,'NumInputMFs',3,'NumOutputs',1,'NumOutputMFs',3);");
+        h.app.view = View::Surface;
+        h.app.grid = 9;
+        let ctx = egui::Context::default();
+        let out = settled(&mut h, &ctx, WINDOW);
+        let z = &h.app.current.as_ref().unwrap().surface_z;
+        let lo = z.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = z.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(hi > lo);
+        let map = matrust::plot::colormap::default_map();
+        let colour = |v| {
+            let [r, g, b] = matrust::plot::colormap::scaled_rgb(&map, [lo, hi], v);
+            egui::Color32::from_rgb(r, g, b)
+        };
+        let mut drawn = std::collections::HashSet::new();
+        for shape in &out.shapes {
+            if let egui::Shape::Mesh(mesh) = &shape.shape {
+                drawn.extend(mesh.vertices.iter().map(|v| v.color));
+            }
+        }
+        let distance = |a: egui::Color32, b: egui::Color32| {
+            (0..3).map(|i| a[i].abs_diff(b[i]) as u32).sum::<u32>()
+        };
+        for end in [lo, hi] {
+            assert!(
+                drawn.iter().any(|c| distance(*c, colour(end)) < 6),
+                "{end} is not drawn in its colour"
+            );
+        }
+        assert!(distance(colour(lo), colour(hi)) > 200);
+        // The scale: a bar from the one colour to the other, its ends numbered.
+        for end in [lo, hi] {
+            let number = clear_panes_texts(&out)
+                .into_iter()
+                .find(|t| t.text == apps::short(end))
+                .unwrap_or_else(|| panic!("no number at the {end} end"));
+            let bar = out.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Rect(r)
+                    if distance(r.fill, colour(end)) < 12
+                        && r.rect.right() < number.glyphs.left()
+                        && r.rect.distance_to_pos(number.glyphs.left_center()) < 10.)
+            });
+            assert!(bar, "no colour beside the number {}", number.text);
+        }
+        let name = &h.app.system.outputs[0].name;
+        assert!(
+            visible(&out)
+                .iter()
+                .any(|t| t.starts_with(&format!("Colour: {name} from "))),
+        );
+    }
+
+    #[test]
+    fn fuzzy_designer_save_proposes_the_name_of_the_file_or_the_system() {
+        let mut h = Host::new(FuzzyDesigner::default());
+        h.app.import(fuzzy_designer::empty(false)).unwrap();
+        settle(&mut h);
+        h.app.system.name = String::new();
+        assert_eq!(h.app.file_name(), "controller.fis");
+        h.app.system.name = "brake".into();
+        assert_eq!(h.app.file_name(), "brake.fis");
+        h.app.system.name = "wet/dry: brake".into();
+        assert_eq!(h.app.file_name(), "wet_dry_ brake.fis");
+        // An opened file keeps its name, whatever the system in it is called.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("driver's pedal.fis");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/apps/fuzzy/handmade.fis"),
+            &path,
+        )
+        .unwrap();
+        h.app.open_file(path.to_str().unwrap()).unwrap();
+        settle(&mut h);
+        good(&h);
+        assert_eq!(h.app.file_name(), "driver's pedal.fis");
+        // Another system is another file.
+        h.app.import(fuzzy_designer::empty(true)).unwrap();
+        settle(&mut h);
+        assert_ne!(h.app.file_name(), "driver's pedal.fis");
     }
 }

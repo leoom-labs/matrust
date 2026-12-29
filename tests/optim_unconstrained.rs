@@ -111,6 +111,30 @@ fn fminunc_rosenbrock_reaches_the_minimum() {
     );
 }
 
+/// One iteration is "1 iteration" in the summary line, two are iterations.
+#[test]
+fn summary_line_counts_one_iteration_in_the_singular() {
+    let mut e = Engine::default();
+    let mut line = |code: &str| {
+        run(&mut e, code)
+            .into_iter()
+            .find(|l| l.contains(" stopped after "))
+            .unwrap_or_else(|| panic!("{code}: no summary line"))
+    };
+    let one = line("[x, f] = fminunc(@(x) (x - 3)^2, 2.5);");
+    assert!(
+        one.contains("fminunc stopped after 1 iteration and "),
+        "{one}"
+    );
+    let limited = line(
+        "o = optimoptions('fminunc', 'MaxIterations', 2); [x, f] = fminunc(@(x) (x(1) - 1)^4 + (x(1) - x(2))^2, [9 -4], o);",
+    );
+    assert!(
+        limited.contains("fminunc stopped after 2 iterations and "),
+        "{limited}"
+    );
+}
+
 #[test]
 fn fminunc_quadratic_and_user_gradient() {
     let dir = tempfile::tempdir().unwrap();

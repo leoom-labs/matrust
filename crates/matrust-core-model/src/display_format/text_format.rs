@@ -1,6 +1,7 @@
 //! printf-family formatting, `num2str` and `mat2str` (reference rules).
 //! Pure functions over flattened arguments; the engine glue lives in `strings.rs`.
 use crate::{Result, script_containers::MAX_CHARACTER_UNITS};
+use std::fmt::Write as _;
 use std::sync::atomic::AtomicBool;
 
 /// Largest text a single formatting call may build.
@@ -38,6 +39,9 @@ enum Piece {
 /// MATLAB format escapes: `\n \t \\ \a \r \b \f \v`, octal `\ooo` and hex `\xhh`.
 /// Unknown escapes are kept verbatim.
 pub fn unescape(text: &str) -> String {
+    if !text.contains('\\') {
+        return text.to_owned();
+    }
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -204,41 +208,186 @@ fn is_decimal_tie(abs: f64, places: i32) -> bool {
     true
 }
 
+struct StackBuf {
+    buf: [u8; 40],
+    len: usize,
+}
+impl StackBuf {
+    fn new() -> Self {
+        Self {
+            buf: [0; 40],
+            len: 0,
+        }
+    }
+    fn as_bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+impl std::fmt::Write for StackBuf {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let bytes = s.as_bytes();
+        let end = self.len + bytes.len();
+        if end > self.buf.len() {
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(bytes);
+        self.len = end;
+        Ok(())
+    }
+}
+
+const TEN_POW_17: u128 = 100_000_000_000_000_000;
+
+const POW5: [u128; 33] = {
+    let mut table = [1u128; 33];
+    let mut i = 1;
+    while i < 33 {
+        table[i] = table[i - 1] * 5;
+        i += 1;
+    }
+    table
+};
+
+const POW10: [u128; 23] = {
+    let mut table = [1u128; 23];
+    let mut i = 1;
+    while i < 23 {
+        table[i] = table[i - 1] * 10;
+        i += 1;
+    }
+    table
+};
+
 /// A finite magnitude as decimal digits: `0.DIGITS x 10^point`.
+#[derive(Clone, Copy)]
 struct Decimal {
-    digits: Vec<u8>,
+    digits: [u8; 18],
+    len: u8,
     point: i32,
 }
 
 impl Decimal {
+    fn parse_sci(bytes: &[u8]) -> Self {
+        let mut digits = [0u8; 18];
+        let mut len = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() && bytes[i] != b'e' {
+            let b = bytes[i];
+            if b.is_ascii_digit() && len < 18 {
+                digits[len] = b - b'0';
+                len += 1;
+            }
+            i += 1;
+        }
+        let mut exp = 0i32;
+        let mut neg = false;
+        if i < bytes.len() && bytes[i] == b'e' {
+            i += 1;
+            if i < bytes.len() && bytes[i] == b'-' {
+                neg = true;
+                i += 1;
+            } else if i < bytes.len() && bytes[i] == b'+' {
+                i += 1;
+            }
+            while i < bytes.len() {
+                exp = exp * 10 + i32::from(bytes[i] - b'0');
+                i += 1;
+            }
+            if neg {
+                exp = -exp;
+            }
+        }
+        Self {
+            digits,
+            len: len as u8,
+            point: exp + 1,
+        }
+    }
+
+    fn from_u128_exact(num: u128, scale: i32) -> Self {
+        let mut digits = [0u8; 18];
+        if num < TEN_POW_17 {
+            let mut rev = [0u8; 17];
+            let mut n = num as u64;
+            let mut d = 0usize;
+            while n > 0 {
+                rev[d] = (n % 10) as u8;
+                n /= 10;
+                d += 1;
+            }
+            for i in 0..d {
+                digits[i] = rev[d - 1 - i];
+            }
+            return Self {
+                digits,
+                len: d as u8,
+                point: d as i32 - scale,
+            };
+        }
+        let mut drop = 1usize;
+        while drop < 22 && num >= TEN_POW_17 * POW10[drop] {
+            drop += 1;
+        }
+        let pow10 = POW10[drop];
+        let mut point = (17 + drop) as i32 - scale;
+        let mut q = (num / pow10) as u64;
+        let rem = num % pow10;
+        if rem >= pow10 / 2 {
+            q += 1;
+            if q == TEN_POW_17 as u64 {
+                q /= 10;
+                point += 1;
+            }
+        }
+        for i in (0..17).rev() {
+            digits[i] = (q % 10) as u8;
+            q /= 10;
+        }
+        Self {
+            digits,
+            len: 17,
+            point,
+        }
+    }
+
     /// The runtime's 17-digit conversion, exact ties rounded up.
     fn of(abs: f64) -> Self {
         if abs == 0. {
             return Self {
-                digits: Vec::new(),
+                digits: [0; 18],
+                len: 0,
                 point: 1,
             };
         }
-        // Eighteen digits locate the exponent; a tie at the 17th digit is exact there.
-        let wide = format!("{abs:.17e}");
-        let exponent: i32 = wide
-            .split_once('e')
-            .and_then(|(_, e)| e.parse().ok())
-            .unwrap_or(0);
-        let tie = is_decimal_tie(abs, RUNTIME_DIGITS - 1 - exponent);
-        // Rust rounds exact ties to even, so a tie is rounded from its 18 digits.
-        let text = if tie { wide } else { format!("{abs:.16e}") };
-        let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
-        let decimal = Self {
-            digits: mantissa
-                .bytes()
-                .filter(u8::is_ascii_digit)
-                .map(|d| d - b'0')
-                .collect(),
-            point: exponent.parse::<i32>().unwrap_or(0) + 1,
-        };
-        if tie {
-            decimal.round(RUNTIME_DIGITS)
+        // Exact dyadic fast path for finite normals whose exact decimal fits in u128.
+        let bits = abs.to_bits();
+        let biased = ((bits >> 52) & 0x7ff) as i32;
+        if biased != 0 && biased != 0x7ff {
+            let raw_sig = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);
+            let tz = raw_sig.trailing_zeros();
+            let sig = raw_sig >> tz;
+            let exp2 = biased - 1023 - 52 + tz as i32;
+            if exp2 >= 0 {
+                let sig_bits = 64 - sig.leading_zeros();
+                if (exp2 as u32) + sig_bits <= 128 {
+                    return Self::from_u128_exact((sig as u128) << exp2, 0);
+                }
+            } else if exp2 >= -32 {
+                let k = (-exp2) as usize;
+                return Self::from_u128_exact((sig as u128) * POW5[k], k as i32);
+            }
+        }
+        // Format 17 digits once into a stack buffer; exact 17th-digit ties (which
+        // cannot cross a decade because 10^17-1 is not divisible by 5) re-format at
+        // 18 digits and round half up instead of Rust's round-to-even.
+        let mut buf = StackBuf::new();
+        let _ = write!(buf, "{abs:.16e}");
+        let decimal = Self::parse_sci(buf.as_bytes());
+        let exponent = decimal.point - 1;
+        if is_decimal_tie(abs, RUNTIME_DIGITS - 1 - exponent) {
+            let mut wide = StackBuf::new();
+            let _ = write!(wide, "{abs:.17e}");
+            Self::parse_sci(wide.as_bytes()).round(RUNTIME_DIGITS)
         } else {
             decimal
         }
@@ -249,104 +398,123 @@ impl Decimal {
     fn round(&self, keep: i32) -> Self {
         let Ok(keep) = usize::try_from(keep) else {
             return Self {
-                digits: Vec::new(),
+                digits: [0; 18],
+                len: 0,
                 point: self.point,
             };
         };
-        let mut digits: Vec<u8> = self.digits.iter().copied().take(keep).collect();
+        let len = (self.len as usize).min(keep);
+        let mut digits = [0u8; 18];
+        digits[..len].copy_from_slice(&self.digits[..len]);
         let mut point = self.point;
-        if self.digits.get(keep).is_some_and(|&d| d >= 5) {
-            match digits.iter().rposition(|&d| d != 9) {
+        let mut out_len = len;
+        if keep < self.len as usize && self.digits[keep] >= 5 {
+            match digits[..len].iter().rposition(|&d| d != 9) {
                 Some(i) => {
                     digits[i] += 1;
-                    digits[i + 1..].fill(0);
+                    digits[i + 1..len].fill(0);
                 }
                 None => {
                     // 9.99... carries into the next decade.
-                    digits.fill(0);
-                    digits.insert(0, 1);
+                    digits[0] = 1;
+                    digits[1..=len].fill(0);
+                    out_len = len + 1;
                     point += 1;
                 }
             }
         }
-        Self { digits, point }
+        Self {
+            digits,
+            len: out_len as u8,
+            point,
+        }
     }
 
+    #[inline]
     fn digit(&self, index: i32) -> char {
-        let d = usize::try_from(index)
-            .ok()
-            .and_then(|i| self.digits.get(i))
-            .copied()
-            .unwrap_or(0);
+        let d = if index >= 0 && (index as usize) < self.len as usize {
+            self.digits[index as usize]
+        } else {
+            0
+        };
         char::from(b'0' + d)
     }
 
     fn is_zero(&self) -> bool {
-        self.digits.iter().all(|&d| d == 0)
+        self.digits[..self.len as usize].iter().all(|&d| d == 0)
     }
 
-    /// `%.{prec}f` digits.
-    fn fixed(&self, prec: usize) -> String {
+    /// `%.{prec}f` digits appended to `out`.
+    fn write_fixed(&self, out: &mut String, prec: usize) {
         let rounded = self.round(self.point.saturating_add(prec as i32));
-        let mut out = String::new();
         if rounded.point <= 0 {
             out.push('0');
         } else {
-            out.extend((0..rounded.point).map(|i| rounded.digit(i)));
+            for i in 0..rounded.point {
+                out.push(rounded.digit(i));
+            }
         }
         if prec > 0 {
             out.push('.');
-            out.extend((0..prec as i32).map(|i| rounded.digit(rounded.point + i)));
+            for i in 0..prec as i32 {
+                out.push(rounded.digit(rounded.point + i));
+            }
         }
-        out
     }
 
-    /// `%.{prec}e` mantissa and decimal exponent.
-    fn exponential(&self, prec: usize) -> (String, i32) {
+    /// `%.{prec}e` mantissa appended to `out`, returning the decimal exponent.
+    fn write_exponential(&self, out: &mut String, prec: usize) -> i32 {
         let rounded = self.round(prec as i32 + 1);
-        let mut out = String::from(rounded.digit(0));
+        out.push(rounded.digit(0));
         if prec > 0 {
             out.push('.');
-            out.extend((1..=prec as i32).map(|i| rounded.digit(i)));
+            for i in 1..=prec as i32 {
+                out.push(rounded.digit(i));
+            }
         }
-        let exponent = if rounded.is_zero() {
+        if rounded.is_zero() {
             0
         } else {
             rounded.point - 1
-        };
-        (out, exponent)
+        }
     }
 }
 
-fn fmt_fixed(abs: f64, prec: usize) -> String {
-    Decimal::of(abs).fixed(prec)
+fn write_exponent(out: &mut String, exponent: i32, upper: bool) {
+    out.push(if upper { 'E' } else { 'e' });
+    out.push(if exponent < 0 { '-' } else { '+' });
+    let abs = exponent.unsigned_abs();
+    if abs < 10 {
+        out.push('0');
+        out.push(char::from(b'0' + abs as u8));
+    } else if abs < 100 {
+        out.push(char::from(b'0' + (abs / 10) as u8));
+        out.push(char::from(b'0' + (abs % 10) as u8));
+    } else {
+        let _ = write!(out, "{abs}");
+    }
 }
 
-fn with_exponent(mut mantissa: String, exponent: i32, upper: bool) -> String {
-    mantissa.push(if upper { 'E' } else { 'e' });
-    mantissa.push(if exponent < 0 { '-' } else { '+' });
-    mantissa.push_str(&format!("{:02}", exponent.abs()));
-    mantissa
-}
-
-fn fmt_e(abs: f64, prec: usize, upper: bool, alt: bool) -> String {
-    let (mut mantissa, exponent) = Decimal::of(abs).exponential(prec);
+fn write_e(out: &mut String, abs: f64, prec: usize, upper: bool, alt: bool) {
+    let exponent = Decimal::of(abs).write_exponential(out, prec);
     if prec == 0 && alt {
-        mantissa.push('.');
+        out.push('.');
     }
-    with_exponent(mantissa, exponent, upper)
+    write_exponent(out, exponent, upper);
 }
-fn strip_zeros(s: &mut String) {
-    if s.contains('.') {
-        while s.ends_with('0') {
+
+fn strip_zeros_from(s: &mut String, start: usize) {
+    if s[start..].contains('.') {
+        while s.len() > start && s.ends_with('0') {
             s.pop();
         }
-        if s.ends_with('.') {
+        if s.len() > start && s.ends_with('.') {
             s.pop();
         }
     }
 }
-fn fmt_g(abs: f64, prec: Option<usize>, upper: bool, alt: bool) -> String {
+
+fn write_g(out: &mut String, abs: f64, prec: Option<usize>, upper: bool, alt: bool) {
     let p = match prec {
         None => 6,
         Some(0) => 1,
@@ -359,44 +527,75 @@ fn fmt_g(abs: f64, prec: Option<usize>, upper: bool, alt: bool) -> String {
     } else {
         rounded.point - 1
     };
+    let start = out.len();
     if exp < -4 || exp >= p as i32 {
-        let (mut mantissa, exponent) = decimal.exponential(p - 1);
+        let exponent = decimal.write_exponential(out, p - 1);
         if alt {
-            if !mantissa.contains('.') {
-                mantissa.push('.');
+            if !out[start..].contains('.') {
+                out.push('.');
             }
         } else {
-            strip_zeros(&mut mantissa);
+            strip_zeros_from(out, start);
         }
-        with_exponent(mantissa, exponent, upper)
+        write_exponent(out, exponent, upper);
     } else {
-        let mut body = decimal.fixed((p as i32 - 1 - exp) as usize);
+        decimal.write_fixed(out, (p as i32 - 1 - exp) as usize);
         if alt {
-            if !body.contains('.') {
-                body.push('.');
+            if !out[start..].contains('.') {
+                out.push('.');
             }
         } else {
-            strip_zeros(&mut body);
+            strip_zeros_from(out, start);
         }
-        body
     }
 }
 
+fn push_repeat(out: &mut String, ch: char, count: usize) {
+    out.extend(std::iter::repeat_n(ch, count));
+}
+
 /// Apply sign, zero/space padding and justification to a formatted magnitude.
-fn pad(spec: &Spec, sign: &str, prefix: &str, digits: &str, width: usize, zero_ok: bool) -> String {
+fn write_padded(
+    out: &mut String,
+    spec: &Spec,
+    sign: &str,
+    prefix: &str,
+    digits: &str,
+    width: usize,
+    zero_ok: bool,
+) {
     let len = sign.chars().count() + prefix.chars().count() + digits.chars().count();
     if len >= width {
-        return format!("{sign}{prefix}{digits}");
+        out.push_str(sign);
+        out.push_str(prefix);
+        out.push_str(digits);
+        return;
     }
     let fill = width - len;
     if spec.minus {
-        format!("{sign}{prefix}{digits}{}", " ".repeat(fill))
+        out.push_str(sign);
+        out.push_str(prefix);
+        out.push_str(digits);
+        push_repeat(out, ' ', fill);
     } else if spec.zero && zero_ok {
-        format!("{sign}{prefix}{}{digits}", "0".repeat(fill))
+        out.push_str(sign);
+        out.push_str(prefix);
+        push_repeat(out, '0', fill);
+        out.push_str(digits);
     } else {
-        format!("{}{sign}{prefix}{digits}", " ".repeat(fill))
+        push_repeat(out, ' ', fill);
+        out.push_str(sign);
+        out.push_str(prefix);
+        out.push_str(digits);
     }
 }
+
+fn pad(spec: &Spec, sign: &str, prefix: &str, digits: &str, width: usize, zero_ok: bool) -> String {
+    let mut out = String::with_capacity(width.max(sign.len() + prefix.len() + digits.len()));
+    write_padded(&mut out, spec, sign, prefix, digits, width, zero_ok);
+    out
+}
+
 fn sign_of(spec: &Spec, negative: bool) -> &'static str {
     if negative {
         "-"
@@ -409,7 +608,27 @@ fn sign_of(spec: &Spec, negative: bool) -> &'static str {
     }
 }
 
-fn format_float(spec: &Spec, conv: char, v: f64, width: usize, prec: Option<usize>) -> String {
+fn write_float_digits(out: &mut String, spec: &Spec, conv: char, abs: f64, prec: Option<usize>) {
+    match conv {
+        'f' | 'F' => {
+            Decimal::of(abs).write_fixed(out, prec.unwrap_or(6));
+            if spec.alt && prec == Some(0) {
+                out.push('.');
+            }
+        }
+        'e' | 'E' => write_e(out, abs, prec.unwrap_or(6), conv == 'E', spec.alt),
+        _ => write_g(out, abs, prec, conv == 'G', spec.alt),
+    }
+}
+
+fn write_float(
+    out: &mut String,
+    spec: &Spec,
+    conv: char,
+    v: f64,
+    width: usize,
+    prec: Option<usize>,
+) {
     if !v.is_finite() {
         let negative = v.is_infinite() && v < 0.;
         let sign = if v.is_nan() {
@@ -418,28 +637,25 @@ fn format_float(spec: &Spec, conv: char, v: f64, width: usize, prec: Option<usiz
             sign_of(spec, negative)
         };
         let word = if v.is_nan() { "NaN" } else { "Inf" };
-        return pad(spec, sign, "", word, width, false);
+        write_padded(out, spec, sign, "", word, width, false);
+        return;
     }
+    let sign = sign_of(spec, v.is_sign_negative());
     let abs = v.abs();
-    let digits = match conv {
-        'f' | 'F' => {
-            let mut s = fmt_fixed(abs, prec.unwrap_or(6));
-            if spec.alt && prec == Some(0) {
-                s.push('.');
-            }
-            s
-        }
-        'e' | 'E' => fmt_e(abs, prec.unwrap_or(6), conv == 'E', spec.alt),
-        _ => fmt_g(abs, prec, conv == 'G', spec.alt),
-    };
-    pad(
-        spec,
-        sign_of(spec, v.is_sign_negative()),
-        "",
-        &digits,
-        width,
-        true,
-    )
+    if width == 0 {
+        out.push_str(sign);
+        write_float_digits(out, spec, conv, abs, prec);
+        return;
+    }
+    let mut digits = String::with_capacity(32);
+    write_float_digits(&mut digits, spec, conv, abs, prec);
+    write_padded(out, spec, sign, "", &digits, width, true);
+}
+
+fn format_float(spec: &Spec, conv: char, v: f64, width: usize, prec: Option<usize>) -> String {
+    let mut out = String::with_capacity(width.max(24));
+    write_float(&mut out, spec, conv, v, width, prec);
+    out
 }
 
 /// 2^63 and 2^64: every finite integer below 2^64 converts to `u64` exactly.
@@ -459,14 +675,15 @@ fn integer_fits(conv: char, v: f64) -> bool {
         }
 }
 
-fn format_integer(
+fn write_integer(
+    out: &mut String,
     who: &str,
     spec: &Spec,
     conv: char,
     v: f64,
     width: usize,
     prec: Option<usize>,
-) -> Result<String> {
+) -> Result<()> {
     let abs = v.abs();
     if abs >= TWO_POW_64 {
         return Err(format!(
@@ -474,17 +691,22 @@ fn format_integer(
         ));
     }
     let n = abs as u64;
-    let mut digits = match conv {
-        'x' => format!("{n:x}"),
-        'X' => format!("{n:X}"),
-        'o' => format!("{n:o}"),
-        _ => n.to_string(),
-    };
-    if let Some(p) = prec
-        && digits.len() < p
-    {
-        digits = format!("{}{digits}", "0".repeat(p - digits.len()));
+    let mut digits = StackBuf::new();
+    match conv {
+        'x' => {
+            let _ = write!(digits, "{n:x}");
+        }
+        'X' => {
+            let _ = write!(digits, "{n:X}");
+        }
+        'o' => {
+            let _ = write!(digits, "{n:o}");
+        }
+        _ => {
+            let _ = write!(digits, "{n}");
+        }
     }
+    let digits_str = std::str::from_utf8(digits.as_bytes()).unwrap();
     let prefix = if spec.alt && abs != 0. {
         match conv {
             'x' => "0x",
@@ -495,14 +717,18 @@ fn format_integer(
     } else {
         ""
     };
-    Ok(pad(
-        spec,
-        sign_of(spec, v < 0.),
-        prefix,
-        &digits,
-        width,
-        prec.is_none(),
-    ))
+    let sign = sign_of(spec, v < 0.);
+    if let Some(p) = prec
+        && digits_str.len() < p
+    {
+        let mut padded_digits = String::with_capacity(p);
+        push_repeat(&mut padded_digits, '0', p - digits_str.len());
+        padded_digits.push_str(digits_str);
+        write_padded(out, spec, sign, prefix, &padded_digits, width, false);
+    } else {
+        write_padded(out, spec, sign, prefix, digits_str, width, prec.is_none());
+    }
+    Ok(())
 }
 
 fn format_text(spec: &Spec, text: &str, width: usize, prec: Option<usize>) -> String {
@@ -646,8 +872,10 @@ fn format_pieces(
             if width > 100_000 || prec.is_some_and(|p| p > 100_000) {
                 return Err(format!("{who}: field width or precision is too large"));
             }
-            let text = match spec.conv {
-                conv if conv != 's' && cursor.take_empty() => format_text(&spec, "", width, None),
+            match spec.conv {
+                conv if conv != 's' && cursor.take_empty() => {
+                    write_padded(&mut out, &spec, "", "", "", width, false);
+                }
                 's' => {
                     if cursor.exhausted(true) {
                         break 'outer;
@@ -657,13 +885,17 @@ fn format_pieces(
                             let rest: String = s[cursor.pos..].iter().collect();
                             cursor.index += 1;
                             cursor.pos = 0;
-                            format_text(&spec, &rest, width, prec)
+                            out.push_str(&format_text(&spec, &rest, width, prec));
                         }
                         Item::Num(v) => {
                             cursor.index += 1;
                             match char_for(*v) {
-                                Some(c) => format_text(&spec, &c.to_string(), width, prec),
-                                None => format_float(&spec, 'e', *v, width, None),
+                                Some(c) => {
+                                    let mut ch_buf = [0u8; 4];
+                                    let s = c.encode_utf8(&mut ch_buf);
+                                    out.push_str(&format_text(&spec, s, width, prec));
+                                }
+                                None => write_float(&mut out, &spec, 'e', *v, width, None),
                             }
                         }
                     }
@@ -676,13 +908,19 @@ fn format_pieces(
                         Item::Str(s) => {
                             let c = s[cursor.pos];
                             cursor.pos += 1;
-                            format_text(&spec, &c.to_string(), width, None)
+                            let mut ch_buf = [0u8; 4];
+                            let s = c.encode_utf8(&mut ch_buf);
+                            write_padded(&mut out, &spec, "", "", s, width, false);
                         }
                         Item::Num(v) => {
                             cursor.index += 1;
                             match char_for(*v) {
-                                Some(c) => format_text(&spec, &c.to_string(), width, None),
-                                None => format_float(&spec, 'e', *v, width, None),
+                                Some(c) => {
+                                    let mut ch_buf = [0u8; 4];
+                                    let s = c.encode_utf8(&mut ch_buf);
+                                    write_padded(&mut out, &spec, "", "", s, width, false);
+                                }
+                                None => write_float(&mut out, &spec, 'e', *v, width, None),
                             }
                         }
                     }
@@ -691,10 +929,9 @@ fn format_pieces(
                     let Some(v) = cursor.take_number() else {
                         break 'outer;
                     };
-                    format_number(who, &spec, v, width, prec)?
+                    write_number(&mut out, who, &spec, v, width, prec)?;
                 }
-            };
-            out.push_str(&text);
+            }
             if out.len() > MAX_TEXT {
                 return Err(format!("{who}: result exceeds 2 MiB"));
             }
@@ -709,26 +946,90 @@ fn format_pieces(
     Ok(out)
 }
 
-/// One number through a numeric conversion of `spec`.
-fn format_number(
+/// One number through a numeric conversion of `spec`, appended to `out`.
+fn write_number(
+    out: &mut String,
     who: &str,
     spec: &Spec,
     v: f64,
     width: usize,
     prec: Option<usize>,
-) -> Result<String> {
-    Ok(match spec.conv {
+) -> Result<()> {
+    match spec.conv {
         'd' | 'i' | 'u' | 'x' | 'X' | 'o' => {
             if !v.is_finite() {
-                format_float(spec, 'f', v, width, None)
+                write_float(out, spec, 'f', v, width, None);
             } else if !integer_fits(spec.conv, v) {
-                format_float(spec, 'e', v, width, prec)
+                write_float(out, spec, 'e', v, width, prec);
             } else {
-                format_integer(who, spec, spec.conv, v, width, prec)?
+                write_integer(out, who, spec, spec.conv, v, width, prec)?;
             }
         }
-        conv => format_float(spec, conv, v, width, prec),
-    })
+        conv => write_float(out, spec, conv, v, width, prec),
+    }
+    Ok(())
+}
+
+/// Format one real scalar with default `num2str` rules (no custom format string).
+/// Equivalent to `num2str_rows(&[v], 1, 1, &row_format(&num2str_format(&[v], precision), 1, 1), ...)`,
+/// skipping format-string construction, printf parsing, padding, and block trimming.
+pub fn num2str_scalar(v: f64, precision: Option<usize>) -> String {
+    if !v.is_finite() {
+        return if v.is_nan() {
+            "NaN".to_owned()
+        } else if v < 0. {
+            "-Inf".to_owned()
+        } else {
+            "Inf".to_owned()
+        };
+    }
+    if let Some(p) = precision {
+        let mut out = String::with_capacity(p.min(64) + 8);
+        if v.is_sign_negative() {
+            out.push('-');
+        }
+        write_g(&mut out, v.abs(), Some(p), false, false);
+        return out;
+    }
+    if v == v.trunc() {
+        if integer_fits('d', v) {
+            return format_u64_signed(v < 0., v.abs() as u64);
+        }
+        let mut out = String::with_capacity(16);
+        if v.is_sign_negative() {
+            out.push('-');
+        }
+        write_e(&mut out, v.abs(), 6, false, false);
+        return out;
+    }
+    let abs = v.abs();
+    let p = (digits_of(abs) + 5).clamp(5, 16) as usize;
+    let mut out = String::with_capacity(p + 8);
+    if v.is_sign_negative() {
+        out.push('-');
+    }
+    write_g(&mut out, abs, Some(p), false, false);
+    out
+}
+
+fn format_u64_signed(neg: bool, mut n: u64) -> String {
+    let mut buf = [0u8; 24];
+    let mut i = buf.len();
+    if n == 0 {
+        i -= 1;
+        buf[i] = b'0';
+    } else {
+        while n > 0 {
+            i -= 1;
+            buf[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+    }
+    if neg {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    std::str::from_utf8(&buf[i..]).unwrap().to_owned()
 }
 
 /// A conversion without flags, as `%{conv}`.
@@ -826,6 +1127,16 @@ fn is_blank(c: char) -> bool {
 /// `strtrim` on a char matrix: rows are blank-padded to the longest, then the
 /// blank columns shared by all rows are removed at both ends.
 pub(crate) fn trim_block(lines: Vec<String>, cancel: &AtomicBool) -> Result<Vec<String>> {
+    if lines.len() == 1 {
+        crate::dsp::check_cancel(cancel)?;
+        let trimmed = lines[0].trim_matches(is_blank);
+        if trimmed.len() > MAX_CHARACTER_UNITS && trimmed.chars().count() > MAX_CHARACTER_UNITS {
+            return Err(format!(
+                "num2str: result exceeds {MAX_CHARACTER_UNITS} characters"
+            ));
+        }
+        return Ok(vec![trimmed.to_owned()]);
+    }
     let rows: Vec<Vec<char>> = lines.iter().map(|l| l.chars().collect()).collect();
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
     let (mut lead, mut trail) = (width, width);
@@ -897,13 +1208,13 @@ pub fn num2str_complex(
                 crate::dsp::check_cancel(cancel)?;
             }
             let (re, im) = data[c * rows + r];
-            line.push_str(&format_number("num2str", &spec, re, width, prec)?);
+            write_number(&mut line, "num2str", &spec, re, width, prec)?;
             line.push(if im.is_sign_negative() && !im.is_nan() {
                 '-'
             } else {
                 '+'
             });
-            line.push_str(&format_number("num2str", &spec, im.abs(), 0, prec)?);
+            write_number(&mut line, "num2str", &spec, im.abs(), 0, prec)?;
             line.push('i');
         }
         total += line.len();

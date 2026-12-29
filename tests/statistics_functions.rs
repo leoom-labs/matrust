@@ -104,7 +104,7 @@ fn script_shapes_normalizations_missing_values_and_explicit_rejections() {
     for call in [
         "var(A,-1)",
         "std(A,2)",
-        "std(A,[1 1 1])",
+        "std(A,[1 1])",
         "var(A,0,0)",
         "var(A,0,[1 1])",
         "std(A,0,Inf)",
@@ -280,4 +280,43 @@ fn exact_rational_reference_fixture_all_rows() {
         count += 1;
     }
     assert_eq!(count, 760);
+}
+
+/// Expected values: numpy.average(x, weights=w) and the same average of the
+/// squared distances from it.
+#[test]
+fn std_and_var_with_a_weight_for_each_element() {
+    let mut e = Engine::default();
+    e.execute(
+        "A=[1 5;3 7;-9 2]; s=std(A,[1 1 0.5]); v=var(A,[1 1 0.5],1); r=var([1 2 4;1 2 4],[3 1 2],2);\
+         m=var([1 NaN 2 4],[3 9 1 2],'omitnan'); n=std([1 NaN],[1 1]);\
+         same=abs(var([1 2 4 8],[1 1 1 1])-var([1 2 4 8],1));",
+    )
+    .unwrap();
+    for (name, expected) in [
+        ("s", &[4.48998886412873, 1.8330302779823362][..]),
+        ("v", &[20.16, 3.36]),
+        ("r", &[1.8055555555555554, 1.8055555555555554]),
+        ("m", &[1.8055555555555554]),
+        ("same", &[0.]),
+    ] {
+        let actual = e.variables[name].data();
+        assert_eq!(actual.len(), expected.len(), "{name}");
+        for (a, b) in actual.iter().zip(expected) {
+            assert!(
+                (a - b).abs() <= 1e-14 * b.abs().max(1.),
+                "{name}: {a} != {b}"
+            );
+        }
+    }
+    assert!(e.variables["n"].data()[0].is_nan());
+    for code in [
+        "std([1 2 3],[1 2]);",
+        "std([1 2 3],[1 -2 1]);",
+        "std([1 2 3],[1 2 1],'all');",
+        "std([1 2 3],[1 2 1],0);",
+        "var([1 2 3],2);",
+    ] {
+        assert!(e.execute(code).is_err(), "{code}");
+    }
 }

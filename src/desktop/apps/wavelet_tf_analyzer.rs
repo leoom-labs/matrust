@@ -2,8 +2,11 @@
 //! cwt or wsst, and the reconstruction of a time-frequency region with icwt or
 //! iwsst. One function builds the script; the private run, Export and the
 //! saved script all use it, and Rust only validates fields and draws.
+use super::signal_analyzer::{SCALE_WIDTH, colour_scale};
+use super::wave_plots::{self, Curve};
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, short, unused_name};
-use eframe::egui;
+use crate::egui;
+use crate::response_plot::BoxZoom;
 use matrust::Array;
 use std::collections::BTreeSet;
 
@@ -12,8 +15,8 @@ pub const MIN_SAMPLES: usize = 8;
 pub const MAX_SAMPLES: usize = 131_072;
 /// Most image columns the view draws; longer signals are max-pooled.
 pub const VIEW_COLUMNS: usize = 1024;
-/// Most points of a drawn line (min/max envelope).
-const LINE_POINTS: usize = 4096;
+/// Most points of the drawn cone of influence.
+const CONE_POINTS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Transform {
@@ -117,7 +120,7 @@ impl Output {
 pub struct View {
     pub settings: Settings,
     pub fs: f64,
-    pub x: Vec<f64>,
+    pub x: Curve,
     /// |coefficients| pooled to at most VIEW_COLUMNS columns, column-major.
     pub image: Vec<f64>,
     pub rows: usize,
@@ -126,13 +129,29 @@ pub struct View {
     pub f: Vec<f64>,
     /// CWT cone of influence per sample; empty for WSST.
     pub coi: Vec<f64>,
-    pub rec: Vec<f64>,
+    pub rec: Curve,
     pub ratio: f64,
     pub generation: u64,
 }
 impl View {
     pub fn samples(&self) -> usize {
         self.x.len()
+    }
+    /// The lower and the upper edge of the picture, as log10 of a frequency.
+    /// A row reaches half a row beyond its own frequency.
+    fn edges(&self) -> [f64; 2] {
+        let [lo, hi] = self.frequency_range().map(f64::log10);
+        let half = if self.rows > 1 {
+            (hi - lo) / (self.rows - 1) as f64 / 2.
+        } else {
+            0.05
+        };
+        [lo - half, hi + half]
+    }
+    /// The colour limits of the picture.
+    fn colors(&self) -> [f64; 2] {
+        let top = self.image.iter().copied().fold(0f64, f64::max);
+        [0., if top > 0. { top } else { 1. }]
     }
     fn time(&self, k: usize) -> f64 {
         k as f64 / self.fs
@@ -143,17 +162,19 @@ impl View {
         let hi = self.f.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         [lo, hi]
     }
-    /// Magnitude at time `t` and frequency `f` (the pooled image cell).
+    /// Magnitude at time `t` and frequency `f` (the pooled image cell);
+    /// nothing outside the picture.
     pub fn magnitude(&self, t: f64, f: f64) -> Option<f64> {
         if self.rows == 0 || self.cols == 0 || f <= 0. {
             return None;
         }
         let duration = self.samples() as f64 / self.fs;
-        if !(0. ..duration).contains(&t) {
+        let target = f.log10();
+        let [low, high] = self.edges();
+        if !(0. ..duration).contains(&t) || !(low..=high).contains(&target) {
             return None;
         }
         let col = ((t / duration * self.cols as f64) as usize).min(self.cols - 1);
-        let target = f.log10();
         let row = (0..self.rows).min_by(|a, b| {
             let da = (self.f[*a].log10() - target).abs();
             let db = (self.f[*b].log10() - target).abs();
@@ -205,6 +226,8 @@ impl Default for WaveletTfAnalyzer {
 /// Script variables the probe reads.
 struct Plan {
     script: String,
+    /// The script's own variables, which Export and the saved script clear.
+    helpers: String,
     x: String,
     fs: String,
     wt: String,
@@ -497,6 +520,8 @@ impl WaveletTfAnalyzer {
         script.push_str(&format!(
             "xlabel('{time_label}'); ylabel('log_2 frequency ({unit})'); title('Scalogram |coefficients|'); colorbar;\n"
         ));
+        // A column comes back as a column.
+        script.push_str(&format!("{rec} = reshape({rec}, size({signal}));\n"));
         for (output, source) in [
             (&self.coefficients, &wt),
             (&self.frequencies, &f),
@@ -506,8 +531,19 @@ impl WaveletTfAnalyzer {
                 script.push_str(&format!("{} = {source};\n", output.name));
             }
         }
+        let helpers = [&x, &fsv, &wt, &f, &coi, &t, &keep, &rec, &ratio]
+            .into_iter()
+            .filter(|name| match () {
+                _ if *name == &coi => s.transform == Transform::Cwt,
+                _ if *name == &keep => region.is_some(),
+                _ => true,
+            })
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
         Ok(Plan {
             script,
+            helpers,
             x,
             fs: fsv,
             wt,
@@ -531,7 +567,16 @@ impl App for WaveletTfAnalyzer {
                     .into(),
             );
         }
+        let plan = self.plan(ws)?;
+        Ok(format!("{}clear {}\n", plan.script, plan.helpers))
+    }
+    /// The probe reads the helper variables, so the private run keeps them.
+    fn execution_script(&self, ws: &Snapshot) -> Result<String, String> {
+        self.script(ws)?;
         Ok(self.plan(ws)?.script)
+    }
+    fn export_code(&self, ws: &Snapshot) -> Result<String, String> {
+        self.script(ws)
     }
     fn inputs(&self) -> Vec<String> {
         if self.settings.signal.is_empty() {
@@ -609,6 +654,8 @@ impl App for WaveletTfAnalyzer {
             return Err("Wavelet Time-Frequency Analyzer: incomplete cone of influence".into());
         }
         self.generation += 1;
+        let step = 1. / fs[0];
+        let [x, rec] = [x, rec].map(|v| Curve::new(v, 0., step));
         self.current = Some(View {
             settings: self.settings.clone(),
             fs: fs[0],
@@ -731,7 +778,7 @@ impl App for WaveletTfAnalyzer {
         "SCALOGRAM"
     }
     fn main_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(view) = self.current.clone() else {
+        let Some(mut view) = self.current.take() else {
             crate::tokens::helper(
                 ui,
                 "Choose a workspace vector to see its scalogram. Drag a box on the scalogram to reconstruct that region.",
@@ -743,132 +790,148 @@ impl App for WaveletTfAnalyzer {
         let duration = view.samples() as f64 / view.fs;
         let time_label = if hz { "Time (s)" } else { "Time (samples)" };
         let unit = if hz { "Hz" } else { "cycles/sample" };
+        let reconstruction = if view.settings.region.is_some() {
+            "Region reconstruction"
+        } else {
+            "Reconstruction"
+        };
+        let shown = ui
+            .horizontal(|ui| {
+                let curves = [("Signal", p.text_muted), (reconstruction, p.accent)];
+                wave_plots::names(ui, "tf", curves)
+            })
+            .inner;
         let height = ui.available_height().max(320.);
         let readout = crate::tokens::CONTROL;
         let signal_height = ((height - readout - crate::tokens::S) * 0.3).max(80.);
         let scalogram_height = (height - readout - signal_height - crate::tokens::S).max(160.);
-        let axes = egui::Id::new("wavelet_tf_time_axes");
-        egui_plot::Plot::new("wavelet_tf_signal")
-            .height(signal_height)
-            .show_background(false)
-            .allow_scroll(false)
+        // The colour scale stands beside the scalogram; the signal is as wide as that.
+        let width = ui.available_width() - SCALE_WIDTH - crate::tokens::S;
+        let mut stack = wave_plots::Stack::new(ui, "tf", width, [0., duration]);
+        let limits = wave_plots::limits([&view.x, &view.rec]);
+        let signal = shown[0].then(|| view.x.points(stack.shown()));
+        let rebuilt = shown[1].then(|| view.rec.points(stack.shown()));
+        let chart = stack
+            .plot("wavelet_tf_signal", signal_height, limits)
             .allow_drag(false)
             .allow_zoom(false)
             .y_axis_label("Amplitude")
-            .link_axis(axes, [true, false])
-            .legend(egui_plot::Legend::default())
-            .show(ui, |plot| {
-                plot.line(
-                    egui_plot::Line::new("Signal", envelope(&view.x, view.fs))
-                        .color(p.text_muted)
-                        .width(1.),
-                );
-                plot.line(
-                    egui_plot::Line::new(
-                        if view.settings.region.is_some() {
-                            "Region reconstruction"
-                        } else {
-                            "Reconstruction"
-                        },
-                        envelope(&view.rec, view.fs),
-                    )
-                    .color(p.accent)
-                    .width(1.),
-                );
+            .show_box_zoom(ui, |plot| {
+                if let Some(points) = signal {
+                    let line = egui_plot::Line::new("Signal", points);
+                    plot.line(line.color(p.text_muted).width(1.));
+                }
+                if let Some(points) = rebuilt {
+                    let line = egui_plot::Line::new(reconstruction, points);
+                    plot.line(line.color(p.accent).width(1.));
+                }
             });
+        stack.settle(ui, &chart.transform, true);
         ui.add_space(crate::tokens::S);
         let texture = self.texture(ui, &view, p.surface_sunken);
         let [lo, hi] = view.frequency_range();
-        let half = if view.rows > 1 {
-            (hi.log10() - lo.log10()) / (view.rows - 1) as f64 / 2.
-        } else {
-            0.05
-        };
-        let [y0, y1] = [lo.log10() - half, hi.log10() + half];
+        let [y0, y1] = view.edges();
         let region = self.region();
         let mut drag = self.drag;
         let mut drag_end = self.drag_end;
         let mut finished = None;
         let mut hover = None;
         let mut clear = false;
-        egui_plot::Plot::new("wavelet_tf_scalogram")
-            .height(scalogram_height)
-            .show_background(false)
-            .allow_scroll(false)
+        let scalogram = stack
+            .plot_decades("wavelet_tf_scalogram", scalogram_height, [y0, y1])
+            // egui_plot paints an image first and its grid lines on top.
+            .show_grid(false)
             .allow_drag(false)
             .allow_zoom(false)
             .allow_boxed_zoom(false)
             .allow_double_click_reset(false)
             .x_axis_label(time_label)
-            .y_axis_label(format!("Frequency ({unit}, log)"))
-            .y_axis_formatter(|mark, _| short(10f64.powf(mark.value)))
-            .link_axis(axes, [true, false])
-            .include_x(0.)
-            .include_x(duration)
-            .include_y(y0)
-            .include_y(y1)
-            .show(ui, |plot| {
-                if let Some(texture) = &texture {
-                    plot.image(
-                        egui_plot::PlotImage::new(
-                            "Scalogram",
-                            texture.id(),
-                            egui_plot::PlotPoint::new(duration / 2., (y0 + y1) / 2.),
-                            egui::vec2(duration as f32, (y1 - y0) as f32),
-                        )
-                        .allow_hover(false),
-                    );
-                }
-                if !view.coi.is_empty() {
-                    let step = (view.coi.len() / LINE_POINTS).max(1);
-                    let points: Vec<[f64; 2]> = (0..view.coi.len())
-                        .step_by(step)
-                        .map(|k| [view.time(k), view.coi[k].max(lo).log10()])
-                        .collect();
-                    plot.line(
-                        egui_plot::Line::new("Cone of influence", points)
-                            .color(p.text)
-                            .width(1.)
-                            .style(egui_plot::LineStyle::dashed_dense()),
-                    );
-                }
-                let response = plot.response().clone();
-                let pointer = plot.pointer_coordinate();
-                if let Some(pointer) = pointer {
-                    let f = 10f64.powf(pointer.y);
-                    if let Some(m) = view.magnitude(pointer.x, f) {
-                        hover = Some([pointer.x, f, m]);
+            .y_axis_label(format!("Frequency ({unit}, log)"));
+        let map = matrust::plot::colormap::default_map();
+        let scalogram = ui
+            .horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = crate::tokens::S;
+                let drawn = scalogram.show(ui, |plot| {
+                    if let Some(texture) = &texture {
+                        plot.image(
+                            egui_plot::PlotImage::new(
+                                "Scalogram",
+                                texture.id(),
+                                egui_plot::PlotPoint::new(duration / 2., (y0 + y1) / 2.),
+                                egui::vec2(duration as f32, (y1 - y0) as f32),
+                            )
+                            .allow_hover(false),
+                        );
                     }
-                    if response.drag_started_by(egui::PointerButton::Primary) {
-                        drag = Some([pointer.x, pointer.y]);
+                    if !view.coi.is_empty() {
+                        let step = (view.coi.len() / CONE_POINTS).max(1);
+                        let points: Vec<[f64; 2]> = (0..view.coi.len())
+                            .step_by(step)
+                            .map(|k| [view.time(k), view.coi[k].max(lo).log10()])
+                            .collect();
+                        plot.line(
+                            egui_plot::Line::new("Cone of influence", points)
+                                .color(p.text)
+                                .width(1.)
+                                .style(egui_plot::LineStyle::dashed_dense()),
+                        );
                     }
-                    if drag.is_some() && response.dragged_by(egui::PointerButton::Primary) {
-                        drag_end = Some([pointer.x, pointer.y]);
+                    let response = plot.response().clone();
+                    // pointer_coordinate() is one frame late during a drag. A busy
+                    // program would miss both corners of the box: it notices the drag
+                    // after the pointer has moved on, and the release after the last move.
+                    let (origin, latest) = response.ctx.input(|i| {
+                        let pointer = &i.pointer;
+                        (pointer.press_origin(), pointer.latest_pos())
+                    });
+                    let place = |pos| {
+                        let point = plot.transform().value_from_position(pos);
+                        [point.x, point.y]
+                    };
+                    if response.contains_pointer()
+                        && let Some([t, y]) = latest.map(place)
+                    {
+                        let f = 10f64.powf(y);
+                        hover = view.magnitude(t, f).map(|m| [t, f, m]);
                     }
-                }
-                if response.drag_stopped() {
-                    if let (Some(a), Some(b)) = (drag, drag_end) {
-                        finished = Some((a, b));
+                    let primary = egui::PointerButton::Primary;
+                    if response.drag_started_by(primary) {
+                        drag = origin.map(place);
+                        drag_end = None;
                     }
-                    drag = None;
-                    drag_end = None;
-                }
-                if response.double_clicked() {
-                    clear = true;
-                }
-                let boxed = match (drag, drag_end) {
-                    (Some(a), Some(b)) => Some([a[0], b[0], a[1], b[1]]),
-                    _ => region.map(|r| [r.t[0], r.t[1], r.f[0].log10(), r.f[1].log10()]),
-                };
-                if let Some([ta, tb, ya, yb]) = boxed {
-                    let points = vec![[ta, ya], [tb, ya], [tb, yb], [ta, yb], [ta, ya]];
-                    plot.line(
-                        egui_plot::Line::new("Region", points)
-                            .color(p.accent)
-                            .width(2.),
-                    );
-                }
-            });
+                    if drag.is_some() && (response.dragged_by(primary) || response.drag_stopped()) {
+                        drag_end = latest.map(place).or(drag_end);
+                    }
+                    if response.drag_stopped() {
+                        if let (Some(a), Some(b)) = (drag, drag_end) {
+                            finished = Some((a, b));
+                        }
+                        drag = None;
+                        drag_end = None;
+                    }
+                    if response.double_clicked() {
+                        clear = true;
+                    }
+                    let boxed = match (drag, drag_end) {
+                        (Some(a), Some(b)) => Some([a[0], b[0], a[1], b[1]]),
+                        _ => region.map(|r| [r.t[0], r.t[1], r.f[0].log10(), r.f[1].log10()]),
+                    };
+                    if let Some([ta, tb, ya, yb]) = boxed {
+                        let points = vec![[ta, ya], [tb, ya], [tb, yb], [ta, yb], [ta, ya]];
+                        plot.line(
+                            egui_plot::Line::new("Region", points)
+                                .color(p.accent)
+                                .width(2.),
+                        );
+                    }
+                });
+                colour_scale(ui, &map, view.colors(), scalogram_height, "|c|", p);
+                drawn
+            })
+            .inner;
+        stack.settle_decades(ui, &scalogram.transform, true);
+        stack.finish(ui);
+        self.current = Some(view);
         self.drag = drag;
         self.drag_end = drag_end;
         self.hover = hover;
@@ -944,14 +1007,15 @@ impl App for WaveletTfAnalyzer {
             ("Scalogram", format!("{} x {} ", v.rows, v.samples())),
             (
                 "Frequency range shown",
-                format!("{} – {} {unit}", short(lo), short(hi)),
+                format!("{} – {}\u{a0}{unit}", short(lo), short(hi)),
             ),
         ];
         rows.push((
             "Region",
             match &s.region {
+                // The units stay with their numbers when the text breaks.
                 Some([t0, t1, f0, f1]) => format!(
-                    "{t0}–{t1} {}, {f0}–{f1} {unit}",
+                    "{t0}–{t1}\u{a0}{}, {f0}–{f1}\u{a0}{unit}",
                     if hz { "s" } else { "samples" }
                 ),
                 None => "Whole transform".into(),
@@ -1003,35 +1067,6 @@ fn text_field(ui: &mut egui::Ui, label: &str, value: &mut String) {
     });
 }
 
-/// At most LINE_POINTS points: a min/max envelope of long signals.
-fn envelope(v: &[f64], fs: f64) -> Vec<[f64; 2]> {
-    if v.len() <= LINE_POINTS {
-        return v
-            .iter()
-            .enumerate()
-            .map(|(k, y)| [k as f64 / fs, *y])
-            .collect();
-    }
-    let block = v.len().div_ceil(LINE_POINTS / 2);
-    let mut out = Vec::with_capacity(LINE_POINTS);
-    for (b, chunk) in v.chunks(block).enumerate() {
-        let start = b * block;
-        let (lo, hi) = chunk.iter().enumerate().fold(
-            ((0, f64::INFINITY), (0, f64::NEG_INFINITY)),
-            |(lo, hi), (k, y)| {
-                (
-                    if *y < lo.1 { (k, *y) } else { lo },
-                    if *y > hi.1 { (k, *y) } else { hi },
-                )
-            },
-        );
-        let (first, second) = if lo.0 <= hi.0 { (lo, hi) } else { (hi, lo) };
-        out.push([(start + first.0) as f64 / fs, first.1]);
-        out.push([(start + second.0) as f64 / fs, second.1]);
-    }
-    out
-}
-
 impl WaveletTfAnalyzer {
     /// The scalogram texture (cached per run). Cells under the cone of
     /// influence are blended toward the surface colour.
@@ -1049,8 +1084,7 @@ impl WaveletTfAnalyzer {
         if view.rows == 0 || view.cols == 0 {
             return None;
         }
-        let top = view.image.iter().copied().fold(0f64, f64::max);
-        let limits = [0., if top > 0. { top } else { 1. }];
+        let limits = view.colors();
         let map = matrust::plot::colormap::default_map();
         let increasing = view.f.first() < view.f.last();
         let n = view.samples();

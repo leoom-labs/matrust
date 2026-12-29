@@ -8,7 +8,7 @@
 //! `zero`, `isstable`); the app only maps its parameters to zpk roots.
 use super::pid_tuner::parse_coefficients;
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, short, unused_name};
-use eframe::egui;
+use crate::egui;
 use matrust::{Array, Complex64 as Z};
 use std::f64::consts::PI;
 use std::hash::{Hash, Hasher};
@@ -1645,6 +1645,11 @@ impl App for ControlSystemDesigner {
             self.commit();
         }
         self.editing = false;
+        for source in [&mut self.g, &mut self.h, &mut self.f] {
+            if source.use_variable {
+                super::keep_model(&mut source.variable, ws);
+            }
+        }
         if let Ok(setup) = self.setup(ws) {
             if let Some(old) = self.loop_ts
                 && old != setup.ts
@@ -1750,10 +1755,11 @@ impl App for ControlSystemDesigner {
         .collect();
         let analysis = self.views.step || self.views.effort;
         if !editors.is_empty() {
-            caption_line(
+            // Goes on in a second line where the window is narrow.
+            crate::tokens::helper(
                 ui,
-                "Drag a square (closed-loop pole) or the Bode or Nichols curve to set the gain; \
-                 drag C's poles (x) and zeros (o) to move them; right-click the root locus to add one.",
+                "Drag a square or the Bode or Nichols curve to set the gain, C's poles (x) and \
+                 zeros (o) to move them; right-click the root locus to add one.",
             );
         }
         // Share the available height between editors and step responses.
@@ -2029,11 +2035,6 @@ impl ControlSystemDesigner {
         });
         ui.add_space(crate::tokens::XS);
         if source.use_variable {
-            if source.variable.is_empty()
-                && let Some((name, _)) = models.first()
-            {
-                source.variable = name.clone();
-            }
             let shown = if source.variable.is_empty() {
                 "Choose a model".to_owned()
             } else {
@@ -2493,9 +2494,7 @@ impl ControlSystemDesigner {
                 (None, None) => None,
             }
         };
-        if r.drag_started()
-            && let Some(pos) = r.interact_pointer_pos()
-        {
+        if let Some(pos) = super::drag_origin(r) {
             self.drag = match pick(pos) {
                 Some(Ok(_)) => Some(Drag::Gain {
                     locus: design.locus.clone(),
@@ -2596,13 +2595,15 @@ impl ControlSystemDesigner {
         let pm_line = self.requirements.phase_margin.get();
         let wcg = design.phase_crossover.log10();
         let wcp = design.gain_crossover.log10();
-        let response = chart(
+        let left = ui.available_rect_before_wrap().left();
+        let mut column = crate::response_plot::Column::new(ui, "control_system_designer_bode");
+        let magnitude = chart(
             "control_system_designer_bode_magnitude",
             egui::vec2(size.x, half),
             ("", "Magnitude (dB)"),
-        )
-        .x_axis_formatter(|mark, _| short(10_f64.powf(mark.value)))
-        .show(ui, |plot_ui| {
+        );
+        let magnitude = crate::response_plot::log_x(column.align(magnitude));
+        let response = magnitude.show(ui, |plot_ui| {
             // A drag holds the view still; otherwise the view fits the curve
             // (egui_plot remembers set bounds, so auto bounds come back here).
             match frozen {
@@ -2639,14 +2640,13 @@ impl ControlSystemDesigner {
             corner_marks(plot_ui, &marks, p.accent);
         });
         let transform = response.transform;
+        column.settle(left, &transform);
         let r = &response.response;
         let screen =
             |q: [f64; 2]| transform.position_from_point(&egui_plot::PlotPoint::new(q[0], q[1]));
         let pick =
             |pos| nearest(marks.iter().map(|(_, q, _)| screen(*q)), pos).map(|(i, _)| marks[i].0);
-        if r.drag_started()
-            && let Some(pos) = r.interact_pointer_pos()
-        {
+        if let Some(pos) = super::drag_origin(r) {
             let bounds = *transform.bounds();
             self.drag = Some(match pick(pos) {
                 Some(handle) => Drag::Corner { handle, bounds },
@@ -2707,13 +2707,13 @@ impl ControlSystemDesigner {
         } else {
             -180.
         };
-        chart(
+        let phase = chart(
             "control_system_designer_bode_phase",
             egui::vec2(size.x, half),
             ("Frequency (rad/s)", "Phase (deg)"),
-        )
-        .x_axis_formatter(|mark, _| short(10_f64.powf(mark.value)))
-        .show(ui, |plot_ui| {
+        );
+        let phase = crate::response_plot::log_x(column.align(phase));
+        let response = phase.show(ui, |plot_ui| {
             plot_ui.hline(
                 egui_plot::HLine::new("-180°", base)
                     .color(p.hairline)
@@ -2742,6 +2742,8 @@ impl ControlSystemDesigner {
                     .width(1.5),
             );
         });
+        column.settle(left, &response.transform);
+        column.finish(ui);
     }
 
     fn nichols_ui(&mut self, ui: &mut egui::Ui, design: &Design, size: egui::Vec2) {
@@ -2799,9 +2801,7 @@ impl ControlSystemDesigner {
         });
         let transform = response.transform;
         let r = &response.response;
-        if r.drag_started()
-            && let Some(pos) = r.interact_pointer_pos()
-        {
+        if let Some(pos) = super::drag_origin(r) {
             self.drag = Some(Drag::Level {
                 editor: Editor::Nichols,
                 start: transform.value_from_position(pos).y,
@@ -2936,7 +2936,8 @@ fn locus_points_at(locus: &Locus, k: f64) -> Vec<[f64; 2]> {
 }
 
 fn chart<'a>(id: &str, size: egui::Vec2, (x_label, y_label): (&str, &str)) -> egui_plot::Plot<'a> {
-    egui_plot::Plot::new(id.to_owned())
+    crate::response_plot::new_plot(id.to_owned())
+        .id(egui::Id::new(id))
         .width(size.x)
         .height(size.y)
         .allow_scroll(false)

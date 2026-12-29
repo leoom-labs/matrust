@@ -6,6 +6,7 @@ use matrust::Array;
 use std::collections::BTreeSet;
 #[path = "workspace_row.rs"]
 mod row;
+pub(super) use row::{object_preview, value_preview};
 
 #[derive(Default)]
 pub struct Tools {
@@ -13,12 +14,17 @@ pub struct Tools {
     /// The card header shows the filter field instead of its icon.
     pub filter_open: bool,
     filter_focus: bool,
+    enter_results: bool,
+    indexed_filter: String,
+    indexed_count: usize,
+    visible_names: Option<Arc<[String]>>,
     demo_pending: bool,
     pub names: BTreeSet<String>,
     anchor: Option<String>,
     focus: Option<egui::Id>,
     cursor: Option<String>,
     scroll_offset: f32,
+    #[cfg(test)]
     viewport_height: f32,
     row_stride: f32,
     pub dialog: Option<Dialog>,
@@ -59,9 +65,35 @@ impl Tools {
         }
     }
 
+    // The worker replaces the map as a unit. Index its sorted keys once per
+    // snapshot or filter, without retaining any variable payloads.
+    fn visible_names(&mut self, variables: &BTreeMap<String, Array>) -> Arc<[String]> {
+        if self.indexed_filter != self.filter || self.indexed_count != variables.len() {
+            self.visible_names = None;
+            self.indexed_filter.clone_from(&self.filter);
+            self.indexed_count = variables.len();
+        }
+        let needle = self.filter.as_bytes();
+        self.visible_names
+            .get_or_insert_with(|| {
+                variables
+                    .keys()
+                    .filter(|name| {
+                        needle.is_empty()
+                            || name
+                                .as_bytes()
+                                .windows(needle.len())
+                                .any(|w| w.eq_ignore_ascii_case(needle))
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .clone()
+    }
+
     fn navigate(
         &mut self,
-        visible: &[&str],
+        visible: &[String],
         key: egui::Key,
         modifiers: egui::Modifiers,
         page: usize,
@@ -72,7 +104,7 @@ impl Tools {
         let current = self
             .cursor
             .as_deref()
-            .and_then(|n| visible.iter().position(|v| *v == n));
+            .and_then(|n| visible.binary_search_by(|v| v.as_str().cmp(n)).ok());
         let last = visible.len() - 1;
         let index = match key {
             egui::Key::Home => 0,
@@ -83,7 +115,7 @@ impl Tools {
             egui::Key::PageDown => current.map_or(0, |i| i.saturating_add(page).min(last)),
             _ => return None,
         };
-        let name = visible[index];
+        let name = visible[index].as_str();
         if !modifiers.ctrl || modifiers.shift {
             self.select(name, visible, modifiers);
         }
@@ -91,20 +123,23 @@ impl Tools {
         Some(index)
     }
 
-    pub fn select(&mut self, name: &str, visible: &[&str], modifiers: egui::Modifiers) {
+    pub fn select(&mut self, name: &str, visible: &[impl AsRef<str>], modifiers: egui::Modifiers) {
         self.cursor = Some(name.into());
         if modifiers.shift
             && let Some(anchor) = self.anchor.as_deref()
             && let (Some(a), Some(b)) = (
-                visible.iter().position(|n| *n == anchor),
-                visible.iter().position(|n| *n == name),
+                visible.binary_search_by(|n| n.as_ref().cmp(anchor)).ok(),
+                visible.binary_search_by(|n| n.as_ref().cmp(name)).ok(),
             )
         {
             if !modifiers.ctrl {
                 self.names.clear();
             }
-            self.names
-                .extend(visible[a.min(b)..=a.max(b)].iter().map(|n| n.to_string()));
+            self.names.extend(
+                visible[a.min(b)..=a.max(b)]
+                    .iter()
+                    .map(|n| n.as_ref().to_owned()),
+            );
         } else if modifiers.ctrl {
             if !self.names.remove(name) {
                 self.names.insert(name.into());
@@ -192,8 +227,11 @@ impl Workspace {
         change: Option<Change>,
         error: Option<&String>,
     ) {
+        // Even a same-length snapshot can replace or rename keys.
+        self.workspace_tools.visible_names = None;
         if let Some(change) = change {
             if let Change::Renamed(from, to) = change {
+                self.numeric_editor.rename_history(&from, &to);
                 if self.workspace_tools.cursor.as_ref() == Some(&from) {
                     self.workspace_tools.cursor = Some(to.clone());
                 }
@@ -217,6 +255,7 @@ impl Workspace {
             dialog.submitting = false;
             dialog.error = error.cloned();
         }
+        self.numeric_editor.forget_deleted_history(&self.variables);
         self.workspace_tools
             .names
             .retain(|n| self.variables.contains_key(n));
@@ -282,13 +321,25 @@ impl Workspace {
         ui: &mut egui::Ui,
         width: f32,
     ) -> egui::Response {
-        let focus_area = ui.add(
-            egui::TextEdit::singleline(&mut self.workspace_tools.filter)
-                .desired_width(width)
-                .char_limit(63)
-                .hint_text(RichText::new("Filter…").color(tokens::palette(ui.ctx()).text_disabled)),
-        );
+        let can_enter =
+            !self.debug_ui.paused && !self.busy && !self.file_action_pending() && ui.is_enabled();
+        let mut field = egui::TextEdit::singleline(&mut self.workspace_tools.filter)
+            .desired_width(width)
+            .char_limit(63)
+            .hint_text(RichText::new("Filter…").color(tokens::palette(ui.ctx()).text_disabled));
+        if can_enter {
+            // Keep focus in the field when the query has no matches.
+            field = field.return_key(None);
+        }
+        let focus_area = ui.add(field);
         focus_areas::register(ui, &focus_area, focus_areas::Area::Workspace);
+        self.workspace_tools.enter_results = can_enter
+            && focus_area.has_focus()
+            && ui.input_mut(|i| {
+                i.modifiers.is_none()
+                    && (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+                        || i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+            });
         focus_area
     }
     pub(super) fn debug_variables_ui_bounded(&mut self, ui: &mut egui::Ui, height: f32) {
@@ -371,19 +422,9 @@ impl Workspace {
                 }
             });
         }
-        let needle = self.workspace_tools.filter.as_bytes();
-        let visible: Vec<&str> = self
-            .variables
-            .keys()
-            .filter(|name| {
-                needle.is_empty()
-                    || name
-                        .as_bytes()
-                        .windows(needle.len())
-                        .any(|w| w.eq_ignore_ascii_case(needle))
-            })
-            .map(String::as_str)
-            .collect();
+        let enter_results = std::mem::take(&mut self.workspace_tools.enter_results);
+        let filter_changed = self.workspace_tools.filter != self.workspace_tools.indexed_filter;
+        let visible = self.workspace_tools.visible_names(&self.variables);
         let mut command = None;
         if self.variables.is_empty() {
             // No header, list or counter: one centred hint in the pane space.
@@ -403,6 +444,14 @@ impl Workspace {
         row_layout.header(ui);
         let counter = !self.workspace_tools.filter.is_empty();
         let row_height = row_layout.height;
+        // Use this frame's available height for both paging and reveal. The
+        // previous viewport may be taller after a resize or a filter change.
+        let counter_height = if counter {
+            ui.text_style_height(&egui::TextStyle::Body) + item_spacing
+        } else {
+            0.
+        };
+        let list_height = (height - (ui.cursor().top() - start) - counter_height).max(row_height);
         let stride = row_height + ui.spacing().item_spacing.y;
         let old_stride = self.workspace_tools.row_stride;
         let resized_offset = (old_stride > 0. && (old_stride - stride).abs() > 0.01)
@@ -412,7 +461,12 @@ impl Workspace {
             .workspace_tools
             .focus
             .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
-        let navigation = if focused && !self.busy && !self.file_action_pending() {
+        let navigation = if enter_results {
+            if !visible.is_empty() && self.workspace_tools.filter.is_empty() {
+                self.workspace_tools.filter_open = false;
+            }
+            Some((egui::Key::Home, egui::Modifiers::NONE))
+        } else if focused && !self.busy && !self.file_action_pending() {
             ui.input_mut(|i| {
                 let index = i.events.iter().position(|event| matches!(event,
                     egui::Event::Key { key: egui::Key::ArrowUp | egui::Key::ArrowDown |
@@ -434,14 +488,12 @@ impl Workspace {
             ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             if key == egui::Key::Enter {
                 if let Some(name) = &self.workspace_tools.cursor
-                    && visible.contains(&name.as_str())
+                    && visible.binary_search(name).is_ok()
                 {
                     command = Some((0, name.clone()));
                 }
             } else {
-                let page = (self.workspace_tools.viewport_height / stride)
-                    .floor()
-                    .max(1.) as usize;
+                let page = (list_height / stride).floor().max(1.) as usize;
                 target = self
                     .workspace_tools
                     .navigate(&visible, key, modifiers, page);
@@ -455,19 +507,11 @@ impl Workspace {
             // Keep one real row usable without forcing a 64px inner viewport
             // that can exceed the enclosing metadata body's actual clip.
             .min_scrolled_height(row_height)
-            // Relative consumed height is stable when the enclosing pane scrolls.
-            // Reserve the counter, then use all remaining finite pane space.
-            .max_height(
-                (height
-                    - (ui.cursor().top() - start)
-                    - if counter {
-                        ui.text_style_height(&egui::TextStyle::Body) + item_spacing
-                    } else {
-                        0.
-                    })
-                .max(row_height),
-            );
-        if let Some(offset) = resized_offset {
+            .max_height(list_height);
+        if filter_changed {
+            scroll = scroll.vertical_scroll_offset(0.);
+            self.workspace_tools.scroll_offset = 0.;
+        } else if let Some(offset) = resized_offset {
             scroll = scroll.vertical_scroll_offset(offset);
             self.workspace_tools.scroll_offset = offset;
         }
@@ -475,11 +519,10 @@ impl Workspace {
             let top = index as f32 * stride;
             let bottom = top + row_height;
             let offset = self.workspace_tools.scroll_offset;
-            let height = self.workspace_tools.viewport_height.max(row_height);
             scroll = scroll.vertical_scroll_offset(if top < offset {
                 top
-            } else if bottom > offset + height {
-                bottom - height
+            } else if bottom > offset + list_height {
+                bottom - list_height
             } else {
                 offset
             });
@@ -487,13 +530,16 @@ impl Workspace {
         let mut reveal = None;
         let output = scroll.show_rows_themed(ui, row_height, visible.len(), |ui, range| {
             for index in range {
-                let name = visible[index];
+                let name = visible[index].as_str();
                 let value = &self.variables[name];
                 let selected = self.workspace_tools.names.contains(name)
                     || (self.workspace_tools.names.is_empty()
                         && self.selected.as_deref() == Some(name));
                 let response = ui
-                    .push_id(name, |ui| row_layout.row(ui, name, value, selected))
+                    .push_id(name, |ui| {
+                        let object = self.object_classes.get(name).map(String::as_str);
+                        row_layout.row(ui, name, value, object, selected)
+                    })
                     .inner;
                 if target == Some(index) {
                     reveal = Some(response.rect);
@@ -562,7 +608,10 @@ impl Workspace {
             ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
         }
         self.workspace_tools.scroll_offset = output.state.offset.y;
-        self.workspace_tools.viewport_height = output.inner_rect.height();
+        #[cfg(test)]
+        {
+            self.workspace_tools.viewport_height = output.inner_rect.height();
+        }
         ui.spacing_mut().item_spacing.y = item_spacing;
         // The card header shows the total; a filtered list shows its share.
         if counter {
@@ -579,7 +628,7 @@ impl Workspace {
         let mut keyboard_action = None;
         if focused && !self.busy && !self.file_action_pending() {
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::A)) {
-                self.workspace_tools.names = visible.iter().map(|n| n.to_string()).collect();
+                self.workspace_tools.names = visible.iter().cloned().collect();
                 self.selected = self.workspace_tools.names.first().cloned();
             }
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2)) {
@@ -589,7 +638,6 @@ impl Workspace {
                 keyboard_action = Some(false);
             }
         }
-        drop(visible);
         if let Some(rename) = keyboard_action {
             self.begin_workspace_action(rename, false);
         }
@@ -633,6 +681,8 @@ impl Workspace {
                     !dialog.submitting,
                     egui::TextEdit::singleline(&mut dialog.name)
                         .id(egui::Id::new("workspace_rename_input"))
+                        // Keep focus when validation rejects the proposed name.
+                        .return_key(None)
                         .char_limit(63),
                 );
                 if dialog.focus {
@@ -647,6 +697,24 @@ impl Workspace {
                         state.store(ctx, input.id);
                     }
                     dialog.focus = false;
+                } else if input.enabled() && input.has_focus() {
+                    // consume_key also matches Shift/Alt. Only plain Enter
+                    // in the name field is equivalent to pressing Rename.
+                    ui.input_mut(|i| {
+                        i.events.retain(|event| {
+                            let enter = matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::Enter,
+                                    pressed: true,
+                                    modifiers: egui::Modifiers::NONE,
+                                    ..
+                                }
+                            );
+                            submit |= enter;
+                            !enter
+                        });
+                    });
                 }
                 ui.small("Scripts and figure labels keep their existing text.");
             } else {
@@ -673,7 +741,7 @@ impl Workspace {
                 ui.colored_label(tokens::palette(ui.ctx()).error, error);
             }
             ui.horizontal(|ui| {
-                submit = ui
+                submit |= ui
                     .add_enabled(
                         !dialog.submitting,
                         egui::Button::new(if dialog.rename {
@@ -725,6 +793,74 @@ impl Workspace {
 #[cfg(test)]
 #[path = "workspace_row_tests.rs"]
 mod row_tests;
+
+#[test]
+fn workspace_rename_enter_requires_focus_and_validates_before_submitting() {
+    fn finish(app: &mut Workspace) {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.busy && Instant::now() < deadline {
+            app.receive();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!app.busy, "{}", app.status);
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = Workspace::with_context(ctx.clone(), true);
+    app.run("alpha=1;existing=2;".into());
+    finish(&mut app);
+    let original = app.variables["alpha"].clone();
+    app.selected = Some("alpha".into());
+    app.begin_workspace_action(true, false);
+    let field = egui::Id::new("workspace_rename_input");
+    let frame = |app: &mut Workspace, events| {
+        let _ = crate::headless::run(
+            &ctx,
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |_| app.workspace_action_ui(&ctx),
+        );
+    };
+    let enter = |modifiers| {
+        [true, false]
+            .map(|pressed| egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            })
+            .to_vec()
+    };
+    for _ in 0..3 {
+        frame(&mut app, vec![]);
+    }
+    for name in ["1bad", "existing"] {
+        let dialog = app.workspace_tools.dialog.as_mut().unwrap();
+        dialog.name = name.into();
+        dialog.error = None;
+        frame(&mut app, enter(egui::Modifiers::NONE));
+        assert!(app.workspace_tools.dialog.as_ref().unwrap().error.is_some());
+        assert!(ctx.memory(|m| m.has_focus(field)));
+        assert!(!app.busy);
+    }
+    app.workspace_tools.dialog.as_mut().unwrap().name = "renamed".into();
+    frame(&mut app, enter(egui::Modifiers::SHIFT));
+    assert!(!app.busy);
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new("other_control")));
+    frame(&mut app, enter(egui::Modifiers::NONE));
+    assert!(!app.busy);
+    ctx.memory_mut(|m| m.request_focus(field));
+    frame(&mut app, enter(egui::Modifiers::NONE));
+    assert!(app.busy);
+    finish(&mut app);
+    assert!(app.workspace_tools.dialog.is_none());
+    assert!(!app.variables.contains_key("alpha"));
+    assert!(original.same_snapshot(&app.variables["renamed"]));
+}
 
 // A single footer gesture retains only bounded metadata and shared immutable storage.
 struct CsvAction {
@@ -830,7 +966,7 @@ impl Workspace {
             self.workspace_tools.csv_picker_calls += 1;
             return picker(self);
         }
-        rfd::FileDialog::new()
+        crate::file_dialogs::FileDialog::new()
             .add_filter("CSV", &["csv"])
             .set_file_name("data.csv")
             .save_file()

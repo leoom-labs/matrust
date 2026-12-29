@@ -58,12 +58,28 @@ impl FigureFileEvent {
     }
 }
 
+/// Adds a saved file. A script may write any number of files, so only the first
+/// one (which a new figure keeps as its own) and the latest ones stay.
+fn record_saved(events: &mut Vec<FigureFileEvent>, event: FigureFileEvent) {
+    const KEPT: usize = 16;
+    if let Some(same) = events.iter_mut().find(|e| e.path == event.path) {
+        *same = event;
+        return;
+    }
+    if events.len() >= KEPT {
+        events.remove(1);
+    }
+    events.push(event);
+}
+
 impl Engine {
     /// Drain successful file operations from the last script, including work
-    /// completed before a later error. One event per live figure; no retained samples.
+    /// completed before a later error. One event per file of a live figure, the
+    /// first and the latest ones; no retained samples.
     pub fn take_figure_file_events(&mut self) -> Vec<FigureFileEvent> {
         std::mem::take(&mut self.figure_file_events)
             .into_values()
+            .flatten()
             .collect()
     }
 
@@ -125,8 +141,8 @@ impl Engine {
                 return Err("Unexpected figure save conflict".into());
             };
             let stamp = SnapshotStamp::new(figure);
-            self.figure_file_events.insert(
-                id,
+            record_saved(
+                self.figure_file_events.entry(id).or_default(),
                 FigureFileEvent {
                     id,
                     path,
@@ -156,13 +172,13 @@ impl Engine {
             self.figure = Some(figure);
             self.figure_file_events.insert(
                 id,
-                FigureFileEvent {
+                vec![FigureFileEvent {
                     id,
                     path,
                     version,
                     opened: true,
                     stamp,
-                },
+                }],
             );
             Ok(Value::Container(result.into()))
         }

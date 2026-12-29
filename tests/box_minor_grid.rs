@@ -36,9 +36,9 @@ fn minor_paths(svg: &str) -> (usize, usize) {
     }
     counts
 }
-/// The element that draws the 2-D axes frame (just before the clipped data group).
+/// The element that draws the 2-D axes frame (just before the data group).
 fn frame(svg: &str) -> &str {
-    let end = svg.find("<g clip-path").unwrap();
+    let end = svg.find("><g>").unwrap() + 1;
     let start = svg[..end].rfind("</g>").unwrap() + 4;
     &svg[start..end]
 }
@@ -167,18 +167,18 @@ fn svg_box_off_draws_left_and_bottom_lines_and_default_output_is_unchanged() {
 
 #[test]
 fn svg_minor_grid_draws_dotted_thin_lines_at_four_per_major_interval() {
-    // xlim [0 10]: majors every 2 (6 ticks), minor every 0.4 -> 26 - 6 = 20.
-    // ylim [0 1]: majors every 0.2 (6 ticks), minor every 0.04 -> 20.
+    // xlim [0 10]: majors every 1 (11 ticks), minor every 0.2 -> 51 - 11 = 40.
+    // ylim [0 1]: majors every 0.1 (11 ticks), minor every 0.02 -> 40.
     let mut e = run("plot([0 10],[0 1]); xlim([0 10]); ylim([0 1]);");
     assert_eq!(minor_paths(&e.figure.as_ref().unwrap().svg()), (0, 0));
     e.execute("set(gca,'XMinorGrid','on');").unwrap();
-    assert_eq!(minor_paths(&e.figure.as_ref().unwrap().svg()), (20, 0));
+    assert_eq!(minor_paths(&e.figure.as_ref().unwrap().svg()), (40, 0));
     e.execute("set(gca,'XMinorGrid','off','YMinorGrid','on');")
         .unwrap();
-    assert_eq!(minor_paths(&e.figure.as_ref().unwrap().svg()), (0, 20));
+    assert_eq!(minor_paths(&e.figure.as_ref().unwrap().svg()), (0, 40));
     e.execute("grid on; set(gca,'XMinorGrid','on');").unwrap();
     let svg = e.figure.as_ref().unwrap().svg();
-    assert_eq!(minor_paths(&svg), (20, 20));
+    assert_eq!(minor_paths(&svg), (40, 40));
     // Major lines stay solid and full width.
     let solid = svg
         .split("<path d=\"")
@@ -186,7 +186,7 @@ fn svg_minor_grid_draws_dotted_thin_lines_at_four_per_major_interval() {
         .map(|p| p.split('>').next().unwrap())
         .filter(|t| t.contains("stroke=\"#262626\"") && !t.contains("dasharray"))
         .count();
-    assert_eq!(solid, 12);
+    assert_eq!(solid, 22);
     e.execute("grid off;").unwrap();
     assert_eq!(minor_paths(&e.figure.as_ref().unwrap().svg()), (0, 0));
 }

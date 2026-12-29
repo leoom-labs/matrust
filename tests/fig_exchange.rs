@@ -283,7 +283,7 @@ fn mixed_volume_and_styled_subplot_preserve_both_on_native_reopen() {
     std::fs::write(&fig_path, b"known-prior-fig").unwrap();
     let err = e.execute("savefig('prior.fig');").unwrap_err();
     assert!(
-        err.contains("volshow objects are saved only in .mrfig"),
+        err.contains(".fig files cannot hold volshow objects; save as .mrfig"),
         "{err}"
     );
     assert_eq!(std::fs::read(&fig_path).unwrap(), b"known-prior-fig");

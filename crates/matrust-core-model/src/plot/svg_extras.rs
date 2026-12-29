@@ -13,6 +13,35 @@ const BAR_GAP: f64 = 16.;
 const BAR_LABELS: f64 = 64.;
 const BAR_BOTTOM: f64 = 64.;
 
+/// The label of a constant line: one text, or one `tspan` per line, placed so
+/// that the whole block keeps the vertical alignment.
+fn label_lines(label: &str, x: f64, align: ConstantLineVAlign) -> String {
+    if !label.contains('\n') {
+        return escape(label);
+    }
+    let above = (label.split('\n').count() - 1) as f64
+        * match align {
+            ConstantLineVAlign::Top => 0.,
+            ConstantLineVAlign::Middle => 0.5,
+            ConstantLineVAlign::Bottom => 1.,
+        };
+    let mut block = String::new();
+    let mut step = -1.2 * above;
+    for line in label.split('\n') {
+        // An empty line has no letters to carry the step, so the next one does.
+        if !line.is_empty() {
+            let _ = write!(
+                block,
+                "<tspan x=\"{x:.2}\" dy=\"{step}em\">{}</tspan>",
+                escape(line)
+            );
+            step = 0.;
+        }
+        step += 1.2;
+    }
+    block
+}
+
 fn percent(rgb: [f64; 3]) -> String {
     color_hex(rgb.map(|v| (v.clamp(0., 1.) * 255.).round() as u8))
 }
@@ -229,7 +258,7 @@ pub(super) fn draw(
                         let _ = write!(
                             svg,
                             "<text x=\"{tx:.2}\" y=\"{ty:.2}\" fill=\"{stroke}\" font-size=\"12\" text-anchor=\"{anchor}\" dominant-baseline=\"{baseline}\">{}</text>",
-                            escape(&line.label)
+                            label_lines(&line.label, tx, line.label_v_align)
                         );
                     }
                 }
@@ -256,7 +285,7 @@ pub(super) fn draw(
                         let _ = write!(
                             svg,
                             "<text x=\"{tx:.2}\" y=\"{ty:.2}\" fill=\"{stroke}\" font-size=\"12\" text-anchor=\"{anchor}\" dominant-baseline=\"{baseline}\">{}</text>",
-                            escape(&line.label)
+                            label_lines(&line.label, tx, line.label_v_align)
                         );
                     }
                 }

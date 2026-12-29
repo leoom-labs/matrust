@@ -8,7 +8,7 @@
 //! every evaluation: the progress chart shows the best point after each
 //! function evaluation and the map shows where the solver went.
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, short, unused_name};
-use eframe::egui;
+use crate::egui;
 use matrust::Array;
 
 // ---------------------------------------------------------------------------
@@ -1347,6 +1347,9 @@ pub struct Optimize {
     pub log_scale: bool,
     /// Last good result; errors keep it on screen.
     pub result: Option<Solution>,
+    /// The inputs of that result. A Run that is refused or fails applies new
+    /// inputs and leaves the old result.
+    solved: Option<Spec>,
     /// Workspace variables the applied script reads (from `prepare`).
     inputs: Vec<String>,
     /// Solver, problem and constraints of the applied script (from `prepare`).
@@ -1365,6 +1368,7 @@ impl Default for Optimize {
             view: View::Progress,
             log_scale: true,
             result: None,
+            solved: None,
             inputs: Vec::new(),
             planned: None,
         }
@@ -2248,6 +2252,7 @@ impl App for Optimize {
             self.view = View::Progress;
         }
         self.result = Some(solution);
+        self.solved = self.applied.clone();
         Ok(())
     }
     fn inputs_ui(&mut self, ui: &mut egui::Ui, ws: &Snapshot) {
@@ -2272,8 +2277,7 @@ impl App for Optimize {
                 View::Fit => self.result.as_ref().is_some_and(|r| r.fit.is_some()),
             })
             .collect();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(crate::tokens::XS, crate::tokens::XS);
+        super::tab_row(ui, |ui| {
             for view in &views {
                 let tab = crate::tokens::tab(ui, self.view == *view, view.label());
                 if *view == View::Progress {
@@ -2372,7 +2376,12 @@ impl App for Optimize {
                     .show(ui, |ui| {
                         for (name, vals) in &r.lambda {
                             ui.label(egui::RichText::new(*name).color(p.text_muted));
-                            ui.label(egui::RichText::new(vector_text(vals)).color(p.text));
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(vector_text(vals)).color(p.text),
+                                )
+                                .wrap(),
+                            );
                             ui.end_row();
                         }
                     });
@@ -2410,9 +2419,12 @@ impl App for Optimize {
             r.exitflag as i64
         );
         if let Some(k) = r.iterations {
-            text.push_str(&format!(" · {} iterations", k as i64));
+            text.push_str(&format!(" · {}", super::count(k as usize, "iteration")));
         }
         Some(text)
+    }
+    fn reached(&self) -> bool {
+        self.result.as_ref().is_none_or(|r| r.exitflag > 0.)
     }
 }
 
@@ -2444,20 +2456,24 @@ impl Optimize {
                 self.stop();
             }
         });
+        // Always one line: a note that comes and goes would move the fields
+        // under it while the user is typing in them.
         let note = if self.running && self.applied.is_some() {
-            Some("Solving… Stop cancels.")
+            "Solving… Stop cancels."
         } else if self.stopped {
-            Some("Stopped. Press Run to solve again.")
+            "Stopped. Press Run to solve again."
         } else if self.applied.is_none() {
-            Some("Press Run to solve.")
+            "Press Run to solve."
         } else if self.applied.as_ref() != Some(&self.spec) {
-            Some("The inputs changed since the last run.")
+            "Inputs changed since the last run."
+        } else if self.solved == self.applied {
+            "The result belongs to these inputs."
+        } else if self.result.is_some() {
+            "The result is from earlier inputs."
         } else {
-            None
+            "No result: the status line says why."
         };
-        if let Some(note) = note {
-            crate::tokens::helper(ui, note);
-        }
+        crate::tokens::helper(ui, note);
     }
 }
 
@@ -2569,19 +2585,40 @@ fn handle_variables(ws: &Snapshot) -> Vec<String> {
         .collect()
 }
 
+/// What is wrong with a finished text. A half-typed one is no mistake yet, and
+/// its message would move the panel under the field.
+fn mistake(ui: &mut egui::Ui, typing: bool, text: &str, what: &str) {
+    let found = if typing {
+        Ok(())
+    } else {
+        check_text(text, what).map(|_| ())
+    };
+    let prefix = format!("Optimize: {what}: ");
+    super::expression_message(
+        ui,
+        found.map_err(|e| e.strip_prefix(&prefix).unwrap_or(&e).to_owned()),
+    );
+}
+
 /// A typed value or a workspace variable, with a variable picker.
 fn data_field(ui: &mut egui::Ui, spec: &mut Spec, slot: Slot, hint: &str, ws: &Snapshot) {
     let p = crate::tokens::palette(ui.ctx());
     let variables = numeric_variables(ws);
     field(ui, slot.label(), |ui| {
         let text = &mut spec.data[slot.index()];
+        let mut typing = false;
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - 32.).max(60.);
-            ui.add(
+            // The picker is a combo box without text: its icon and margins.
+            let s = ui.spacing();
+            let picker = s.icon_spacing + s.icon_width + 2. * s.button_padding.x;
+            let width = (ui.available_width() - picker - s.item_spacing.x).max(60.);
+            let edit = ui.add(
                 crate::tokens::input(egui::TextEdit::singleline(text).char_limit(4000))
+                    .id_salt(("optimize_data", slot.base()))
                     .hint_text(hint)
                     .desired_width(width),
             );
+            typing = edit.has_focus();
             egui::ComboBox::from_id_salt(("optimize_pick", slot.base()))
                 .width(20.)
                 .selected_text("")
@@ -2603,13 +2640,15 @@ fn data_field(ui: &mut egui::Ui, spec: &mut Spec, slot: Slot, hint: &str, ws: &S
         });
         let resolved = Data::resolve(text, ws);
         if let Data::Expression(expression) = &resolved {
-            super::expression_message(ui, check_text(expression, slot.label()).map(|_| ()));
+            mistake(ui, typing, expression, slot.label());
         }
         let note = match (&resolved, resolved.size(ws)) {
             (Data::Variable(name), Some((r, c))) => {
                 Some(format!("Workspace variable {name}, {r}×{c}"))
             }
             (Data::Literal { .. }, Some((r, c))) => Some(format!("Typed, {r}×{c}")),
+            // Also while a value is half typed, so the fields below stay put.
+            (Data::Expression(_), _) => Some("Expression, worked out by Run".to_owned()),
             _ => None,
         };
         if let Some(note) = note {
@@ -2641,16 +2680,14 @@ fn function_ui(
     match f.source {
         Source::Expression => {
             field(ui, expression_label, |ui| {
-                ui.add(
+                let edit = ui.add(
                     crate::tokens::input(
                         egui::TextEdit::singleline(&mut f.expression).char_limit(4000),
                     )
+                    .id_salt((id, "expression"))
                     .desired_width(width),
                 );
-                super::expression_message(
-                    ui,
-                    check_text(&f.expression, expression_label).map(|_| ()),
-                );
+                mistake(ui, edit.has_focus(), &f.expression, expression_label);
                 crate::tokens::helper(ui, help);
             });
         }
@@ -2684,6 +2721,7 @@ fn function_ui(
             field(ui, "Function name", |ui| {
                 ui.add(
                     crate::tokens::input(egui::TextEdit::singleline(&mut f.file).char_limit(63))
+                        .id_salt((id, "file"))
                         .hint_text("myfun")
                         .desired_width(width),
                 );
@@ -2740,6 +2778,7 @@ fn data_ui(ui: &mut egui::Ui, spec: &mut Spec, solver: Solver, ws: &Snapshot) {
         field(ui, "Number of variables", |ui| {
             ui.add(
                 crate::tokens::input(egui::TextEdit::singleline(&mut spec.nvars).char_limit(8))
+                    .id_salt("optimize_nvars")
                     .hint_text("from x0")
                     .desired_width(ui.available_width()),
             );
@@ -2795,13 +2834,14 @@ fn data_ui(ui: &mut egui::Ui, spec: &mut Spec, solver: Solver, ws: &Snapshot) {
         if spec.nonlcon.source == Source::Expression {
             let width = ui.available_width();
             field(ui, "ceq(x) = 0 where ceq(x) =", |ui| {
-                ui.add(
+                let edit = ui.add(
                     crate::tokens::input(
                         egui::TextEdit::singleline(&mut spec.ceq).char_limit(4000),
                     )
+                    .id_salt("optimize_ceq")
                     .desired_width(width),
                 );
-                super::expression_message(ui, check_text(&spec.ceq, "ceq(x)").map(|_| ()));
+                mistake(ui, edit.has_focus(), &spec.ceq, "ceq(x)");
             });
         } else {
             crate::tokens::helper(ui, "The function returns [c, ceq].");
@@ -2811,6 +2851,7 @@ fn data_ui(ui: &mut egui::Ui, spec: &mut Spec, solver: Solver, ws: &Snapshot) {
         field(ui, "Random seed", |ui| {
             ui.add(
                 crate::tokens::input(egui::TextEdit::singleline(&mut spec.seed).char_limit(10))
+                    .id_salt("optimize_seed")
                     .desired_width(ui.available_width()),
             );
             crate::tokens::helper(ui, "The script seeds rng so a rerun gives the same result.");
@@ -2918,7 +2959,7 @@ fn options_ui(ui: &mut egui::Ui, spec: &mut Spec, solver: Solver, ws: &Snapshot)
 // Main view
 
 fn chart<'a>(id: &str, height: f32, (x_label, y_label): (&str, &str)) -> egui_plot::Plot<'a> {
-    egui_plot::Plot::new(id.to_owned())
+    crate::response_plot::new_plot(id.to_owned())
         .height(height)
         .allow_scroll(false)
         .allow_drag(false)
@@ -2929,6 +2970,8 @@ fn chart<'a>(id: &str, height: f32, (x_label, y_label): (&str, &str)) -> egui_pl
         .auto_bounds(egui::Vec2b::TRUE)
         .x_axis_label(x_label.to_owned())
         .y_axis_label(y_label.to_owned())
+        .x_axis_formatter(|mark, _| super::tick(mark))
+        .y_axis_formatter(|mark, _| super::tick(mark))
         .show_background(false)
 }
 fn color(k: usize) -> egui::Color32 {
@@ -2986,7 +3029,7 @@ fn progress_ui(ui: &mut egui::Ui, result: &Solution, log_scale: &mut bool, heigh
     };
     let mut plot = chart("optimize_progress", top, ("Function evaluations", what));
     if log {
-        plot = plot.y_axis_formatter(|mark, _| short(10_f64.powf(mark.value)));
+        plot = crate::response_plot::log_y(plot);
     }
     plot.show(ui, |plot_ui| {
         plot_ui.line(
@@ -3054,7 +3097,7 @@ fn map_ui(ui: &mut egui::Ui, result: &Solution, map: &Map, height: f32) {
     if !map.two_d() {
         crate::tokens::helper(
             ui,
-            "The function over a range around the start; dots: the best points found, ring: the solution.",
+            "The function over a range around the start; dots: the best points found, dashed line: the solution.",
         );
         let curve: Vec<[f64; 2]> = map
             .x
@@ -3102,7 +3145,8 @@ fn map_ui(ui: &mut egui::Ui, result: &Solution, map: &Map, height: f32) {
                 plot_ui.vline(
                     egui_plot::VLine::new("Solution", x)
                         .color(path_ink)
-                        .width(1.),
+                        .style(egui_plot::LineStyle::dashed_loose())
+                        .width(2.),
                 );
             }
         });

@@ -606,23 +606,41 @@ fn reverse_rebin(
     let ax: Vec<f64> = (0..na + 2 * pad)
         .map(|i| (i as f64 - pad as f64) * step)
         .collect();
-    for (j, &beta) in rot.iter().enumerate() {
+    // A sensor's interpolated projections depend only on the half-turn
+    // parity. Group the angular queries by parity and prepare each lane once.
+    // Scratch stays linear in the axes, within the budget above.
+    let mut indices = Vec::with_capacity(rot.len());
+    let mut queries = Vec::with_capacity(rot.len());
+    let mut lane = Vec::with_capacity(ax.len());
+    for (i, &s) in pos.iter().enumerate() {
         e.check_cancel()?;
-        for (i, &s) in pos.iter().enumerate() {
-            let g = if o.line {
-                (s / d).atan()
-            } else {
-                s.to_radians()
-            };
-            let t = d * g.sin();
-            let raw = beta + g.to_degrees();
-            let mut a = raw.rem_euclid(span);
-            if a >= span - 1e-11 {
-                a = 0.;
+        let g = if o.line {
+            (s / d).atan()
+        } else {
+            s.to_radians()
+        };
+        let t = d * g.sin();
+        for flip in [false, true] {
+            if flip && o.cycle {
+                break;
             }
-            let flip = !o.cycle && (raw / 180.).floor().rem_euclid(2.) >= 1.;
-            let mut lane = Vec::with_capacity(na + 2 * pad);
-            for k in 0..na + 2 * pad {
+            indices.clear();
+            queries.clear();
+            for (j, &beta) in rot.iter().enumerate() {
+                poll(e, j)?;
+                let raw = beta + g.to_degrees();
+                let reversed = !o.cycle && (raw / 180.).floor().rem_euclid(2.) >= 1.;
+                if reversed == flip {
+                    let a = raw.rem_euclid(span);
+                    indices.push(j);
+                    queries.push(if a >= span - 1e-11 { 0. } else { a });
+                }
+            }
+            if queries.is_empty() {
+                continue;
+            }
+            lane.clear();
+            for k in 0..ax.len() {
                 let index = k as isize - pad as isize;
                 let turn = index.div_euclid(na as isize);
                 let col = index.rem_euclid(na as isize) as usize;
@@ -637,7 +655,11 @@ fn reverse_rebin(
                 )?[0];
                 lane.push(if val.is_finite() { val } else { 0. });
             }
-            out[j * nf + i] = interpolate(e, &ax, &lane, &[a], o.method)?[0];
+            let values = interpolate(e, &ax, &lane, &queries, o.method)?;
+            for (k, (&j, value)) in indices.iter().zip(values).enumerate() {
+                poll(e, k)?;
+                out[j * nf + i] = value;
+            }
         }
     }
     Ok((Matrix::from_column_vec(nf, rot.len(), out)?, pos, rot))

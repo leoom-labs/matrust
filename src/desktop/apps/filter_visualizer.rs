@@ -6,8 +6,8 @@
 //! draws and the Output column's flags from the script's variables and the
 //! filters' coefficients. Rust validates the inputs and draws.
 use super::{App, AppKind, Outputs, Snapshot, field, number, short, unused_name};
-use crate::response_plot::{self, Roots, Series};
-use eframe::egui;
+use crate::egui;
+use crate::response_plot::{self, Chart, Roots, Series, YAxis};
 use matrust::Array;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
@@ -112,6 +112,9 @@ impl View {
     }
     fn has_phase(self) -> bool {
         matches!(self, Self::Phase | Self::MagnitudePhase)
+    }
+    fn has_delay(self) -> bool {
+        matches!(self, Self::GroupDelay | Self::PhaseDelay)
     }
     /// The arrays the view computes per filter, in export order.
     pub fn parts(self) -> &'static [Part] {
@@ -227,6 +230,19 @@ impl Filter {
             gain: String::new(),
             fs: String::new(),
             pending: None,
+        }
+    }
+    /// What is still to be chosen before the filter can be analysed: a next
+    /// step, not a mistake.
+    fn waiting(&self) -> Option<&'static str> {
+        match self.form {
+            Form::Tf if self.b.is_empty() || self.a.is_empty() => {
+                Some("Choose b and a to draw this filter.")
+            }
+            Form::Fir if self.b.is_empty() => Some("Choose b to draw this filter."),
+            Form::Sos if self.sos.is_empty() => Some("Choose sos to draw this filter."),
+            Form::Object => Some("Read its coefficients to draw this filter."),
+            _ => None,
         }
     }
     /// The sample rate, None when normalised.
@@ -463,11 +479,12 @@ impl Source {
 }
 
 /// Functions the script calls: a variable of that name would shadow them.
-const SCRIPT_FUNCTIONS: [&str; 41] = [
+const SCRIPT_FUNCTIONS: [&str; 45] = [
     "freqz", "phasez", "grpdelay", "impz", "stepz", "tf2zp", "sos2zp", "angle", "rad2deg", "abs",
     "log10", "plot", "semilogx", "stem", "subplot", "figure", "hold", "grid", "xlabel", "ylabel",
     "title", "legend", "axis", "real", "imag", "cos", "sin", "linspace", "zeros", "numel", "pi",
-    "isequal", "size", "error", "text", "sprintf", "mean", "sum", "max", "true", "isa",
+    "isequal", "size", "error", "text", "sprintf", "mean", "sum", "max", "true", "isa", "isstable",
+    "round", "min", "clear",
 ];
 
 fn variable(name: &str, what: &str) -> Result<(), String> {
@@ -667,21 +684,27 @@ impl Shown {
             (false, true) => format!("f = {} Hz", short(x)),
             (false, false) => format!("f = {} (Nyquist = 1)", short(x)),
         };
-        let unit = |label: &str| match label {
-            "Magnitude (dB)" => " dB",
-            "Phase (degrees)" => "\u{b0}",
-            "Phase (rad)" => " rad",
-            "Group delay (samples)" | "Phase delay (samples)" => " samples",
-            _ => "",
+        let value = |v: f64, label: &str| {
+            if v.is_nan() {
+                return "n/a".to_owned();
+            }
+            let unit = match label {
+                "Magnitude (dB)" => " dB",
+                "Phase (degrees)" => "\u{b0}",
+                "Phase (rad)" => " rad",
+                "Group delay (samples)" | "Phase delay (samples)" => " samples",
+                _ => "",
+            };
+            format!("{}{unit}", short(v))
         };
         let mut parts = vec![position];
         for c in &self.curves {
             let Some(at) = nearest(&c.x, x) else {
                 continue;
             };
-            let mut text = format!("{}: {}{}", c.name, short(c.y[at]), unit(self.y_label()));
+            let mut text = format!("{}: {}", c.name, value(c.y[at], self.y_label()));
             if let Some(v) = c.y2.get(at) {
-                text.push_str(&format!(", {}{}", short(*v), unit(self.phase_label())));
+                text.push_str(&format!(", {}", value(*v, self.phase_label())));
             }
             parts.push(text);
         }
@@ -776,6 +799,7 @@ struct Plan {
     hz: bool,
     /// The pole-zero view's local functions: clusters, marks.
     helpers: Option<[String; 2]>,
+    points: usize,
 }
 
 impl FilterVisualizer {
@@ -783,8 +807,10 @@ impl FilterVisualizer {
         if self.filters.len() >= MAX_FILTERS {
             return Err(format!("At most {MAX_FILTERS} filters"));
         }
-        let name = unused_name("filter", |n| {
-            n == "filter" || ws.contains(n) || self.filters.iter().any(|f| f.name == n)
+        // The name counts the filters added, so it never comes back for
+        // another filter after a rename or Remove.
+        let name = unused_name(&format!("filter{}", self.next_id), |n| {
+            ws.contains(n) || self.filters.iter().any(|f| f.name == n)
         });
         let mut filter = Filter::new(self.next_id, name);
         filter.form = form;
@@ -836,6 +862,15 @@ impl FilterVisualizer {
         plan.script.hash(&mut hasher);
         Some(hasher.finish())
     }
+    /// The filters to analyse: shown ones whose variables are chosen. One
+    /// that still waits for them does not hold up the others.
+    fn active(&self) -> Vec<&Filter> {
+        let shown = || self.filters.iter().filter(|f| f.shown);
+        if shown().all(|f| f.waiting().is_some()) {
+            return shown().collect();
+        }
+        shown().filter(|f| f.waiting().is_none()).collect()
+    }
     fn name_of(&self, part: Part) -> &str {
         &self.names[part.index()]
     }
@@ -863,7 +898,7 @@ impl FilterVisualizer {
                 "Filter Visualization: at most {MAX_FILTERS} filters"
             ));
         }
-        let shown: Vec<&Filter> = self.filters.iter().filter(|f| f.shown).collect();
+        let shown = self.active();
         if shown.is_empty() {
             return Err("Filter Visualization: add a filter and tick Show".into());
         }
@@ -954,12 +989,23 @@ impl FilterVisualizer {
                 name
             })
         });
-        let script = self.script_text(&records, hz, points, samples, helpers.as_ref());
+        // Several responses of automatic length run to one common end.
+        let common = (view.time() && samples.is_none() && records.len() > 1)
+            .then(|| unused_name("t_end", |n| ws.contains(n) || exports.contains(n)));
+        let script = self.script_text(
+            &records,
+            hz,
+            points,
+            samples,
+            common.as_deref(),
+            helpers.as_ref(),
+        );
         Ok(Plan {
             script,
             records,
             hz,
             helpers,
+            points,
         })
     }
 
@@ -1060,12 +1106,8 @@ impl FilterVisualizer {
                 out.push_str(&format!("{pd} = -{pd} ./ {radians};\n"));
             }
             View::Impulse | View::Step => {
-                let (y, call) = if self.view == View::Impulse {
-                    (name(Part::Impulse), "impz")
-                } else {
-                    (name(Part::Step), "stepz")
-                };
-                let t = name(Part::Time);
+                let (y, t) = (&r.names[0], &r.names[1]);
+                let call = self.time_call();
                 let rest = match (samples, hz.then_some(r.fs).flatten()) {
                     (None, None) => String::new(),
                     (Some(n), None) => format!(", {n}"),
@@ -1081,6 +1123,56 @@ impl FilterVisualizer {
                 scaled(&mut out, k);
             }
         }
+        out
+    }
+
+    fn time_call(&self) -> &'static str {
+        if self.view == View::Impulse {
+            "impz"
+        } else {
+            "stepz"
+        }
+    }
+    /// Computes each response that ends before the longest one again, up to
+    /// that end: a curve that stops halfway looks like a filter without
+    /// output. A filter that is not stable keeps its own length.
+    fn common_end(&self, records: &[Record], hz: bool, end: &str) -> String {
+        let ends: Vec<String> = records
+            .iter()
+            .map(|r| format!("{}(end)", r.names[1]))
+            .collect();
+        let mut out = format!(
+            "% Every stable filter runs on to the end of the longest response.\n{end} = max([{}]);\n",
+            ends.join(", ")
+        );
+        // With one rate no response gets longer than an automatic one.
+        let one_rate = !hz || records.iter().all(|r| r.fs == records[0].fs);
+        for r in records {
+            let (y, t) = (&r.names[0], &r.names[1]);
+            let args = r.source.arguments();
+            let stable = match r.source.system {
+                System::Fir(_) => String::new(),
+                _ => format!(" && isstable({args})"),
+            };
+            let rate = r.fs.filter(|_| hz).map(number);
+            let mut count = match &rate {
+                Some(fs) => format!("round({end}*{fs}) + 1"),
+                None => format!("{end} + 1"),
+            };
+            if !one_rate {
+                count = format!("min({count}, {MAX_SAMPLES})");
+            }
+            let rate = rate.map_or(String::new(), |fs| format!(", {fs}"));
+            let gain = match &r.source.gain {
+                Some(g) => format!(" {y} = {g} * {y};"),
+                None => String::new(),
+            };
+            out.push_str(&format!(
+                "if {t}(end) < {end}{stable}, [{y}, {t}] = {}({args}, {count}{rate});{gain} end\n",
+                self.time_call()
+            ));
+        }
+        out.push_str(&format!("clear {end}\n"));
         out
     }
 
@@ -1137,6 +1229,7 @@ impl FilterVisualizer {
         hz: bool,
         points: usize,
         samples: Option<usize>,
+        common: Option<&str>,
         helpers: Option<&[String; 2]>,
     ) -> String {
         let view = self.view;
@@ -1165,6 +1258,9 @@ impl FilterVisualizer {
         }
         for r in records {
             script.push_str(&self.analysis(r, hz, points, samples));
+        }
+        if let Some(end) = common {
+            script.push_str(&self.common_end(records, hz, end));
         }
         script.push_str("figure;\n");
         if view == View::PoleZero {
@@ -1257,6 +1353,31 @@ impl FilterVisualizer {
              end\n\
              end\n"
         )
+    }
+
+    /// Probe lines that leave a phase or delay undefined where b or a is
+    /// smaller than its own rounding error: what comes out there is noise,
+    /// which would otherwise set the axis. Sections do not have this loss.
+    fn noise_probe(&self, r: &Record, plan: &Plan, out: &str) -> Option<String> {
+        let parts = match &r.source.system {
+            System::Tf(b, a) => vec![b, a],
+            System::Fir(b) => vec![b],
+            System::Row(_) | System::Sos(_) => return None,
+        };
+        if !self.view.has_phase() && !self.view.has_delay() {
+            return None;
+        }
+        let freq = self.frequency_arguments(plan.points, r.fs, plan.hz);
+        let lost: Vec<String> = parts
+            .iter()
+            .map(|c| {
+                format!(
+                    "abs(freqz({c}, 1{freq})) <= {}*numel({c})*eps*sum(abs({c}))",
+                    number(response_plot::NOISE)
+                )
+            })
+            .collect();
+        Some(format!("{out}({}) = NaN;", lost.join(" | ")))
     }
 
     /// Probe lines for the Output column of one record: order, stability,
@@ -1361,6 +1482,20 @@ impl App for FilterVisualizer {
     fn script(&self, ws: &Snapshot) -> Result<String, String> {
         Ok(self.plan(ws)?.script)
     }
+    fn idle_hint(&self) -> Option<&'static str> {
+        let active = self.active();
+        if self.filters.is_empty() {
+            Some("Filter Visualization: add a filter")
+        } else if active.is_empty() {
+            Some("Filter Visualization: tick a filter to show it")
+        } else if active.iter().any(|f| f.waiting().is_none()) {
+            None
+        } else if active.iter().any(|f| !f.object.is_empty()) {
+            Some("Filter Visualization: read the digitalFilter's coefficients")
+        } else {
+            Some("Filter Visualization: choose the filter's variables")
+        }
+    }
     fn execution_script(&self, ws: &Snapshot) -> Result<String, String> {
         let script = self.script(ws)?;
         if self.is_stopped(ws) {
@@ -1371,7 +1506,7 @@ impl App for FilterVisualizer {
     fn inputs(&self) -> Vec<String> {
         // Without the workspace, a gain that is not a number names a variable.
         let mut names = BTreeSet::new();
-        for f in self.filters.iter().filter(|f| f.shown) {
+        for f in self.active() {
             match f.form {
                 Form::Tf => names.extend([f.b.clone(), f.a.clone()]),
                 Form::Fir => {
@@ -1426,6 +1561,9 @@ impl App for FilterVisualizer {
                     Some(y) => format!("{} = {y};", out("v")),
                     None => format!("{} = zeros(0, 1);", out("v")),
                 });
+                // The magnitude beside a phase has no undefined points.
+                let phase = if ys.len() > 1 { "v" } else { "y" };
+                lines.extend(self.noise_probe(r, &plan, &out(phase)));
                 for part in &PROBE_PARTS[3..] {
                     lines.push(format!("{} = zeros(0, 1);", out(part)));
                 }
@@ -1481,11 +1619,10 @@ impl App for FilterVisualizer {
         let mut known = Vec::new();
         // Hz when the run used every filter's sample rate (as the plan did).
         shown.hz = self
-            .filters
+            .active()
             .iter()
-            .filter(|f| f.shown)
             .all(|f| matches!(f.sample_rate(), Ok(Some(_))));
-        for f in self.filters.iter().filter(|f| f.shown) {
+        for f in self.active() {
             let value = |part: &str| read(format!("{q}_{part}{}", f.id));
             let (x, y, y2) = (value("x")?, value("y")?, value("v")?);
             if x.len() != y.len() || (!y2.is_empty() && y2.len() != x.len()) {
@@ -1537,6 +1674,9 @@ impl App for FilterVisualizer {
         self.selected = self.selected.min(self.filters.len().saturating_sub(1));
         for f in &mut self.filters {
             f.adopt(ws);
+        }
+        if self.idle_hint().is_some() {
+            self.current = None;
         }
         if self.stopped.is_some() && !self.is_stopped(ws) {
             self.stopped = None;
@@ -1603,17 +1743,21 @@ impl App for FilterVisualizer {
         self.options_ui(ui);
         ui.add_space(crate::tokens::XS);
         let Some(shown) = &self.current else {
+            let hidden = !self.filters.is_empty() && self.active().is_empty();
             crate::tokens::helper(
                 ui,
-                "Add a filter in INPUTS: choose its coefficients from the workspace.",
+                if hidden {
+                    "Tick a filter in INPUTS to show it."
+                } else {
+                    "Add a filter in INPUTS: choose its coefficients from the workspace."
+                },
             );
             return;
         };
         let mixed = {
             let rates: Vec<bool> = self
-                .filters
+                .active()
                 .iter()
-                .filter(|f| f.shown)
                 .map(|f| !f.fs.trim().is_empty())
                 .collect();
             rates.iter().any(|r| *r) && !rates.iter().all(|r| *r)
@@ -1630,7 +1774,7 @@ impl App for FilterVisualizer {
             .and_then(|x| shown.readout(x))
             .unwrap_or_else(|| match shown.view {
                 View::PoleZero => "o zeros, x poles; a number counts roots at one place".into(),
-                _ => "Point at the plot to read every filter's value".into(),
+                _ => "Point at the plot to read every filter's value. Drag moves, Ctrl+wheel zooms, double-click resets.".into(),
             });
         ui.add_sized(
             egui::vec2(ui.available_width(), crate::tokens::ROW),
@@ -1654,10 +1798,10 @@ impl App for FilterVisualizer {
                 ("Filter", f.name.clone()),
                 (
                     "Properties",
-                    if f.shown {
-                        "not computed yet"
-                    } else {
-                        "show this filter to analyse it"
+                    match (f.shown, f.waiting()) {
+                        (false, _) => "show this filter to analyse it",
+                        (true, Some(_)) => "choose its coefficients first",
+                        (true, None) => "not computed yet",
                     }
                     .into(),
                 ),
@@ -1715,9 +1859,12 @@ impl App for FilterVisualizer {
                     crate::tokens::input(egui::TextEdit::singleline(name).char_limit(63))
                         .desired_width(ui.available_width()),
                 );
-                if !matrust::files::valid_name(name) {
-                    super::expression_message(ui, Err("Use a valid variable name".into()));
-                }
+                let checked = if matrust::files::valid_name(name) {
+                    Ok(())
+                } else {
+                    Err("Use a valid variable name".into())
+                };
+                super::expression_message(ui, checked);
             });
         }
         let created = self.exported(ws);
@@ -1770,6 +1917,10 @@ fn text_field(ui: &mut egui::Ui, label: &str, value: &mut String) {
                 .desired_width(ui.available_width()),
         );
     });
+}
+
+pub fn count_values(n: usize) -> String {
+    format!("{n} value{}", if n == 1 { "" } else { "s" })
 }
 
 /// A workspace variable dropdown over the variables `accept` keeps.
@@ -1874,7 +2025,7 @@ impl FilterVisualizer {
             f.form = form;
             f.pending = None;
         }
-        let vector = |a: &Array| coefficient_vector(a).map(|n| format!("{n} values"));
+        let vector = |a: &Array| coefficient_vector(a).map(count_values);
         match f.form {
             Form::Tf => {
                 picker(
@@ -1949,7 +2100,15 @@ impl FilterVisualizer {
             }
         }
         text_field(ui, "Sample rate in Hz (blank: normalised)", &mut f.fs);
-        let check = f.source(ws).and_then(|_| f.sample_rate()).map(|_| ());
+        let check = match f.waiting() {
+            Some(next) => {
+                if f.form != Form::Object {
+                    crate::tokens::helper(ui, next);
+                }
+                f.sample_rate().map(|_| ())
+            }
+            None => f.source(ws).and_then(|_| f.sample_rate()).map(|_| ()),
+        };
         super::expression_message(ui, check);
         if read {
             let result = self.read_selected_object(ws);
@@ -2017,17 +2176,21 @@ fn draw(ui: &mut egui::Ui, shown: &Shown, height: f32) -> Option<f64> {
                 marks,
             })
             .collect();
-        response_plot::plot(
-            "filter_visualizer_pole_zero",
+        let chart = Chart {
+            id: "filter_visualizer_pole_zero",
+            view: "",
             height,
-            "Real part",
-            "Imaginary part",
-        )
-        .data_aspect(1.)
-        .legend(legend)
-        .show(ui, |plot_ui| {
-            response_plot::pole_zero(plot_ui, circle, &roots)
-        });
+            x_label: "Real part",
+            y_label: "Imaginary part",
+            x_range: [0.; 2],
+            y_axis: YAxis::Data,
+        };
+        response_plot::show(
+            ui,
+            &chart,
+            |plot| plot.data_aspect(1.).legend(legend),
+            |plot_ui| response_plot::pole_zero(plot_ui, circle, &roots),
+        );
         return None;
     }
     let log = shown.log;
@@ -2046,8 +2209,15 @@ fn draw(ui: &mut egui::Ui, shown: &Shown, height: f32) -> Option<f64> {
             .collect()
     };
     let xs: Vec<Vec<f64>> = shown.curves.iter().map(|c| along(&c.x)).collect();
-    let mut hover = None;
-    let mut panel = |ui: &mut egui::Ui, id: &str, height: f32, y_label: &str, second: bool| {
+    let ends = xs
+        .iter()
+        .flatten()
+        .filter(|v| v.is_finite())
+        .fold(None, |ends, v| {
+            let [first, last] = ends.unwrap_or([*v, *v]);
+            Some([v.min(first), v.max(last)])
+        });
+    let panel = |ui: &mut egui::Ui, id: &str, height: f32, y_label: &str, second: bool| {
         let series: Vec<Series<'_>> = shown
             .curves
             .iter()
@@ -2059,41 +2229,54 @@ fn draw(ui: &mut egui::Ui, shown: &Shown, height: f32) -> Option<f64> {
                 y: if second { &c.y2 } else { &c.y },
             })
             .collect();
-        let mut chart = response_plot::plot(
-            ("filter_visualizer", id.to_owned()),
+        let values = series.iter().flat_map(|s| s.y.iter().copied());
+        let chart = Chart {
+            id,
+            view: shown.view.label(),
             height,
-            shown.x_label(),
+            x_label: shown.x_label(),
             y_label,
-        )
-        .legend(legend.clone())
-        .label_formatter(|_| None);
-        if log {
-            chart = chart.x_axis_formatter(|mark, _| short(10_f64.powf(mark.value)));
-        }
-        chart.show(ui, |plot_ui| {
-            if shown.view.time() {
-                response_plot::stems(plot_ui, &series);
-            } else {
-                response_plot::curves(plot_ui, &series);
-            }
-            if let Some(pointer) = plot_ui.pointer_coordinate() {
-                hover = Some(if log {
-                    10_f64.powf(pointer.x)
+            x_range: ends.unwrap_or_default(),
+            y_axis: match y_label {
+                _ if shown.view.time() => YAxis::Data,
+                "Magnitude (dB)" => YAxis::decibels(values),
+                _ => YAxis::curves(y_label, values),
+            },
+        };
+        let pointer = response_plot::show(
+            ui,
+            &chart,
+            |plot| {
+                let plot = plot.legend(legend.clone()).label_formatter(|_| None);
+                if log {
+                    response_plot::log_x(plot)
                 } else {
-                    pointer.x
-                });
-            }
-        });
+                    plot
+                }
+            },
+            |plot_ui| {
+                if shown.view.time() {
+                    response_plot::stems(plot_ui, &series);
+                } else {
+                    response_plot::curves(plot_ui, &series);
+                }
+            },
+        )?;
+        // Beside the curves the readout stays at their first or last value.
+        let [first, last] = ends?;
+        let x = pointer.clamp(first, last);
+        Some(if log { 10_f64.powf(x) } else { x })
     };
     if shown.view == View::MagnitudePhase {
         let half = (height - crate::tokens::S) / 2.;
-        panel(ui, "magnitude", half, shown.magnitude_label(), false);
+        let id = "filter_visualizer_magnitude";
+        let above = panel(ui, id, half, shown.magnitude_label(), false);
         ui.add_space(crate::tokens::S);
-        panel(ui, "phase", half, shown.phase_label(), true);
+        let id = "filter_visualizer_phase";
+        above.or(panel(ui, id, half, shown.phase_label(), true))
     } else {
-        panel(ui, "single", height, shown.y_label(), false);
+        panel(ui, "filter_visualizer", height, shown.y_label(), false)
     }
-    hover
 }
 
 /// The host's frame: Stop state, then the copy of a digitalFilter.

@@ -17,12 +17,17 @@
 //! All working arrays are bounded by engine limits; long loops poll the engine
 //! cancellation flag.
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::files_more::FilesMoreExt;
-use super::image_basic::{self as basic, Kind};
+use super::image_basic as basic;
+#[cfg(not(target_arch = "wasm32"))]
+use super::image_basic::Kind;
 use super::{Engine, Execution, Value};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::NumericClass;
 #[cfg(all(not(target_arch = "wasm32"), feature = "mat-v73"))]
 use crate::{Array, CharacterRow};
-use crate::{Matrix, NumericClass, Result};
+use crate::{Matrix, Result};
 
 /// Default Shepp-Logan phantom image size (256 x 256).
 const DEFAULT_PHANTOM_N: usize = 256;

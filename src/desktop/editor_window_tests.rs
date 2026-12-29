@@ -728,6 +728,32 @@ mod native_editor_window_cases {
     }
 
     #[test]
+    fn native_editor_first_toolbar_press_can_focus_the_window() {
+        let size = egui::vec2(960., 650.);
+        let (ctx, mut app, backend) = setup(size, session::DesktopTheme::Light);
+        let count = app.documents.len();
+        backend.borrow_mut().focused = false;
+        native_frame(&mut app, &ctx, size, &backend, vec![]);
+        let point = backend
+            .borrow()
+            .output
+            .as_ref()
+            .unwrap()
+            .shapes
+            .iter()
+            .find_map(|shape| text_position(&shape.shape, "New script"))
+            .unwrap();
+        native_click(&mut app, &ctx, size, &backend, point);
+        assert_eq!(app.documents.len(), count);
+
+        // No intervening frame between the focus event and the press.
+        backend.borrow_mut().focused = true;
+        native_click(&mut app, &ctx, size, &backend, point);
+        assert_eq!(app.documents.len(), count + 1);
+        assert!(app.documents[app.active].text.is_empty());
+    }
+
+    #[test]
     fn native_editor_foreground_new_open_and_find_keep_the_intended_focus_owner() {
         let size = egui::vec2(960., 650.);
         let (ctx, mut app, backend) = setup(size, session::DesktopTheme::Light);

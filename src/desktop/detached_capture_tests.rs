@@ -362,8 +362,8 @@ fn stored_coordinator_runs_through_actual_root_ui_and_deferred_callbacks() {
     assert_eq!(app.detached.windows.len(), 2);
     assert!(app.detached.capture_mode);
     for id in [1, 2] {
-        let mut requested = None;
-        for _ in 0..32 {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (viewport, token) = loop {
             root_frame(&mut app, &ctx, vec![]);
             finish(&mut app);
             child(&mut app, &ctx, id, vec![]);
@@ -372,12 +372,15 @@ fn stored_coordinator_runs_through_actual_root_ui_and_deferred_callbacks() {
             if let Some(request) = &state.capture
                 && request.requested
             {
-                requested = Some((state.viewport, request.token));
-                break;
+                break (state.viewport, request.token);
             }
-        }
-        let (viewport, token) =
-            requested.expect("Actual deferred callback did not request capture");
+            drop(state);
+            assert!(
+                Instant::now() < deadline,
+                "Deferred callback did not request capture for figure {id}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        };
         assert!(!app.detached_capture.as_ref().unwrap().root_requested);
         child(&mut app, &ctx, id, vec![screenshot(viewport, token)]);
         root_frame(&mut app, &ctx, vec![]);
@@ -385,14 +388,21 @@ fn stored_coordinator_runs_through_actual_root_ui_and_deferred_callbacks() {
         assert_eq!(app.detached_capture.as_ref().unwrap().index, id as usize);
         assert!(!app.allow_close);
     }
-    for _ in 0..8 {
+    // A worker reply can start a folder scan. Only idle frames count towards root capture.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.detached_capture.as_ref().unwrap().root_requested {
+        assert!(
+            Instant::now() < deadline,
+            "Root capture was never requested (folder loading: {})",
+            app.folder_browser.loading
+        );
         root_frame(&mut app, &ctx, vec![]);
         finish(&mut app);
-        if app.detached_capture.as_ref().unwrap().root_requested {
-            break;
+        if !Coordinator::idle(&app) {
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
-    assert!(app.detached_capture.as_ref().unwrap().root_requested);
+    assert!(!app.allow_close);
     root_frame(
         &mut app,
         &ctx,

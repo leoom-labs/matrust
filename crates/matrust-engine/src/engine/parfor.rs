@@ -11,6 +11,7 @@ use super::{
     Engine, Execution, Value,
     control_flow::IterationValues,
     errors::RaisedError,
+    parfor_calls::{self, Calls},
     parfor_classify::{
         ParforVars, ReductionOp, ReductionSide, SlicedInfo, VarKind, match_reduction,
     },
@@ -28,15 +29,26 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
-/// Minimum mean per-iteration time (in microseconds) required to continue
-/// onto the threaded path after the initial pilot.
-const PARFOR_MIN_ITER_US: u64 = 50;
+/// Minimum mean time of a pilot iteration, in seconds, to consider threads.
+const MIN_ITERATION: f64 = 50e-6;
 const PARFOR_PILOT_ITERS: usize = 32;
 /// A first iteration at least this long ends the pilot at once (heavy body).
 const PARFOR_HEAVY_FIRST_US: u64 = 1000;
+/// Below this time a first iteration may be long only because it was the
+/// first, so a loop with many iterations measures one more.
+const COLD_FIRST_US: u64 = 10_000;
+/// The pilot, and the serial iterations timed after it, stop near this time.
+const MEASURE_US: u64 = 2000;
+/// A heavy iteration is timed serially only in a loop with this many left.
+const PROBE_HEAVY_ITERS: usize = 64;
+/// Serial iterations timed again after threads that seem slower than the loop.
+const RECHECK_ITERS: usize = 8;
+/// Threads must beat the serial loop by this factor and this many seconds.
+const MIN_SPEEDUP: f64 = 1.2;
+const MIN_GAIN: f64 = 500e-6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParforPath {
@@ -182,7 +194,7 @@ fn record_record_bytes(bytes: usize) {
 
 /// Pure numerical / array builtins allowed inside a threaded `parfor` body.
 /// None of these touch UI, graphics, handles, I/O, eval, or thread-local hooks.
-fn is_allowed_builtin(name: &str) -> bool {
+pub(super) fn is_allowed_builtin(name: &str) -> bool {
     matches!(
         name,
         // Core linear algebra & matrix ops
@@ -202,12 +214,20 @@ fn is_allowed_builtin(name: &str) -> bool {
             | "angle" | "hypot" | "expm1" | "log2" | "log10" | "log1p" | "power" | "plus"
             | "minus" | "times" | "rdivide" | "ldivide" | "mldivide" | "mrdivide" | "mpower"
             | "uminus" | "uplus"
+            // Products, integrals, interpolation and transforms
+            | "dot" | "cross" | "kron" | "trapz" | "cumtrapz" | "polyval" | "interp1"
+            | "fft" | "ifft" | "conv" | "filter" | "nthroot" | "gcd" | "lcm" | "factorial"
+            // Searching, reordering and class tests
+            | "find" | "nnz" | "cummax" | "cummin" | "fliplr" | "flipud" | "tril" | "triu"
+            | "circshift" | "isscalar" | "isvector" | "isrow" | "iscolumn" | "isnumeric"
+            | "islogical" | "ischar" | "iscell" | "isstruct" | "isfield" | "strcmp" | "strcmpi"
+            | "double" | "single" | "logical"
             // Numeric constants
             | "pi" | "eps" | "inf" | "Inf" | "nan" | "NaN" | "true" | "false" | "i" | "j"
     )
 }
 
-fn is_allowed_side_effect_call(name: &str, args: &[Expr]) -> bool {
+pub(super) fn is_allowed_side_effect_call(name: &str, args: &[Expr]) -> bool {
     matches!(name, "disp" | "error")
         || (name == "fprintf"
             && args
@@ -216,7 +236,7 @@ fn is_allowed_side_effect_call(name: &str, args: &[Expr]) -> bool {
 }
 
 /// Zero-argument constants and generators allowed as bare `Expr::Name`.
-fn is_allowed_bare_builtin(name: &str) -> bool {
+pub(super) fn is_allowed_bare_builtin(name: &str) -> bool {
     matches!(
         name,
         "pi" | "eps"
@@ -338,6 +358,9 @@ struct Plan<'a> {
     outputs: Vec<String>,
     /// Reduction variables. Workers record the other operand and do not touch these.
     reductions: Vec<String>,
+    /// The body calls user functions. A failing iteration then runs again
+    /// serially, so the error names the functions as the serial loop does.
+    calls: bool,
     at: usize,
     /// When set, this worker iteration panics (test hook). `None` in production.
     panic_at: Option<usize>,
@@ -354,19 +377,37 @@ fn signature(array: &Array) -> Signature {
     )
 }
 
-/// Workspace values a threaded worker may read (no structs, objects, handles,
-/// tables or graphics: reading those can run user code or shared state).
-fn readable_array(array: &Array) -> bool {
-    matches!(
-        array,
+/// Workspace values a threaded worker may read (no objects, handles, tables
+/// or graphics: reading those can run user code or shared state). A struct
+/// must be plain down to its last field.
+fn readable_array(engine: &Engine, array: &Array) -> bool {
+    match array {
         Array::Numeric(_)
-            | Array::Logical(_)
-            | Array::Complex(_)
-            | Array::Character(_)
-            | Array::Str(_)
-            | Array::Cell(_)
-            | Array::Typed(_)
-    )
+        | Array::Logical(_)
+        | Array::Complex(_)
+        | Array::Character(_)
+        | Array::Str(_)
+        | Array::Cell(_)
+        | Array::Typed(_) => true,
+        Array::Struct(_) => plain_struct(engine, array),
+        _ => false,
+    }
+}
+
+fn plain_struct(engine: &Engine, array: &Array) -> bool {
+    let plain = |child: &Array| match child {
+        Array::Cell(cell) => (0..cell.len()).all(|i| {
+            cell.get_linear(i)
+                .is_ok_and(|c| !matches!(c.as_ref(), Array::Cell(_)) && readable_array(engine, c))
+        }),
+        child => readable_array(engine, child),
+    };
+    matches!(array, Array::Struct(structure)
+        if super::classdef::object_class(array).is_none()
+            && super::lang_more::lng_class(array) == "struct"
+            && super::objects::save_object_class(engine, array).is_none()
+            && (0..structure.slot_count())
+                .all(|i| structure.slot(i).is_ok_and(|child| plain(child))))
 }
 
 /// Whether a function handle is reachable inside `array` (cells scanned
@@ -405,6 +446,26 @@ struct Eligibility<'a> {
     engine: &'a mut Engine,
     vars: &'a ParforVars,
     loop_name: &'a str,
+    calls: Calls,
+}
+
+impl parfor_calls::Names for Eligibility<'_> {
+    fn value(&self, name: &str) -> bool {
+        self.value_name(name)
+    }
+
+    fn function(&mut self, name: &str, args: Option<&[Expr]>) -> bool {
+        let builtin = match args {
+            None => is_allowed_bare_builtin(name),
+            Some(args) => is_allowed_builtin(name) || is_allowed_side_effect_call(name, args),
+        };
+        if builtin && self.unshadowed_builtin(name) {
+            return true;
+        }
+        !self.engine.contains_array(name)
+            && matches!(self.kind(name), None | Some(VarKind::Broadcast))
+            && self.calls.allowed(self.engine, name)
+    }
 }
 
 impl Eligibility<'_> {
@@ -432,46 +493,7 @@ impl Eligibility<'_> {
     }
 
     fn expr(&mut self, expr: &Expr) -> bool {
-        match expr {
-            Expr::Number(_)
-            | Expr::Imaginary(_)
-            | Expr::String(_)
-            | Expr::DoubleQuoted(_)
-            | Expr::All => true,
-            Expr::Name(name) => {
-                name == "end"
-                    || self.value_name(name)
-                    || (is_allowed_bare_builtin(name) && self.unshadowed_builtin(name))
-            }
-            Expr::Unary(_, inner)
-            | Expr::Not(inner)
-            | Expr::Transpose(inner)
-            | Expr::NonConjugateTranspose(inner) => self.expr(inner),
-            Expr::Binary(_, lhs, rhs) => self.expr(lhs) && self.expr(rhs),
-            Expr::Range(start, step, stop) => {
-                self.expr(start) && step.as_deref().is_none_or(|s| self.expr(s)) && self.expr(stop)
-            }
-            Expr::Matrix(rows) | Expr::CellLiteral(rows) => {
-                rows.iter().all(|row| row.iter().all(|e| self.expr(e)))
-            }
-            Expr::Call(name, args) => {
-                let callee = self.value_name(name)
-                    || ((is_allowed_builtin(name) || is_allowed_side_effect_call(name, args))
-                        && self.unshadowed_builtin(name));
-                callee && args.iter().all(|a| self.expr(a))
-            }
-            Expr::CellContents(name, args) => {
-                self.value_name(name) && args.iter().all(|a| self.expr(a))
-            }
-            Expr::Field(base, _) => self.expr(base),
-            Expr::DynamicField(base, field) => self.expr(base) && self.expr(field),
-            Expr::Index(base, args) | Expr::Brace(base, args) => {
-                self.expr(base) && args.iter().all(|a| self.expr(a))
-            }
-            Expr::NameValue(_) | Expr::FunctionHandle(_) | Expr::Anonymous(_) | Expr::Apply(..) => {
-                false
-            }
-        }
+        parfor_calls::expr_allowed(self, expr)
     }
 
     fn statements(&mut self, statements: &[Statement]) -> bool {
@@ -503,19 +525,13 @@ impl Eligibility<'_> {
                                 && !matches!(&e.expr, Expr::Matrix(rows) if rows.is_empty()) => {}
                         _ => return false,
                     }
-                    return args.iter().all(|a| self.expr(a));
+                    return parfor_calls::all_allowed(self, args);
                 }
                 if let Some((root, steps)) = &e.path_target {
                     if !e.quiet || !matches!(self.kind(root), Some(VarKind::Temporary)) {
                         return false;
                     }
-                    return steps.iter().all(|step| match step {
-                        PathStep::Paren(args) | PathStep::Brace(args) => {
-                            args.iter().all(|a| self.expr(a))
-                        }
-                        PathStep::Field(_) => true,
-                        PathStep::Dynamic(field) => self.expr(field),
-                    });
+                    return parfor_calls::steps_allowed(self, steps);
                 }
                 if e.targets.is_empty() {
                     return matches!(&e.expr, Expr::Call(name, args) if is_allowed_side_effect_call(name, args));
@@ -558,13 +574,15 @@ fn reduction_operand<'a>(vars: &ParforVars, eval: &'a Evaluation) -> Option<&'a 
 }
 
 /// Checks the variable kinds and statements of a body for the threaded path.
-/// Returns the sliced outputs with their pre-loop signatures, or `None`.
+/// Returns the sliced outputs with their pre-loop signatures and whether the
+/// body calls user functions, or `None`.
+#[allow(clippy::type_complexity)]
 fn eligible_outputs(
     engine: &mut Engine,
     loop_name: &str,
     body: &[Statement],
     vars: &ParforVars,
-) -> Option<Vec<(String, Signature, SlicedInfo)>> {
+) -> Option<(Vec<(String, Signature, SlicedInfo)>, bool)> {
     if body.is_empty() {
         return None;
     }
@@ -577,16 +595,13 @@ fn eligible_outputs(
             VarKind::Temporary => {
                 // A temporary read while undefined would resolve as a function:
                 // allow only names that are not user functions or impure builtins.
-                if !matches!(engine.resolve_function(name), Ok(None))
-                    || (crate::help::FUNCTIONS.contains(&name.as_str())
-                        && !is_allowed_builtin(name))
-                {
+                if parfor_calls::names_other_function(engine, name) {
                     return None;
                 }
             }
             VarKind::Broadcast => {
                 if let Some(array) = engine.array(name)
-                    && (!readable_array(&array) || holds_handle(&array))
+                    && (!readable_array(engine, &array) || holds_handle(&array))
                 {
                     return None;
                 }
@@ -599,7 +614,7 @@ fn eligible_outputs(
                         return None;
                     }
                     outputs.push((name.clone(), signature(&array), info.clone()));
-                } else if !readable_array(&array) || holds_handle(&array) {
+                } else if !readable_array(engine, &array) || holds_handle(&array) {
                     return None;
                 }
             }
@@ -609,10 +624,12 @@ fn eligible_outputs(
         engine,
         vars,
         loop_name,
+        calls: Calls::default(),
     };
     if !check.statements(body) {
         return None;
     }
+    let calls = check.calls.any();
     // A sliced output that the body also reads would need the worker's copy.
     // This piece keeps those bodies on the serial path.
     if outputs
@@ -621,7 +638,7 @@ fn eligible_outputs(
     {
         return None;
     }
-    Some(outputs)
+    Some((outputs, calls))
 }
 
 /// Whether `name` is read in a right-hand side, condition, subscript or
@@ -751,6 +768,39 @@ pub(super) struct Recorder {
     /// Reduction variable names. Workers do not read or write these.
     reductions: Vec<String>,
     records: Vec<Record>,
+}
+
+impl Recorder {
+    /// `body` assigns a name whose writes are recorded.
+    pub(super) fn records_in(&self, body: &[Statement]) -> bool {
+        writes_any(body, self.outputs.iter().chain(&self.reductions))
+    }
+}
+
+fn writes_any<'a>(body: &[Statement], mut names: impl Iterator<Item = &'a String>) -> bool {
+    let mut written = std::collections::BTreeSet::new();
+    super::slot_loops::written(body, &mut written);
+    names.any(|name| written.contains(name))
+}
+
+/// An inner loop of the body writes a sliced output or a reduction. A worker
+/// records each of those writes, which costs far more than the write itself.
+fn records_in_inner_loop(plan: &Plan<'_>, body: &[Statement]) -> bool {
+    body.iter().any(|statement| match &statement.kind {
+        StatementKind::For { body, .. } => {
+            writes_any(body, plan.outputs.iter().chain(&plan.reductions))
+        }
+        StatementKind::If {
+            branches,
+            otherwise,
+        } => {
+            branches
+                .iter()
+                .any(|branch| records_in_inner_loop(plan, &branch.body))
+                || records_in_inner_loop(plan, otherwise)
+        }
+        _ => false,
+    })
 }
 
 /// A quiet indexed assignment to a sliced output: evaluate the right side,
@@ -1044,26 +1094,24 @@ fn substitute(engine: &Engine, recorder: &Recorder, expr: &Expr, exact: &mut boo
 }
 
 /// True when clearing every name in `temps` at the start of each iteration cannot
-/// be observed. Each name's first use in `body` must be an unconditional whole
-/// assignment at the top level: not inside `if`/`for`/other blocks, and not an
-/// indexed or field target. A read of the name on that assignment's right-hand
-/// side still observes the previous value, so it does not qualify.
+/// be observed: on every way through `body`, each name gets a whole new value
+/// before anything reads it or writes a part of it. A name set inside a block
+/// counts as set in that block only. A read of the name on that assignment's
+/// right-hand side still observes the previous value, so it does not qualify.
 /// Also returns false if the body calls a function that can inspect or modify
 /// workspace state (so per-iteration clearing stays observable).
 pub(super) fn temps_first_use_is_whole_assign(body: &[Statement], temps: &[String]) -> bool {
     if temps.is_empty() || body_observes_clearing(body) {
         return false;
     }
-    let mut pending: Vec<&str> = temps.iter().map(String::as_str).collect();
-    for statement in body {
-        if !define_pending_or_reject(statement, &mut pending) {
-            return false;
-        }
-        if pending.is_empty() {
-            return true;
-        }
-    }
-    false
+    let pending: Vec<&str> = temps.iter().map(String::as_str).collect();
+    body_defines_before_use(body, &pending)
+}
+
+fn body_defines_before_use(body: &[Statement], pending: &[&str]) -> bool {
+    let mut pending = pending.to_vec();
+    body.iter()
+        .all(|statement| define_pending_or_reject(statement, &mut pending))
 }
 
 fn is_clearing_observable_name(name: &str) -> bool {
@@ -1196,8 +1244,10 @@ fn expr_observes_clearing(expr: &Expr) -> bool {
     }
 }
 
-/// A top-level whole assignment defines the pending names it writes, after the
-/// right-hand side has been checked for a read. Any other mention rejects.
+/// A whole assignment defines the pending names it writes, after the right-hand
+/// side has been checked for a read, and a loop defines its variable. Blocks may
+/// run or not, so what they define stays pending after them. Any other mention
+/// rejects.
 fn define_pending_or_reject(statement: &Statement, pending: &mut Vec<&str>) -> bool {
     if let StatementKind::Evaluate(eval) = &statement.kind
         && eval.indexed_target.is_none()
@@ -1212,7 +1262,41 @@ fn define_pending_or_reject(statement: &Statement, pending: &mut Vec<&str>) -> b
         pending.retain(|name| !eval.targets.iter().flatten().any(|target| target == name));
         return true;
     }
-    !statement_mentions_pending(statement, pending)
+    match &statement.kind {
+        StatementKind::For { name, values, body } => {
+            if expr_mentions_pending(values, pending) {
+                return false;
+            }
+            // Without iterations the variable is empty, so it has a value then too.
+            pending.retain(|other| other != name);
+            body_defines_before_use(body, pending)
+        }
+        StatementKind::While { condition, body } => {
+            !expr_mentions_pending(condition, pending) && body_defines_before_use(body, pending)
+        }
+        StatementKind::If {
+            branches,
+            otherwise,
+        } => {
+            branches.iter().all(|branch| {
+                !expr_mentions_pending(&branch.condition, pending)
+                    && body_defines_before_use(&branch.body, pending)
+            }) && body_defines_before_use(otherwise, pending)
+        }
+        StatementKind::Switch {
+            subject,
+            cases,
+            otherwise,
+        } => {
+            !expr_mentions_pending(subject, pending)
+                && cases.iter().all(|case| {
+                    !expr_mentions_pending(&case.value, pending)
+                        && body_defines_before_use(&case.body, pending)
+                })
+                && body_defines_before_use(otherwise, pending)
+        }
+        _ => !statement_mentions_pending(statement, pending),
+    }
 }
 
 fn has_pending(pending: &[&str], name: &str) -> bool {
@@ -1403,11 +1487,33 @@ fn is_random_name(name: &str) -> bool {
     matches!(name, "rand" | "randn" | "randi" | "randperm")
 }
 
+/// Whether an iteration draws random numbers, in the body or in a function it
+/// calls. Such a loop gives every iteration its own stream on every path, so
+/// the numbers do not depend on the path or the number of threads.
+pub(super) fn draws_random(
+    engine: &mut Engine,
+    vars: &ParforVars,
+    loop_name: &str,
+    body: &[Statement],
+) -> bool {
+    if body_has_random(body, &random_shadow(engine, vars, loop_name)) {
+        return true;
+    }
+    if engine.lg3_eval_active() || engine.functions.lng.nested_frame().is_some() {
+        return false;
+    }
+    let is_value = |engine: &Engine, name: &str| {
+        engine.contains_array(name)
+            || !matches!(vars.vars.get(name), None | Some(VarKind::Broadcast))
+    };
+    parfor_calls::called_functions_draw(engine, body, &is_value)
+}
+
 /// Whether `name` is a variable inside a `parfor` body: the loop variable, a
 /// sliced variable, or a broadcast variable that exists in the workspace (the
 /// rule of `Eligibility::value_name`, minus temporaries). Such a `rand` is a
 /// variable read or index, not a generator call.
-pub(super) fn random_shadow<'a>(
+fn random_shadow<'a>(
     engine: &'a Engine,
     vars: &'a ParforVars,
     loop_name: &'a str,
@@ -1602,10 +1708,12 @@ fn run_chunk(
     idx_range: std::ops::Range<usize>,
     loop_vals: &LoopValues<'_>,
     first_error: &AtomicUsize,
+    busy_ns: &AtomicU64,
 ) -> Vec<IterResult> {
     if idx_range.is_empty() || idx_range.start >= first_error.load(Ordering::Acquire) {
         return Vec::new();
     }
+    let started = Instant::now();
     let setup = catch_unwind(AssertUnwindSafe(|| {
         let mut worker = template.clone();
         // Only ordered client replay may write buffered output to the diary.
@@ -1617,6 +1725,8 @@ fn run_chunk(
             )
             .expect("turning the diary off cannot fail");
         worker.pending_line.clear();
+        // Also inside the functions it calls, where no recorder is set.
+        worker.debug.suppressed = true;
         worker.parfor_record = Some(Box::new(Recorder {
             loop_name: plan.loop_name.to_owned(),
             k: 0.,
@@ -1683,7 +1793,7 @@ fn run_chunk(
                     .unwrap_or_default();
                 let (error, fallback) = match result {
                     Ok(()) => (None, false),
-                    Err(err) if err.contains(FALLBACK) => (None, true),
+                    Err(err) if plan.calls || err.contains(FALLBACK) => (None, true),
                     Err(err) => (Some((err, worker.raised.clone(), byte)), false),
                 };
                 let failed = error.is_some() || fallback;
@@ -1725,6 +1835,7 @@ fn run_chunk(
         }
     }
     drop(worker);
+    busy_ns.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     results
 }
 
@@ -1977,38 +2088,98 @@ fn restore_mark(engine: &mut Engine, out: &mut Execution, mark: ClientMark) {
     engine.lg3_diary_restore(mark.diary_on, mark.diary_len);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_serial_remaining(
-    engine: &mut Engine,
-    name: &str,
-    values: &IterationValues,
-    start_idx: usize,
-    body: &[Statement],
-    temps: &[String],
-    reseed: Option<(u32, usize)>,
+/// The loop as the serial path runs it, from any iteration on.
+struct SerialLoop<'a> {
+    name: &'a str,
+    values: &'a IterationValues,
+    body: &'a [Statement],
+    temps: &'a [String],
+    /// Base seed when every iteration has its own random stream.
+    seed: Option<u32>,
     at: usize,
-    byte: &mut usize,
-    out: &mut Execution,
-) -> Result<()> {
-    let remaining = values
-        .slice_from(start_idx)
-        .ok_or_else(|| "internal error slicing parfor iteration values".to_string())?;
-    let after_draw = reseed.map(|_| engine.random.clone());
-    let res = super::control_flow::parfor_serial(
-        engine, name, &remaining, body, temps, reseed, at, byte, out,
-    );
-    if let Some(saved) = after_draw {
-        engine.random = saved;
+}
+
+impl SerialLoop<'_> {
+    /// Run `len` iterations from index `first` on (fewer at the end).
+    fn run(
+        &self,
+        engine: &mut Engine,
+        first: usize,
+        len: usize,
+        byte: &mut usize,
+        out: &mut Execution,
+    ) -> Result<()> {
+        let values = self
+            .values
+            .slice(first, len)
+            .ok_or_else(|| "internal error slicing parfor iteration values".to_string())?;
+        let after_draw = self.seed.map(|_| engine.random.clone());
+        let res = super::control_flow::parfor_serial(
+            engine,
+            self.name,
+            &values,
+            self.body,
+            self.temps,
+            self.seed.map(|seed| (seed, first)),
+            self.at,
+            byte,
+            out,
+        );
+        if let Some(saved) = after_draw {
+            engine.random = saved;
+        }
+        res.map(|_| ())
     }
-    res?;
-    Ok(())
+
+    fn finish(
+        &self,
+        engine: &mut Engine,
+        first: usize,
+        byte: &mut usize,
+        out: &mut Execution,
+    ) -> Result<()> {
+        self.run(engine, first, usize::MAX, byte, out)
+    }
+}
+
+/// Measured seconds per iteration.
+#[derive(Clone, Copy, Debug)]
+struct Pace {
+    /// On a worker, which runs the body statement by statement.
+    worker: f64,
+    /// Writing back a worker's results; one thread does that for all.
+    replay: f64,
+    /// In the serial loop, whose compiled form can be far faster.
+    serial: f64,
+}
+
+impl Pace {
+    /// Whether `workers` threads finish `remaining` iterations clearly before
+    /// the serial loop does.
+    fn threads_pay(&self, workers: usize, remaining: usize) -> bool {
+        let threaded = self.worker / workers as f64 + self.replay;
+        threaded * MIN_SPEEDUP < self.serial
+            && (self.serial - threaded) * remaining as f64 > MIN_GAIN
+    }
+}
+
+/// Serial iterations to run after the pilot: first without and then with the
+/// clock. None when the pilot's own time has to do: a few long iterations,
+/// where another serial one would cost more than it can save.
+fn probe_lengths(plan: &Plan<'_>, worker: f64, remaining: usize) -> (usize, usize) {
+    if worker < PARFOR_HEAVY_FIRST_US as f64 * 1e-6 {
+        let timed = (MEASURE_US as f64 * 1e-6 / worker).ceil() as usize;
+        return (1, timed.clamp(1, PARFOR_PILOT_ITERS));
+    }
+    let timed = remaining >= PROBE_HEAVY_ITERS || records_in_inner_loop(plan, plan.body);
+    (0, usize::from(timed))
 }
 
 /// Try to run `parfor` on the threaded path.
 /// Returns `Ok(true)` if handled, `Ok(false)` to fall back to the serial loop,
 /// or `Err(...)` if an iteration failed or hit a cancel/step/output limit.
 /// `temps` are the classifier's temporaries the caller clears per iteration
-/// and restores after the loop.
+/// and restores after the loop. `has_random` is `draws_random` of the body.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_threaded(
     engine: &mut Engine,
@@ -2017,6 +2188,7 @@ pub(super) fn try_threaded(
     body: &[Statement],
     vars: &ParforVars,
     temps: &[String],
+    has_random: bool,
     at: usize,
     byte: &mut usize,
     out: &mut Execution,
@@ -2033,7 +2205,7 @@ pub(super) fn try_threaded(
         return Ok(false);
     }
     // Reject unsupported bodies before inspecting or materializing the range.
-    let Some(outputs) = eligible_outputs(engine, name, body, vars) else {
+    let Some((outputs, calls)) = eligible_outputs(engine, name, body, vars) else {
         record_path(ParforPath::Ineligible);
         return Ok(false);
     };
@@ -2070,12 +2242,12 @@ pub(super) fn try_threaded(
         temps,
         outputs: outputs.into_iter().map(|(n, _, _)| n).collect(),
         reductions,
+        calls,
         at,
         panic_at: PANIC_AT.with(|slot| slot.replace(None)),
     };
 
     let total_iters = loop_vals.len();
-    let has_random = body_has_random(body, &random_shadow(engine, vars, name));
 
     // Draw ONE u32 from the client generator before running; each iteration's
     // worker is seeded deterministically from (base_seed, k), so results are
@@ -2089,13 +2261,33 @@ pub(super) fn try_threaded(
         0
     };
 
+    let serial = SerialLoop {
+        name,
+        values,
+        body,
+        temps,
+        seed: has_random.then_some(base_seed),
+        at,
+    };
+
     // Timed pilot on the calling thread: iteration 0 alone; if it took at least
-    // PARFOR_HEAVY_FIRST_US the body is heavy and the pilot stops there (a long
+    // PARFOR_HEAVY_FIRST_US the body is heavy and the pilot stops there, or
+    // after one more that shows whether only the first was slow (a long
     // serial pilot would cap the speed-up of short loops). Otherwise the pilot
-    // continues to min(N, 32) iterations for the cheap-body cutoff below.
+    // continues for about MEASURE_US, to min(N, 32) iterations at most.
     let pilot_start = Instant::now();
     let pilot_error = AtomicUsize::new(usize::MAX);
-    let mut pilot_results = run_chunk(engine, &plan, base_seed, 0..1, &loop_vals, &pilot_error);
+    let busy_ns = AtomicU64::new(0);
+    let mut pilot_results = run_chunk(
+        engine,
+        &plan,
+        base_seed,
+        0..1,
+        &loop_vals,
+        &pilot_error,
+        &busy_ns,
+    );
+    let mut worker_pace = pilot_start.elapsed().as_secs_f64();
     // A first iteration that fails runs again serially, so its error, rng
     // state and workspace are exactly the `for` loop's. A panicked iteration
     // must never rerun serially (it would panic on the caller).
@@ -2108,17 +2300,19 @@ pub(super) fn try_threaded(
         return Ok(false);
     }
     let cutoff_override = CUTOFF_OVERRIDE.with(Cell::get);
-    let heavy_first = match cutoff_override {
-        Some(ParforCutoffOverride::Threaded) => true,
-        Some(ParforCutoffOverride::Serial) => false,
-        None => pilot_start.elapsed() >= Duration::from_micros(PARFOR_HEAVY_FIRST_US),
+    let first_us = (worker_pace * 1e6) as u64;
+    let pilot_max = match cutoff_override {
+        _ if pilot_error.load(Ordering::Acquire) != usize::MAX => 1,
+        Some(ParforCutoffOverride::Threaded) => 1,
+        Some(ParforCutoffOverride::Serial) => PARFOR_PILOT_ITERS,
+        None if first_us >= PARFOR_HEAVY_FIRST_US => {
+            1 + usize::from(first_us < COLD_FIRST_US && total_iters >= PROBE_HEAVY_ITERS)
+        }
+        None => ((MEASURE_US / first_us.max(1)) as usize).clamp(1, PARFOR_PILOT_ITERS),
     };
-    let pilot_len = if heavy_first || pilot_error.load(Ordering::Acquire) != usize::MAX {
-        1
-    } else {
-        total_iters.min(PARFOR_PILOT_ITERS)
-    };
+    let pilot_len = total_iters.min(pilot_max);
     if pilot_len > 1 {
+        let rest_start = Instant::now();
         let rest = run_chunk(
             engine,
             &plan,
@@ -2126,82 +2320,82 @@ pub(super) fn try_threaded(
             1..pilot_len,
             &loop_vals,
             &pilot_error,
+            &busy_ns,
         );
+        worker_pace = rest_start.elapsed().as_secs_f64() / (pilot_len - 1) as f64;
         pilot_results.extend(rest);
     }
-    let pilot_elapsed = pilot_start.elapsed();
     record_retained(pilot_results.len());
     record_record_bytes(retained_record_bytes(&pilot_results));
 
-    match replay_results(engine, &plan, byte, out, pilot_results.into_iter())? {
+    let mut pilot = pilot_results.into_iter();
+    let mut replay_start = Instant::now();
+    let mut outcome = replay_results(engine, &plan, byte, out, pilot.by_ref().take(1))?;
+    if pilot_len > 1 && matches!(outcome, ReplayOutcome::Completed) {
+        replay_start = Instant::now();
+        outcome = replay_results(engine, &plan, byte, out, pilot)?;
+    }
+    let replay_pace = replay_start.elapsed().as_secs_f64() / (pilot_len - 1).max(1) as f64;
+    match outcome {
         ReplayOutcome::NonScalarAt(fail_idx) => {
             record_path(ParforPath::SerialFallbackNonScalar);
-            run_serial_remaining(
-                engine,
-                name,
-                values,
-                fail_idx,
-                body,
-                temps,
-                has_random.then_some((base_seed, fail_idx)),
-                at,
-                byte,
-                out,
-            )?;
+            serial.finish(engine, fail_idx, byte, out)?;
             return Ok(true);
         }
         ReplayOutcome::LimitAt(fail_idx) => {
-            run_serial_remaining(
-                engine,
-                name,
-                values,
-                fail_idx,
-                body,
-                temps,
-                has_random.then_some((base_seed, fail_idx)),
-                at,
-                byte,
-                out,
-            )?;
+            serial.finish(engine, fail_idx, byte, out)?;
             return Ok(true);
         }
         ReplayOutcome::Completed => {}
     }
+    let mut pace = Pace {
+        worker: worker_pace,
+        replay: replay_pace,
+        serial: worker_pace,
+    };
 
     if pilot_len == total_iters {
         record_path(ParforPath::PilotOnly);
         return Ok(true);
     }
 
-    // Results must never depend on this timing cutoff:
+    let workers = crate::parallel::current_worker_count();
+    let effective_workers = worker_limit.map_or(workers, |limit| workers.min(limit));
+
+    // Results must never depend on these timings:
     // - For deterministic bodies (!has_random), serial execution produces the exact same bits.
-    // - For random bodies (has_random), the serial cutoff reseeds each iteration identically
+    // - For random bodies (has_random), the serial loop reseeds each iteration identically
     //   from (base_seed, k) and restores the post-draw client generator afterwards.
-    let fast_body = match cutoff_override {
-        Some(ParforCutoffOverride::Threaded) => false,
-        Some(ParforCutoffOverride::Serial) => true,
-        None => pilot_elapsed < Duration::from_micros(PARFOR_MIN_ITER_US * pilot_len as u64),
+    let mut next = pilot_len;
+    let threads = match cutoff_override {
+        Some(ParforCutoffOverride::Threaded) => true,
+        Some(ParforCutoffOverride::Serial) => false,
+        None if pace.worker < MIN_ITERATION => false,
+        None => {
+            let (warm, timed) = probe_lengths(&plan, pace.worker, total_iters - next);
+            if warm > 0 {
+                serial.run(engine, next, warm, byte, out)?;
+                next = total_iters.min(next + warm);
+            }
+            let timed = timed.min(total_iters - next);
+            if timed > 0 {
+                let start = Instant::now();
+                serial.run(engine, next, timed, byte, out)?;
+                pace.serial = start.elapsed().as_secs_f64() / timed as f64;
+                next += timed;
+            }
+            pace.threads_pay(effective_workers.max(1), total_iters - next)
+        }
     };
-    if fast_body {
+    if !threads {
         record_path(ParforPath::SerialCutoff);
-        run_serial_remaining(
-            engine,
-            name,
-            values,
-            pilot_len,
-            body,
-            temps,
-            has_random.then_some((base_seed, pilot_len)),
-            at,
-            byte,
-            out,
-        )?;
+        if next < total_iters {
+            serial.finish(engine, next, byte, out)?;
+        }
         return Ok(true);
     }
 
-    let workers = crate::parallel::current_worker_count();
-    let effective_workers = worker_limit.map_or(workers, |limit| workers.min(limit));
-    let threaded = !fast_body && effective_workers > 1;
+    let threaded = effective_workers > 1;
     record_path(if threaded {
         ParforPath::Threaded
     } else {
@@ -2209,8 +2403,11 @@ pub(super) fn try_threaded(
     });
 
     let window_size = 256usize.max(64usize.saturating_mul(effective_workers));
-    let mut win_start = pilot_len;
+    let mut win_start = next;
+    let mut serial_now = pace.serial;
     while win_start < total_iters {
+        let started = Instant::now();
+        busy_ns.store(0, Ordering::Relaxed);
         let win_end = (win_start + window_size).min(total_iters);
         let win_len = win_end - win_start;
         let first_error = AtomicUsize::new(usize::MAX);
@@ -2222,6 +2419,7 @@ pub(super) fn try_threaded(
                 win_start..win_end,
                 &loop_vals,
                 &first_error,
+                &busy_ns,
             )]
         } else {
             let chunk_count = effective_workers.min(win_len);
@@ -2246,6 +2444,7 @@ pub(super) fn try_threaded(
                         idx_range,
                         &loop_vals,
                         &first_error,
+                        &busy_ns,
                     )
                 })
                 .collect()
@@ -2270,34 +2469,12 @@ pub(super) fn try_threaded(
         )? {
             ReplayOutcome::NonScalarAt(fail_idx) => {
                 record_path(ParforPath::SerialFallbackNonScalar);
-                run_serial_remaining(
-                    engine,
-                    name,
-                    values,
-                    fail_idx,
-                    body,
-                    temps,
-                    has_random.then_some((base_seed, fail_idx)),
-                    at,
-                    byte,
-                    out,
-                )?;
+                serial.finish(engine, fail_idx, byte, out)?;
                 return Ok(true);
             }
             ReplayOutcome::LimitAt(fail_idx) => {
                 let prev_path = parfor_last_path();
-                let res = run_serial_remaining(
-                    engine,
-                    name,
-                    values,
-                    fail_idx,
-                    body,
-                    temps,
-                    has_random.then_some((base_seed, fail_idx)),
-                    at,
-                    byte,
-                    out,
-                );
+                let res = serial.finish(engine, fail_idx, byte, out);
                 if let Some(path) = prev_path {
                     record_path(path);
                 }
@@ -2308,6 +2485,35 @@ pub(super) fn try_threaded(
         }
 
         win_start = win_end;
+        if cutoff_override.is_some() || win_start == total_iters {
+            continue;
+        }
+        let path = parfor_last_path();
+        let keep_path = || path.into_iter().for_each(record_path);
+        // Threads that do not beat the serial loop's estimate for the same
+        // iterations (busy cores, slow write-back) hand the rest over to it.
+        let elapsed = started.elapsed().as_secs_f64();
+        let serial_estimate =
+            busy_ns.load(Ordering::Relaxed) as f64 * 1e-9 * pace.serial / pace.worker;
+        let mut slower = elapsed > serial_estimate;
+        // Other programs may hold up all the workers, which their own clocks
+        // cannot tell from longer iterations: time some serial ones again.
+        let window_pace = elapsed / win_len as f64;
+        if !slower && window_pace > serial_now {
+            let len = RECHECK_ITERS.min(total_iters - win_start);
+            let start = Instant::now();
+            let res = serial.run(engine, win_start, len, byte, out);
+            serial_now = start.elapsed().as_secs_f64() / len as f64;
+            keep_path();
+            res?;
+            win_start += len;
+            slower = window_pace > serial_now;
+        }
+        if slower && win_start < total_iters {
+            let res = serial.finish(engine, win_start, byte, out);
+            keep_path();
+            return res.map(|()| true);
+        }
     }
 
     Ok(true)
@@ -2327,5 +2533,50 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("stop"), "{err}");
         MATERIALIZED.with(|flag| assert!(!flag.get()));
+    }
+
+    /// A worker runs an inner loop in its compiled form, except one that
+    /// writes a recorded name: those writes must reach the recorder.
+    #[test]
+    fn workers_compile_inner_loops_without_recorded_writes() {
+        let runs = |inner: &str| {
+            let mut engine = Engine::default();
+            engine.execute("s = 0; r = zeros(1, 300);").unwrap();
+            let before = engine.slot_loop_runs();
+            engine.parfor_record = Some(Box::new(Recorder {
+                loop_name: "k".into(),
+                k: 1.,
+                temps: Vec::new(),
+                outputs: vec!["r".into()],
+                reductions: vec!["total".into()],
+                records: Vec::new(),
+            }));
+            engine
+                .execute(&format!("for j = 1:300, {inner} end"))
+                .unwrap();
+            let recorded = engine.parfor_record.take().unwrap().records.len();
+            (engine.slot_loop_runs() > before, recorded)
+        };
+        assert_eq!(runs("s = s + sqrt(j);"), (true, 0));
+        assert_eq!(runs("r(5) = j;"), (false, 300));
+        assert_eq!(runs("total = total + j;"), (false, 300));
+    }
+
+    #[test]
+    fn threads_run_only_when_they_beat_the_serial_loop() {
+        let pace = |worker: f64, replay: f64, serial: f64| Pace {
+            worker,
+            replay,
+            serial,
+        };
+        // As fast as each other: four threads pay, one does not.
+        assert!(pace(1e-3, 1e-6, 1e-3).threads_pay(4, 1000));
+        assert!(!pace(1e-3, 1e-6, 1e-3).threads_pay(1, 1000));
+        // The compiled serial loop is 20 times faster than a worker.
+        assert!(!pace(200e-6, 1e-6, 10e-6).threads_pay(8, 100_000));
+        // Writing back costs as much as the work.
+        assert!(!pace(1e-3, 1e-3, 1e-3).threads_pay(8, 1000));
+        // Too little left to win anything.
+        assert!(!pace(60e-6, 1e-6, 60e-6).threads_pay(8, 4));
     }
 }

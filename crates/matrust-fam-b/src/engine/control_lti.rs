@@ -63,6 +63,38 @@ pub fn class(a: &Array) -> Option<&'static str> {
         _ => None,
     }
 }
+/// isstable(b,a) and isstable(sos): every pole of the digital filter lies
+/// strictly inside the unit circle.
+fn digital_filter_stable(args: &[Value]) -> Result<LogicalMatrix> {
+    let stable = |a: &[f64]| -> Result<bool> {
+        Ok(crate::dsp::iir::tf2zpk(&[1.], a)?
+            .poles
+            .iter()
+            .all(|p| p.norm() < 1.))
+    };
+    let result = match args {
+        [Value::Matrix(b), Value::Matrix(a)]
+            if !b.is_empty() && b.rows().min(b.cols()) == 1 && a.rows().min(a.cols()) == 1 =>
+        {
+            stable(a.data())?
+        }
+        [Value::Matrix(sos)] if sos.cols() == 6 && sos.rows() > 0 => {
+            let mut all = true;
+            for i in 0..sos.rows() {
+                let a: Vec<f64> = (3..6).map(|j| sos.get(i, j)).collect();
+                all &= stable(&a)?;
+            }
+            all
+        }
+        _ => {
+            return Err(
+                "isstable: use isstable(sys), isstable(b,a) with coefficient vectors, or isstable(sos) with six columns"
+                    .into(),
+            );
+        }
+    };
+    Ok(LogicalMatrix::scalar(result))
+}
 pub fn is_lti(v: &Value) -> bool {
     matches!(v, Value::Container(a) if class(a).is_some())
 }
@@ -90,8 +122,32 @@ struct LtiProperties {
     state: Option<Array>,
     notes: Option<Array>,
     user_data: Option<Array>,
+    /// Units of the inputs and of the outputs, one text per port.
+    units: [Option<Array>; 2],
+    /// Unit of the time variable, one of `TIME_UNITS`; seconds when unset.
+    time_unit: Option<&'static str>,
     paths: Vec<Lti>,
 }
+
+/// Names and units of the signals on one side of a model.
+#[derive(Clone)]
+struct Signals {
+    names: Array,
+    units: Option<Array>,
+}
+
+const TIME_UNITS: [&str; 10] = [
+    "nanoseconds",
+    "microseconds",
+    "milliseconds",
+    "seconds",
+    "minutes",
+    "hours",
+    "days",
+    "weeks",
+    "months",
+    "years",
+];
 
 const DELAYS: [&str; 3] = ["InputDelay", "OutputDelay", "IODelay"];
 
@@ -102,6 +158,26 @@ impl Lti {
             Model::Zpk(..) | Model::ZpkArray(..) => "zpk",
             Model::Ss(..) => "ss",
         }
+    }
+    fn inputs(&self) -> Signals {
+        Signals {
+            names: self.input.clone(),
+            units: self.props.units[0].clone(),
+        }
+    }
+    fn outputs(&self) -> Signals {
+        Signals {
+            names: self.output.clone(),
+            units: self.props.units[1].clone(),
+        }
+    }
+    fn set_signals(&mut self, inputs: Signals, outputs: Signals) {
+        self.input = inputs.names;
+        self.output = outputs.names;
+        self.props.units = [inputs.units, outputs.units];
+    }
+    fn time_unit(&self) -> &'static str {
+        self.props.time_unit.unwrap_or("seconds")
     }
     pub(super) fn ports(&self) -> (usize, usize) {
         match &self.model {
@@ -527,6 +603,13 @@ pub(super) fn decode(e: &Engine, a: &Array) -> Result<Option<Lti>> {
     let (ni, no) = sys.ports();
     names_check(&sys.input, ni)?;
     names_check(&sys.output, no)?;
+    for (units, count, name) in [(0, ni, "InputUnit"), (1, no, "OutputUnit")] {
+        if let Some(units) = &sys.props.units[units] {
+            names_check(units, count).map_err(|_| {
+                format!("{name} must have one unit per channel, as text of at most 1024 units")
+            })?;
+        }
+    }
     if let Some(state) = &sys.props.state {
         names_check(state, sys.states()).map_err(|_| "StateName must have one name per state")?;
     }
@@ -577,12 +660,20 @@ fn roots_value(cancel: &AtomicBool, z: &[C]) -> Result<Value> {
     }
 }
 pub(super) fn encode(e: &Engine, s: &Lti) -> Result<Value> {
+    let (nu, ny) = s.ports();
+    let units = |side: usize, count| match &s.props.units[side] {
+        Some(units) if names_check(units, count).is_ok() => Ok(units.clone()),
+        _ => empty_names(e, count),
+    };
     let mut fields = vec![
         (TAG, char_array(e, s.kind())?),
         ("Ts", Matrix::scalar(s.ts).into()),
+        ("TimeUnit", char_array(e, s.time_unit())?),
         ("Variable", char_array(e, &s.variable)?),
         ("InputName", s.input.clone()),
+        ("InputUnit", units(0, nu)?),
         ("OutputName", s.output.clone()),
+        ("OutputUnit", units(1, ny)?),
     ];
     for (name, delay) in DELAYS.into_iter().zip(s.props.delay) {
         fields.push((name, Matrix::scalar(delay).into()));
@@ -1283,7 +1374,8 @@ impl ControlLtiExt for Engine {
                     })
                     .collect();
                 if count == 0 {
-                    self.emit(out, damp_table(&p, &equivalent, &wn, &zeta, ts != 0.))?;
+                    let table = damp_table(&p, &equivalent, &wn, &zeta, ts != 0.);
+                    self.emit(out, table.replace("seconds", s.time_unit()))?;
                     return Ok(Vec::new());
                 }
                 vec![
@@ -1356,6 +1448,9 @@ impl ControlLtiExt for Engine {
         if matches!(name, "series" | "parallel" | "feedback" | "append") {
             return interconnect::call(self, name, args, out).map(Some);
         }
+        if name == "isstable" && matches!(args.first(), Some(Value::Matrix(_))) {
+            return digital_filter_stable(args).map(|v| Some(Value::Logical(v)));
+        }
         if !matches!(
             name,
             "class"
@@ -1409,7 +1504,7 @@ impl ControlLtiExt for Engine {
                     s.ts,
                 )?;
                 let mut result = self.ctl_combine(&Token::Slash, &one, &s, out)?;
-                result.output = s.input.clone();
+                result.set_signals(s.outputs(), s.inputs());
                 encode(self, &result)?
             }
             "pole" => {
@@ -1894,12 +1989,12 @@ impl ControlLtiLocalExt for Engine {
             )?
         };
         let mut result = new(self, model, ts)?;
-        result.input = match op {
-            Token::Star => b.input.clone(),
-            Token::Slash => b.output.clone(),
-            _ => a.input.clone(),
+        let inputs = match op {
+            Token::Star => b.inputs(),
+            Token::Slash => b.outputs(),
+            _ => a.inputs(),
         };
-        result.output = a.output.clone();
+        result.set_signals(inputs, a.outputs());
         result.props.delay = delays;
         copy_metadata(&mut result, a, b);
         delay_check(&result)?;
@@ -1973,8 +2068,7 @@ impl ControlLtiLocalExt for Engine {
             )?
         };
         let mut s = new(self, model, ts)?;
-        s.input = g.input.clone();
-        s.output = g.output.clone();
+        s.set_signals(g.inputs(), g.outputs());
         copy_metadata(&mut s, g, h);
         let mut s = self.ctl_convert(&s, kind, out)?;
         if kind == "ss" {
@@ -2340,6 +2434,14 @@ fn static_model(s: &Lti) -> bool {
     }
 }
 fn timebase(a: &Lti, b: &Lti) -> Result<f64> {
+    let gain = |s: &Lti| static_model(s) && s.delay() == 0.;
+    if a.time_unit() != b.time_unit() && !gain(a) && !gain(b) {
+        return Err(format!(
+            "LTI time units must agree: {} and {}",
+            a.time_unit(),
+            b.time_unit()
+        ));
+    }
     if a.ts == b.ts {
         Ok(a.ts)
     } else if (a.ts == -1. && b.ts > 0.) || (static_model(a) && a.delay() == 0.) {
@@ -2870,7 +2972,7 @@ pub fn display(e: &Engine, a: &Array) -> Result<Option<String>> {
         body.push_str(&format!(
             "Internal delays ({}): {internal}\n",
             if s.ts == 0. {
-                "seconds"
+                s.time_unit()
             } else {
                 "sampling periods"
             }
@@ -2882,7 +2984,11 @@ pub fn display(e: &Engine, a: &Array) -> Result<Option<String>> {
     if s.ts == -1. {
         body.push_str("Sample time: unspecified\n");
     } else if s.ts > 0. {
-        body.push_str(&format!("Sample time: {} seconds\n", lti_number(s.ts)));
+        body.push_str(&format!(
+            "Sample time: {} {}\n",
+            lti_number(s.ts),
+            s.time_unit()
+        ));
     }
     body.push_str(&format!(
         "{}-time {}.",

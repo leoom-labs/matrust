@@ -557,7 +557,9 @@ impl Workspace {
         self.acknowledge_editor_window_interaction(before);
         self.observe_script_focus(&ctx);
         self.editor_window_shortcuts(&ctx);
-        let enabled = self.editor_window_available(&ctx);
+        // egui hit-tests the previous frame. Allow a press that also focuses
+        // the window, then check actual focus in queue_editor_window_action.
+        let enabled = self.editor_window_context_available(&ctx);
         ui.horizontal_wrapped(|ui| {
             for (label, action) in [
                 ("Save", Action::Save(false)),

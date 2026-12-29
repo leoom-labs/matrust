@@ -33,7 +33,8 @@ fn readlines_and_writelines_round_trip_and_options() {
     engine.set_current_folder(dir.path()).unwrap();
     engine.set_function_directory(dir.path()).unwrap();
 
-    // Default writelines uses "\n" on all platforms, and readlines does not add trailing empty line.
+    // Default writelines uses "\n" on all platforms. The text after the last line ending is a line
+    // too, so readlines ends with an empty one.
     engine
         .execute(
             r#"
@@ -42,7 +43,10 @@ fn readlines_and_writelines_round_trip_and_options() {
             "#,
         )
         .unwrap();
-    assert_eq!(string_col(&engine, "lines"), vec!["alpha", "beta", "gamma"]);
+    assert_eq!(
+        string_col(&engine, "lines"),
+        vec!["alpha", "beta", "gamma", ""]
+    );
     assert_eq!(
         fs::read(dir.path().join("rt.txt")).unwrap(),
         b"alpha\nbeta\ngamma\n"
@@ -60,7 +64,7 @@ fn readlines_and_writelines_round_trip_and_options() {
         .unwrap();
     assert_eq!(
         string_col(&engine, "lines2"),
-        vec!["alpha", "beta", "gamma", "de", "fg", "hi", "jk"]
+        vec!["alpha", "beta", "gamma", "de", "fg", "hi", "jk", ""]
     );
 
     // Empty file and single empty line round-trip.
@@ -76,7 +80,7 @@ fn readlines_and_writelines_round_trip_and_options() {
             "#,
         )
         .unwrap();
-    assert_eq!(string_col(&engine, "oe"), vec![""]);
+    assert_eq!(string_col(&engine, "oe"), vec!["", ""]);
 
     // WhitespaceRule and EmptyLineRule with mixed line endings.
     fs::write(
@@ -97,19 +101,19 @@ fn readlines_and_writelines_round_trip_and_options() {
         .unwrap();
     assert_eq!(
         string_col(&engine, "w_pres"),
-        vec!["  lead  ", "", "\ttrail\t", "  both  "]
+        vec!["  lead  ", "", "\ttrail\t", "  both  ", ""]
     );
     assert_eq!(
         string_col(&engine, "w_trim"),
-        vec!["lead", "", "trail", "both"]
+        vec!["lead", "", "trail", "both", ""]
     );
     assert_eq!(
         string_col(&engine, "w_lead"),
-        vec!["lead  ", "", "trail\t", "both  "]
+        vec!["lead  ", "", "trail\t", "both  ", ""]
     );
     assert_eq!(
         string_col(&engine, "w_trail"),
-        vec!["  lead", "", "\ttrail", "  both"]
+        vec!["  lead", "", "\ttrail", "  both", ""]
     );
     assert_eq!(
         string_col(&engine, "e_skip"),
@@ -135,10 +139,10 @@ fn readlines_and_writelines_round_trip_and_options() {
     "#,
         )
         .unwrap();
-    assert_eq!(string_col(&engine, "crlf"), vec!["first", "second"]);
+    assert_eq!(string_col(&engine, "crlf"), vec!["first", "second", ""]);
     assert_eq!(string_col(&engine, "mixed"), string_col(&engine, "w_pres"));
-    assert_eq!(string_col(&engine, "pipes"), vec!["first", "second"]);
-    assert_eq!(string_col(&engine, "lf"), vec!["first", "second"]);
+    assert_eq!(string_col(&engine, "pipes"), vec!["first", "second", ""]);
+    assert_eq!(string_col(&engine, "lf"), vec!["first", "second", ""]);
     assert_eq!(
         fs::read(dir.path().join("lf.txt")).unwrap(),
         b"first\nsecond\n"
@@ -153,7 +157,7 @@ fn readlines_and_writelines_round_trip_and_options() {
             "#,
         )
         .unwrap();
-    assert_eq!(string_col(&engine, "lat"), vec!["café", "naïve"]);
+    assert_eq!(string_col(&engine, "lat"), vec!["café", "naïve", ""]);
     let raw = fs::read(dir.path().join("latin.txt")).unwrap();
     assert_eq!(raw, b"caf\xe9\r\nna\xefve\r\n");
 }

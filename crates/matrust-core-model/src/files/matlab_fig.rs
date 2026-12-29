@@ -837,11 +837,6 @@ fn decode_axes(
     } else {
         crate::plot::view3d::VIEW_2D
     };
-    for key in ["XDir", "YDir"] {
-        if string(props, key, "normal")? != "normal" {
-            return Err("Reversed FIG axes are not supported".into());
-        }
-    }
     let scale = |key| match string(props, key, "linear")? {
         "linear" => Ok(AxisScale::Linear),
         "log" => Ok(AxisScale::Log),
@@ -921,6 +916,7 @@ fn decode_axes(
         ..Figure::default()
     };
     decode_fig_axes_extras(props, &mut f.axes)?;
+    decode_fig_axes_look(props, &mut f.axes.extras)?;
     let children = children(axes)?;
     let special = field(axes, "special")?;
     if !matches!(special, Value::Number { .. }) {
@@ -972,6 +968,15 @@ fn decode_axes(
             };
             continue;
         }
+        let style = decode_fig_label_style(p, i)?;
+        if i == 0 {
+            f.axes.extras.title_style = style;
+        } else {
+            f.axes.extras.label_styles[i - 1] = style;
+        }
+        if let Some(name) = p.get("FontName").and_then(Value::text) {
+            f.axes.extras.label_font_names[i] = Some(name.to_owned());
+        }
         f.axes.extras.label_lines[i] = text_source;
         f.axes.extras.label_interpreters[i] = interpreter;
         match i {
@@ -1008,8 +1013,21 @@ fn decode_axes(
             f.axes.extras.rectangles.push(rect);
             continue;
         }
+        if kind == "text" {
+            let text = decode_fig_text(node)?;
+            if f.axes.extras.texts.len() >= crate::plot::MAX_TEXTS {
+                return Err("FIG axes exceeds its limit of text objects".into());
+            }
+            f.axes.extras.texts.push(text);
+            continue;
+        }
         if kind == "patch" {
+            let first = f.series.len();
             patch::decode(node, &mut f, remaining_points, remaining_series)?;
+            let p = object(field(node, "properties")?)?;
+            for series in &mut f.axes.series[first..] {
+                decode_fig_series_look(p, series)?;
+            }
             continue;
         }
         let plot_kind = match kind {
@@ -1210,6 +1228,7 @@ fn decode_axes(
                 }
             }
         }
+        decode_fig_series_look(p, &mut series)?;
         f.add(vec![series])?;
     }
     if let Some(labels) = legend_labels {
@@ -1314,22 +1333,48 @@ pub fn matlab_figure_export_restriction_with_theme(
         .all_axes()
         .any(|(_, axes)| !axes.extras.volumes.is_empty())
     {
-        return Some("volshow objects are saved only in .mrfig");
+        return Some("MATLAB .fig files cannot hold volshow objects; save as .mrfig");
     }
     if figure.empty_layout() {
         return Some("MATLAB FIG export requires at least one axes");
     }
     if !figure.textboxes.is_empty() {
-        return Some("MATLAB FIG textbox writing is not verified; use MFIG or a plot script");
+        return Some(
+            "MATLAB .fig export of text boxes is not supported yet; save as .mrfig or export a plot script",
+        );
     }
     if figure.layout.as_ref().is_some_and(|l| !l.title.is_empty()) {
         return Some(
-            "MATLAB FIG export of shared titles is not verified; use MFIG to preserve the complete figure",
+            "MATLAB .fig export of a title shared by all tiles is not supported yet; save as .mrfig",
         );
     }
     for (_, axes) in figure.all_axes() {
+        let extras = &axes.extras;
+        if !extras.images.is_empty() {
+            return Some("MATLAB .fig export of images is not supported yet; save as .mrfig");
+        }
+        if !extras.rois.is_empty() {
+            return Some(
+                "MATLAB .fig export of image regions is not supported yet; save as .mrfig",
+            );
+        }
+        if extras.yy.is_some() {
+            return Some(
+                "MATLAB .fig export of a right y-axis is not supported yet; save as .mrfig",
+            );
+        }
+        if extras.colorbar.is_some() {
+            return Some("MATLAB .fig export of color bars is not supported yet; save as .mrfig");
+        }
+        if axes.ticks_hidden || extras.leaf_ticks.is_some() {
+            return Some(
+                "MATLAB .fig export of pie, polar, heatmap and dendrogram charts is not supported yet; save as .mrfig",
+            );
+        }
         if !axes.baselines.is_empty() {
-            return Some("Explicit baseline FIG reconstruction is not verified; use MFIG");
+            return Some(
+                "MATLAB .fig export of a changed baseline is not supported yet; save as .mrfig",
+            );
         }
         if (axes.legend_state.is_some()
             || axes.legend
@@ -1354,17 +1399,17 @@ pub fn matlab_figure_export_restriction_with_theme(
                     || (series.indexed_patch.is_none() && series.face_colors.is_some()))
             {
                 return Some(
-                    "This Patch color/contour representation requires MFIG or a plot script",
+                    "MATLAB .fig export of surfaces, contours and pie charts is not supported yet; save as .mrfig or export a plot script",
                 );
             }
             if matches!(series.kind, PlotKind::Stairs | PlotKind::Stem) {
                 return Some(
-                    "MATLAB FIG export of stairs/stem is not verified yet; use editable MFIG or SVG/PNG/PDF export",
+                    "MATLAB .fig export of stairs and stem plots is not supported yet; save as .mrfig",
                 );
             }
             if series.kind == PlotKind::Bar {
                 return Some(
-                    "MATLAB FIG bar export is not supported yet; save as .mrfig to preserve the complete figure",
+                    "MATLAB .fig export of bar charts is not supported yet; save as .mrfig",
                 );
             }
         }
@@ -1376,6 +1421,11 @@ fn static_legend_supported(figure: &Figure, axes: &crate::plot::Axes) -> bool {
     figure.layout.is_none()
         && axes.legend
         && axes.legend_location.is_default()
+        && axes
+            .extras
+            .legend_title
+            .as_ref()
+            .is_none_or(|title| title.string.is_empty())
         && axes
             .legend_state
             .as_ref()
@@ -1593,7 +1643,9 @@ pub fn encode_axes<'a>(
     let mut children = Vec::new();
     for s in &figure.series {
         if s.kind == PlotKind::Patch {
-            children.push(node("patch", *next_handle, patch::encode(s)?, vec![], &[]));
+            let mut props = patch::encode(s)?;
+            encode_fig_series_look(s, &mut props);
+            children.push(node("patch", *next_handle, props, vec![], &[]));
             *next_handle += 1.;
             continue;
         }
@@ -1728,6 +1780,7 @@ pub fn encode_axes<'a>(
                 },
             ));
         }
+        encode_fig_series_look(s, &mut props);
         if let Some(plan) = &mut legend {
             plan.members.push(*next_handle);
         }
@@ -1740,6 +1793,11 @@ pub fn encode_axes<'a>(
     }
     for rect in &figure.extras.rectangles {
         children.push(encode_fig_rectangle(rect, *next_handle));
+        *next_handle += 1.;
+    }
+    for text in &figure.extras.texts {
+        let properties = encode_fig_text(text)?;
+        children.push(node("text", *next_handle, properties, vec![], &[]));
         *next_handle += 1.;
     }
     let mut special = vec![0.; 4];
@@ -1771,7 +1829,17 @@ pub fn encode_axes<'a>(
     .into_iter()
     .enumerate()
     {
-        if !label.is_empty() || label_colors[i].is_some() || figure.extras.label_lines[i].is_some()
+        let style = if i == 0 {
+            &figure.extras.title_style
+        } else {
+            &figure.extras.label_styles[i - 1]
+        };
+        let font = figure.extras.label_font_names[i].as_deref();
+        if !label.is_empty()
+            || label_colors[i].is_some()
+            || figure.extras.label_lines[i].is_some()
+            || !style.is_default()
+            || font.is_some()
         {
             use crate::plot::text_markup::Interpreter;
             let source = figure.extras.label_lines[i].as_ref();
@@ -1789,6 +1857,7 @@ pub fn encode_axes<'a>(
             if let Some(rgb) = label_colors[i] {
                 text_properties.push(("Color", num(&rgb)));
             }
+            encode_fig_label_style(style, font, &mut text_properties);
             children.push(node("text", *next_handle, text_properties, vec![], &[]));
             *next_handle += 1.;
             special[i] = children.len() as f64;
@@ -1886,6 +1955,7 @@ pub fn encode_axes<'a>(
         }
     }
     encode_fig_axes_extras(figure, &mut props)?;
+    encode_fig_axes_look(&figure.extras, &mut props);
     // Only non-default states, so default files keep their historical bytes;
     // the reader takes an absent Box as on and absent minor grids as off.
     for (property, on) in [
@@ -2575,6 +2645,315 @@ fn decode_fig_axes_extras(props: &Fields<'_>, axes: &mut crate::plot::Axes) -> R
     }
     for ruler in &axes.extras.rulers {
         ruler.validate()?;
+    }
+    Ok(())
+}
+
+type FigProps<'a> = Vec<(&'static str, mat::Encoded<'a>)>;
+
+/// Directions, aspect ratios, fonts and ruler lines of an axes. Only values
+/// that differ from the default are written.
+fn encode_fig_axes_look<'a>(extras: &'a crate::plot::AxesExtras, props: &mut FigProps<'a>) {
+    for (key, reversed) in [
+        ("XDir", extras.x_reversed),
+        ("YDir", extras.y_reversed),
+        ("ZDir", extras.z_reversed),
+    ] {
+        if reversed {
+            props.push((key, mat::text("reverse")));
+        }
+    }
+    // `axis equal` is a fixed data aspect ratio of one to one.
+    let data = extras
+        .data_aspect_ratio
+        .or_else(|| extras.equal_aspect.then_some([1.; 3]));
+    for (key, mode, ratio) in [
+        ("DataAspectRatio", "DataAspectRatioMode", data),
+        (
+            "PlotBoxAspectRatio",
+            "PlotBoxAspectRatioMode",
+            extras.effective_plot_box_aspect_ratio(),
+        ),
+    ] {
+        if let Some(ratio) = ratio {
+            props.push((key, num(&ratio)));
+            props.push((mode, mat::text("manual")));
+        }
+    }
+    if extras.perspective {
+        props.push(("Projection", mat::text("perspective")));
+    }
+    if extras.axis_off {
+        props.push(("Visible", mat::text("off")));
+    }
+    if let Some(size) = extras.font_size {
+        props.push(("FontSize", num(&[size])));
+    }
+    if let Some(dir) = extras.tick_dir {
+        props.push(("TickDir", mat::text(dir.as_str())));
+    }
+    if let Some(length) = extras.tick_length {
+        props.push(("TickLength", num(&length)));
+    }
+    if let Some(width) = extras.line_width {
+        props.push(("LineWidth", num(&[width])));
+    }
+    if !extras.tag.is_empty() {
+        props.push(("Tag", mat::text(&extras.tag)));
+    }
+}
+
+fn on_off(props: &Fields<'_>, key: &str, default: &str) -> Result<bool> {
+    match string(props, key, default)? {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(format!("FIG {key} must be on or off")),
+    }
+}
+
+/// `FontSize` in points; other `FontUnits` are left to the default size.
+fn fig_font_size(props: &Fields<'_>) -> Result<Option<f64>> {
+    if !props.contains_key("FontSize") || string(props, "FontUnits", "points")? != "points" {
+        return Ok(None);
+    }
+    scalar(props, "FontSize", 0.).map(Some)
+}
+
+fn decode_fig_axes_look(props: &Fields<'_>, extras: &mut crate::plot::AxesExtras) -> Result<()> {
+    let reversed = |key| match string(props, key, "normal")? {
+        "normal" => Ok(false),
+        "reverse" => Ok(true),
+        _ => Err(format!("FIG {key} must be normal or reverse")),
+    };
+    extras.x_reversed = reversed("XDir")?;
+    extras.y_reversed = reversed("YDir")?;
+    extras.z_reversed = reversed("ZDir")?;
+    let ratio = |key: &str, mode: &str| -> Result<Option<[f64; 3]>> {
+        let Some(value) = props.get(key) else {
+            return Ok(None);
+        };
+        if string(props, mode, "manual")? == "auto" {
+            return Ok(None);
+        }
+        let ratio = [value.number(0), value.number(1), value.number(2)];
+        match ratio {
+            [Some(x), Some(y), Some(z)]
+                if value.len() == 3 && [x, y, z].iter().all(|v| v.is_finite() && *v > 0.) =>
+            {
+                Ok(Some([x, y, z]))
+            }
+            _ => Err(format!("FIG {key} must hold three positive numbers")),
+        }
+    };
+    let equal = |r: [f64; 3]| (r[0] - r[1]).abs() <= 1e-12 * r[0].max(r[1]);
+    if let Some(r) = ratio("DataAspectRatio", "DataAspectRatioMode")? {
+        extras.data_aspect_ratio = Some(r);
+        extras.data_aspect_ratio_manual = true;
+        extras.equal_aspect = equal(r);
+    }
+    if let Some(r) = ratio("PlotBoxAspectRatio", "PlotBoxAspectRatioMode")? {
+        extras.plot_box_aspect_ratio = Some(r);
+        extras.plot_box_aspect_ratio_manual = true;
+        extras.square_plot_box = equal(r);
+    }
+    extras.perspective = match string(props, "Projection", "orthographic")? {
+        "orthographic" => false,
+        "perspective" => true,
+        _ => return Err("FIG Projection must be orthographic or perspective".into()),
+    };
+    extras.axis_off = !on_off(props, "Visible", "on")?;
+    extras.font_size = fig_font_size(props)?;
+    if props.contains_key("TickDir") {
+        extras.tick_dir = Some(crate::plot::TickDir::parse(string(
+            props, "TickDir", "in",
+        )?)?);
+    }
+    if let Some(value) = props.get("TickLength") {
+        let (Some(flat), Some(solid)) = (value.number(0), value.number(1)) else {
+            return Err("FIG TickLength must hold two numbers".into());
+        };
+        extras.tick_length = Some([flat, solid]);
+    }
+    if props.contains_key("LineWidth") {
+        extras.line_width = Some(scalar(props, "LineWidth", 0.5)?);
+    }
+    extras.tag = string(props, "Tag", "")?.to_owned();
+    Ok(())
+}
+
+fn encode_fig_label_style<'a>(
+    style: &crate::plot::LabelStyle,
+    font: Option<&'a str>,
+    props: &mut FigProps<'a>,
+) {
+    if let Some(size) = style.font_size {
+        props.push(("FontSize", num(&[size])));
+    }
+    if let Some(bold) = style.bold {
+        props.push((
+            "FontWeight",
+            mat::text(if bold { "bold" } else { "normal" }),
+        ));
+    }
+    if let Some(italic) = style.italic {
+        props.push((
+            "FontAngle",
+            mat::text(if italic { "italic" } else { "normal" }),
+        ));
+    }
+    if let Some(rotation) = style.rotation {
+        props.push(("Rotation", num(&[rotation])));
+    }
+    if let Some(align) = style.horizontal {
+        props.push((
+            "HorizontalAlignment",
+            mat::text(crate::plot::horizontal_name(align)),
+        ));
+    }
+    if let Some(align) = style.vertical {
+        props.push(("VerticalAlignment", mat::text(align.as_str())));
+    }
+    if let Some(font) = font {
+        props.push(("FontName", mat::text(font)));
+    }
+}
+
+/// `label` is 0 for the title, then x, y and z. Values that every such label
+/// has by default are not kept as a wish of the user.
+fn decode_fig_label_style(p: &Fields<'_>, label: usize) -> Result<crate::plot::LabelStyle> {
+    let turned = if label == 2 { 90. } else { 0. };
+    let above = if label == 1 { "top" } else { "bottom" };
+    let vertical = string(p, "VerticalAlignment", above)?;
+    let horizontal = string(p, "HorizontalAlignment", "center")?;
+    let rotation = scalar(p, "Rotation", turned)?;
+    Ok(crate::plot::LabelStyle {
+        font_size: fig_font_size(p)?,
+        bold: p
+            .contains_key("FontWeight")
+            .then(|| fig_bold(p))
+            .transpose()?,
+        italic: p
+            .contains_key("FontAngle")
+            .then(|| fig_italic(p))
+            .transpose()?,
+        rotation: (rotation != turned).then_some(rotation),
+        horizontal: (horizontal != "center")
+            .then(|| crate::plot::parse_horizontal(horizontal))
+            .transpose()?,
+        vertical: (vertical != above)
+            .then(|| crate::plot::VerticalAlign::parse(vertical))
+            .transpose()?,
+    })
+}
+
+/// Old files also know the weights light and demi.
+fn fig_bold(p: &Fields<'_>) -> Result<bool> {
+    match string(p, "FontWeight", "normal")? {
+        "normal" | "light" => Ok(false),
+        "bold" | "demi" => Ok(true),
+        _ => Err("FIG FontWeight must be normal or bold".into()),
+    }
+}
+fn fig_italic(p: &Fields<'_>) -> Result<bool> {
+    match string(p, "FontAngle", "normal")? {
+        "normal" => Ok(false),
+        "italic" | "oblique" => Ok(true),
+        _ => Err("FIG FontAngle must be normal or italic".into()),
+    }
+}
+fn encode_fig_text(text: &crate::plot::TextObject) -> Result<FigProps<'_>> {
+    let source = text.string_lines.as_ref();
+    let mut props = encode_fig_label_properties(&text.string, source, text.interpreter)?;
+    props.push(("Position", num(&text.position)));
+    if let Some(rgb) = text.color {
+        props.push(("Color", num(&rgb)));
+    }
+    if text.font_size_explicit || text.font_size != crate::plot::TextObject::DEFAULT_FONT_SIZE {
+        props.push(("FontSize", num(&[text.font_size])));
+    }
+    if text.bold {
+        props.push(("FontWeight", mat::text("bold")));
+    }
+    if text.italic {
+        props.push(("FontAngle", mat::text("italic")));
+    }
+    props.push((
+        "HorizontalAlignment",
+        mat::text(crate::plot::horizontal_name(text.horizontal)),
+    ));
+    props.push(("VerticalAlignment", mat::text(text.vertical.as_str())));
+    if text.rotation != 0. {
+        props.push(("Rotation", num(&[text.rotation])));
+    }
+    if !text.visible {
+        props.push(("Visible", mat::text("off")));
+    }
+    Ok(props)
+}
+
+fn decode_fig_text(node: &Fields<'_>) -> Result<crate::plot::TextObject> {
+    let p = object(field(node, "properties")?)?;
+    if string(p, "Units", "data")? != "data" {
+        return Err("FIG text objects must be placed in data units".into());
+    }
+    let place = field(p, "Position")?;
+    let (Some(x), Some(y)) = (place.number(0), place.number(1)) else {
+        return Err("Invalid FIG text position".into());
+    };
+    let (string_value, source) = decode_fig_label_string(p)?;
+    let mut text = crate::plot::TextObject::new(x, y, string_value);
+    text.position[2] = place.number(2).unwrap_or(0.);
+    text.string_lines = source;
+    text.interpreter =
+        crate::plot::text_markup::Interpreter::parse(string(p, "Interpreter", "tex")?)?;
+    text.color = optional_axes_rgb(p, "Color")?;
+    if let Some(size) = fig_font_size(p)? {
+        text.font_size = size;
+        text.font_size_explicit = true;
+    }
+    text.bold = fig_bold(p)?;
+    text.italic = fig_italic(p)?;
+    text.horizontal = crate::plot::parse_horizontal(string(p, "HorizontalAlignment", "left")?)?;
+    text.vertical = crate::plot::VerticalAlign::parse(string(p, "VerticalAlignment", "middle")?)?;
+    text.rotation = scalar(p, "Rotation", 0.)?;
+    text.visible = on_off(p, "Visible", "on")?;
+    Ok(text)
+}
+
+fn encode_fig_series_look<'a>(series: &'a Series, props: &mut FigProps<'a>) {
+    if !series.tag.is_empty() {
+        props.push(("Tag", mat::text(&series.tag)));
+    }
+    if series.handle_visibility != "on" {
+        props.push(("HandleVisibility", mat::text(&series.handle_visibility)));
+    }
+    if let Some(list) = &series.marker_indices {
+        props.push((
+            "MarkerIndices",
+            mat::numbers(list.iter().map(|&i| i as f64)),
+        ));
+    }
+}
+
+fn decode_fig_series_look(p: &Fields<'_>, series: &mut Series) -> Result<()> {
+    series.tag = string(p, "Tag", "")?.to_owned();
+    series.handle_visibility = match string(p, "HandleVisibility", "on")? {
+        mode @ ("on" | "off" | "callback") => mode.to_owned(),
+        _ => return Err("FIG HandleVisibility must be on, off or callback".into()),
+    };
+    if let Some(value) = p.get("MarkerIndices") {
+        let list = (0..value.len())
+            .map(|i| {
+                value
+                    .number(i)
+                    .filter(|v| {
+                        v.fract() == 0. && (1. ..=crate::plot::MAX_POINTS as f64).contains(v)
+                    })
+                    .map(|v| v as usize)
+                    .ok_or_else(|| "Invalid FIG MarkerIndices".to_owned())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        series.marker_indices = Some(list.into());
     }
     Ok(())
 }

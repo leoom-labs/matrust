@@ -10,7 +10,8 @@ pub(super) use super::lang_utils::rdx_make_valid_name;
 use super::{Engine, Execution, Value};
 use crate::{
     Array, CellArray, CharacterRow, LogicalMatrix, Matrix, Result, StringArray, StructArray,
-    struct_array::{MAX_FIELD_NAME, valid_field_name},
+    script_containers::MAX_CELL_SLOTS,
+    struct_array::{MAX_FIELD_NAME, MAX_FIELDS, valid_field_name},
     syntax::Expr,
 };
 use hdf5::ReadersHdf5Ext;
@@ -37,6 +38,7 @@ const NAMES: &[&str] = &[
     "readtable",
     "writetable",
     "xlswrite",
+    "sheetnames",
     "webread",
     "websave",
     "weboptions",
@@ -212,6 +214,7 @@ enum Json {
     Bool(bool),
     Num(f64),
     Str(String),
+    Grid(Box<Array>),
     Arr(Vec<Json>),
     Obj(Vec<(String, Json)>),
 }
@@ -220,6 +223,7 @@ struct JsonParser<'a> {
     text: &'a str,
     bytes: &'a [u8],
     at: usize,
+    nodes: usize,
     values: usize,
     cancel: &'a AtomicBool,
 }
@@ -246,18 +250,32 @@ impl JsonParser<'_> {
         if depth > MAX_JSON_DEPTH {
             return Err(self.error(&format!("nesting deeper than {MAX_JSON_DEPTH} levels")));
         }
+        // A struct array uses an extra JSON object node per element in
+        // addition to its field slots. Dense grids count as a single node.
+        self.nodes += 1;
+        if self.nodes.is_multiple_of(1024) {
+            rdx_check(self.cancel)?;
+        }
+        if self.nodes > 1 + 2 * MAX_CELL_SLOTS {
+            return Err("jsondecode: container exceeds 65536 total slots".into());
+        }
+        self.skip_space();
+        match self.bytes.get(self.at) {
+            Some(b'{') => self.object(depth),
+            Some(b'[') => self.array(depth),
+            Some(b'"') => self.string().map(Json::Str),
+            _ => self.scalar::<true>(),
+        }
+    }
+    fn scalar<const DECODE: bool>(&mut self) -> Result<Json> {
         self.values += 1;
         if self.values.is_multiple_of(4096) {
             rdx_check(self.cancel)?;
         }
-        self.skip_space();
         let Some(&b) = self.bytes.get(self.at) else {
             return Err(self.error("unexpected end of text"));
         };
         match b {
-            b'{' => self.object(depth),
-            b'[' => self.array(depth),
-            b'"' => self.string().map(Json::Str),
             b't' if self.literal("true") => Ok(Json::Bool(true)),
             b'f' if self.literal("false") => Ok(Json::Bool(false)),
             b'n' if self.literal("null") => Ok(Json::Null),
@@ -266,7 +284,7 @@ impl JsonParser<'_> {
             b'-' if self.literal("-Infinity") || self.literal("-Inf") => {
                 Ok(Json::Num(f64::NEG_INFINITY))
             }
-            b'-' | b'0'..=b'9' => self.number(),
+            b'-' | b'0'..=b'9' => self.number::<DECODE>(),
             _ => Err(self.error("expected a value")),
         }
     }
@@ -277,11 +295,12 @@ impl JsonParser<'_> {
         }
         self.at - start
     }
-    fn number(&mut self) -> Result<Json> {
+    fn number<const DECODE: bool>(&mut self) -> Result<Json> {
         let start = self.at;
         if self.bytes[self.at] == b'-' {
             self.at += 1;
         }
+        let digits = self.at;
         match self.bytes.get(self.at) {
             Some(b'0') => self.at += 1,
             Some(b'1'..=b'9') => {
@@ -289,6 +308,7 @@ impl JsonParser<'_> {
             }
             _ => return Err(self.error("invalid number")),
         }
+        let integer_end = self.at;
         if self.bytes.get(self.at) == Some(&b'.') {
             self.at += 1;
             if self.digits() == 0 {
@@ -303,6 +323,18 @@ impl JsonParser<'_> {
             if self.digits() == 0 {
                 return Err(self.error("invalid number: the exponent has no digits"));
             }
+        }
+        // The shape pass needs only the token kind and valid syntax.
+        if !DECODE {
+            return Ok(Json::Num(0.));
+        }
+        // Up to 15 decimal digits always fit exactly in a double. Keep
+        // negative zero, and leave longer values and exponents to FromStr.
+        if integer_end == self.at && self.at - digits <= 15 {
+            let n = self.bytes[digits..self.at]
+                .iter()
+                .fold(0u64, |n, &byte| n * 10 + u64::from(byte - b'0')) as f64;
+            return Ok(Json::Num(if start == digits { n } else { -n }));
         }
         self.text[start..self.at]
             .parse::<f64>()
@@ -380,8 +412,63 @@ impl JsonParser<'_> {
             }
         }
     }
+    // A rectangular numeric or logical array can be much larger than a
+    // cell. Discover its shape without allocating one Json per element, then
+    // replay the same tokens straight into the final column-major buffer.
+    fn grid<const DECODE: bool>(
+        &mut self,
+        depth: usize,
+        level: usize,
+        offset: usize,
+        grid: &mut JsonGrid,
+    ) -> Result<bool> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(self.error(&format!("nesting deeper than {MAX_JSON_DEPTH} levels")));
+        }
+        self.skip_space();
+        match self.bytes.get(self.at) {
+            Some(b'{' | b'"') => return Ok(false),
+            Some(b'[') => self.at += 1,
+            _ => return Ok(grid.scalar(self.scalar::<DECODE>()?, level, offset)),
+        }
+        self.skip_space();
+        if self.bytes.get(self.at) == Some(&b']') {
+            return Ok(false);
+        }
+        let stride = grid.strides.get(level).copied().unwrap_or(0);
+        let mut len = 0;
+        loop {
+            if !self.grid::<DECODE>(depth + 1, level + 1, offset + len * stride, grid)? {
+                return Ok(false);
+            }
+            len += 1;
+            self.skip_space();
+            match self.bytes.get(self.at) {
+                Some(b',') => self.at += 1,
+                Some(b']') => {
+                    self.at += 1;
+                    let dim = &mut grid.dims[level];
+                    if *dim == 0 {
+                        *dim = len;
+                    }
+                    return Ok(*dim == len);
+                }
+                _ => return Err(self.error("expected ',' or ']' in an array")),
+            }
+        }
+    }
     fn array(&mut self, depth: usize) -> Result<Json> {
-        self.at += 1;
+        let start = self.at;
+        let mut grid = JsonGrid::default();
+        if self.grid::<false>(depth, 0, 0, &mut grid)? && grid.kind != Some(Kind::Null) {
+            grid.allocate()?;
+            self.at = start;
+            if !self.grid::<true>(depth, 0, 0, &mut grid)? {
+                return Err("jsondecode: inconsistent numeric array shape".into());
+            }
+            return grid.finish(self.cancel).map(Box::new).map(Json::Grid);
+        }
+        self.at = start + 1;
         let mut items = Vec::new();
         self.skip_space();
         if self.bytes.get(self.at) == Some(&b']') {
@@ -389,6 +476,9 @@ impl JsonParser<'_> {
             return Ok(Json::Arr(items));
         }
         loop {
+            if items.len() == MAX_CELL_SLOTS {
+                return Err("jsondecode: cell or struct array exceeds 65536 elements".into());
+            }
             items.push(self.value(depth + 1)?);
             self.skip_space();
             match self.bytes.get(self.at) {
@@ -413,6 +503,9 @@ impl JsonParser<'_> {
             self.skip_space();
             if self.bytes.get(self.at) != Some(&b'"') {
                 return Err(self.error("expected a quoted member name"));
+            }
+            if members.len() == MAX_FIELDS {
+                return Err(format!("jsondecode: struct exceeds {MAX_FIELDS} fields"));
             }
             let name = self.string()?;
             self.skip_space();
@@ -439,6 +532,7 @@ fn rdx_parse_json(text: &str, cancel: &AtomicBool) -> Result<Json> {
         text,
         bytes: text.as_bytes(),
         at: 0,
+        nodes: 0,
         values: 0,
         cancel,
     };
@@ -508,62 +602,84 @@ enum Kind {
     Null,
 }
 
-/// Shape and element kind of a rectangular array of numbers (nulls allowed)
-/// or booleans; `None` when the array must become a cell or struct array.
-fn rdx_shape(value: &Json) -> Option<(Kind, Vec<usize>)> {
-    match value {
-        Json::Num(_) => Some((Kind::Num, Vec::new())),
-        Json::Bool(_) => Some((Kind::Bool, Vec::new())),
-        Json::Null => Some((Kind::Null, Vec::new())),
-        Json::Arr(items) if !items.is_empty() => {
-            let (mut kind, inner) = rdx_shape(&items[0])?;
-            for item in &items[1..] {
-                let (k, dims) = rdx_shape(item)?;
-                if dims != inner {
-                    return None;
-                }
-                kind = match (kind, k) {
-                    (a, b) if a == b => a,
-                    (Kind::Num, Kind::Null) | (Kind::Null, Kind::Num) => Kind::Num,
-                    _ => return None,
-                };
-            }
-            let mut dims = vec![items.len()];
-            dims.extend(inner);
-            Some((kind, dims))
-        }
-        _ => None,
-    }
+#[derive(Default)]
+struct JsonGrid {
+    kind: Option<Kind>,
+    dims: Vec<usize>,
+    strides: Vec<usize>,
+    numeric: Vec<f64>,
+    logical: Vec<u8>,
 }
 
-/// Column-major fill of a rectangular nested array.
-fn rdx_fill<T: Copy>(
-    value: &Json,
-    level: usize,
-    offset: usize,
-    strides: &[usize],
-    out: &mut [T],
-    convert: &impl Fn(&Json) -> T,
-) {
-    match value {
-        Json::Arr(items) => {
-            for (i, item) in items.iter().enumerate() {
-                rdx_fill(
-                    item,
-                    level + 1,
-                    offset + i * strides[level],
-                    strides,
-                    out,
-                    convert,
-                );
+impl JsonGrid {
+    fn scalar(&mut self, value: Json, rank: usize, offset: usize) -> bool {
+        let kind = match value {
+            Json::Num(_) => Kind::Num,
+            Json::Null => Kind::Null,
+            Json::Bool(_) => Kind::Bool,
+            _ => return false,
+        };
+        if self.kind.is_none() {
+            self.dims.resize(rank, 0);
+        }
+        if self.dims.len() != rank {
+            return false;
+        }
+        self.kind = Some(match self.kind {
+            None => kind,
+            Some(k) if k == kind => k,
+            Some(Kind::Num | Kind::Null) if kind != Kind::Bool => Kind::Num,
+            _ => return false,
+        });
+        if !self.strides.is_empty() {
+            match value {
+                Json::Num(n) => self.numeric[offset] = n,
+                Json::Null => self.numeric[offset] = f64::NAN,
+                Json::Bool(b) => self.logical[offset] = u8::from(b),
+                _ => return false,
             }
         }
-        scalar => out[offset] = convert(scalar),
+        true
+    }
+
+    fn allocate(&mut self) -> Result<()> {
+        let mut count = 1usize;
+        for d in &self.dims {
+            self.strides.push(count);
+            count = count
+                .checked_mul(*d)
+                .filter(|&n| n <= MAX_GRID_CELLS)
+                .ok_or("jsondecode: numeric array is too large")?;
+        }
+        if self.kind == Some(Kind::Bool) {
+            self.logical.resize(count, 0);
+        } else {
+            self.numeric.resize(count, 0.);
+        }
+        Ok(())
+    }
+
+    fn finish(self, cancel: &AtomicBool) -> Result<Array> {
+        rdx_check(cancel)?;
+        let rows = self.dims[0];
+        let array: Array = if self.kind == Some(Kind::Bool) {
+            LogicalMatrix::from_column_vec(rows, self.logical.len() / rows, self.logical, cancel)?
+                .into()
+        } else {
+            Matrix::from_column_vec(rows, self.numeric.len() / rows, self.numeric)?.into()
+        };
+        if self.dims.len() > 2 {
+            array.with_dims(&self.dims)
+        } else {
+            Ok(array)
+        }
     }
 }
 
 struct Decoder<'a> {
     make_valid: bool,
+    /// Longest decoded string, in UTF-16 units.
+    max_text_units: usize,
     cancel: &'a AtomicBool,
 }
 
@@ -573,7 +689,9 @@ impl Decoder<'_> {
             Json::Null => Matrix::filled(0, 0, 0.)?.into(),
             Json::Bool(b) => LogicalMatrix::scalar(*b).into(),
             Json::Num(n) => Matrix::scalar(*n).into(),
-            Json::Str(s) => CharacterRow::from_text(s, self.cancel)?.into(),
+            Json::Str(s) => {
+                CharacterRow::from_bounded_text(s, self.max_text_units, self.cancel)?.into()
+            }
             Json::Obj(members) => {
                 let names =
                     rdx_field_names(members.iter().map(|(k, _)| k.as_str()), self.make_valid)?;
@@ -583,19 +701,15 @@ impl Decoder<'_> {
                 }
                 Array::Struct(StructArray::from_slots(1, 1, names, slots, self.cancel)?)
             }
-            Json::Arr(items) => self.array(value, items)?,
+            Json::Grid(array) => array.as_ref().clone(),
+            Json::Arr(items) => self.array(items)?,
         })
     }
 
-    fn array(&self, whole: &Json, items: &[Json]) -> Result<Array> {
+    fn array(&self, items: &[Json]) -> Result<Array> {
         rdx_check(self.cancel)?;
         if items.is_empty() {
             return Ok(Matrix::filled(0, 0, 0.)?.into());
-        }
-        if let Some((kind, dims)) = rdx_shape(whole)
-            && kind != Kind::Null
-        {
-            return self.rectangular(whole, kind, dims);
         }
         if let Some(array) = self.struct_array(items)? {
             return Ok(array);
@@ -615,50 +729,12 @@ impl Decoder<'_> {
         )?))
     }
 
-    fn rectangular(&self, whole: &Json, kind: Kind, mut dims: Vec<usize>) -> Result<Array> {
-        let mut count = 1usize;
-        for d in &dims {
-            count = count
-                .checked_mul(*d)
-                .filter(|c| *c <= MAX_GRID_CELLS)
-                .ok_or("jsondecode: numeric array is too large")?;
-        }
-        let mut strides = Vec::with_capacity(dims.len());
-        let mut stride = 1;
-        for d in &dims {
-            strides.push(stride);
-            stride *= d;
-        }
-        if dims.len() == 1 {
-            dims.push(1);
-        }
-        let rows = dims[0];
-        let cols = count / rows.max(1);
-        let array: Array = if kind == Kind::Bool {
-            let mut data = vec![0u8; count];
-            rdx_fill(whole, 0, 0, &strides, &mut data, &|j| {
-                u8::from(matches!(j, Json::Bool(true)))
-            });
-            LogicalMatrix::from_column_vec(rows, cols, data, self.cancel)?.into()
-        } else {
-            let mut data = vec![0f64; count];
-            rdx_fill(whole, 0, 0, &strides, &mut data, &|j| match j {
-                Json::Num(n) => *n,
-                _ => f64::NAN,
-            });
-            Matrix::from_column_vec(rows, cols, data)?.into()
-        };
-        rdx_check(self.cancel)?;
-        if dims.len() > 2 {
-            array.with_dims(&dims)
-        } else {
-            Ok(array)
-        }
-    }
-
     /// An N-by-1 struct array when every item is an object with the same
     /// field names (in any order; the first object's order is kept).
     fn struct_array(&self, items: &[Json]) -> Result<Option<Array>> {
+        if !matches!(items.first(), Some(Json::Obj(_))) {
+            return Ok(None);
+        }
         let mut per_item = Vec::with_capacity(items.len());
         for item in items {
             let Json::Obj(members) = item else {
@@ -675,7 +751,11 @@ impl Decoder<'_> {
         {
             return Ok(None);
         }
-        let mut slots = Vec::with_capacity(items.len() * first.len());
+        let count = items.len().saturating_mul(first.len());
+        if count > MAX_CELL_SLOTS {
+            return Err("jsondecode: struct array exceeds 65536 slots".into());
+        }
+        let mut slots = Vec::with_capacity(count);
         for (i, (names, members)) in per_item.iter().enumerate() {
             if i.is_multiple_of(256) {
                 rdx_check(self.cancel)?;
@@ -693,6 +773,28 @@ impl Decoder<'_> {
             self.cancel,
         )?)))
     }
+}
+
+/// The value of JSON `text`, with strings of up to `max_text_units` UTF-16 units.
+fn rdx_json_value(
+    text: &str,
+    make_valid: bool,
+    max_text_units: usize,
+    cancel: &AtomicBool,
+) -> Result<Value> {
+    if text.len() > MAX_JSON_BYTES {
+        return Err(format!(
+            "jsondecode: JSON text exceeds {} MiB",
+            MAX_JSON_BYTES >> 20
+        ));
+    }
+    let json = rdx_parse_json(text, cancel)?;
+    let decoder = Decoder {
+        make_valid,
+        max_text_units,
+        cancel,
+    };
+    Ok(decoder.decode(&json)?.into())
 }
 
 // ---------------------------------------------------------------------------
@@ -1502,6 +1604,60 @@ pub fn rdx_read_sheet(
     })
 }
 
+/// The worksheet and chart sheet names of a workbook, in tab order.
+#[cfg(not(target_arch = "wasm32"))]
+fn rdx_sheet_names(path: &Path, cancel: &AtomicBool) -> Result<Vec<String>> {
+    use calamine::{Reader, Xls, Xlsb, Xlsx};
+    use std::io::Cursor;
+    let unreadable =
+        |e: &dyn std::fmt::Display| format!("Unable to read spreadsheet {}: {e}", path.display());
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let bytes = rdx_sheet_bytes(path, cancel)?;
+        let bytes = &bytes[..];
+        let format = rdx_sheet_format(path, bytes)?;
+        if format != SheetFormat::Xls {
+            rdx_zip_check(bytes).map_err(|e| unreadable(&e))?;
+        }
+        match format {
+            SheetFormat::Xlsx => match Xlsx::new(Cursor::new(bytes)) {
+                Ok(book) => Ok(book.sheet_names()),
+                Err(_) if !rdx_is_sheet_extension(&path.to_string_lossy()) => {
+                    let book = Xlsb::new(Cursor::new(bytes)).map_err(|e| unreadable(&e))?;
+                    Ok(book.sheet_names())
+                }
+                Err(e) => Err(unreadable(&e)),
+            },
+            SheetFormat::Xlsb => {
+                let book = Xlsb::new(Cursor::new(bytes)).map_err(|e| unreadable(&e))?;
+                Ok(book.sheet_names())
+            }
+            SheetFormat::Xls => {
+                rdx_xls_check(bytes, MAX_GRID_CELLS, cancel).map_err(|e| unreadable(&e))?;
+                let book = Xls::new(Cursor::new(bytes)).map_err(|e| unreadable(&e))?;
+                Ok(book.sheet_names())
+            }
+        }
+    }))
+    .unwrap_or_else(|_| Err(unreadable(&"the workbook is malformed")))
+}
+
+/// The bytes of a workbook within the size limit.
+#[cfg(not(target_arch = "wasm32"))]
+fn rdx_sheet_bytes(path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    rdx_check(cancel)?;
+    let unopened =
+        |e: std::io::Error| format!("Unable to open spreadsheet {}: {e}", path.display());
+    if std::fs::metadata(path).map_err(unopened)?.len() > MAX_SHEET_BYTES {
+        return Err(format!(
+            "Spreadsheet file exceeds {} MiB",
+            MAX_SHEET_BYTES >> 20
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(unopened)?;
+    rdx_check(cancel)?;
+    Ok(bytes)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn rdx_read_sheet_unguarded(
     path: &Path,
@@ -1512,19 +1668,7 @@ fn rdx_read_sheet_unguarded(
 ) -> Result<Grid> {
     use calamine::{Reader, Xls, Xlsb, Xlsx, XlsxError};
     use std::io::Cursor;
-    rdx_check(cancel)?;
-    let size = std::fs::metadata(path)
-        .map_err(|e| format!("Unable to open spreadsheet {}: {e}", path.display()))?
-        .len();
-    if size > MAX_SHEET_BYTES {
-        return Err(format!(
-            "Spreadsheet file exceeds {} MiB",
-            MAX_SHEET_BYTES >> 20
-        ));
-    }
-    let bytes = std::fs::read(path)
-        .map_err(|e| format!("Unable to open spreadsheet {}: {e}", path.display()))?;
-    rdx_check(cancel)?;
+    let bytes = rdx_sheet_bytes(path, cancel)?;
     let unreadable =
         |e: &dyn std::fmt::Display| format!("Unable to read spreadsheet {}: {e}", path.display());
     let sheet_error =
@@ -2355,7 +2499,12 @@ impl ReadersExt for Engine {
             );
         }
         let size = std::fs::metadata(&path)
-            .map_err(|e| format!("readcell: unable to open {filename}: {e}"))?
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => format!(
+                    "Unable to find or open '{filename}'. Check the path and filename or file permissions."
+                ),
+                _ => format!("readcell: unable to open {filename}: {e}"),
+            })?
             .len();
         if size > MAX_TEXT_BYTES {
             return Err(format!(
@@ -2605,8 +2754,20 @@ impl ReadersLocalExt for Engine {
                     .into_iter()
                     .collect()
             }),
+            #[cfg(not(target_arch = "wasm32"))]
+            "sheetnames" => {
+                let [filename] = args else {
+                    return Err("sheetnames: expected sheetnames(filename)".into());
+                };
+                let filename = Self::rdx_filename("sheetnames", Some(filename))?;
+                let path = self.files_read_path(&filename, "")?;
+                let names = rdx_sheet_names(&path, &self.cancel)?;
+                let data = names.iter().map(|n| Some(n.as_str().into())).collect();
+                let names = StringArray::new(names.len(), 1, data)?;
+                Ok(vec![Value::Container(Array::Str(names))])
+            }
             #[cfg(target_arch = "wasm32")]
-            "xlswrite" => Err(super::browser::NO_FILES.into()),
+            "xlswrite" | "sheetnames" => Err(super::browser::NO_FILES.into()),
             "webread" => self.web_read(args).map(|v| vec![v]),
             "websave" => self.web_save(args, nargout),
             "weboptions" => self.web_options(args).map(|v| vec![v]),
@@ -2626,12 +2787,6 @@ impl ReadersLocalExt for Engine {
         };
         let text = rdx_text(text)
             .ok_or("jsondecode: the input must be a character vector or string scalar")?;
-        if text.len() > MAX_JSON_BYTES {
-            return Err(format!(
-                "jsondecode: JSON text exceeds {} MiB",
-                MAX_JSON_BYTES >> 20
-            ));
-        }
         let mut make_valid = true;
         for (option, value) in rdx_pairs("jsondecode", rest)? {
             match option.as_str() {
@@ -2639,12 +2794,12 @@ impl ReadersLocalExt for Engine {
                 _ => return Err(format!("jsondecode: unknown option '{option}'")),
             }
         }
-        let json = rdx_parse_json(&text, &self.cancel)?;
-        let decoder = Decoder {
+        rdx_json_value(
+            &text,
             make_valid,
-            cancel: &self.cancel,
-        };
-        Ok(decoder.decode(&json)?.into())
+            crate::script_containers::MAX_CHARACTER_UNITS,
+            &self.cancel,
+        )
     }
 
     fn rdx_jsonencode(&self, args: &[Value]) -> Result<Value> {

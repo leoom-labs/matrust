@@ -146,7 +146,11 @@ fn dicomwrite_indexed_descriptor_65536_signed_and_errors() {
         ),
         (
             "dicomwrite(uint8([0 1]), [0 0 0; 1 1 1], 'bad.dcm', 'CompressionMode', 'JPEG lossy')",
-            "RLE Lossless",
+            if cfg!(feature = "plot-export") {
+                "RLE Lossless"
+            } else {
+                "encoding requires the plot-export feature"
+            },
         ),
         (
             "dicomwrite(uint8([0 1]), [0 0 0; 1 1 1], 'bad.dcm', 'ObjectType', 'CT Image Storage')",

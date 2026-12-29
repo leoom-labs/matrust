@@ -4,7 +4,9 @@
 //! the CLI, the Command Window for the desktop). Without a host every read
 //! answers "no input", which is the browser's and the tests' default.
 use super::{Engine, Execution, Value};
-use crate::{Array, Matrix, Result, syntax::Expr};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::Matrix;
+use crate::{Array, Result, syntax::Expr};
 use serde::{Deserialize, Serialize};
 use std::sync::{
     Arc, Mutex,
@@ -69,6 +71,7 @@ pub enum ToolTab {
     PdeModeler,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum EditTarget {
     Local(std::path::PathBuf),
     Added(std::path::PathBuf),
@@ -164,6 +167,16 @@ pub trait HostIo: Send {
     fn dialog(&mut self, _request: super::DialogRequest) -> super::DialogReply {
         super::DialogReply::Unsupported
     }
+    /// Open a nonblocking message or progress window. A host can return a
+    /// weak reference to a token it holds while the window is queued or open.
+    /// Existing hosts receive the request through `dialog` as before. Updates,
+    /// explicit closes and waits always use `dialog`.
+    fn open_dialog(
+        &mut self,
+        request: super::DialogRequest,
+    ) -> (super::DialogReply, Option<std::sync::Weak<()>>) {
+        (self.dialog(request), None)
+    }
     /// Open `path` (or a new unsaved buffer with `untitled_name`) in the
     /// desktop editor. Returns `false` when the host has no editor.
     fn edit_file(&mut self, _path: Option<&std::path::Path>, _untitled_name: Option<&str>) -> bool {
@@ -211,7 +224,9 @@ pub(super) type ExitRequest = Arc<AtomicU16>;
 pub type SharedHost = Option<Arc<Mutex<Box<dyn HostIo>>>>;
 
 /// Captured `system` output is bounded like other console output.
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_SYSTEM_OUTPUT: usize = 4 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_ANSWER: usize = 1_000_000;
 
 pub(super) fn hostio_handles(name: &str) -> bool {
@@ -221,6 +236,7 @@ pub(super) fn hostio_handles(name: &str) -> bool {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn hostio_empty() -> Value {
     Value::Matrix(Matrix::from_column_vec(0, 0, Vec::new()).expect("empty matrix"))
 }
@@ -269,6 +285,7 @@ impl Engine {
 
     /// Ask the host for a line after `prompt`. Text `fprintf` held without a
     /// newline leads the prompt, and earlier output goes to the host first.
+    #[cfg(not(target_arch = "wasm32"))]
     fn hostio_read(&mut self, prompt: &str, out: &mut Execution) -> Result<Option<String>> {
         self.check_cancel()?;
         let Some(host) = self.host_io.clone() else {
@@ -510,6 +527,7 @@ impl Engine {
     }
 
     /// Evaluate an `input` answer as one expression in the current workspace.
+    #[cfg(not(target_arch = "wasm32"))]
     fn hostio_evaluate(&mut self, line: &str, out: &mut Execution) -> Result<Value> {
         let statements = match crate::syntax::parse_in_workspace(line, &|n| self.contains_array(n))
         {
@@ -611,7 +629,19 @@ impl Engine {
             }
             let mut values = vec![Value::Matrix(Matrix::scalar(f64::from(status)))];
             if count == 2 {
-                values.push(Value::Text(text));
+                // Long output has its own 4 MiB bound, not the normal text row limit.
+                values.push(
+                    if text.len() > crate::script_containers::MAX_CHARACTER_UNITS {
+                        let row = crate::CharacterRow::from_bounded_text(
+                            &text,
+                            MAX_SYSTEM_OUTPUT,
+                            &self.cancel,
+                        )?;
+                        Value::Container(row.into())
+                    } else {
+                        Value::Text(text)
+                    },
+                );
             }
             Ok(values)
         }
@@ -621,7 +651,7 @@ impl Engine {
         if args.len() > 1 {
             return Err("Too many input arguments.".into());
         }
-        let (target, untitled) = if let Some(arg) = args.first() {
+        let name = if let Some(arg) = args.first() {
             let name = self.hostio_text(arg, "The file name")?;
             if name.is_empty() || name.len() > 32768 || name.contains('\0') {
                 return Err("edit: file name is empty, oversized or contains NUL".into());
@@ -630,40 +660,44 @@ impl Engine {
                 return Err("edit: network paths and URLs are not supported".into());
             }
             crate::files::read_fallback::reject_drive_relative(std::path::Path::new(&name))?;
-            let resolved = self.hostio_edit_target(&name);
-            // Only scripts open from an added folder, and only as a copy whose
-            // Save asks for a destination. Other kinds (models, figures, data)
-            // would make the search-path file their default Save target.
-            if let Some(EditTarget::Added(path)) = &resolved
-                && !path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| ["m", "mr", "txt"].iter().any(|s| e.eq_ignore_ascii_case(s)))
-            {
-                return Err(format!(
-                    "edit: \"{name}\" was found only in an added path folder; copy it to the current folder or open it with File > Open"
-                ));
-            }
-            if let Some(found) = resolved {
-                (Some(found), None)
-            } else {
-                let title = if std::path::Path::new(&name).extension().is_none() {
-                    format!("{name}.m")
-                } else {
-                    name
-                };
-                (None, Some(title))
-            }
+            Some(name)
         } else {
-            (None, None)
+            None
         };
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (target, untitled);
+            let _ = name;
             Err("edit is not available in the browser console".into())
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let (target, untitled) = if let Some(name) = name {
+                let resolved = self.hostio_edit_target(&name);
+                // Only scripts open from an added folder, and only as a copy whose
+                // Save asks for a destination. Other kinds (models, figures, data)
+                // would make the search-path file their default Save target.
+                if let Some(EditTarget::Added(path)) = &resolved
+                    && !path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                        ["m", "mr", "txt"].iter().any(|s| e.eq_ignore_ascii_case(s))
+                    })
+                {
+                    return Err(format!(
+                        "edit: \"{name}\" was found only in an added path folder; copy it to the current folder or open it with File > Open"
+                    ));
+                }
+                if let Some(found) = resolved {
+                    (Some(found), None)
+                } else {
+                    let title = if std::path::Path::new(&name).extension().is_none() {
+                        format!("{name}.m")
+                    } else {
+                        name
+                    };
+                    (None, Some(title))
+                }
+            } else {
+                (None, None)
+            };
             let opened = match self.host_io.clone() {
                 Some(host) => {
                     let mut host = host
@@ -684,6 +718,7 @@ impl Engine {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn hostio_edit_target(&self, name: &str) -> Option<EditTarget> {
         let candidate = std::path::Path::new(name);
         if candidate.is_absolute() {

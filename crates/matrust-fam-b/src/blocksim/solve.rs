@@ -466,11 +466,16 @@ impl<'m> Runtime<'m> {
         node.block
             .zero_crossings(&mut c, z)
             .map_err(|e| in_block(&node.path, e))?;
-        if z.iter().any(|v| !v.is_finite()) {
+        if z.iter().any(|v| v.is_nan()) {
             return Err(in_block(
                 &node.path,
-                format!("a zero-crossing signal is not finite (Inf or NaN) at time {t}."),
+                format!("a zero-crossing signal is not a number (NaN) at time {t}."),
             ));
+        }
+        // The distance to a limit at Inf is infinite: only its side counts. The
+        // search between two values needs finite ones.
+        for v in z {
+            *v = v.clamp(-1e300, 1e300);
         }
         Ok(())
     }

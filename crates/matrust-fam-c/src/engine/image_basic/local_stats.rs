@@ -52,6 +52,82 @@ fn mirror(p: i64, n: usize) -> usize {
     }
 }
 
+/// Slide a full rectangular window down each column. Restrict the shortcut to
+/// data on a small binary grid, so removing/adding samples and their squares
+/// is exact. This also avoids cancellation in the sample variance numerator.
+/// General floating-point data retains its original two-pass calculation.
+fn box_moments(
+    e: &Engine,
+    data: &[f64],
+    (h, w): (usize, usize),
+    (m, n): (usize, usize),
+    symmetric: bool,
+    mut write: impl FnMut(usize, f64, f64),
+) -> Result<bool> {
+    if h < 8 || w == 0 || m < 8 || m * n < 81 {
+        return Ok(false);
+    }
+    let count = (m * n) as f64;
+    let limit = (1u64 << 26) as f64 / count;
+    let mut scale = 1.;
+    for (i, &x) in data.iter().enumerate() {
+        super::poll(e, i)?;
+        if !x.is_finite() || x.abs() > limit {
+            return Ok(false);
+        }
+        while (x * scale).fract() != 0. && scale < 65536. {
+            scale *= 2.;
+        }
+        if (x * scale).fract() != 0. {
+            return Ok(false);
+        }
+    }
+    if scale > 1. {
+        for (i, &x) in data.iter().enumerate() {
+            super::poll(e, i)?;
+            if x.abs() * scale > limit {
+                return Ok(false);
+            }
+        }
+    }
+    let (top, left) = (((m - 1) / 2) as i64, ((n - 1) / 2) as i64);
+    let sample = |r: i64, c: i64| {
+        if symmetric {
+            data[mirror(c, w) * h + mirror(r, h)]
+        } else if (r as usize) < h && (c as usize) < w {
+            data[c as usize * h + r as usize]
+        } else {
+            0.
+        }
+    };
+    for j in 0..w {
+        let mut sum = 0.;
+        let mut sq = 0.;
+        let columns = j as i64 - left..j as i64 - left + n as i64;
+        for c in columns.clone() {
+            e.check_cancel()?;
+            for r in -top..m as i64 - top {
+                let v = sample(r, c);
+                sum += v;
+                sq += v * v;
+            }
+        }
+        write(j * h, sum, sq);
+        for i in 1..h {
+            super::poll_column(e, i, n)?;
+            let row = i as i64 - 1 - top;
+            for c in columns.clone() {
+                let a = sample(row, c);
+                let b = sample(row + m as i64, c);
+                sum += b - a;
+                sq += b * b - a * a;
+            }
+            write(j * h + i, sum, sq);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) fn call(e: &Engine, name: &str, args: &[Value]) -> Result<Value> {
     let ord = name == "ordfilt2";
     arity(name, args, if ord { 3 } else { 1 }, if ord { 5 } else { 2 })?;
@@ -175,7 +251,61 @@ pub(super) fn call(e: &Engine, name: &str, args: &[Value]) -> Result<Value> {
     idims.resize(rank, 1);
     let mut kdims = nd.clone();
     kdims.resize(rank, 1);
+    if rank == 2 && count > 0 && taps.len() == nn && nn >= 81 {
+        let (h, w) = (dims[0], dims[1]);
+        let (m, n) = (nd[0], nd[1]);
+        if ord
+            && matches!(input_kind, Kind::Logical | Kind::Typed(NumericClass::Uint8))
+            && offsets.iter().all(|&x| x == 0.)
+        {
+            let (ph, pw) = (h + m - 1, w + n - 1);
+            let padding = ph.saturating_mul(pw);
+            if count
+                .saturating_mul(24)
+                .saturating_add(nn.saturating_mul(32))
+                .saturating_add(padding.saturating_mul(8))
+                <= budget
+                && padding <= crate::matrix::MAX_ELEMENTS
+            {
+                let mut padded = Vec::with_capacity(padding);
+                let (top, left) = (((m - 1) / 2) as i64, ((n - 1) / 2) as i64);
+                for c in -left..pw as i64 - left {
+                    for r in -top..ph as i64 - top {
+                        super::poll(e, padded.len())?;
+                        padded.push(if pad == "symmetric" {
+                            data[mirror(c, w) * h + mirror(r, h)]
+                        } else if (c as usize) < w && (r as usize) < h {
+                            data[c as usize * h + r as usize]
+                        } else {
+                            0.
+                        });
+                    }
+                }
+                let result =
+                    super::filters::byte_rank_filter(e, &padded, (h, w), (m, n), order, false)?;
+                return store(e, &dims, input_kind, result);
+            }
+        }
+    }
     let mut result = vec![0.; count];
+    if name == "stdfilt"
+        && rank == 2
+        && taps.len() == nn
+        && box_moments(
+            e,
+            &data,
+            (dims[0], dims[1]),
+            (nd[0], nd[1]),
+            true,
+            |i, sum, sq| {
+                let n = nn as f64;
+                result[i] = ((n * sq - sum * sum) / (n * (n - 1.))).sqrt();
+            },
+        )?
+    {
+        return store(e, &dims, Kind::Double, result);
+    }
+
     let mut values = Vec::with_capacity(taps.len());
     for (idx, slot) in result.iter_mut().enumerate() {
         super::poll(e, idx)?;
@@ -204,7 +334,11 @@ pub(super) fn call(e: &Engine, name: &str, args: &[Value]) -> Result<Value> {
             }
         }
         *slot = if ord {
-            values.sort_by(super::filters::nan_last);
+            if values.len() <= 16384 && !values.iter().any(|x| x.is_nan()) {
+                values.select_nth_unstable_by(order, f64::total_cmp);
+            } else {
+                values.sort_by(super::filters::nan_last);
+            }
             values[order]
         } else if name == "rangefilt" {
             if values.is_empty() {
@@ -300,26 +434,33 @@ pub(super) fn wiener(e: &Engine, args: &[Value], outputs: usize) -> Result<Vec<V
     }
     let mut means = vec![0.; count];
     let mut vars = vec![0.; count];
-    for j in 0..w {
-        for i in 0..h {
-            let idx = j * h + i;
-            super::poll(e, idx)?;
-            let (mut sum, mut sq) = (0., 0.);
-            for col in 0..kw {
-                for row in 0..kh {
-                    super::poll(e, col * kh + row)?;
-                    let y = i as i64 + row as i64 - ((kh - 1) / 2) as i64;
-                    let x = j as i64 + col as i64 - ((kw - 1) / 2) as i64;
-                    if y >= 0 && y < h as i64 && x >= 0 && x < w as i64 {
-                        let v = data[x as usize * h + y as usize];
+    let n = (kh * kw) as f64;
+    if !box_moments(e, &data, (h, w), (kh, kw), false, |idx, sum, sq| {
+        means[idx] = sum / n;
+        vars[idx] = (sq / n - means[idx] * means[idx]).max(0.);
+    })? {
+        // Zero padding contributes nothing. Clip once, then keep the original
+        // accumulation order on each contiguous source column.
+        let (top, left) = ((kh - 1) / 2, (kw - 1) / 2);
+        for j in 0..w {
+            let columns = j.saturating_sub(left)..(j + kw - left).min(w);
+            for i in 0..h {
+                let idx = j * h + i;
+                super::poll_column(e, idx, kh * kw)?;
+                let (mut sum, mut sq) = (0., 0.);
+                let (lo, hi) = (i.saturating_sub(top), (i + kh - top).min(h));
+                for col in columns.clone() {
+                    if kh * kw >= 65536 {
+                        super::poll_column(e, col, kh)?;
+                    }
+                    for &v in &data[col * h + lo..col * h + hi] {
                         sum += v;
                         sq += v * v;
                     }
                 }
+                means[idx] = sum / n;
+                vars[idx] = (sq / n - means[idx] * means[idx]).max(0.);
             }
-            let n = (kh * kw) as f64;
-            means[idx] = sum / n;
-            vars[idx] = (sq / n - means[idx] * means[idx]).max(0.);
         }
     }
     let nv = noise.unwrap_or_else(|| {

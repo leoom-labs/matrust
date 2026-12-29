@@ -511,6 +511,12 @@ fn spy(e: &mut Engine, args: &[Value], out: &mut Execution) -> Result<Vec<Value>
         vec![row(&[0., cols as f64 + 1., 0., rows as f64 + 1.])?],
         out,
     )?;
+    // The box takes the shape of the matrix, without empty strips beside it.
+    e.call(
+        "pbaspect",
+        vec![row(&[cols as f64 + 1., rows as f64 + 1., 1.])?],
+        out,
+    )?;
     e.call(
         "xlabel",
         vec![Value::Text(format!("nz = {}", x.len()))],

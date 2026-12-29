@@ -391,7 +391,10 @@ fn hold_on_append_preserves_order_color_cycling_and_legend_entries() {
         assert_eq!(s.auto_palette.unwrap().slot, (i % 7) as u8);
     }
     assert_eq!(f.palette_cycle.unwrap().next_slot, 10 % 7);
-    let labels: Vec<&str> = f.legend_entries().map(|(_, s)| s.label.as_str()).collect();
+    let labels: Vec<String> = f
+        .legend_entries()
+        .map(|(_, s)| s.label.to_string())
+        .collect();
     assert_eq!(
         labels,
         vec![

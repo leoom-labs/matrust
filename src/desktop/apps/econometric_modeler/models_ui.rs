@@ -335,22 +335,30 @@ impl EconometricModeler {
                 } else {
                     "Standardized residuals"
                 });
-                line_plot(
+                // All plots of the page show this model: another one, also in
+                // another session, starts whole.
+                let view = self.plot_view(v.residuals.iter().copied());
+                app_plot(
                     ui,
                     "econ_residuals",
-                    "Observation",
-                    &indexed(&v.residuals, 0),
-                    &[],
+                    &view,
+                    ["Observation", ""],
                     160.,
+                    |p, plot| {
+                        plot.line(
+                            egui_plot::Line::new("Residual", indexed(&v.residuals, 0))
+                                .color(p.accent),
+                        );
+                    },
                 );
                 ui.label("Residual ACF");
-                line_plot(
+                correlogram(
                     ui,
-                    "econ_res_acf",
-                    "Lag",
-                    &paired(&v.acf_lags, &v.acf),
+                    "Residual ACF",
+                    &view,
+                    &v.acf_lags,
+                    &v.acf,
                     &v.acf_bounds,
-                    160.,
                 );
                 ui.label(format!(
                     "Ljung-Box: h={} · p={} · statistic={} · critical={}",
@@ -359,45 +367,45 @@ impl EconometricModeler {
                     short(v.ljung_box[2]),
                     short(v.ljung_box[3])
                 ));
-                let p = crate::tokens::palette(ui.ctx());
                 ui.label("Residual density and fitted normal");
-                egui_plot::Plot::new("econ_hist")
-                    .height(160.)
-                    .show(ui, |plot| {
-                        let width = if v.histogram_x.len() > 1 {
-                            v.histogram_x[1] - v.histogram_x[0]
-                        } else {
-                            1.
-                        };
-                        plot.bar_chart(
-                            egui_plot::BarChart::new(
-                                "Density",
-                                v.histogram_x
-                                    .iter()
-                                    .zip(&v.histogram_y)
-                                    .map(|(&x, &y)| egui_plot::Bar::new(x, y).width(width))
-                                    .collect(),
-                            )
-                            .color(p.accent),
-                        );
-                        plot.line(
-                            egui_plot::Line::new("Normal fit", paired(&v.histogram_x, &v.normal))
-                                .color(p.text_muted),
-                        );
-                    });
+                app_plot(ui, "econ_hist", &view, ["", ""], 160., |p, plot| {
+                    let width = if v.histogram_x.len() > 1 {
+                        v.histogram_x[1] - v.histogram_x[0]
+                    } else {
+                        1.
+                    };
+                    plot.bar_chart(
+                        egui_plot::BarChart::new(
+                            "Density",
+                            v.histogram_x
+                                .iter()
+                                .zip(&v.histogram_y)
+                                .map(|(&x, &y)| {
+                                    // Opaque: no grid line shines through.
+                                    egui_plot::Bar::new(x, y)
+                                        .width(width)
+                                        .fill(p.surface.lerp_to_gamma(p.accent, 0.2))
+                                })
+                                .collect(),
+                        )
+                        .color(p.accent),
+                    );
+                    plot.line(
+                        egui_plot::Line::new("Normal fit", paired(&v.histogram_x, &v.normal))
+                            .color(p.text_muted),
+                    );
+                });
                 ui.label("Normal quantiles / residual quantiles");
-                egui_plot::Plot::new("econ_qq")
-                    .height(160.)
-                    .show(ui, |plot| {
-                        plot.points(
-                            egui_plot::Points::new("Residual quantiles", paired(&v.qq_x, &v.qq_y))
-                                .color(p.accent),
-                        );
-                        plot.line(
-                            egui_plot::Line::new("Normal fit", paired(&v.qq_x, &v.qq_fit))
-                                .color(p.text_muted),
-                        );
-                    });
+                app_plot(ui, "econ_qq", &view, ["", ""], 160., |p, plot| {
+                    plot.points(
+                        egui_plot::Points::new("Residual quantiles", paired(&v.qq_x, &v.qq_y))
+                            .color(p.accent),
+                    );
+                    plot.line(
+                        egui_plot::Line::new("Normal fit", paired(&v.qq_x, &v.qq_fit))
+                            .color(p.text_muted),
+                    );
+                });
                 if !v.forecast.is_empty() {
                     if let Some(mse) = v.mse.last() {
                         ui.label(format!("Final forecast MSE: {}", short(*mse)));
@@ -408,10 +416,14 @@ impl EconometricModeler {
                         "Forecast conditional variance"
                     });
                     let series = &self.current.as_ref().unwrap().series[spec.series];
-                    egui_plot::Plot::new("econ_forecast")
-                        .height(220.)
-                        .x_axis_label("Observation")
-                        .show(ui, |plot| {
+                    let view = format!("{view} {}", v.forecast.len());
+                    app_plot(
+                        ui,
+                        "econ_forecast",
+                        &view,
+                        ["Observation", ""],
+                        220.,
+                        |p, plot| {
                             if spec.kind.mean() {
                                 plot.line(
                                     egui_plot::Line::new("Data", series.points.clone())
@@ -440,7 +452,8 @@ impl EconometricModeler {
                                     );
                                 }
                             }
-                        });
+                        },
+                    );
                 }
             });
     }

@@ -9,8 +9,8 @@
 //! back the solution, the solver's counts and the wall time. Every number
 //! shown comes from engine builtins.
 use super::{App, AppKind, Outputs, Snapshot, field, name_field, number, short, unused_name};
+use crate::egui;
 use crate::theme::ThemedScrollArea;
-use eframe::egui;
 use matrust::Array;
 use matrust::syntax::Expr;
 use std::collections::BTreeSet;
@@ -1242,20 +1242,31 @@ impl SolveOde {
         }
         out
     }
-    /// The component count the inputs give, else the last solution's.
-    pub fn count(&self, ws: &Snapshot) -> Option<usize> {
-        self.input_count(ws)
-            .or_else(|| self.result.as_ref().map(|r| r.n))
-    }
-    /// The component count the inputs give.
-    fn input_count(&self, _ws: &Snapshot) -> Option<usize> {
-        match self.system() {
-            Some(Ok(system)) => Some(system.rows.len()),
-            Some(Err(_)) => None,
-            None => count(self.active().y0.trim(), &BTreeSet::new()),
+    /// The components on the axes of a phase view of `n` components: the
+    /// picks; for a pick the system does not have, the first component that
+    /// no other axis shows. The picks themselves stay, because a half-typed
+    /// system often has fewer components than the one it becomes.
+    fn axes(&self, n: usize) -> [usize; 3] {
+        let needs = self.plot.needs();
+        let mut axes = self.components;
+        for slot in 0..needs {
+            if axes[slot] >= n {
+                axes[slot] = (0..n).find(|c| !axes[..needs].contains(c)).unwrap_or(0);
+            }
         }
+        axes
     }
-
+    /// Every how many points the script plots: 1, or more when the solution
+    /// has more values than one plot holds.
+    fn plot_step(&self) -> usize {
+        self.result.as_ref().map_or(1, |r| {
+            if r.points() * r.n > matrust::plot::MAX_POINTS {
+                r.points().div_ceil(MAX_POINTS)
+            } else {
+                1
+            }
+        })
+    }
     /// The outputs the script leaves.
     fn used_outputs(&self) -> Vec<Out> {
         if self.structure {
@@ -1618,19 +1629,27 @@ impl SolveOde {
                 self.plot.label().to_lowercase()
             ));
         }
-        let [i, j, k] = self.components.map(|c| c + 1);
-        if let Some(n) = call.n
-            && self.components[..needs].iter().any(|c| *c >= n)
-        {
-            return Err(format!("Solve ODE: the plot shows a component above {n}"));
-        }
+        let n = call.n.or(self.result.as_ref().map(|r| r.n));
+        let [i, j, k] = n.map_or(self.components, |n| self.axes(n)).map(|c| c + 1);
+        let step = self.plot_step();
+        // The rows of a thinned plot: all, or every step-th.
+        let every = if step > 1 {
+            format!("1:{step}:end")
+        } else {
+            ":".to_owned()
+        };
         // How the script names the solution and the events.
         let (t, y, column, ye, event_column, event_times) = if self.structure {
             let sol = call.name(Out::Sol);
+            let (t, y) = (format!("{sol}.x"), format!("{sol}.y"));
             (
-                format!("{sol}.x"),
-                format!("{sol}.y"),
-                format!("{sol}.y(%, :)"),
+                if step > 1 { format!("{t}({every})") } else { t },
+                if step > 1 {
+                    format!("{y}(:, {every})")
+                } else {
+                    y
+                },
+                format!("{sol}.y(%, {every})"),
                 format!("{sol}.ye"),
                 format!("{sol}.ye(%, :)"),
                 format!("repmat({sol}.xe, size({sol}.ye, 1), 1)"),
@@ -1639,9 +1658,17 @@ impl SolveOde {
             let (t, y) = (call.name(Out::T), call.name(Out::Y));
             let (te, ye) = (call.name(Out::Te), call.name(Out::Ye));
             (
-                t.to_owned(),
-                y.to_owned(),
-                format!("{y}(:, %)"),
+                if step > 1 {
+                    format!("{t}({every})")
+                } else {
+                    t.to_owned()
+                },
+                if step > 1 {
+                    format!("{y}({every}, :)")
+                } else {
+                    y.to_owned()
+                },
+                format!("{y}({every}, %)"),
                 ye.to_owned(),
                 format!("{ye}(:, %)"),
                 format!("repmat({te}, 1, size({ye}, 2))"),
@@ -1650,6 +1677,12 @@ impl SolveOde {
         let col = |k: usize| column.replace('%', &k.to_string());
         let event_col = |k: usize| event_column.replace('%', &k.to_string());
         let mut out = String::new();
+        if step > 1 {
+            out.push_str(&format!(
+                "% One point in {step}: a plot holds {} values at most.\n",
+                matrust::plot::MAX_POINTS
+            ));
+        }
         let marks = |line: String| format!("hold on\n{line}\nhold off\n");
         match self.plot {
             Plot::Time => {
@@ -1704,6 +1737,11 @@ impl SolveOde {
 
     /// The script, whether or not Stop was clicked.
     pub fn build(&self, ws: &Snapshot) -> Result<String, String> {
+        self.build_with(ws, true)
+    }
+    /// The script with its plot lines, or only the solve. Plot lines that
+    /// cannot be written are an error either way.
+    fn build_with(&self, ws: &Snapshot, plot: bool) -> Result<String, String> {
         let call = self.call(ws)?;
         let outputs: Vec<&str> = call.outputs.iter().map(|(_, n)| n.as_str()).collect();
         let mut script = call.setup.clone();
@@ -1717,7 +1755,10 @@ impl SolveOde {
             call.solver.name(),
             call.arguments
         ));
-        script.push_str(&self.plot_lines(&call)?);
+        let lines = self.plot_lines(&call)?;
+        if plot {
+            script.push_str(&lines);
+        }
         if !call.functions.is_empty() {
             script.push('\n');
             script.push_str(&call.functions);
@@ -1743,6 +1784,12 @@ impl App for SolveOde {
             return Err("Solve ODE: stopped. Press Run to solve again.".into());
         }
         self.build(ws)
+    }
+    /// The app draws the solution itself, so neither its own run nor Export
+    /// plots: a solution too large for one plot is still a solution.
+    fn execution_script(&self, ws: &Snapshot) -> Result<String, String> {
+        self.script(ws)?;
+        self.build_with(ws, false)
     }
     fn inputs(&self) -> Vec<String> {
         self.reads.clone()
@@ -1818,14 +1865,6 @@ impl App for SolveOde {
             self.stopped = false;
         }
         self.reads = self.find_reads(ws);
-        if let Some(n) = self.count(ws) {
-            // Out-of-range picks fall back, keeping the axes apart.
-            for (slot, c) in self.components.iter_mut().enumerate() {
-                if *c >= n {
-                    *c = slot.min(n.saturating_sub(1));
-                }
-            }
-        }
         self.preview = self.build(ws);
     }
     fn receive(&mut self, outputs: &Outputs) -> Result<(), String> {
@@ -2108,8 +2147,7 @@ impl App for SolveOde {
     }
     fn main_ui(&mut self, ui: &mut egui::Ui) {
         let p = crate::tokens::palette(ui.ctx());
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(crate::tokens::XS, crate::tokens::XS);
+        super::tab_row(ui, |ui| {
             for plot in Plot::ALL {
                 let tab =
                     crate::tokens::tab(ui, !self.show_script && self.plot == plot, plot.label());
@@ -2152,14 +2190,12 @@ impl App for SolveOde {
             Some(r) => r.labels.clone(),
             None => Vec::new(),
         };
+        let mut shown = self.axes(labels.len());
         if self.plot != Plot::Time && !labels.is_empty() {
+            let before = shown;
             ui.horizontal_wrapped(|ui| {
                 let axes = ["x", "y", "z"];
-                for (axis, slot) in axes
-                    .iter()
-                    .zip(self.components.iter_mut())
-                    .take(self.plot.needs())
-                {
+                for (axis, slot) in axes.iter().zip(shown.iter_mut()).take(self.plot.needs()) {
                     ui.label(*axis);
                     egui::ComboBox::from_id_salt(("solve_ode_component", *axis))
                         .width(96.)
@@ -2171,6 +2207,9 @@ impl App for SolveOde {
                         });
                 }
             });
+            if shown != before {
+                self.components = shown;
+            }
             ui.add_space(crate::tokens::XS);
         }
         let solver = self.active().resolved();
@@ -2226,8 +2265,8 @@ impl App for SolveOde {
         let height = (ui.available_height() - crate::tokens::S).max(160.);
         match self.plot {
             Plot::Time => time_plot(ui, height, r),
-            Plot::Phase => phase_plot(ui, height, r, [self.components[0], self.components[1]]),
-            Plot::Phase3 => phase3_plot(ui, height, r, self.components, &mut self.angles),
+            Plot::Phase => phase_plot(ui, height, r, [shown[0], shown[1]]),
+            Plot::Phase3 => phase3_plot(ui, height, r, shown, &mut self.angles),
         }
     }
     fn results(&self) -> Vec<(&'static str, String)> {
@@ -2337,7 +2376,7 @@ impl App for SolveOde {
             text.push_str(&format!(" · {} steps", short(r.stats[0])));
         }
         if r.events() > 0 {
-            text.push_str(&format!(" · {} events", r.events()));
+            text.push_str(&format!(" · {}", super::count(r.events(), "event")));
         }
         text.push_str(&format!(" · {}", wall_time(r.wall)));
         if r.stiff_hint() {
@@ -2407,30 +2446,35 @@ fn handle_picker(ui: &mut egui::Ui, id: &str, text: &mut String, handles: &[Stri
 fn parameters_ui(ui: &mut egui::Ui, spec: &mut Spec, ws: &Snapshot) {
     let p = crate::tokens::palette(ui.ctx());
     ui.label("Parameters");
-    let width = ui.available_width();
     let mut remove = None;
-    egui::Grid::new("solve_ode_parameters")
-        .num_columns(4)
-        .spacing(egui::vec2(crate::tokens::XS, crate::tokens::XS))
-        .show(ui, |ui| {
-            for (i, (name, value)) in spec.parameters.iter_mut().enumerate() {
+    // Rows, not a grid: a grid narrows a field to the column of the frame
+    // before, so the fields never get the width they ask for.
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::splat(crate::tokens::XS);
+        for (i, (name, value)) in spec.parameters.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
                 ui.add(
                     crate::tokens::input(egui::TextEdit::singleline(name).char_limit(63))
+                        .id_salt(("solve_ode_parameter_name", i))
                         .hint_text("name")
-                        .desired_width(72.),
+                        .desired_width(80.),
                 );
                 ui.label("=");
-                ui.add(
-                    crate::tokens::input(egui::TextEdit::singleline(value).char_limit(1024))
-                        .hint_text("value")
-                        .desired_width((width - 72. - 64.).max(60.)),
-                );
-                if ui.small_button("×").on_hover_text("Remove").clicked() {
-                    remove = Some(i);
-                }
-                ui.end_row();
-            }
-        });
+                // From the right: the button, then the value fills the rest.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("×").on_hover_text("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                    ui.add(
+                        crate::tokens::input(egui::TextEdit::singleline(value).char_limit(1024))
+                            .id_salt(("solve_ode_parameter_value", i))
+                            .hint_text("value")
+                            .desired_width(ui.available_width()),
+                    );
+                });
+            });
+        }
+    });
     if let Some(i) = remove {
         spec.parameters.remove(i);
     }
@@ -2525,7 +2569,7 @@ fn events_ui(ui: &mut egui::Ui, spec: &mut Spec, handles: &[String]) {
 // Plots
 
 fn chart<'a>(id: &str, height: f32, (x_label, y_label): (&str, &str)) -> egui_plot::Plot<'a> {
-    egui_plot::Plot::new(id.to_owned())
+    crate::response_plot::new_plot(id.to_owned())
         .height(height)
         .allow_scroll(false)
         .allow_drag(false)
@@ -2536,6 +2580,8 @@ fn chart<'a>(id: &str, height: f32, (x_label, y_label): (&str, &str)) -> egui_pl
         .auto_bounds(egui::Vec2b::TRUE)
         .x_axis_label(x_label.to_owned())
         .y_axis_label(y_label.to_owned())
+        .x_axis_formatter(|mark, _| super::tick(mark))
+        .y_axis_formatter(|mark, _| super::tick(mark))
         .show_background(false)
 }
 fn color(k: usize) -> egui::Color32 {
@@ -2556,8 +2602,9 @@ fn thin(x: &[f64], y: &[f64]) -> Vec<[f64; 2]> {
 
 fn time_plot(ui: &mut egui::Ui, height: f32, r: &Solution) {
     let p = crate::tokens::palette(ui.ctx());
-    chart("solve_ode_time", height, ("t", "y"))
-        .legend(egui_plot::Legend::default().follow_insertion_order(true))
+    let legend = super::ChartLegend::new(ui, "solve_ode_time");
+    let chart_shown = chart("solve_ode_time", height, ("t", "y"))
+        .legend(legend.place())
         .show(ui, |plot_ui| {
             for k in 0..r.n {
                 plot_ui.line(
@@ -2579,6 +2626,7 @@ fn time_plot(ui: &mut egui::Ui, height: f32, r: &Solution) {
                 );
             }
         });
+    legend.settle(ui, &chart_shown.transform);
 }
 
 fn phase_plot(ui: &mut egui::Ui, height: f32, r: &Solution, [i, j]: [usize; 2]) {

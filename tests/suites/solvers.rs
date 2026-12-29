@@ -3,6 +3,8 @@
 mod blocksim_algloop;
 #[path = "../blocksim_api.rs"]
 mod blocksim_api;
+#[path = "../blocksim_copy.rs"]
+mod blocksim_copy;
 #[path = "../blocksim_dataset.rs"]
 mod blocksim_dataset;
 #[path = "../blocksim_demos.rs"]
@@ -15,6 +17,8 @@ mod blocksim_integrator;
 mod blocksim_linear;
 #[path = "../blocksim_msfcn.rs"]
 mod blocksim_msfcn;
+#[path = "../blocksim_pid_limits.rs"]
+mod blocksim_pid_limits;
 #[path = "../blocksim_s2_a1.rs"]
 mod blocksim_s2_a1;
 #[path = "../blocksim_s2_b1.rs"]

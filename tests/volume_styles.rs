@@ -193,6 +193,12 @@ fn volume_styles_properties_and_exportgraphics_all_styles() {
     };
     assert_eq!((sp1.rows(), sp1.cols()), (2, 4));
 
+    #[cfg(feature = "plot-export")]
+    check_exported_styles();
+}
+
+#[cfg(feature = "plot-export")]
+fn check_exported_styles() {
     let dir = std::env::temp_dir().join(format!("matrust_volume_styles_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

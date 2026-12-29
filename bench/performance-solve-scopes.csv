@@ -1,0 +1,7 @@
+id,setup,op,check
+solve_direct_400,"n=400; A=reshape(sin((1:n*n)*0.1),n,n)+n*eye(n); B=reshape(cos(1:n*16),n,16); y=zeros(n,16);","for k=1:16; y(:,k)=A\B(:,k); end;",sum(abs(y(:)))
+solve_helper_400,"n=400; A=reshape(sin((1:n*n)*0.1),n,n)+n*eye(n); B=reshape(cos(1:n*16),n,16); y=zeros(n,16); f=@(M,i) M(:,i);","for k=1:16; v=f(B,k); y(:,k)=A\v; end;",sum(abs(y(:)))
+solve_closure_400,"n=400; A=reshape(sin((1:n*n)*0.1),n,n)+n*eye(n); B=reshape(cos(1:n*16),n,16); y=zeros(n,16); f=@(v) A\v;","for k=1:16; y(:,k)=f(B(:,k)); end;",sum(abs(y(:)))
+solve_triangular_400,"n=400; A=reshape(sin((1:n*n)*0.1),n,n)+n*eye(n); B=reshape(cos(1:n*16),n,16); y=zeros(n,16); T=eye(64); b=ones(64,1);","for k=1:16; t=T\b; y(:,k)=A\B(:,k); end;",sum(abs(y(:)))
+solve_temporary_400,"n=400; A=reshape(sin((1:n*n)*0.1),n,n)+n*eye(n); B=reshape(cos(1:n*16),n,16); y=zeros(n,16); b=ones(n,1);","for k=1:16; t=A'\b; y(:,k)=A\B(:,k); end;",sum(abs(y(:)))
+solve_reshape_400,"n=400; A=reshape(sin((1:n*n)*0.1),n,n)+n*eye(n); B=reshape(cos(1:n*16),n,16); y=zeros(n,16);","for k=1:16; v=A\B(:,k); A=reshape(A,1,n*n); A(1)=A(1)+1; A=reshape(A,n,n); A(1)=A(1)-1; y(:,k)=v; end;",sum(abs(y(:)))

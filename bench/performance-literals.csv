@@ -1,0 +1,8 @@
+id,setup,op,check
+literal_128,"s=repmat('a',1,65536); p=repmat('a',1,128);","y=regexp(s,p);",sum(y)
+literal_129,"s=repmat('a',1,65536); p=repmat('a',1,129);","y=regexp(s,p);",sum(y)
+literal_512,"s=repmat('a',1,65536); p=repmat('a',1,512);","y=regexp(s,p);",sum(y)
+literal_2048,"s=repmat('a',1,65536); p=repmat('a',1,2048);","y=regexp(s,p);",sum(y)
+literal_miss,"s=repmat('b',1,65536); p=repmat('a',1,512);","y=[0 regexp(s,p)];",sum(y)
+literal_capture,"s=repmat('a',1,65534); p=['(' repmat('a',1,512) ')'];","y=regexprep(s,p,'<$1>','once');",sum(double(y))
+literal_mixed,"s=repmat('aBbA',1,16384); p=repmat('abba',1,64);","y=regexpi(s,p);",sum(y)

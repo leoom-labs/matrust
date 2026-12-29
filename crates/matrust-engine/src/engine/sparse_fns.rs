@@ -124,6 +124,8 @@ const CONSTRUCTORS: &[&str] = &[
     "colamd",
     "symamd",
     "symrcm",
+    "numgrid",
+    "delsq",
 ];
 /// The normal implementation shows or stores the sparse value itself;
 /// decomposition rejects it rather than keep a full copy.
@@ -1006,6 +1008,7 @@ fn builtin(
             spfun(engine, args, out)?
         }
         "amd" | "colamd" | "symamd" | "symrcm" => super::sparse_order::order(engine, name, args)?,
+        "numgrid" | "delsq" => super::sparse_grids::call(engine, name, args)?,
         "nzmax" => {
             arity(&[1])?;
             match &first {
@@ -1943,7 +1946,7 @@ fn index_args(
 pub(super) fn assign(
     engine: &mut Engine,
     name: &str,
-    s: SparseMatrix,
+    mut s: SparseMatrix,
     args: &[Expr],
     value: Value,
     deletion: bool,
@@ -2082,6 +2085,21 @@ pub(super) fn assign(
     if s.is_logical() && writes.iter().any(|w| w.2.is_nan()) {
         return Err(sparse::NAN_TO_LOGICAL.into());
     }
+    if quiet
+        && (new_m, new_n) == (m, n)
+        && super::indexed_assignment::unchanged_write_fits(engine, name)
+        && let Some(Array::Sparse(live)) = engine.container_variables.get_mut(name)
+        && live.same_storage(&s)
+    {
+        // Subscripts can invoke user code. Release the snapshot only after
+        // confirming the workspace still holds that exact CSC allocation.
+        drop(s);
+        if live.write_unique_nonzeros(&writes, &cancel)? {
+            engine.sparse.seen = true;
+            return Ok(());
+        }
+        s = live.clone();
+    }
     let result = s.with_writes(new_m, new_n, &mut writes, &cancel)?;
     engine.assign_workspace_array(name, Array::Sparse(result), quiet, out)
 }
@@ -2089,15 +2107,6 @@ pub(super) fn assign(
 /// A sparse value used as an index: its full copy.
 pub(super) fn index_value(engine: &Engine, v: Value) -> Result<Value> {
     densify(engine, "subsindex", v)
-}
-
-/// `whos` class column for a sparse variable.
-pub(super) fn whos_class(a: &Array) -> Option<&'static str> {
-    match a {
-        Array::Sparse(s) if s.is_logical() => Some("logical (sparse)"),
-        Array::Sparse(_) => Some("double (sparse)"),
-        _ => None,
-    }
 }
 
 /// Check the peak CSC builder storage in 8-byte budget units before reserving it.

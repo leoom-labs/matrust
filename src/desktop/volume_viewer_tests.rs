@@ -390,7 +390,7 @@ fn volume_viewer_render_worker_is_cancellable_without_blocking_frames() {
             .with_dims(&[1, 1, 12])
             .unwrap(),
     );
-    submit_array(&mut h, &ctx, array, "Single voxel column".into());
+    submit_array(&mut h, &ctx, array.clone(), "Single voxel column".into());
     wait(&mut h, &ws, &ctx);
     let (start, started) = std::sync::mpsc::channel();
     let observed = Arc::new(AtomicBool::new(false));
@@ -417,11 +417,184 @@ fn volume_viewer_render_worker_is_cancellable_without_blocking_frames() {
     assert!(output.shapes.iter().any(|shape| matches!(
         &shape.shape, egui::Shape::Text(text) if text.galley.text() == "Rendering…"
     )));
-    h.app.view.angles = [10.0, 50.0];
+    // Another volume retires the drawing; another view would wait for it.
+    submit_array(&mut h, &ctx, array, "The same column again".into());
     wait(&mut h, &ws, &ctx);
     assert!(observed.load(Ordering::Relaxed));
+    h.app.view.angles = [10.0, 50.0];
+    wait(&mut h, &ws, &ctx);
     assert_eq!(h.app.render.as_ref().unwrap().viewport.view, [10.0, 50.0]);
     assert_eq!(h.app.loaded.as_ref().unwrap().volume.dims, [1, 1, 12]);
+}
+
+/// Every drawing here lasts longer than three steps of the pointer. Cancelled
+/// at each step, as it once was, no drawing would be seen before the drag ends.
+#[test]
+fn volume_viewer_slow_drawings_are_seen_during_a_drag() {
+    use std::sync::atomic::AtomicUsize;
+    const STEPS: usize = 400;
+    let ctx = egui::Context::default();
+    let ws = Snapshot::default();
+    let mut h = host();
+    let array = Array::Numeric(
+        Matrix::filled(4, 16, 1.0)
+            .unwrap()
+            .with_dims(&[4, 4, 4])
+            .unwrap(),
+    );
+    submit_array(&mut h, &ctx, array, "Cube".into());
+    wait(&mut h, &ws, &ctx);
+    let before = h.app.view.angles;
+    let mut at = h.app.controls["3-D view"].center() - egui::vec2(200.0, 0.0);
+    frame(
+        &mut h,
+        &ws,
+        &ctx,
+        vec![egui::Event::PointerMoved(at), pointer(at, true)],
+    );
+    let step = Arc::new(AtomicUsize::new(0));
+    let mut views = vec![before];
+    for _ in 0..STEPS {
+        let now = step.fetch_add(1, Ordering::Relaxed) + 1;
+        if h.app.before_render.is_none() {
+            let step = step.clone();
+            h.app.before_render = Some(Box::new(move || {
+                let start = step.load(Ordering::Relaxed);
+                let end = Instant::now() + Duration::from_secs(10);
+                while step.load(Ordering::Relaxed) < start + 3 && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }));
+        }
+        at.x += 1.0;
+        frame(&mut h, &ws, &ctx, vec![egui::Event::PointerMoved(at)]);
+        let shown = h.app.render.as_ref().unwrap().viewport.view;
+        if views.last() != Some(&shown) {
+            views.push(shown);
+        }
+        if views.len() > 5 {
+            break;
+        }
+        assert!(now <= STEPS);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(views.len() > 5, "views seen during the drag: {views:?}");
+    // They follow the pointer in one direction and none comes back.
+    assert!(views.windows(2).all(|v| v[1][0] < v[0][0]), "{views:?}");
+    step.fetch_add(STEPS, Ordering::Relaxed);
+    h.app.before_render = None;
+    frame(&mut h, &ws, &ctx, vec![pointer(at, false)]);
+    wait(&mut h, &ws, &ctx);
+    assert_eq!(
+        h.app.render.as_ref().unwrap().viewport.view,
+        h.app.view.angles
+    );
+}
+
+/// Slice k of the volume has the value k along one direction and is constant
+/// across it, so the gray of a plane seen from the front is its slice number.
+#[test]
+fn volume_viewer_slice_planes_follow_the_three_sliders() {
+    const DIMS: [usize; 3] = [5, 6, 7];
+    let ctx = egui::Context::default();
+    let ws = Snapshot::default();
+    let mut h = host();
+    // Pane, the direction that looks straight at its plane, and the slice
+    // number of the voxel in row y, column x and page z.
+    type Number = fn(usize, usize, usize) -> usize;
+    let panes: [(usize, [f64; 2], Number); 3] = [
+        (0, [0.0, 90.0], |_, _, z| z),
+        (1, [90.0, 0.0], |_, x, _| x),
+        (2, [0.0, 0.0], |y, _, _| y),
+    ];
+    for (pane, angles, number) in panes {
+        let [ny, nx, nz] = DIMS;
+        let mut data = Vec::new();
+        for z in 1..=nz {
+            for x in 1..=nx {
+                for y in 1..=ny {
+                    data.push(number(y, x, z) as f64);
+                }
+            }
+        }
+        let array = Matrix::from_column_vec(ny, nx * nz, data)
+            .unwrap()
+            .with_dims(&DIMS)
+            .unwrap();
+        submit_array(&mut h, &ctx, Array::Numeric(array), "Steps".into());
+        wait(&mut h, &ws, &ctx);
+        h.app.view.style = RenderingStyle::SlicePlanes;
+        h.app.view.cmap = "gray";
+        h.app.view.angles = angles;
+        let count = PLANES[pane].1.axis_len(DIMS);
+        for slice in (1..=count).chain((1..count).rev()) {
+            h.app.numbers[pane] = slice;
+            wait(&mut h, &ws, &ctx);
+            let gray = (255.0 * (slice - 1) as f64 / (count - 1) as f64).round() as u8;
+            let render = h.app.render.as_ref().unwrap();
+            let [w, height] = render.viewport.size;
+            let [r, g, b, _] = render.pixels[height / 2 * w + w / 2];
+            // The next slice is 42 levels of gray away.
+            let same = |level: u8| level.abs_diff(gray) <= 1;
+            assert!(
+                [r, g, b].into_iter().all(same),
+                "pane {pane}, slice {slice}: {r} {g} {b}, expected {gray}"
+            );
+            // The small picture shows the same slice.
+            let mut volume = h.app.loaded.as_ref().unwrap().volume.clone();
+            volume.colormap = Arc::new(colormap::named("gray", 256).unwrap().unwrap());
+            let small = slice_pixels(&volume, h.app.slice_request(), pane);
+            assert!(
+                small.rgb.iter().all(|&level| same(level)),
+                "pane {pane}, slice {slice}: {:?}, expected {gray}",
+                &small.rgb[..3]
+            );
+        }
+    }
+
+    // The saved script and the exported settings carry the planes too.
+    h.app.view.angles = [-37.5, 30.0];
+    h.app.numbers = [2, 5, 4];
+    wait(&mut h, &ws, &ctx);
+    let Some(Action::SaveVolumeScript(script, volume, labels)) =
+        click(&mut h, &ws, &ctx, "Generate script")
+    else {
+        panic!("Generate script should save the volume");
+    };
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let path = dir.path().join("planes.m");
+    crate::designer_output::save(
+        crate::designer_output::Save {
+            script,
+            path: path.clone(),
+            volume,
+            labels,
+        },
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let script = std::fs::read_to_string(&path).unwrap();
+    assert_replay(&h, &script, dir.path(), Some(&path));
+    let Some(Action::ExportScript(settings)) =
+        click(&mut h, &ws, &ctx, "Export rendering settings")
+    else {
+        panic!("Export settings");
+    };
+    let mut engine = Engine::default();
+    crate::apps::execute_export(&mut engine, &settings).unwrap();
+    // XY slice 2 is z = 2, YZ slice 5 is x = 5 and XZ slice 4 is y = 4.
+    engine
+        .execute(
+            "assert(isequal(renderingSettings.SlicePlaneValues, [1 0 0 -5; 0 1 0 -4; 0 0 1 -2]));",
+        )
+        .unwrap();
+    // Another style does not depend on the sliders: no new drawing for them.
+    h.app.view.style = RenderingStyle::MaximumIntensityProjection;
+    wait(&mut h, &ws, &ctx);
+    let texture = h.app.texture.as_ref().unwrap().id();
+    h.app.numbers[0] = 6;
+    wait(&mut h, &ws, &ctx);
+    assert_eq!(h.app.texture.as_ref().unwrap().id(), texture);
 }
 
 #[test]

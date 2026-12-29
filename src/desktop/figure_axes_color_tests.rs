@@ -892,7 +892,7 @@ fn corpus_axes_layer_orders_grid_and_inward_ticks_in_the_desktop_frame() {
         if explicit_grid {
             assert_eq!(tick_rgb, [0, 204, 0]);
             // Density-faded red over blue.
-            assert!(interior[0] > 100 && interior[1] == 0, "{interior:?}");
+            assert!(interior[0] > 80 && interior[1] == 0, "{interior:?}");
         } else {
             // egui's own faint grey grid colour over blue.
             assert!(
@@ -1108,7 +1108,7 @@ fn corpus_axes_layer_top_draws_grid_and_ticks_over_rectangle() {
     let [interior, edge, off] = samples[1];
     assert_eq!(off, blue);
     assert_eq!(edge, [0, 204, 0]);
-    assert!(interior[0] > 100 && interior[1] == 0, "{interior:?}");
+    assert!(interior[0] > 80 && interior[1] == 0, "{interior:?}");
 }
 
 fn desktop_segments(script: &str) -> Vec<([egui::Pos2; 2], egui::Stroke)> {

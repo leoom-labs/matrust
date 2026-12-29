@@ -3,8 +3,9 @@
 //! One script builder serves the private run, workspace export and saved
 //! scripts; a second private Runner draws the overlay views.
 use super::{App, AppKind, Host, Outputs, Runner, Snapshot, field};
+use crate::egui;
+use crate::theme::ThemedScrollArea;
 use crate::toolkits::Action;
-use eframe::egui;
 use matrust::{
     Array,
     engine::regest_app_hooks::{GeoVariable, Launch, image_shape},
@@ -393,13 +394,17 @@ pub fn build_script(spec: &Spec, names: &[String; 4]) -> Result<String, String> 
          registered = imwarp(moving, Rmoving, tform, 'OutputView', Rfixed);\n\
          Rregistered = Rfixed;\n\
          % Quality: normalized correlation of the registered and fixed images\n\
-         % over the fixed frame (1 = identical up to brightness and contrast).\n",
+         % over the pixels that both images cover (1 = identical up to\n\
+         % brightness and contrast).\n",
         s.transform.name(),
         s.levels
     );
     out += &gray_lines("registered", "registeredGray");
-    out += "a = double(registeredGray(:));\n\
-            b = double(fixedGray(:));\n\
+    // imwarp fills what the moving image does not cover with zeros. Counted as
+    // picture, that border made a better alignment look worse.
+    out += "covered = imwarp(ones(size(movingGray)), Rmoving, tform, 'OutputView', Rfixed) > 0.999;\n\
+            a = double(registeredGray(covered));\n\
+            b = double(fixedGray(covered));\n\
             a = a - mean(a);\n\
             b = b - mean(b);\n\
             quality = sum(a .* b) / sqrt(sum(a .^ 2) * sum(b .^ 2));\n\
@@ -481,6 +486,8 @@ impl Run {
 /// An overlay ready to draw.
 pub struct View {
     pub key: u64,
+    /// What this picture shows, whatever is selected by now.
+    pub caption: String,
     pub axes: Axes,
     pub rows: usize,
     pub cols: usize,
@@ -490,6 +497,7 @@ pub struct View {
 
 struct ViewRequest {
     key: u64,
+    caption: String,
     spec: Spec,
     inputs: Vec<(String, Array)>,
     geo: Vec<GeoVariable>,
@@ -747,6 +755,10 @@ impl RegistrationEstimator {
     /// registration), else the chosen images before registration.
     fn view_request(&self, ws: &Snapshot) -> Option<ViewRequest> {
         let after = self.after;
+        let what = match self.selected_run() {
+            Some(run) if after => format!("Fixed and run {} registered", run.id),
+            _ => "Fixed and moving, before registration".into(),
+        };
         let (spec, inputs, geo, registered) = match self.selected_run() {
             Some(run) => (
                 run.spec.clone(),
@@ -777,6 +789,7 @@ impl RegistrationEstimator {
         ws.folder().hash(&mut h);
         Some(ViewRequest {
             key: h.finish(),
+            caption: format!("{what}    {}", self.overlay.label()),
             spec,
             inputs,
             geo,
@@ -897,6 +910,7 @@ fn submit_view(
 ) {
     let ViewRequest {
         key,
+        caption,
         spec,
         inputs,
         geo,
@@ -939,6 +953,7 @@ fn submit_view(
             let dims = image.dims();
             *payload.lock().map_err(|_| "View delivery lock failed")? = Some(View {
                 key,
+                caption,
                 axes,
                 rows: dims[0],
                 cols: dims[1],
@@ -1098,6 +1113,12 @@ impl App for RegistrationEstimator {
             .filter(|g| g.is_tform())
             .map(|g| (g.name.clone(), g.class))
             .collect();
+        let r = ui.add_enabled(!self.running, egui::Button::new("Use sample data"));
+        self.controls.note("Use sample data", &r);
+        if r.clicked() {
+            self.use_sample();
+        }
+        ui.add_space(crate::tokens::S);
         for (role, title) in [("moving", "Moving image"), ("fixed", "Fixed image")] {
             let picker = if role == "moving" {
                 &mut self.moving
@@ -1179,56 +1200,6 @@ impl App for RegistrationEstimator {
                 });
             self.controls.note("initial", &r.response);
         });
-        ui.horizontal_wrapped(|ui| {
-            let r = ui.add_enabled(!self.running, egui::Button::new("Register"));
-            self.controls.note("Register", &r);
-            if r.clicked() {
-                self.register_requested = true;
-            }
-            let r = ui.add_enabled(!self.running, egui::Button::new("Use sample data"));
-            self.controls.note("Use sample data", &r);
-            if r.clicked() {
-                self.use_sample();
-            }
-            let r = ui.add_enabled(self.running, egui::Button::new("Cancel"));
-            self.controls.note("Cancel", &r);
-            if r.clicked() {
-                self.cancel_requested = true;
-            }
-        });
-        if self.running {
-            crate::tokens::helper(ui, "Registering… Cancel keeps the earlier results");
-        }
-        if let Some(error) = &self.error {
-            super::expression_message(ui, Err(error.clone()));
-        }
-        ui.add_space(crate::tokens::L);
-        let p = crate::tokens::palette(ui.ctx());
-        ui.label(
-            egui::RichText::new("RESULTS")
-                .font(crate::panels::caption_semibold(ui))
-                .color(p.text_muted),
-        );
-        ui.add_space(crate::tokens::XS);
-        if self.runs.is_empty() {
-            crate::tokens::helper(ui, "Each Register press adds a run here");
-        }
-        let mut chosen = None;
-        for run in self.runs.iter().rev() {
-            let on = self.selected == Some(run.id);
-            let r = ui.add(
-                egui::Button::selectable(on, format!("{}\n{}", run.label(), run.detail()))
-                    .min_size(egui::vec2(ui.available_width(), 40.)),
-            );
-            self.controls.note(&format!("Run {}", run.id), &r);
-            if r.clicked() {
-                chosen = Some(run.id);
-            }
-        }
-        if let Some(id) = chosen {
-            self.selected = Some(id);
-            self.after = true;
-        }
     }
     fn main_caption(&self) -> &'static str {
         "OVERLAY"
@@ -1290,7 +1261,7 @@ impl App for RegistrationEstimator {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let id = egui::Id::new("regest_view_image");
-                    egui_plot::Plot::new(id)
+                    crate::response_plot::new_picture(id)
                         .width(size.x)
                         .height(size.y)
                         .show_axes([false, false])
@@ -1309,16 +1280,12 @@ impl App for RegistrationEstimator {
                             crate::figure_images::add(plot, &view.axes, id);
                         });
                 });
-            let what = match self.selected_run() {
-                Some(run) if self.after => format!("Fixed and run {} registered", run.id),
-                _ => "Fixed and moving, before registration".into(),
-            };
             let sampled = if view.step > 1 {
                 format!("    display sampled 1:{}", view.step)
             } else {
                 String::new()
             };
-            crate::tokens::helper(ui, format!("{what}    {}{sampled}", self.overlay.label()));
+            crate::tokens::helper(ui, format!("{}{sampled}", view.caption));
         } else {
             ui.allocate_ui(egui::vec2(width, height), |ui| {
                 ui.centered_and_justified(|ui| {
@@ -1394,6 +1361,67 @@ impl App for RegistrationEstimator {
     }
     fn export_label(&self) -> &'static str {
         "Export selected result"
+    }
+}
+
+impl RegistrationEstimator {
+    /// The foot of INPUTS: the list of runs over Register and Cancel, which
+    /// stay in their place whatever stands above them.
+    fn foot_ui(&mut self, ui: &mut egui::Ui) {
+        /// Height of the list: two runs and the edge of a third, which tells
+        /// that there is more. The choice of the transformation stays in view.
+        const LIST: f32 = 96.;
+        let p = crate::tokens::palette(ui.ctx());
+        ui.label(
+            egui::RichText::new("RESULTS")
+                .font(crate::panels::caption_semibold(ui))
+                .color(p.text_muted),
+        );
+        ui.add_space(crate::tokens::XS);
+        if self.runs.is_empty() {
+            crate::tokens::helper(ui, "Each Register press adds a run here");
+        }
+        let mut chosen = None;
+        egui::ScrollArea::vertical()
+            .id_salt("regest_runs_scroll")
+            .max_height(LIST)
+            .auto_shrink([false, true])
+            .show_themed(ui, |ui| {
+                for run in self.runs.iter().rev() {
+                    let on = self.selected == Some(run.id);
+                    let r = ui.add(
+                        egui::Button::selectable(on, format!("{}\n{}", run.label(), run.detail()))
+                            .min_size(egui::vec2(ui.available_width(), 40.)),
+                    );
+                    self.controls.note(&format!("Run {}", run.id), &r);
+                    if r.clicked() {
+                        chosen = Some(run.id);
+                    }
+                }
+            });
+        if let Some(id) = chosen {
+            self.selected = Some(id);
+            self.after = true;
+        }
+        ui.add_space(crate::tokens::S);
+        super::expression_message(ui, self.error.clone().map_or(Ok(()), Err));
+        ui.horizontal(|ui| {
+            let r = ui.add_enabled(!self.running, egui::Button::new("Register"));
+            self.controls.note("Register", &r);
+            if r.clicked() {
+                self.register_requested = true;
+            }
+            let r = ui
+                .add_enabled(self.running, egui::Button::new("Cancel"))
+                .on_hover_text("Cancel keeps the earlier results");
+            self.controls.note("Cancel", &r);
+            if r.clicked() {
+                self.cancel_requested = true;
+            }
+            if self.running {
+                crate::tokens::helper(ui, "Registering…");
+            }
+        });
     }
 }
 
@@ -1487,16 +1515,15 @@ pub(crate) fn show(
     action: &mut Option<Action>,
 ) {
     refresh(host, ui.ctx(), ws);
+    host.publish(ui, ws, busy);
     let mut export = false;
     let mut generate = false;
-    super::three_areas(
-        ui,
-        AppKind::RegistrationEstimator,
-        "OVERLAY",
-        |ui, area| match area {
-            super::Area::Inputs => host.app.inputs_ui(ui, ws),
-            super::Area::Main => host.app.main_ui(ui),
-            super::Area::Output => {
+    super::three_areas_with_foot(ui, AppKind::RegistrationEstimator, "OVERLAY", |ui, part| {
+        match part {
+            super::Part::Area(super::Area::Inputs) => host.app.inputs_ui(ui, ws),
+            super::Part::Foot => host.app.foot_ui(ui),
+            super::Part::Area(super::Area::Main) => host.app.main_ui(ui),
+            super::Part::Area(super::Area::Output) => {
                 super::result_block(ui, &host.app.results());
                 ui.add_space(crate::tokens::M);
                 host.app.names_ui(ui, ws);
@@ -1521,8 +1548,8 @@ pub(crate) fn show(
                     crate::tokens::helper(ui, &host.message);
                 }
             }
-        },
-    );
+        }
+    });
     if export {
         *action = host.export(ws);
     }
@@ -1561,7 +1588,7 @@ fn pick_path(ws: &Snapshot) -> Option<String> {
     }
     #[cfg(not(test))]
     {
-        let mut dialog = rfd::FileDialog::new()
+        let mut dialog = crate::file_dialogs::FileDialog::new()
             .add_filter("Images", &IMAGE_FILES)
             .add_filter("All files", &["*"]);
         if let Some(folder) = ws.folder() {

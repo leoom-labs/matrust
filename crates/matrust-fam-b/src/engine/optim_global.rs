@@ -56,9 +56,6 @@ pub(super) fn og_outputs(
     if count > max {
         return Err(format!("{name} does not support {count} outputs"));
     }
-    if args.iter().any(|v| matches!(v, Value::QuotedString(_))) {
-        return Err("String array storage is not implemented; use char(...) explicitly".into());
-    }
     let args = e.text_arguments(args.to_vec())?;
     let count = count.max(1);
     let mut values = match name {

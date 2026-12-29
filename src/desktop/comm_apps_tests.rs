@@ -962,4 +962,285 @@ mod comm_apps_tests {
         }
         assert_eq!(points.len(), 4);
     }
+
+    /// A window of 1920 by 984 pixels at 125 %.
+    const WINDOW: egui::Vec2 = egui::vec2(1536., 787.);
+
+    /// The app after a few frames in a window of `size` points.
+    fn drawn<A: App>(
+        h: &mut Host<A>,
+        ctx: &egui::Context,
+        ws: &Snapshot,
+        size: egui::Vec2,
+    ) -> egui::FullOutput {
+        let mut out = egui::FullOutput::default();
+        for _ in 0..4 {
+            out = crate::headless::run(
+                ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        h.show(ui, ws, false, &mut None);
+                    });
+                },
+            );
+        }
+        out
+    }
+    /// Every text that is wholly visible, with its place.
+    fn visible(out: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        fn add(shape: &egui::Shape, clip: egui::Rect, found: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| add(s, clip, found)),
+                egui::Shape::Text(t) => {
+                    let place = shape.visual_bounding_rect();
+                    if clip.expand(1.).contains_rect(place) {
+                        found.push((t.galley.text().to_owned(), place));
+                    }
+                }
+                _ => (),
+            }
+        }
+        let mut found = Vec::new();
+        for s in &out.shapes {
+            add(&s.shape, s.clip_rect, &mut found);
+        }
+        found
+    }
+    fn place(out: &egui::FullOutput, text: &str) -> egui::Rect {
+        let all = visible(out);
+        let found = all.iter().find(|(t, _)| t == text);
+        found
+            .unwrap_or_else(|| panic!("{text:?} is not visible in {all:?}"))
+            .1
+    }
+    #[test]
+    fn ber_table_has_room_for_long_counts() {
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        let mut h = Host::new(BerAnalysis::default());
+        run_ber(&mut h, &ctx, &ws);
+        let d = &mut h.app.datasets[0];
+        d.spec.simulation = true;
+        d.ber[0] = 1.2345e-5;
+        d.errors[0] = 1_234_567.;
+        d.bits[0] = 2_000_000.;
+        let out = drawn(&mut h, &ctx, &ws, WINDOW);
+        place(&out, "1234567");
+        place(&out, "2000000");
+    }
+    #[test]
+    fn ber_curves_have_a_colour_each_and_simulated_points_show() {
+        use crate::response_plot::series_color;
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        let mut h = Host::new(BerAnalysis::default());
+        h.app.spec.modulation = Modulation::Psk;
+        for (order, simulation) in [(4, false), (8, false), (4, true)] {
+            h.app.spec.order = order;
+            h.app.spec.simulation = simulation;
+            h.app.spec.ebno = "0:2:4".into();
+            h.app.spec.target_errors = 20;
+            h.app.spec.max_bits = 2000;
+            run_ber(&mut h, &ctx, &ws);
+        }
+        let out = drawn(&mut h, &ctx, &ws, WINDOW);
+        let (lines, markers) = plot_colors(&out);
+        for color in [0, 1].map(series_color) {
+            assert!(lines.contains(&color), "{lines:?}");
+        }
+        // Three points in the plot and one in the legend at most.
+        let points: Vec<_> = markers
+            .iter()
+            .filter(|(color, _)| *color == series_color(2))
+            .collect();
+        assert!(points.len() >= 3, "{markers:?}");
+        assert!(points.iter().filter(|(_, r)| *r >= 4.).count() >= 3, "{markers:?}");
+        for d in &h.app.datasets {
+            place(&out, &d.label);
+        }
+        // The other curves keep their colour when one goes, and the next
+        // curve takes the free one.
+        h.app.datasets.remove(0);
+        assert_eq!(h.app.datasets.iter().map(|d| d.color).collect::<Vec<_>>(), [1, 2]);
+        run_ber(&mut h, &ctx, &ws);
+        assert_eq!(h.app.datasets.last().unwrap().color, 0);
+    }
+
+    #[test]
+    fn ber_table_shows_whole_counts_whole_rows_and_a_dash_for_theory() {
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        let mut h = Host::new(BerAnalysis::default());
+        h.app.spec.ebno = "0:2:14".into();
+        run_ber(&mut h, &ctx, &ws);
+        let out = drawn(&mut h, &ctx, &ws, WINDOW);
+        let texts = visible(&out);
+        // Eight levels without an error or a bit counted.
+        assert_eq!(texts.iter().filter(|(t, _)| t == "—").count(), 16, "{texts:?}");
+        for rate in h.app.datasets[0].ber.clone() {
+            place(&out, &apps::short(rate));
+        }
+        h.app.spec.simulation = true;
+        h.app.spec.ebno = "0:2:4".into();
+        h.app.spec.target_errors = 20;
+        h.app.spec.max_bits = 2000;
+        run_ber(&mut h, &ctx, &ws);
+        h.app.selected = 1;
+        h.app.datasets[1].bits = vec![200_000., 2_000_000., 10_000_000.];
+        h.app.datasets[1].errors = vec![12_345., 200., 0.];
+        let out = drawn(&mut h, &ctx, &ws, WINDOW);
+        for text in ["200000", "2000000", "10000000", "12345", "200", "0"] {
+            place(&out, text);
+        }
+    }
+
+    #[test]
+    fn ber_plot_fills_the_height_and_numbers_its_axis_once() {
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        let mut h = Host::new(BerAnalysis::default());
+        // Empty, and with a curve down to 3e-6.
+        for loaded in [false, true] {
+            if loaded {
+                h.app.spec.ebno = "0:14".into();
+                run_ber(&mut h, &ctx, &ws);
+            }
+            let out = drawn(&mut h, &ctx, &ws, WINDOW);
+            // The lower one is the name of the axis, the other one of a field.
+            let lowest = visible(&out)
+                .into_iter()
+                .filter(|(t, _)| t == "Eb/N0 (dB)")
+                .map(|(_, place)| place.top())
+                .fold(0., f32::max);
+            assert!(lowest > 600., "{lowest}");
+            let numbers: Vec<String> = visible(&out)
+                .into_iter()
+                .map(|(t, _)| t)
+                .filter(|t| t.contains('e') && t.parse::<f64>().is_ok() && t.len() < 6)
+                .collect();
+            let mut once = numbers.clone();
+            once.sort();
+            once.dedup();
+            assert_eq!(once.len(), numbers.len(), "{numbers:?}");
+            for power in ["1e-1", "1e-3", "1e-5"] {
+                assert!(numbers.iter().any(|n| n == power), "{numbers:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn waveform_plots_tell_i_from_q_and_name_the_unit_of_time() {
+        use crate::response_plot::series_color;
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        let mut h = Host::new(WaveformGenerator::default());
+        h.app.spec.symbols = 256;
+        h.app.spec.sps = 8;
+        for (rate, time, eye) in [
+            // 2047 and 16 sample steps long.
+            (1e6, "Time (ms)", "Time (µs)"),
+            (1e3, "Time (s)", "Time (ms)"),
+            (1e8, "Time (µs)", "Time (ns)"),
+        ] {
+            h.app.spec.sample_rate = rate;
+            run_wave(&mut h, &ctx, &ws);
+            h.app.view = 0;
+            let out = drawn(&mut h, &ctx, &ws, WINDOW);
+            place(&out, time);
+            place(&out, "I");
+            place(&out, "Q");
+            let (lines, _) = plot_colors(&out);
+            assert!(lines.contains(&series_color(0)) && lines.contains(&series_color(1)));
+            h.app.view = 3;
+            let out = drawn(&mut h, &ctx, &ws, WINDOW);
+            place(&out, eye);
+            let titles: Vec<String> = visible(&out)
+                .into_iter()
+                .map(|(t, _)| t)
+                .filter(|t| t.contains("In-Phase") || t.contains("Quadrature"))
+                .collect();
+            assert!(titles[0].contains("In-Phase"), "{titles:?}");
+            assert!(titles.iter().any(|t| t.contains("Quadrature")), "{titles:?}");
+        }
+    }
+
+    #[test]
+    fn constellation_has_one_scale_for_i_and_q() {
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        let mut h = Host::new(WaveformGenerator::default());
+        run_wave(&mut h, &ctx, &ws);
+        h.app.view = 2;
+        for size in [WINDOW, egui::vec2(900., 1400.)] {
+            let out = drawn(&mut h, &ctx, &ws, size);
+            let accent = tokens::palette(&ctx).accent;
+            let mut area = egui::Rect::NOTHING;
+            for s in &out.shapes {
+                if let egui::Shape::Circle(c) = &s.shape
+                    && c.fill == accent
+                {
+                    area.extend_with(c.center);
+                }
+            }
+            // QPSK: the four symbols are the corners of a square.
+            assert!(area.width() > 100., "{size:?}: {area:?}");
+            assert!((area.width() / area.height() - 1.).abs() < 0.02, "{size:?}: {area:?}");
+        }
+    }
+
+    #[test]
+    fn waveform_says_once_what_is_wrong() {
+        let mut h = Host::new(WaveformGenerator::default());
+        h.app.spec.symbols = 1_048_576;
+        let error = h.app.spec.validate().unwrap_err();
+        // Generate with this value fails with the same words.
+        h.app.error = Some(error.clone());
+        let out = drawn(
+            &mut h,
+            &egui::Context::default(),
+            &Snapshot::default(),
+            WINDOW,
+        );
+        let said = visible(&out).iter().filter(|(t, _)| *t == error).count();
+        assert_eq!(said, 1);
+    }
+
+    #[test]
+    fn waveform_main_button_needs_no_scrolling() {
+        let ctx = egui::Context::default();
+        let ws = Snapshot::default();
+        let mut h = Host::new(WaveformGenerator::default());
+        for ofdm in [false, true] {
+            h.app.spec.ofdm = ofdm;
+            h.app.spec.noise = true;
+            let out = drawn(&mut h, &ctx, &ws, WINDOW);
+            place(&out, "Generate waveform");
+        }
+        h.app.spec = Default::default();
+        run_wave(&mut h, &ctx, &ws);
+        for view in 0..4 {
+            h.app.view = view;
+            let out = drawn(&mut h, &ctx, &ws, WINDOW);
+            place(&out, "Generate waveform");
+            // The rate with all its digits; the plots reach far down.
+            place(&out, "1000000");
+            let lowest = visible(&out)
+                .into_iter()
+                .filter(|(t, _)| {
+                    ["Time (", "Frequency", "In-Phase", "I"]
+                        .iter()
+                        .any(|start| t.starts_with(start))
+                })
+                .map(|(_, place)| place.bottom())
+                .fold(0., f32::max);
+            assert!(lowest > 600., "view {view}: {lowest}");
+        }
+        // The list of pulses has a name.
+        let out = drawn(&mut h, &ctx, &ws, egui::vec2(1536., 1600.));
+        place(&out, "Pulse shape");
+    }
 }
