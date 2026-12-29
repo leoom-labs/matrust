@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.302 line:80%
+The motor heats the plate it's screwed to.
+
+00:00:05.332 --> 00:00:06.787 line:80%
+How warm does that get?
+
+00:00:06.817 --> 00:00:10.597 line:80%
+To find out, we lay a grid of 30 by 30 points on the plate.
+
+00:00:10.627 --> 00:00:13.890 line:80%
+Each point passes heat to its four neighbours only.
+
+00:00:14.370 --> 00:00:16.807 line:80%
+That gives a matrix with 900 rows.
+
+00:00:16.837 --> 00:00:20.362 line:80%
+spy draws a dot for every number that isn't zero.
+
+00:00:20.392 --> 00:00:24.280 line:80%
+All we get is a few thin diagonals, the rest is empty.
+
+00:00:25.133 --> 00:00:29.618 line:80%
+full writes out all the zeros too, so we can compare the two.
+
+00:00:29.648 --> 00:00:33.037 line:80%
+It's six and a half megabytes against 77 kilobytes.
+
+00:00:33.067 --> 00:00:36.790 line:80%
+Sparse keeps the numbers and their places, nothing else.
+
+00:00:37.541 --> 00:00:41.213 line:80%
+Our motor gives off 20 watts, and it covers this part of the plate.
+
+00:00:41.243 --> 00:00:45.386 line:80%
+The backslash works as always, because it takes a sparse matrix too.
+
+00:00:45.416 --> 00:00:47.817 line:80%
+The next line makes a picture of the answer.
+
+00:00:49.547 --> 00:00:53.590 line:80%
+Under the motor the plate is almost 10 degrees warmer than the hall.
+
+00:00:53.620 --> 00:00:55.447 line:80%
+Towards the edge it stays cool.
+
+00:00:56.329 --> 00:00:58.181 line:80%
+Now I want 100 by 100 points.
+
+00:00:58.211 --> 00:01:00.776 line:80%
+That's one number in the script, and F5.
+
+00:01:00.806 --> 00:01:05.965 line:80%
+The picture gets smoother, and the hottest place is still about 10 degrees above
+
+00:01:05.995 --> 00:01:06.549 line:80%
+the hall.
+
+00:01:07.029 --> 00:01:09.921 line:80%
+And what does that take in memory?
+
+00:01:09.951 --> 00:01:12.120 line:80%
+The matrix has 10,000 rows now.
+
+00:01:12.150 --> 00:01:15.595 line:80%
+Written out in full, it would take 800 megabytes.
+
+00:01:15.625 --> 00:01:17.510 line:80%
+Sparse, it's less than one.
+
+00:01:17.540 --> 00:01:20.630 line:80%
+So build a large grid sparse from the start.

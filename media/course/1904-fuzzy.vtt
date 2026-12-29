@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.020 line:80%
+In front of a wall, nobody takes out a stopwatch.
+
+00:00:06.050 --> 00:00:08.190 line:80%
+You think: it's near, so brake.
+
+00:00:08.220 --> 00:00:12.040 line:80%
+The rover can do that too, if it knows what near means.
+
+00:00:12.520 --> 00:00:16.610 line:80%
+An input is something we measure, like the distance to the wall.
+
+00:00:16.640 --> 00:00:19.765 line:80%
+We give it a name and a range from 0 to 3 metres.
+
+00:00:19.795 --> 00:00:22.340 line:80%
+That's all it needs, and Apply keeps it.
+
+00:00:25.021 --> 00:00:29.050 line:80%
+A word is drawn as a triangle, called a membership function.
+
+00:00:29.080 --> 00:00:31.350 line:80%
+Its three numbers are the corners:
+
+00:00:31.380 --> 00:00:34.868 line:80%
+near is fully true at the wall and ends at 2 metres.
+
+00:00:34.898 --> 00:00:38.521 line:80%
+Add MF puts it into the picture, as a line that falls.
+
+00:00:39.051 --> 00:00:44.315 line:80%
+Middle has its top at one and a half metres and overlaps both of its neighbours,
+
+00:00:44.345 --> 00:00:46.435 line:80%
+so no distance is left out.
+
+00:00:46.465 --> 00:00:49.413 line:80%
+Far only begins at 1 metre and grows up to 3.
+
+00:00:49.893 --> 00:00:54.957 line:80%
+The height is called membership, from 0 for not at all to 1 for fully.
+
+00:00:54.987 --> 00:00:58.377 line:80%
+At 1 metre, near and middle are both half true.
+
+00:00:58.407 --> 00:01:00.123 line:80%
+So the brake won't jump.
+
+00:01:00.603 --> 00:01:04.212 line:80%
+The speed gets two words as well, slow and fast.
+
+00:01:04.242 --> 00:01:07.547 line:80%
+The brake is an output, something we decide.
+
+00:01:07.577 --> 00:01:11.033 line:80%
+It goes from 0 to 100 percent, in three words.
+
+00:01:11.513 --> 00:01:15.578 line:80%
+Save .fis writes everything into one file, and I call it careful,
+
+00:01:15.608 --> 00:01:18.223 line:80%
+because that's how the rover should drive.
+
+00:01:18.753 --> 00:01:22.274 line:80%
+The command type shows what is inside.
+
+00:01:22.304 --> 00:01:25.036 line:80%
+It's plain text, every word with its corners.
+
+00:01:25.066 --> 00:01:27.062 line:80%
+Only the rules are still missing.

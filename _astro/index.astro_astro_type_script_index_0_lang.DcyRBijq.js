@@ -1,0 +1,1 @@
+import{t as e}from"./ui.5XeE3LRS.js";var t=document.querySelector(`#copy-benchmark`),n=document.querySelector(`#benchmark-command`);t.hidden=!1,t.addEventListener(`click`,()=>e(n.textContent,`Command copied`));

@@ -1,0 +1,79 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.609 line:80%
+The rover's shaking sensor picks up more than the motor.
+
+00:00:06.639 --> 00:00:10.197 line:80%
+Here's the motor, at 33 Hz, with its double at 66.
+
+00:00:10.227 --> 00:00:14.360 line:80%
+And near 180 there's a bearing, which we don't want today.
+
+00:00:14.840 --> 00:00:18.932 line:80%
+A filter that keeps only the low tones is called a lowpass.
+
+00:00:18.962 --> 00:00:21.637 line:80%
+Press Ctrl+K and type "filter".
+
+00:00:21.667 --> 00:00:25.199 line:80%
+Enter opens the app, and lowpass is already chosen.
+
+00:00:25.679 --> 00:00:26.315 line:80%
+Click IIR.
+
+00:00:26.345 --> 00:00:29.310 line:80%
+Filters of this type need only a few numbers.
+
+00:00:29.340 --> 00:00:32.972 line:80%
+The method changes to Butterworth, a good first choice.
+
+00:00:33.002 --> 00:00:36.699 line:80%
+Its curve stays flat and then falls, without any ripple.
+
+00:00:37.179 --> 00:00:38.156 line:80%
+I take order 4.
+
+00:00:38.186 --> 00:00:40.503 line:80%
+A higher one gives a steeper curve.
+
+00:00:40.533 --> 00:00:44.595 line:80%
+The cutoff goes to 100 Hz, between the motor and the bearing.
+
+00:00:44.625 --> 00:00:47.479 line:80%
+And the sensor takes 1000 samples a second.
+
+00:00:48.009 --> 00:00:49.467 line:80%
+Now look at the curve.
+
+00:00:49.497 --> 00:00:53.389 line:80%
+At 66 Hz it's still at zero decibels, so the motor passes.
+
+00:00:53.419 --> 00:00:59.069 line:80%
+At the cutoff it has dropped by 3, so never put the cutoff right on a tone you need.
+
+00:00:59.549 --> 00:01:03.996 line:80%
+The bearing is down by 23 decibels, so about a fifteenth of it is left.
+
+00:01:04.026 --> 00:01:06.455 line:80%
+The mains hum at 50 still gets through.
+
+00:01:06.485 --> 00:01:08.409 line:80%
+That needs a filter of its own.
+
+00:01:08.889 --> 00:01:10.670 line:80%
+Now take it out of the app.
+
+00:01:10.700 --> 00:01:14.695 line:80%
+Direct form gives us the two usual rows of numbers, b and a.
+
+00:01:14.725 --> 00:01:17.109 line:80%
+Export puts them into the workspace.
+
+00:01:18.211 --> 00:01:20.049 line:80%
+We save them with the sample rate,
+
+00:01:20.079 --> 00:01:22.905 line:80%
+because a filter only fits signals of the same rate.
+
+00:01:22.935 --> 00:01:25.541 line:80%
+Now the lowpass is a file in the rover's folder.

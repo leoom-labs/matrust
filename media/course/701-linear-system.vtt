@@ -1,0 +1,76 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.459 line:80%
+Four wheels carry the rover's 30 kilograms.
+
+00:00:05.489 --> 00:00:10.329 line:80%
+But the mast stands at the front left, and the battery sits further back.
+
+00:00:10.359 --> 00:00:12.330 line:80%
+So what does each wheel carry?
+
+00:00:12.810 --> 00:00:17.063 line:80%
+Four unknown loads need four equations, one in each row of A.
+
+00:00:17.093 --> 00:00:19.731 line:80%
+Together, the wheels carry everything.
+
+00:00:19.761 --> 00:00:22.820 line:80%
+The rover doesn't tip, forwards or sideways.
+
+00:00:22.850 --> 00:00:26.120 line:80%
+On a flat floor, both diagonals carry the same.
+
+00:00:26.600 --> 00:00:29.197 line:80%
+The other side of every equation goes into b.
+
+00:00:29.227 --> 00:00:33.868 line:80%
+First the total weight, then the pull of the parts to the front and to the left,
+
+00:00:33.898 --> 00:00:34.510 line:80%
+and a zero.
+
+00:00:34.990 --> 00:00:38.235 line:80%
+A backslash b finds all four loads at once.
+
+00:00:38.265 --> 00:00:42.822 line:80%
+Save it, press F5, and here they are, in the order of the columns.
+
+00:00:42.852 --> 00:00:46.506 line:80%
+The front left wheel carries the most, 8.2 kilograms.
+
+00:00:46.986 --> 00:00:48.027 line:80%
+Always check it.
+
+00:00:48.057 --> 00:00:50.771 line:80%
+Multiply A by the answer and take away b.
+
+00:00:50.801 --> 00:00:52.109 line:80%
+That's the residual.
+
+00:00:52.139 --> 00:00:55.723 line:80%
+Fourteen zeros after the point, so it's only rounding.
+
+00:00:56.203 --> 00:00:57.752 line:80%
+Here's a common mistake.
+
+00:00:57.782 --> 00:01:03.568 line:80%
+I swap the last row for another true sentence: the rear wheels carry 14.6 together.
+
+00:01:03.598 --> 00:01:06.857 line:80%
+Now the matrix is singular, and there's no answer.
+
+00:01:07.337 --> 00:01:09.508 line:80%
+The rank says why.
+
+00:01:09.538 --> 00:01:12.376 line:80%
+It's 3, so only three rows say something new.
+
+00:01:12.406 --> 00:01:16.008 line:80%
+The load at the back already followed from the first two.
+
+00:01:16.488 --> 00:01:20.172 line:80%
+In two rows, our first answer looks like the rover from above.
+
+00:01:20.202 --> 00:01:24.485 line:80%
+The front left wheel carries 1.4 kilograms more than the rear right one.

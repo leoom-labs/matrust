@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.279 line:80%
+On my computer, the dashboard does what I want.
+
+00:00:05.309 --> 00:00:09.570 line:80%
+Before somebody else gets it, I'll look for the things that could go wrong.
+
+00:00:10.050 --> 00:00:12.407 line:80%
+One problem is listed here.
+
+00:00:12.437 --> 00:00:17.337 line:80%
+I had tried a second button and deleted it again, but its callback is still there.
+
+00:00:17.367 --> 00:00:20.403 line:80%
+Remove deletes that as well, and the list is empty.
+
+00:00:23.041 --> 00:00:27.484 line:80%
+A file with a filter holds no speed, so the app would stop with an error.
+
+00:00:27.514 --> 00:00:31.180 line:80%
+isfield checks first whether the four names are there,
+
+00:00:31.210 --> 00:00:33.937 line:80%
+and uialert says in plain words what's wrong.
+
+00:00:35.147 --> 00:00:36.224 line:80%
+The app is ready.
+
+00:00:36.254 --> 00:00:39.672 line:80%
+Save writes the layout and the code into dashboard.m,
+
+00:00:39.702 --> 00:00:42.015 line:80%
+and the line below says where it is.
+
+00:00:42.045 --> 00:00:46.765 line:80%
+Pass on the files it calls as well: the filter function, its two filters,
+
+00:00:46.795 --> 00:00:48.457 line:80%
+the shaking and the drive.
+
+00:00:49.210 --> 00:00:51.842 line:80%
+To use the app, nobody needs App Designer.
+
+00:00:51.872 --> 00:00:55.901 line:80%
+Type its name in the Command Window.
+
+00:00:55.931 --> 00:00:59.577 line:80%
+The Workspace is empty, so no old variable helps it along.
+
+00:01:00.057 --> 00:01:02.896 line:80%
+Now I press the button and choose the notch filter.
+
+00:01:02.926 --> 00:01:06.327 line:80%
+That file holds the numbers of a filter, and no drive at all.
+
+00:01:06.857 --> 00:01:07.755 line:80%
+Nothing breaks.
+
+00:01:07.785 --> 00:01:09.609 line:80%
+The message says what's wrong.
+
+00:01:09.639 --> 00:01:13.918 line:80%
+I press OK, and the old drive with its curve is still there.
+
+00:01:13.948 --> 00:01:16.267 line:80%
+That's a dashboard I'd hand to anyone.

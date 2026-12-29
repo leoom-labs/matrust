@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.632 --> 00:00:05.620 line:80%
+The plot of the long drive goes into our report.
+
+00:00:05.650 --> 00:00:08.072 line:80%
+A screenshot would look rough on paper,
+
+00:00:08.102 --> 00:00:10.902 line:80%
+so we use Export in the figure's own toolbar.
+
+00:00:11.915 --> 00:00:13.520 line:80%
+PNG is made of pixels.
+
+00:00:13.550 --> 00:00:16.344 line:80%
+That's fine for a web page or a slide.
+
+00:00:16.374 --> 00:00:17.904 line:80%
+For paper I take PDF.
+
+00:00:17.934 --> 00:00:22.585 line:80%
+It stores the lines themselves, so they stay sharp at any size.
+
+00:00:23.549 --> 00:00:25.569 line:80%
+Here are the usual page sizes.
+
+00:00:25.599 --> 00:00:28.165 line:80%
+A4 on its side suits three wide plots.
+
+00:00:28.195 --> 00:00:32.539 line:80%
+The figure keeps its shape, and what's left over becomes margin.
+
+00:00:33.502 --> 00:00:38.552 line:80%
+Choose file asks where it should go, and starts in the folder we work in.
+
+00:00:38.582 --> 00:00:42.196 line:80%
+We type the name drive.pdf and press OK.
+
+00:00:42.226 --> 00:00:44.423 line:80%
+There it is, in the Files panel.
+
+00:00:44.903 --> 00:00:48.223 line:80%
+After the next drive we'll need the same picture again.
+
+00:00:48.253 --> 00:00:50.257 line:80%
+One line can do that for us.
+
+00:00:50.287 --> 00:00:55.252 line:80%
+The ending of the name sets the format, and 300 dots per inch is enough for print.
+
+00:00:56.265 --> 00:00:58.654 line:80%
+Both files are in the rover's folder now.
+
+00:00:58.684 --> 00:01:00.601 line:80%
+A double click opens the picture.
+
+00:01:00.631 --> 00:01:02.902 line:80%
+I always look at the axis labels first,
+
+00:01:02.932 --> 00:01:06.205 line:80%
+because small text is the first thing you lose on paper.
+
+00:01:08.363 --> 00:01:12.321 line:80%
+The PDF is ready for the report, and the PNG for a slide or a mail.
+
+00:01:12.351 --> 00:01:15.773 line:80%
+The figure itself is still open, so you can go on with it.

@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.105 line:80%
+Our motor has two very different speeds.
+
+00:00:05.135 --> 00:00:08.376 line:80%
+The current rises in about a thousandth of a second.
+
+00:00:08.406 --> 00:00:11.520 line:80%
+But it takes many minutes until the motor is warm.
+
+00:00:12.000 --> 00:00:15.223 line:80%
+We open Solve ODE and type one rule in each line.
+
+00:00:15.253 --> 00:00:18.941 line:80%
+The first is for the current, with 9 volts and 4.5 ohms.
+
+00:00:18.971 --> 00:00:23.655 line:80%
+The second is for the temperature, because the current heats the motor,
+
+00:00:23.685 --> 00:00:26.510 line:80%
+and the plate under it takes the heat away.
+
+00:00:26.990 --> 00:00:28.960 line:80%
+We remove the old parameter.
+
+00:00:28.990 --> 00:00:32.460 line:80%
+Then we start without current, and at 20 degrees.
+
+00:00:32.990 --> 00:00:37.272 line:80%
+For only 20 seconds, ode45 needs more than 6000 steps.
+
+00:00:37.302 --> 00:00:38.948 line:80%
+The app tells us why.
+
+00:00:38.978 --> 00:00:43.260 line:80%
+A problem with a fast and a slow part is called stiff.
+
+00:00:43.740 --> 00:00:48.238 line:80%
+So we tick Stiff problem, and the app picks another solver.
+
+00:00:48.268 --> 00:00:50.080 line:80%
+Now 62 steps are enough.
+
+00:00:50.560 --> 00:00:55.199 line:80%
+With that we can look at 20 minutes, one value every 10 seconds.
+
+00:00:55.229 --> 00:00:57.460 line:80%
+The motor gets 64 degrees warm.
+
+00:00:57.940 --> 00:01:02.316 line:80%
+We save it all as motor_heat.m, and open this script in the editor.
+
+00:01:02.346 --> 00:01:08.499 line:80%
+Two numbers for our next lesson are still missing in it.
+
+00:01:08.529 --> 00:01:11.896 line:80%
+One line reads the last temperature.
+
+00:01:11.926 --> 00:01:15.579 line:80%
+The other one takes 0.4 watts for every degree above 20.
+
+00:01:16.059 --> 00:01:21.552 line:80%
+We save the script, go back to the Command Window and run it.
+
+00:01:21.582 --> 00:01:25.885 line:80%
+The motor gets 64 degrees warm, and 17.7 watts go into the plate.

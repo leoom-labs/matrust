@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:07.645 line:80%
+The plan for the first test drive has a time in every row, and next to it a speed.
+
+00:00:07.675 --> 00:00:10.912 line:80%
+For how much of that time does the rover stand still?
+
+00:00:10.942 --> 00:00:12.822 line:80%
+You could count the zeros here.
+
+00:00:12.852 --> 00:00:15.411 line:80%
+In a log with thousands of rows you can't.
+
+00:00:15.891 --> 00:00:19.274 line:80%
+So ask the speed column: are you equal to 0?
+
+00:00:19.304 --> 00:00:21.213 line:80%
+Two equals signs compare.
+
+00:00:21.243 --> 00:00:23.773 line:80%
+A single one would store a value.
+
+00:00:23.803 --> 00:00:27.961 line:80%
+Every row gets its own answer, 1 for yes and 0 for no.
+
+00:00:28.441 --> 00:00:31.949 line:80%
+Add the answers up, and you know how often it was yes.
+
+00:00:31.979 --> 00:00:32.735 line:80%
+Six moments.
+
+00:00:32.765 --> 00:00:35.225 line:80%
+The mean of ones and zeros is a share.
+
+00:00:35.255 --> 00:00:37.911 line:80%
+The rover stands for a third of the time.
+
+00:00:38.391 --> 00:00:39.536 line:80%
+When does it stand?
+
+00:00:39.566 --> 00:00:43.990 line:80%
+Put the answer where a row number would go, and you get only those rows.
+
+00:00:44.020 --> 00:00:47.701 line:80%
+At the start, and from 26 seconds on, in front of the plate.
+
+00:00:48.181 --> 00:00:52.608 line:80%
+The tilde means "not", so this takes the rows where the rover moves.
+
+00:00:52.638 --> 00:00:56.410 line:80%
+While it moves, it does 0.46 metres per second on average.
+
+00:00:56.440 --> 00:00:59.491 line:80%
+The zeros don't pull that number down any more.
+
+00:00:59.971 --> 00:01:02.659 line:80%
+The same answer also picks points for a plot.
+
+00:01:02.689 --> 00:01:06.103 line:80%
+We put a red ring on every moment where the rover stands.
+
+00:01:06.133 --> 00:01:08.821 line:80%
+All six are where they should be, at speed 0.

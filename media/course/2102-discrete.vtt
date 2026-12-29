@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.478 line:80%
+On the rover, a small computer does the job of the controller.
+
+00:00:06.508 --> 00:00:10.993 line:80%
+It reads the speed fifty times a second, and in between it does nothing.
+
+00:00:11.023 --> 00:00:13.000 line:80%
+Our model doesn't know that yet.
+
+00:00:14.680 --> 00:00:19.527 line:80%
+In its dialog, I change the time domain from continuous to discrete.
+
+00:00:19.557 --> 00:00:24.620 line:80%
+The sample time is the time from one reading to the next, 0.02 seconds.
+
+00:00:25.150 --> 00:00:28.985 line:80%
+The motor stays continuous, a real one turns all the time.
+
+00:00:29.015 --> 00:00:32.050 line:80%
+Where the two meet, a Rate Transition belongs.
+
+00:00:32.530 --> 00:00:37.468 line:80%
+This block takes one reading every 0.02 seconds and holds it until the next.
+
+00:00:37.498 --> 00:00:42.240 line:80%
+I call it 50 per second, and the controller gets its readings from there.
+
+00:00:44.320 --> 00:00:48.797 line:80%
+After a run, I take the voltage out of the recording and draw it with stairs,
+
+00:00:48.827 --> 00:00:51.882 line:80%
+the way the motor really gets it.
+
+00:00:51.912 --> 00:00:53.404 line:80%
+Every step is one reading.
+
+00:00:53.434 --> 00:00:56.623 line:80%
+Between two of them, the motor gets a constant voltage.
+
+00:00:57.153 --> 00:01:00.084 line:80%
+The dashed curve is the speed before the change.
+
+00:01:00.114 --> 00:01:04.525 line:80%
+Now it goes a little higher, nine percent over the goal instead of five.
+
+00:01:04.555 --> 00:01:07.053 line:80%
+The controller always answers a bit late.
+
+00:01:07.533 --> 00:01:11.890 line:80%
+What if the computer is slow, and manages five readings a second?
+
+00:01:11.920 --> 00:01:15.644 line:80%
+Then the rover gets 25 percent too fast, and then it swings.
+
+00:01:16.124 --> 00:01:17.835 line:80%
+So I go back to fifty and save.
+
+00:01:17.865 --> 00:01:21.934 line:80%
+A controller needs several readings while the motor is still speeding up.

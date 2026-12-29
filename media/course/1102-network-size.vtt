@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.624 --> 00:00:07.334 line:80%
+A network with ten neurons predicts the rover's battery voltage,
+
+00:00:07.364 --> 00:00:09.926 line:80%
+and its validation error is 0.0009.
+
+00:00:09.956 --> 00:00:11.407 line:80%
+But ten was a guess.
+
+00:00:11.437 --> 00:00:14.814 line:80%
+Let's try a much smaller one and a larger one.
+
+00:00:15.294 --> 00:00:20.057 line:80%
+Set the size to 2 and train again.
+
+00:00:20.087 --> 00:00:23.766 line:80%
+The validation error is more than three times as large.
+
+00:00:23.796 --> 00:00:26.464 line:80%
+Two soft steps can't follow the battery.
+
+00:00:26.944 --> 00:00:29.984 line:80%
+The error histogram counts how often each error happens.
+
+00:00:30.014 --> 00:00:32.396 line:80%
+Some samples are off by a quarter of a volt,
+
+00:00:32.426 --> 00:00:36.014 line:80%
+and that's too much if you want to know when the battery is empty.
+
+00:00:36.494 --> 00:00:36.960 line:80%
+Now 20.
+
+00:00:36.990 --> 00:00:45.529 line:80%
+On the training samples it's the best so far, but validation went up to 0.0013.
+
+00:00:45.559 --> 00:00:49.642 line:80%
+The extra neurons have learned the noise of these samples,
+
+00:00:49.672 --> 00:00:51.770 line:80%
+and that's called overfitting.
+
+00:00:52.250 --> 00:00:55.650 line:80%
+The regression view puts the prediction against the real voltage.
+
+00:00:55.680 --> 00:00:58.553 line:80%
+All points sit on the line, so this picture looks fine.
+
+00:00:58.583 --> 00:01:01.350 line:80%
+It takes the validation number to see the difference.
+
+00:01:01.830 --> 00:01:02.644 line:80%
+So ten it is.
+
+00:01:02.674 --> 00:01:07.613 line:80%
+Validation is the lowest of the three,
+
+00:01:07.643 --> 00:01:10.990 line:80%
+and with the same seed we get the same network back.
+
+00:01:11.470 --> 00:01:14.532 line:80%
+Export it and save its weights and the number of neurons.
+
+00:01:14.562 --> 00:01:18.492 line:80%
+Choose the size by the validation error, and look at the test error once,
+
+00:01:18.522 --> 00:01:19.360 line:80%
+at the very end.

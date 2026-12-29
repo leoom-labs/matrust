@@ -1,0 +1,49 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.291 line:80%
+On the way down, the motor feeds the battery, and the current is negative.
+
+00:00:07.321 --> 00:00:09.768 line:80%
+Does our function count that correctly?
+
+00:00:09.798 --> 00:00:13.770 line:80%
+This loop runs 719 times, and I don't want to stop at each one.
+
+00:00:14.250 --> 00:00:20.427 line:80%
+Click next to line 16, then right-click the dot and choose "Set/Modify Condition".
+
+00:00:20.457 --> 00:00:23.000 line:80%
+Stop when the power is below zero.
+
+00:00:23.530 --> 00:00:27.326 line:80%
+Call the function as before, with the whole log.
+
+00:00:27.356 --> 00:00:32.663 line:80%
+It ran through all the others and waits at number 661, the first one below zero.
+
+00:00:33.143 --> 00:00:36.333 line:80%
+One step further, and this piece is negative too.
+
+00:00:36.363 --> 00:00:40.013 line:80%
+So energy flows back into the battery, and that's right.
+
+00:00:40.543 --> 00:00:42.504 line:80%
+Errors can stop the code too.
+
+00:00:42.534 --> 00:00:46.210 line:80%
+Quit, clear the breakpoint and type "dbstop if error".
+
+00:00:46.240 --> 00:00:49.573 line:80%
+Now I leave out the last readings of the current.
+
+00:00:50.279 --> 00:00:54.736 line:80%
+It waits at the line with the error, and we can still look around.
+
+00:00:54.766 --> 00:00:57.183 line:80%
+720 voltages, but only 700 currents.
+
+00:00:57.213 --> 00:00:58.611 line:80%
+That's why it failed.
+
+00:00:58.641 --> 00:01:03.369 line:80%
+"dbclear all" turns this off again, and "Quit Debugging" ends the run.

@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.006 line:80%
+The limits for the marker must work on every photo we have.
+
+00:00:06.036 --> 00:00:09.249 line:80%
+A colour space is a way to describe colour with numbers,
+
+00:00:09.279 --> 00:00:11.160 line:80%
+and it matters which one we take.
+
+00:00:12.348 --> 00:00:14.636 line:80%
+In RGB you'd ask for a lot of red.
+
+00:00:14.666 --> 00:00:19.136 line:80%
+But a minimum of 0.7 also selects the bright ground and the bolts,
+
+00:00:19.166 --> 00:00:22.408 line:80%
+because light colours contain plenty of red too.
+
+00:00:23.390 --> 00:00:27.992 line:80%
+Lower it to 0.6, and allow no more than 0.45 of green.
+
+00:00:28.022 --> 00:00:29.450 line:80%
+That looks right.
+
+00:00:30.540 --> 00:00:35.193 line:80%
+Photo seven has two patches of rust, but no marker at all.
+
+00:00:35.223 --> 00:00:39.163 line:80%
+Yet the same limits select the rust, about 23,000 pixels.
+
+00:00:40.243 --> 00:00:46.590 line:80%
+Switch to HSV, and set hue from 0.95 to 0.05 again, and saturation from 0.5,
+
+00:00:46.620 --> 00:00:48.856 line:80%
+as we did for photo eleven.
+
+00:00:48.886 --> 00:00:52.548 line:80%
+Zero pixels, which is the right answer here.
+
+00:00:52.578 --> 00:00:56.743 line:80%
+Rust is orange, so its hue lies outside our range.
+
+00:00:57.223 --> 00:01:00.006 line:80%
+Generate script writes the limits into a function.
+
+00:01:00.036 --> 00:01:03.493 line:80%
+I'll name the file red_marker, and that's also how we call it.
+
+00:01:04.787 --> 00:01:12.199 line:80%
+It takes a photo and returns the mask, and sum counts the pixels in it.
+
+00:01:12.229 --> 00:01:14.669 line:80%
+On photo eleven it finds all 10982.
+
+00:01:14.699 --> 00:01:21.070 line:80%
+So test every rule on a second photo too, one where it should find nothing.
+
+00:01:21.100 --> 00:01:23.257 line:80%
+And on this one, it finds none.

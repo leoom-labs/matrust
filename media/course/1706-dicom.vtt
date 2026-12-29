@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.209 line:80%
+The gear box of the rover has become noisy, so it goes into a scanner.
+
+00:00:07.239 --> 00:00:11.234 line:80%
+Many scanners write DICOM files, a format made for hospitals.
+
+00:00:11.264 --> 00:00:13.610 line:80%
+We'll try it with sample data first.
+
+00:00:14.090 --> 00:00:19.007 line:80%
+The button writes a few files and reads them.
+
+00:00:19.037 --> 00:00:21.055 line:80%
+The program found three series.
+
+00:00:21.085 --> 00:00:24.094 line:80%
+A series is a set of pictures taken in one go.
+
+00:00:24.574 --> 00:00:26.541 line:80%
+We take the one with 20 frames.
+
+00:00:26.571 --> 00:00:28.925 line:80%
+It's called a phantom, a test object.
+
+00:00:28.955 --> 00:00:32.404 line:80%
+This one was drawn by the program, nobody was scanned.
+
+00:00:32.884 --> 00:00:35.332 line:80%
+Each frame is a slice at another height.
+
+00:00:35.362 --> 00:00:40.724 line:80%
+Drag the slider, and you travel from one end of the object to the other.
+
+00:00:40.754 --> 00:00:43.326 line:80%
+The outline has changed from tall to wide.
+
+00:00:43.806 --> 00:00:46.390 line:80%
+Level is the grey value in the middle,
+
+00:00:46.420 --> 00:00:50.518 line:80%
+and Window says how many values fit between black and white.
+
+00:00:50.548 --> 00:00:55.196 line:80%
+With a narrow window, 400 wide around 1000, the two holes stand out.
+
+00:00:55.726 --> 00:00:58.924 line:80%
+Metadata are the facts stored beside the picture.
+
+00:00:58.954 --> 00:01:04.392 line:80%
+Type slice into the filter, and you see the height of this slice, 47.5 millimetres.
+
+00:01:04.422 --> 00:01:09.596 line:80%
+Real files also hold names, and this filter finds them before you share a scan.
+
+00:01:10.076 --> 00:01:15.233 line:80%
+Export puts the slices and their metadata into the Workspace.
+
+00:01:15.263 --> 00:01:19.239 line:80%
+The 20 slices are one array now, and that's the form a volume needs.

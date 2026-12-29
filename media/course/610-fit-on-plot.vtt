@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.557 line:80%
+How much voltage does the rover lose for every amp hour it uses?
+
+00:00:06.587 --> 00:00:09.347 line:80%
+Here's the battery voltage of the long drive.
+
+00:00:09.377 --> 00:00:14.120 line:80%
+The axis below is the used charge, and that's the current added up over time.
+
+00:00:15.678 --> 00:00:17.693 line:80%
+Press Ctrl+K and type "basic".
+
+00:00:17.723 --> 00:00:23.148 line:80%
+Basic Fitting works on a line that's already in a figure, and it has found ours.
+
+00:00:24.111 --> 00:00:27.612 line:80%
+We untick quadratic and tick linear.
+
+00:00:27.642 --> 00:00:33.651 line:80%
+The formula says that the voltage falls by 0.387 V for each amp hour,
+
+00:00:33.681 --> 00:00:35.401 line:80%
+starting from 25.59.
+
+00:00:36.365 --> 00:00:41.243 line:80%
+Below the curve are the residuals, the distance from every reading to the line.
+
+00:00:41.273 --> 00:00:43.231 line:80%
+They should scatter around zero.
+
+00:00:43.261 --> 00:00:46.275 line:80%
+These bend: high at both ends, low in the middle.
+
+00:00:46.755 --> 00:00:49.305 line:80%
+So a straight line misses something.
+
+00:00:49.335 --> 00:00:51.422 line:80%
+We tick quadratic as well.
+
+00:00:51.452 --> 00:00:55.650 line:80%
+The norm of the residuals is one number for all the misses.
+
+00:00:55.680 --> 00:00:59.519 line:80%
+It was 1.78 for the line, and it's 1.20 for the curve.
+
+00:01:00.483 --> 00:01:05.183 line:80%
+Apply to figure draws both fits into our plot, with the residuals below.
+
+00:01:05.213 --> 00:01:07.529 line:80%
+The legend tells you which one is which.
+
+00:01:08.009 --> 00:01:12.270 line:80%
+More degrees always bring that number down a little, so don't chase it.
+
+00:01:12.300 --> 00:01:15.533 line:80%
+What's left are jumps where the rover stops or climbs.
+
+00:01:15.563 --> 00:01:19.339 line:80%
+No curve over charge can explain those, so quadratic is enough.

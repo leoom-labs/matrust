@@ -1,0 +1,55 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.829 line:80%
+How far the rover gets depends on its speed and on its load.
+
+00:00:06.859 --> 00:00:12.410 line:80%
+This function tries many speeds, each one with 21 loads from 0 to 20 kilograms.
+
+00:00:12.890 --> 00:00:15.680 line:80%
+The outer loop takes one speed after the other.
+
+00:00:15.710 --> 00:00:19.280 line:80%
+Each one fills its own column and never looks at the others.
+
+00:00:19.310 --> 00:00:22.040 line:80%
+So several of them could run at the same time.
+
+00:00:22.785 --> 00:00:27.039 line:80%
+First the plain loop, with 5000 speeds, so there's something to measure.
+
+00:00:27.069 --> 00:00:29.240 line:80%
+toc prints the time on this computer.
+
+00:00:29.270 --> 00:00:32.095 line:80%
+It's busy with other work, so yours will differ.
+
+00:00:32.936 --> 00:00:36.824 line:80%
+Now three more letters in front of the loop, "par", and save.
+
+00:00:36.854 --> 00:00:40.486 line:80%
+The iterations are shared out to the cores, in any order.
+
+00:00:41.255 --> 00:00:45.222 line:80%
+The same line once more, only this time the result goes into b.
+
+00:00:45.252 --> 00:00:47.125 line:80%
+It took less time in this run.
+
+00:00:47.605 --> 00:00:49.667 line:80%
+Compare the two maps.
+
+00:00:49.697 --> 00:00:52.273 line:80%
+A 1 means that every value is equal.
+
+00:00:52.303 --> 00:00:54.154 line:80%
+I'd never skip this check.
+
+00:00:54.634 --> 00:00:58.150 line:80%
+For the real map, 200 speeds are enough.
+
+00:00:58.180 --> 00:01:03.455 line:80%
+Sharing the work costs time too, so keep parfor for loops that make you wait.
+
+00:01:03.485 --> 00:01:06.142 line:80%
+At best the rover gets 21.7 kilometres.

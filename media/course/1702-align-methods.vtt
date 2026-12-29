@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.628 line:80%
+We have two photos of one plate from two days.
+
+00:00:05.658 --> 00:00:10.450 line:80%
+A shift and a turn brought them closer, but some edges still show double.
+
+00:00:10.930 --> 00:00:17.021 line:80%
+On the second day the camera stood a little closer, so everything looks larger.
+
+00:00:17.051 --> 00:00:21.271 line:80%
+A rigid movement can't change the size, no matter how long it searches.
+
+00:00:21.751 --> 00:00:24.987 line:80%
+Affine may also stretch and slant the photo.
+
+00:00:25.017 --> 00:00:28.274 line:80%
+Register again, and the list gets a second result.
+
+00:00:31.161 --> 00:00:36.449 line:80%
+The correlation tells how alike the photos are, and one would mean the same picture.
+
+00:00:36.479 --> 00:00:40.501 line:80%
+Affine comes very close to one, while rigid stays near one half.
+
+00:00:40.981 --> 00:00:43.959 line:80%
+Difference subtracts one photo from the other.
+
+00:00:43.989 --> 00:00:46.509 line:80%
+Where they agree, the picture is black.
+
+00:00:46.539 --> 00:00:50.041 line:80%
+Bolts and edges are gone, and one bright line remains.
+
+00:00:50.521 --> 00:00:53.171 line:80%
+On day one the plate was whole.
+
+00:00:53.201 --> 00:00:55.961 line:80%
+On day two a crack runs through the paint.
+
+00:00:57.960 --> 00:01:01.620 line:80%
+Export the affine result, and save its matrix over the old one.
+
+00:01:04.971 --> 00:01:06.926 line:80%
+More freedom isn't always better,
+
+00:01:06.956 --> 00:01:10.473 line:80%
+because a very flexible method can also hide a real change.
+
+00:01:10.503 --> 00:01:14.381 line:80%
+Start with rigid, and add freedom only when the edges ask for it.

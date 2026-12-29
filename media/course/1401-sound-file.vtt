@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.066 line:80%
+One of the rover's bearings seemed worn, and now something knocks.
+
+00:00:07.096 --> 00:00:08.898 line:80%
+This file is the recording.
+
+00:00:08.928 --> 00:00:14.120 line:80%
+You'd hear a deep hum, a little hiss, and a knock about three times a second.
+
+00:00:14.600 --> 00:00:18.643 line:80%
+The function audioread turns the file into numbers.
+
+00:00:18.673 --> 00:00:21.996 line:80%
+The second result, fs, is the sample rate.
+
+00:00:22.026 --> 00:00:25.510 line:80%
+Every second of this sound is 16000 numbers.
+
+00:00:26.590 --> 00:00:32.418 line:80%
+Give every number its time, and plot it like any other log, all six seconds of it.
+
+00:00:32.448 --> 00:00:36.609 line:80%
+The hum fills the middle, and the peaks that stick out are the knocks.
+
+00:00:37.089 --> 00:00:41.132 line:80%
+Now you know when it knocks, but not how high it sounds.
+
+00:00:41.162 --> 00:00:44.769 line:80%
+So we call spectrogram with pieces of 256 numbers.
+
+00:00:44.799 --> 00:00:49.279 line:80%
+That's 16 thousandths of a second, short enough for one knock.
+
+00:00:49.759 --> 00:00:52.955 line:80%
+Every piece becomes one column of an image.
+
+00:00:52.985 --> 00:00:55.420 line:80%
+The hum is far stronger than the rest,
+
+00:00:55.450 --> 00:00:58.665 line:80%
+and log10 keeps the weak tones visible next to it.
+
+00:00:59.195 --> 00:01:01.932 line:80%
+Down here, below 400 Hz, is the motor.
+
+00:01:01.962 --> 00:01:05.791 line:80%
+The knock is this row of yellow spots, up at 2300 Hz.
+
+00:01:05.821 --> 00:01:10.015 line:80%
+With so much room between them, we can pull the two apart.
+
+00:01:10.771 --> 00:01:14.454 line:80%
+One second holds three knocks, and that's enough for the next steps.
+
+00:01:14.484 --> 00:01:17.293 line:80%
+We save it together with its sample rate,
+
+00:01:17.323 --> 00:01:20.461 line:80%
+so everyone who opens the file knows how long a second is.

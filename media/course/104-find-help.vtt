@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.539 line:80%
+Our script draws the speed for every voltage.
+
+00:00:05.569 --> 00:00:08.554 line:80%
+But which voltage gives us 1 metre per second?
+
+00:00:08.584 --> 00:00:10.585 line:80%
+We could read it off the curve.
+
+00:00:10.615 --> 00:00:13.010 line:80%
+A function gives us the exact number.
+
+00:00:13.490 --> 00:00:16.385 line:80%
+Ctrl+K searches actions, settings and functions.
+
+00:00:16.415 --> 00:00:19.980 line:80%
+A value between two known points is found by interpolation,
+
+00:00:20.010 --> 00:00:22.479 line:80%
+so I type the first letters of that word.
+
+00:00:22.509 --> 00:00:25.160 line:80%
+Here are the functions that start like this.
+
+00:00:25.690 --> 00:00:27.443 line:80%
+The prompt can do the same.
+
+00:00:27.473 --> 00:00:29.358 line:80%
+Type the first letters there.
+
+00:00:29.388 --> 00:00:31.801 line:80%
+Press Tab, and the same names appear.
+
+00:00:31.831 --> 00:00:34.640 line:80%
+I'll take interp1, for data with one input.
+
+00:00:35.120 --> 00:00:37.146 line:80%
+Put the word help in front of it.
+
+00:00:37.176 --> 00:00:41.070 line:80%
+The first line says what it does, the next ones how to call it.
+
+00:00:41.100 --> 00:00:44.870 line:80%
+x and v are the points we know, xq is the place we ask about.
+
+00:00:45.350 --> 00:00:47.054 line:80%
+There's an example too.
+
+00:00:47.084 --> 00:00:49.091 line:80%
+Select it and press Ctrl+C.
+
+00:00:49.121 --> 00:00:51.730 line:80%
+Paste it at the prompt with Ctrl+V.
+
+00:00:51.760 --> 00:00:56.858 line:80%
+2.5 is halfway between 2 and 3, and 25 is halfway between 20 and 30.
+
+00:00:56.888 --> 00:00:58.140 line:80%
+That makes sense.
+
+00:00:58.620 --> 00:01:03.647 line:80%
+For the rover, the known points are speed and voltage, and we ask about 1.
+
+00:01:03.677 --> 00:01:06.517 line:80%
+We need 19.2 volts for 1 metre per second.
+
+00:01:06.547 --> 00:01:11.710 line:80%
+Half a name, help, example: this works for every function that's new to you.

@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:05.013 line:80%
+The rover films its way to a steel plate.
+
+00:00:05.043 --> 00:00:09.561 line:80%
+For the next check we need one good picture out of that video, not all of it.
+
+00:00:10.091 --> 00:00:14.840 line:80%
+In the Video Viewer, type the name of the file, it lies in our project folder,
+
+00:00:14.870 --> 00:00:15.760 line:80%
+and press Open.
+
+00:00:15.790 --> 00:00:19.191 line:80%
+The first picture appears, and the plate is still small.
+
+00:00:19.671 --> 00:00:24.031 line:80%
+A video is a row of pictures, and each one is called a frame.
+
+00:00:24.061 --> 00:00:25.614 line:80%
+There are 120 of them.
+
+00:00:25.644 --> 00:00:29.716 line:80%
+The frame rate says how many pass in one second, here 15,
+
+00:00:29.746 --> 00:00:32.091 line:80%
+so the video takes eight seconds.
+
+00:00:33.122 --> 00:00:35.300 line:80%
+Press Play and the plate comes closer.
+
+00:00:35.330 --> 00:00:38.499 line:80%
+The slider below shows where we are,
+
+00:00:38.529 --> 00:00:42.101 line:80%
+from the first frame on the left to the last one on the right.
+
+00:00:42.867 --> 00:00:44.996 line:80%
+At the end the plate is largest.
+
+00:00:45.026 --> 00:00:47.694 line:80%
+Back and Step move by exactly one frame,
+
+00:00:47.724 --> 00:00:52.699 line:80%
+and the number below tells you which one you see.
+
+00:00:52.729 --> 00:00:55.667 line:80%
+And now you can see it, one bolt is missing.
+
+00:00:56.147 --> 00:00:58.828 line:80%
+Give it a short name and export it.
+
+00:00:58.858 --> 00:01:04.327 line:80%
+It arrives in the Workspace as 480 rows, 640 columns and three colours.
+
+00:01:05.407 --> 00:01:09.446 line:80%
+One command writes it to a file, and frame.png lies in the project.
+
+00:01:09.476 --> 00:01:13.697 line:80%
+If you note the number of the frame too, you can always find it again.

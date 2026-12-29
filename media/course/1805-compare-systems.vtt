@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.048 line:80%
+On the way back, the rover carries 10 kg of stones.
+
+00:00:06.078 --> 00:00:09.099 line:80%
+The script motor.m has a model for each case,
+
+00:00:09.129 --> 00:00:12.760 line:80%
+motor for the empty rover and loaded for the full one.
+
+00:00:13.240 --> 00:00:16.570 line:80%
+The Linear System Analyzer draws several systems at once.
+
+00:00:16.600 --> 00:00:22.092 line:80%
+Tick the empty rover as well, so that both are in the plot, each in its own colour.
+
+00:00:22.122 --> 00:00:25.569 line:80%
+This is how they answer when the voltage jumps by one volt.
+
+00:00:26.049 --> 00:00:28.195 line:80%
+Both reach the same speed in the end.
+
+00:00:28.225 --> 00:00:31.429 line:80%
+The blue one, with the load, takes longer to get there.
+
+00:00:31.909 --> 00:00:34.846 line:80%
+Under Characteristics you find the settling time.
+
+00:00:34.876 --> 00:00:38.659 line:80%
+That is when the speed stays within 2 percent of its end value.
+
+00:00:38.689 --> 00:00:40.899 line:80%
+A dot on each curve marks the moment.
+
+00:00:41.429 --> 00:00:47.360 line:80%
+The empty rover has settled after 0.77 seconds, the loaded one after 1.01.
+
+00:00:47.390 --> 00:00:50.179 line:80%
+A controller has to work with both.
+
+00:00:50.659 --> 00:00:53.389 line:80%
+We switch to the Bode plot from the last lesson,
+
+00:00:53.419 --> 00:00:56.616 line:80%
+because it can show both rovers too.
+
+00:00:56.646 --> 00:01:00.927 line:80%
+Slow swings of the voltage pass equally well, so the curves start together.
+
+00:01:01.407 --> 00:01:06.037 line:80%
+For faster swings the loaded rover is weaker, because there is more mass to move.
+
+00:01:06.517 --> 00:01:10.132 line:80%
+The table on the right gives the exact numbers for each system,
+
+00:01:10.162 --> 00:01:12.215 line:80%
+such as its poles and its rise time.
+
+00:01:12.245 --> 00:01:16.727 line:80%
+When a design has to work in two cases, compare them before you tune anything.

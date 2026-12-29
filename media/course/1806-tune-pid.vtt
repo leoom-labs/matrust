@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:05.393 line:80%
+On a hill the same voltage gives less speed.
+
+00:00:05.423 --> 00:00:09.406 line:80%
+A controller compares the speed we want with the speed we have,
+
+00:00:09.436 --> 00:00:10.998 line:80%
+and corrects the voltage.
+
+00:00:11.028 --> 00:00:13.291 line:80%
+This circle is called a closed loop.
+
+00:00:13.771 --> 00:00:17.087 line:80%
+The PID Tuner needs the two numbers from our measurement,
+
+00:00:17.117 --> 00:00:19.671 line:80%
+the gain on top and the time constant below.
+
+00:00:19.701 --> 00:00:22.841 line:80%
+The one behind it always stands there in this formula.
+
+00:00:23.371 --> 00:00:25.217 line:80%
+Now pick the letters.
+
+00:00:25.247 --> 00:00:27.789 line:80%
+P reacts to the error of this moment.
+
+00:00:27.819 --> 00:00:32.448 line:80%
+I adds up the errors of the past, so not even a small one can stay.
+
+00:00:32.478 --> 00:00:37.176 line:80%
+D reacts to how fast the error changes, and we leave it out for now.
+
+00:00:37.706 --> 00:00:41.191 line:80%
+This is the speed after we ask for one metre per second.
+
+00:00:41.221 --> 00:00:43.576 line:80%
+It creeps up and needs a whole minute.
+
+00:00:44.056 --> 00:00:48.686 line:80%
+Pull the slider for the response time to the right, all the way to faster.
+
+00:00:48.716 --> 00:00:53.472 line:80%
+Now it takes half a second, but the speed shoots 14 percent past the target.
+
+00:00:53.502 --> 00:00:55.046 line:80%
+That is called overshoot.
+
+00:00:55.526 --> 00:01:00.353 line:80%
+Now pull the second slider, because more robustness takes the overshoot away.
+
+00:01:00.383 --> 00:01:03.128 line:80%
+The rover is at its speed after 0.4 seconds,
+
+00:01:03.158 --> 00:01:05.903 line:80%
+and the dashed line shows how it was before.
+
+00:01:06.383 --> 00:01:12.147 line:80%
+Here are the numbers the rover needs, almost 38 for P and 192 for I.
+
+00:01:12.905 --> 00:01:16.232 line:80%
+We round them to 40 and 200 and save them in pid.mat.
+
+00:01:16.262 --> 00:01:19.462 line:80%
+A good controller doesn't depend on the last digit.

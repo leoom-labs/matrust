@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:04.777 line:80%
+Wavelet levels have fixed borders.
+
+00:00:04.807 --> 00:00:08.634 line:80%
+Here the motor and the hum from the mains share the part S3.
+
+00:00:08.664 --> 00:00:12.491 line:80%
+The app has methods that take their borders from the signal.
+
+00:00:12.971 --> 00:00:14.359 line:80%
+The first one is EMD.
+
+00:00:14.389 --> 00:00:19.421 line:80%
+It follows the peaks and valleys of the curve, takes off the fastest swing,
+
+00:00:19.451 --> 00:00:21.514 line:80%
+and starts again with the rest.
+
+00:00:21.544 --> 00:00:25.361 line:80%
+Each part is called a mode, and here it has the name IMF.
+
+00:00:25.841 --> 00:00:30.810 line:80%
+But the first mode has 94 % of the energy, and its spectrum shows three tones.
+
+00:00:30.840 --> 00:00:33.951 line:80%
+All three are too close together for this method.
+
+00:00:34.431 --> 00:00:36.289 line:80%
+VMD works the other way round.
+
+00:00:36.319 --> 00:00:41.387 line:80%
+You say how many modes you want, and it looks for that many narrow tones at once.
+
+00:00:41.417 --> 00:00:45.101 line:80%
+We know three tones, so we ask for 4 and have one to spare.
+
+00:00:45.631 --> 00:00:48.378 line:80%
+The first mode is the motor, at 33 Hz.
+
+00:00:48.408 --> 00:00:52.983 line:80%
+The third is the hum, at 50, and the fourth is twice the motor.
+
+00:00:53.013 --> 00:00:55.541 line:80%
+Only the spare one is nearly empty.
+
+00:00:56.021 --> 00:00:57.828 line:80%
+Now you can untick the hum.
+
+00:00:57.858 --> 00:01:01.229 line:80%
+Grey is the log, and orange is the log without it.
+
+00:01:01.259 --> 00:01:04.971 line:80%
+The slow swelling is gone too, so it came from the hum.
+
+00:01:05.451 --> 00:01:08.198 line:80%
+EMD needs no number, but it can mix tones.
+
+00:01:08.228 --> 00:01:11.503 line:80%
+VMD keeps them apart, if you ask for enough modes.
+
+00:01:11.533 --> 00:01:14.941 line:80%
+So count the tones in the spectrum before you split.

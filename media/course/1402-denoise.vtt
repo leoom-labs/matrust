@@ -1,0 +1,76 @@
+WEBVTT
+
+00:00:02.904 --> 00:00:06.040 line:80%
+This is our second of sound, with three knocks in it.
+
+00:00:06.070 --> 00:00:08.967 line:80%
+We want them alone, without the hum and the hiss.
+
+00:00:08.997 --> 00:00:11.774 line:80%
+But smoothing would flatten the knocks as well.
+
+00:00:12.526 --> 00:00:15.040 line:80%
+So open the Wavelet Signal Denoiser.
+
+00:00:15.070 --> 00:00:18.716 line:80%
+Choose the signal, knock, and enter its sample rate.
+
+00:00:20.853 --> 00:00:24.422 line:80%
+A wavelet is one short wave that starts and dies out.
+
+00:00:24.452 --> 00:00:28.293 line:80%
+The app compares the sound with wavelets of many lengths.
+
+00:00:28.323 --> 00:00:31.484 line:80%
+Each length is a level, and d1 is the shortest.
+
+00:00:31.514 --> 00:00:33.793 line:80%
+Here the knocks stand out clearly.
+
+00:00:34.273 --> 00:00:36.839 line:80%
+As the method, choose Universal threshold.
+
+00:00:36.869 --> 00:00:39.002 line:80%
+The dashed lines are the threshold.
+
+00:00:39.032 --> 00:00:42.773 line:80%
+Whatever stays between them counts as noise and is taken out.
+
+00:00:43.253 --> 00:00:46.093 line:80%
+The hiss is gone, but the hum is still there,
+
+00:00:46.123 --> 00:00:48.900 line:80%
+because the app looked for noise in d1 only.
+
+00:00:48.930 --> 00:00:51.513 line:80%
+Set the noise estimate to each level.
+
+00:00:51.543 --> 00:00:54.766 line:80%
+Now whatever is there all the time counts as noise.
+
+00:00:55.246 --> 00:00:59.365 line:80%
+Hold the right mouse button and draw a box around the second knock.
+
+00:00:59.395 --> 00:01:01.347 line:80%
+Grey is before, orange is after.
+
+00:01:01.377 --> 00:01:04.506 line:80%
+The knock still starts from one moment to the next.
+
+00:01:04.986 --> 00:01:10.201 line:80%
+The signal-to-noise ratio, SNR, compares the sound with the part we took out.
+
+00:01:10.231 --> 00:01:12.925 line:80%
+Near 0 dB both are about equally strong.
+
+00:01:12.955 --> 00:01:16.536 line:80%
+That's fine here, because most of this sound was hum.
+
+00:01:17.616 --> 00:01:20.434 line:80%
+Call the result clean, and export it.
+
+00:01:20.464 --> 00:01:24.601 line:80%
+We save it with its sample rate, for the next lessons.
+
+00:01:24.631 --> 00:01:26.390 line:80%
+Now the three knocks are clean.

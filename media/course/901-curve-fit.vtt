@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.938 line:80%
+After a steep climb the rover's motor needs a rest.
+
+00:00:05.968 --> 00:00:11.125 line:80%
+The log holds its temperature for 90 minutes, from 68 degrees down to about 21.
+
+00:00:11.155 --> 00:00:13.160 line:80%
+How long should it stand still?
+
+00:00:14.568 --> 00:00:16.597 line:80%
+Type "curve" and press Enter.
+
+00:00:16.627 --> 00:00:23.040 line:80%
+The x axis gets the minutes of the log, the y axis gets the temperature.
+
+00:00:24.804 --> 00:00:28.736 line:80%
+Cooling slows down as the motor gets closer to the air around it.
+
+00:00:28.766 --> 00:00:32.346 line:80%
+That's an exponential, the second type in the list.
+
+00:00:32.376 --> 00:00:36.125 line:80%
+With one term it runs towards zero degrees and misses the end.
+
+00:00:37.805 --> 00:00:39.263 line:80%
+Two terms follow the log.
+
+00:00:39.293 --> 00:00:44.745 line:80%
+One of them is the air around the motor, the other is the extra heat of the motor.
+
+00:00:45.225 --> 00:00:50.304 line:80%
+The air doesn't change in these 90 minutes, so b, its rate, has to be zero.
+
+00:00:50.334 --> 00:00:55.685 line:80%
+Type 0 as the lower limit of b and again as the upper limit, and it can't move.
+
+00:00:56.890 --> 00:00:59.393 line:80%
+Now every number means something.
+
+00:00:59.423 --> 00:01:03.462 line:80%
+The air has 21 degrees, the motor starts 47 above it,
+
+00:01:03.492 --> 00:01:06.150 line:80%
+and d says how fast that goes away.
+
+00:01:06.630 --> 00:01:11.100 line:80%
+Export puts the fit into the Workspace, under the name fittedmodel.
+
+00:01:11.130 --> 00:01:15.130 line:80%
+One divided by the rate gives the time constant, 17 minutes.
+
+00:01:16.231 --> 00:01:17.687 line:80%
+Save the three numbers.
+
+00:01:17.717 --> 00:01:22.212 line:80%
+After three times 17 minutes only 5 percent of the extra heat is left,
+
+00:01:22.242 --> 00:01:24.281 line:80%
+so a rest of 50 minutes will do.

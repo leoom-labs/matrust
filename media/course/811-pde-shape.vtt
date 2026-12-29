@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.184 line:80%
+The rover's motor sits on a plate, and its shaft goes right through it.
+
+00:00:07.214 --> 00:00:12.678 line:80%
+The shaft has a radius of 1 centimetre, so the heat has to flow around a hole.
+
+00:00:12.708 --> 00:00:15.137 line:80%
+We draw this shape in the PDE Modeler.
+
+00:00:15.669 --> 00:00:18.533 line:80%
+First the plate, no matter how big.
+
+00:00:18.563 --> 00:00:21.745 line:80%
+Then we type the real size, 20 by 20 centimetres,
+
+00:00:21.775 --> 00:00:24.499 line:80%
+and fit the view so that we see all of it.
+
+00:00:25.673 --> 00:00:28.429 line:80%
+Snap pulls the mouse onto round numbers.
+
+00:00:28.459 --> 00:00:32.769 line:80%
+So the place of the motor is easy to draw, and it comes out at 4 by 4.
+
+00:00:33.249 --> 00:00:35.766 line:80%
+A rectangle won't do for a round shaft.
+
+00:00:35.796 --> 00:00:39.162 line:80%
+For a circle, start in the middle and pull outwards.
+
+00:00:39.192 --> 00:00:43.015 line:80%
+The centre is at 7 and 8, right in the middle of the motor,
+
+00:00:43.045 --> 00:00:45.039 line:80%
+and the radius is 1 centimetre.
+
+00:00:45.519 --> 00:00:50.466 line:80%
+By itself the app adds up all shapes, and the hole would be filled again.
+
+00:00:50.496 --> 00:00:52.443 line:80%
+The set formula changes that.
+
+00:00:52.473 --> 00:00:54.829 line:80%
+Plate plus motor, minus the circle.
+
+00:00:55.359 --> 00:01:02.140 line:80%
+Decompose works out which pieces are left and gives each one a number.
+
+00:01:02.170 --> 00:01:05.813 line:80%
+F1 is the plate, F2 is the part under the motor.
+
+00:01:05.843 --> 00:01:08.988 line:80%
+The hole has no number, because nothing is there.
+
+00:01:09.468 --> 00:01:14.577 line:80%
+A mesh makes it visible, because the app fills only real material with triangles.
+
+00:01:14.607 --> 00:01:16.925 line:80%
+Not one of them lies inside the hole.
+
+00:01:17.405 --> 00:01:20.709 line:80%
+This app can't store a drawing, so we note its numbers.
+
+00:01:20.739 --> 00:01:23.679 line:80%
+Only 12.9 square centimetres touch the motor now.
+
+00:01:23.709 --> 00:01:27.802 line:80%
+We save all four, and the next calculation can start from this file.

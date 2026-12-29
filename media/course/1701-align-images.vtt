@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.623 --> 00:00:05.563 line:80%
+The rover photographed the same plate on two days.
+
+00:00:05.593 --> 00:00:08.124 line:80%
+We want to know what has changed,
+
+00:00:08.154 --> 00:00:11.213 line:80%
+but the camera never stands in the same place twice.
+
+00:00:11.693 --> 00:00:15.322 line:80%
+Both photos are already in the Workspace, day1 and day2.
+
+00:00:15.352 --> 00:00:20.483 line:80%
+Finding the movement that fits one photo onto the other is called registration.
+
+00:00:20.963 --> 00:00:25.357 line:80%
+Day two is the moving image, the one that gets shifted.
+
+00:00:25.387 --> 00:00:27.834 line:80%
+Day one is fixed and stays as it is.
+
+00:00:28.494 --> 00:00:29.706 line:80%
+Choose Rigid.
+
+00:00:29.736 --> 00:00:34.864 line:80%
+That means the photo may slide and turn, but it keeps its size and shape.
+
+00:00:34.894 --> 00:00:36.278 line:80%
+Then press Register.
+
+00:00:37.426 --> 00:00:40.894 line:80%
+Before puts both photos on top of each other as they are.
+
+00:00:40.924 --> 00:00:44.024 line:80%
+That's an overlay, and here every bolt shows twice.
+
+00:00:44.054 --> 00:00:48.136 line:80%
+After shows them aligned, and the bolts have moved closer together.
+
+00:00:50.480 --> 00:00:54.898 line:80%
+The program turned the photo by about two degrees and moved it by about eleven
+
+00:00:54.928 --> 00:00:56.323 line:80%
+pixels in each direction.
+
+00:00:56.353 --> 00:00:59.630 line:80%
+The correlation went up, so the photos are more alike now.
+
+00:01:00.110 --> 00:01:02.745 line:80%
+Export puts the result into the Workspace.
+
+00:01:02.775 --> 00:01:07.060 line:80%
+We save its matrix, nine plain numbers that hold the whole movement.
+
+00:01:10.385 --> 00:01:12.404 line:80%
+Some edges still show in two colours.
+
+00:01:12.434 --> 00:01:16.835 line:80%
+So before you trust an alignment, look at the corners, where errors are largest.

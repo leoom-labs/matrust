@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.312 line:80%
+Next to the mast the rover has to stop at one exact point.
+
+00:00:06.342 --> 00:00:10.290 line:80%
+So the controller now looks at the distance, not at the speed.
+
+00:00:10.770 --> 00:00:14.187 line:80%
+The Control System Designer needs our two numbers again.
+
+00:00:14.217 --> 00:00:18.680 line:80%
+The extra zero at the end adds up the speed, and that gives the distance.
+
+00:00:19.210 --> 00:00:21.818 line:80%
+Each square is a pole of the closed loop.
+
+00:00:21.848 --> 00:00:26.194 line:80%
+A pole tells how a movement dies out, and further left means faster.
+
+00:00:26.224 --> 00:00:31.278 line:80%
+The line is the root locus, all the places the poles can reach with a different
+
+00:00:31.308 --> 00:00:31.600 line:80%
+gain.
+
+00:00:32.080 --> 00:00:36.146 line:80%
+With a gain of 1, the rover needs more than a minute to get there.
+
+00:00:36.176 --> 00:00:38.566 line:80%
+We can do better, so type a gain of 20.
+
+00:00:38.596 --> 00:00:42.910 line:80%
+The two poles move towards each other, and it arrives after 3 seconds.
+
+00:00:43.390 --> 00:00:47.910 line:80%
+Now take one pole with the mouse and drag it upwards, away from the middle line.
+
+00:00:47.940 --> 00:00:52.460 line:80%
+The app works out the gain for it, and the time falls to one and a half seconds.
+
+00:00:52.940 --> 00:00:55.232 line:80%
+That was better, so why not go on?
+
+00:00:55.262 --> 00:00:57.007 line:80%
+Let us take a gain of 200.
+
+00:00:57.037 --> 00:01:01.378 line:80%
+The poles are far from the middle line, and that means swinging.
+
+00:01:01.408 --> 00:01:06.090 line:80%
+The rover rolls 31 percent too far, and it doesn't settle any sooner.
+
+00:01:06.570 --> 00:01:11.420 line:80%
+Undo brings the earlier gain back, and with it the calm stop.
+
+00:01:11.450 --> 00:01:15.028 line:80%
+More gain helps only until the poles leave the middle line,
+
+00:01:15.058 --> 00:01:17.290 line:80%
+and after that you need another idea.

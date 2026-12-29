@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.623 --> 00:00:05.420 line:80%
+The rover should notice what it's driving on.
+
+00:00:05.450 --> 00:00:10.571 line:80%
+We have 300 pieces of drives, and each one has three signs from the shaking sensor
+
+00:00:10.601 --> 00:00:13.963 line:80%
+and the name of its ground: concrete, grass or gravel.
+
+00:00:14.910 --> 00:00:22.639 line:80%
+The signs are the predictors, the ground is the response, and every sample is a row.
+
+00:00:22.669 --> 00:00:25.877 line:80%
+The names are class labels, so set this check mark.
+
+00:00:26.900 --> 00:00:27.279 line:80%
+Train.
+
+00:00:27.309 --> 00:00:30.415 line:80%
+For classes the error is called cross-entropy.
+
+00:00:30.445 --> 00:00:33.755 line:80%
+It gets large when the network is sure and wrong.
+
+00:00:33.785 --> 00:00:38.800 line:80%
+Validation was best at epoch 15, and the app keeps the network from there.
+
+00:00:40.470 --> 00:00:43.336 line:80%
+This confusion matrix counts all answers.
+
+00:00:43.366 --> 00:00:47.928 line:80%
+The classes stand in alphabetical order: concrete, grass, gravel.
+
+00:00:47.958 --> 00:00:51.460 line:80%
+Watch the sides: here a column is the true ground.
+
+00:00:51.940 --> 00:00:55.900 line:80%
+On the diagonal the name is right, and that's 289 of 300.
+
+00:00:55.930 --> 00:01:00.030 line:80%
+Grass and gravel are mixed up five times in each direction.
+
+00:01:00.060 --> 00:01:01.920 line:80%
+All the concrete was found.
+
+00:01:02.400 --> 00:01:05.732 line:80%
+A ROC curve shows found samples against false alarms.
+
+00:01:05.762 --> 00:01:10.300 line:80%
+All three curves go close to this corner, and concrete gets there first.
+
+00:01:10.780 --> 00:01:13.766 line:80%
+Export it and save the weights and the number of neurons.
+
+00:01:13.796 --> 00:01:17.629 line:80%
+If the rover should tell grass from gravel better, it needs another sign,
+
+00:01:17.659 --> 00:01:20.910 line:80%
+because more training won't separate samples that shake alike.

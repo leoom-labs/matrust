@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.730 line:80%
+How did the battery hold up on the first test drive?
+
+00:00:05.760 --> 00:00:08.145 line:80%
+Read the log and look at its first rows.
+
+00:00:08.175 --> 00:00:12.250 line:80%
+The log has a date and a time in every line, about every 20 seconds.
+
+00:00:12.280 --> 00:00:15.450 line:80%
+readtable knows what that is and makes it a datetime.
+
+00:00:15.930 --> 00:00:18.188 line:80%
+With a datetime you can calculate.
+
+00:00:18.218 --> 00:00:23.640 line:80%
+Take the last time minus the first, and the drive took 11 minutes and 35 seconds.
+
+00:00:24.120 --> 00:00:27.522 line:80%
+table2timetable puts the time in front of every row.
+
+00:00:27.552 --> 00:00:30.030 line:80%
+From now on it's the label of the row.
+
+00:00:30.510 --> 00:00:35.655 line:80%
+Take voltage and current, because you can't average the word "gravel".
+
+00:00:35.685 --> 00:00:37.719 line:80%
+Then say "minutely" and "mean".
+
+00:00:37.749 --> 00:00:42.777 line:80%
+Out come 12 rows, one for every minute, whether it had two readings or four.
+
+00:00:43.257 --> 00:00:45.346 line:80%
+First draw every reading as a dot.
+
+00:00:45.376 --> 00:00:49.523 line:80%
+The time is a column like any other, so it can go along the bottom.
+
+00:00:49.553 --> 00:00:54.634 line:80%
+Then keep the picture with "hold on", and draw the minute values on top as a line.
+
+00:00:54.664 --> 00:00:56.567 line:80%
+The axis shows the time of day.
+
+00:00:57.047 --> 00:01:01.493 line:80%
+Single readings jump up and down by a few hundredths of a volt.
+
+00:01:01.523 --> 00:01:07.177 line:80%
+The line shows where it's going: from 25.7 volts down to 25.3 in twelve minutes.

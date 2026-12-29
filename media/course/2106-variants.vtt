@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.320 line:80%
+At the start, our rover still gets 13 percent too fast.
+
+00:00:06.350 --> 00:00:10.932 line:80%
+The battery stops at 24 volts, but the controller doesn't know that.
+
+00:00:10.962 --> 00:00:14.730 line:80%
+It keeps adding up the error, and later it has too much.
+
+00:00:15.210 --> 00:00:19.973 line:80%
+Where the controller was, there's now a Variant Subsystem named Versions.
+
+00:00:20.003 --> 00:00:23.649 line:80%
+A variant is one of several versions for the same place,
+
+00:00:23.679 --> 00:00:25.750 line:80%
+and a run uses only one of them.
+
+00:00:26.230 --> 00:00:30.871 line:80%
+Inside, there's the old controller, named plain, and it stays as it is.
+
+00:00:30.901 --> 00:00:34.357 line:80%
+I copy it, put the copy below it and call it limited.
+
+00:00:34.387 --> 00:00:36.660 line:80%
+From now on I only change the copy.
+
+00:00:38.463 --> 00:00:43.105 line:80%
+In its dialog, I go down to the limits and tick Limit output.
+
+00:00:43.135 --> 00:00:47.766 line:80%
+Then I enter 24 volts as the upper limit, and minus 24 as the lower one.
+
+00:00:47.796 --> 00:00:52.816 line:80%
+With clamping, it stops adding up the error while the voltage is at the limit.
+
+00:00:54.097 --> 00:00:57.276 line:80%
+First comes a run with the plain one, so I can compare.
+
+00:00:57.306 --> 00:01:01.419 line:80%
+Then I click Versions with the right mouse button, open its parameters,
+
+00:01:01.449 --> 00:01:02.527 line:80%
+and choose limited.
+
+00:01:05.237 --> 00:01:09.725 line:80%
+The dashed curve is the old controller, with its 13 percent.
+
+00:01:09.755 --> 00:01:13.301 line:80%
+The new one goes to one metre per second and stays there.
+
+00:01:13.781 --> 00:01:15.205 line:80%
+I save the model with both.
+
+00:01:15.235 --> 00:01:19.351 line:80%
+If the new controller ever makes trouble, one choice brings the old one back.

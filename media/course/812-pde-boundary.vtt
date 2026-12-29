@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.860 line:80%
+The mounting plate of the rover's motor has a hole for the shaft now,
+
+00:00:06.890 --> 00:00:11.312 line:80%
+and its numbers wait in a file, all in centimetres.
+
+00:00:11.342 --> 00:00:15.211 line:80%
+That's the plate in the PDE Modeler, with the motor's 20 watts.
+
+00:00:15.241 --> 00:00:16.696 line:80%
+Only the edges are left.
+
+00:00:17.176 --> 00:00:18.816 line:80%
+Every edge needs a rule.
+
+00:00:18.846 --> 00:00:21.878 line:80%
+Dirichlet means we hold the edge at a value.
+
+00:00:21.908 --> 00:00:25.636 line:80%
+Here all four sides stay at 20 degrees, like the hall.
+
+00:00:26.116 --> 00:00:27.882 line:80%
+We solve this first case.
+
+00:00:27.912 --> 00:00:32.336 line:80%
+The hottest place is beside the shaft hole, with 29.6 degrees.
+
+00:00:32.816 --> 00:00:36.565 line:80%
+But the plate touches the frame only on the left and on the right.
+
+00:00:36.595 --> 00:00:39.722 line:80%
+Neumann says how much heat passes through an edge.
+
+00:00:39.752 --> 00:00:43.330 line:80%
+Zero means the edge is closed, and that's our rule for the top.
+
+00:00:43.810 --> 00:00:46.180 line:80%
+The bottom edge gets the same rule.
+
+00:00:46.210 --> 00:00:50.760 line:80%
+We solve it again and look at the hottest place.
+
+00:00:50.790 --> 00:00:53.640 line:80%
+Now it's 31.6 degrees, 2 more than before.
+
+00:00:54.120 --> 00:00:57.789 line:80%
+Contour draws lines of equal temperature.
+
+00:00:57.819 --> 00:01:02.190 line:80%
+They meet the closed edges at a right angle, so no heat leaves there.
+
+00:01:02.220 --> 00:01:04.104 line:80%
+It all flows to the two sides.
+
+00:01:04.890 --> 00:01:08.388 line:80%
+Edges 2 and 4 are held, edges 1 and 3 are closed.
+
+00:01:08.418 --> 00:01:12.660 line:80%
+We add that to the file, and the plate is complete.

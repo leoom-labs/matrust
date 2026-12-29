@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:04.445 line:80%
+The rover has to climb ramps.
+
+00:00:04.475 --> 00:00:06.363 line:80%
+How much force does that take?
+
+00:00:06.393 --> 00:00:09.817 line:80%
+I don't know the angle yet, and the weight may change.
+
+00:00:09.847 --> 00:00:11.480 line:80%
+So we work with a formula.
+
+00:00:11.960 --> 00:00:14.499 line:80%
+syms turns these four names into symbols.
+
+00:00:14.529 --> 00:00:17.193 line:80%
+They stand for a number without having one.
+
+00:00:17.223 --> 00:00:19.448 line:80%
+On a slope the weight has two parts.
+
+00:00:19.478 --> 00:00:23.270 line:80%
+One pulls the rover back, the other presses it on the ground.
+
+00:00:23.750 --> 00:00:27.460 line:80%
+We press F5, and get formulas back instead of numbers.
+
+00:00:27.940 --> 00:00:28.797 line:80%
+A quick check.
+
+00:00:28.827 --> 00:00:32.791 line:80%
+Both parts squared and added must give the full weight squared.
+
+00:00:32.821 --> 00:00:35.136 line:80%
+That's hard to see in this long line.
+
+00:00:35.166 --> 00:00:39.130 line:80%
+simplify knows the rule for sine and cosine, and both are gone.
+
+00:00:39.660 --> 00:00:42.969 line:80%
+The rover also needs a little force to roll at all.
+
+00:00:42.999 --> 00:00:45.542 line:80%
+That's F0, and this line adds it.
+
+00:00:45.572 --> 00:00:49.143 line:80%
+diff then says how fast the force grows with the angle.
+
+00:00:49.673 --> 00:00:53.565 line:80%
+We save the script and run it again.
+
+00:00:53.595 --> 00:00:56.901 line:80%
+Here's the whole force, and its growth is a cosine.
+
+00:00:56.931 --> 00:00:59.910 line:80%
+So on a ramp, the first degrees cost the most.
+
+00:01:01.590 --> 00:01:06.169 line:80%
+subs puts in 30 kilograms and an angle of 10 degrees, in radians.
+
+00:01:06.199 --> 00:01:08.864 line:80%
+double makes an ordinary number of it.
+
+00:01:08.894 --> 00:01:10.140 line:80%
+That's 57 newtons.
+
+00:01:10.620 --> 00:01:15.866 line:80%
+The same calculation in plain numbers gives 57 as well, so the formula is right.
+
+00:01:15.896 --> 00:01:20.350 line:80%
+On the flat it's 5.9, so this ramp takes almost ten times the force.

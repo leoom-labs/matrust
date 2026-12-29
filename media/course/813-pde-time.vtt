@@ -1,0 +1,55 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.059 line:80%
+With the motor at 20 watts, the mounting plate ends at 31.6 degrees.
+
+00:00:07.089 --> 00:00:09.359 line:80%
+How long does it take to get there?
+
+00:00:09.389 --> 00:00:12.250 line:80%
+A climb up a ramp is short, so that matters.
+
+00:00:13.930 --> 00:00:17.430 line:80%
+Parabolic adds the time to the equation.
+
+00:00:17.460 --> 00:00:23.038 line:80%
+The new number d is the heat that a square centimetre stores for each degree,
+
+00:00:23.068 --> 00:00:25.296 line:80%
+0.729 joules in this aluminium.
+
+00:00:25.776 --> 00:00:29.372 line:80%
+u0 is the temperature at the start, 20 degrees.
+
+00:00:29.402 --> 00:00:34.926 line:80%
+We follow the plate for 600 seconds, in 61 points, one every 10 seconds.
+
+00:00:35.406 --> 00:00:38.672 line:80%
+Solve calculates the plate for all 61 points in time.
+
+00:00:38.702 --> 00:00:42.530 line:80%
+Play shows them one after the other, like a film.
+
+00:00:42.560 --> 00:00:47.567 line:80%
+The heat begins under the motor and spreads to the two sides that are held at 20.
+
+00:00:50.759 --> 00:00:54.377 line:80%
+Pause stops the film, and the slider takes us to any moment.
+
+00:00:54.407 --> 00:00:58.269 line:80%
+After 60 seconds the plate is already close to its last picture.
+
+00:00:58.749 --> 00:01:03.005 line:80%
+Export brings the numbers to the workspace,
+
+00:01:03.035 --> 00:01:09.558 line:80%
+and these lines read the hottest place after 1, 4 and 10 minutes.
+
+00:01:09.588 --> 00:01:11.959 line:80%
+29.8, 31.5 and 31.6 degrees.
+
+00:01:12.439 --> 00:01:16.494 line:80%
+So a climb of 4 minutes heats the plate almost all the way.
+
+00:01:16.524 --> 00:01:20.649 line:80%
+We plan the rover with the full 31.6 degrees, not with less.

@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.118 line:80%
+The rover should hold its speed by itself,
+
+00:00:05.148 --> 00:00:07.948 line:80%
+so we need to know how it answers to a voltage.
+
+00:00:07.978 --> 00:00:11.560 line:80%
+It drove for 30 seconds, and the voltage jumped up and down.
+
+00:00:12.040 --> 00:00:16.219 line:80%
+System Identification builds a model from such data.
+
+00:00:16.249 --> 00:00:20.693 line:80%
+The speed is the output, the thing that follows when the voltage changes.
+
+00:00:20.723 --> 00:00:23.329 line:80%
+The voltage is the input, the thing we set.
+
+00:00:23.359 --> 00:00:25.842 line:80%
+Once both are chosen, the app draws them.
+
+00:00:26.372 --> 00:00:31.060 line:80%
+One more number is needed, the sample time between two readings.
+
+00:00:31.090 --> 00:00:34.082 line:80%
+Here one reading came every 0.02 seconds.
+
+00:00:35.113 --> 00:00:37.635 line:80%
+The voltage jumps from one value to the next.
+
+00:00:37.665 --> 00:00:41.493 line:80%
+The speed follows in a bend, because the rover has to pick up speed.
+
+00:00:41.973 --> 00:00:45.157 line:80%
+A model is a formula that behaves like the rover.
+
+00:00:45.187 --> 00:00:46.731 line:80%
+This kind is called ARX.
+
+00:00:46.761 --> 00:00:51.913 line:80%
+It works out the next speed from the last two speeds and the last two voltages.
+
+00:00:52.811 --> 00:00:56.510 line:80%
+The app has already found the four numbers in that formula.
+
+00:00:56.540 --> 00:01:00.871 line:80%
+The fit is 98 percent, and at 100 the model would copy every reading.
+
+00:01:01.351 --> 00:01:04.260 line:80%
+Now let the model drive the same way.
+
+00:01:04.290 --> 00:01:08.749 line:80%
+It gets nothing but the voltage, and its speed runs right along the measured one.
+
+00:01:09.364 --> 00:01:11.204 line:80%
+The model is worth keeping.
+
+00:01:11.234 --> 00:01:15.012 line:80%
+Export puts it into the Workspace, under the name arx1.
+
+00:01:15.042 --> 00:01:17.712 line:80%
+We save its numbers in motor-model.mat,
+
+00:01:17.742 --> 00:01:21.174 line:80%
+and from now on we can test ideas without driving.

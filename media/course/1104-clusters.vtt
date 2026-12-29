@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.626 --> 00:00:04.933 line:80%
+Suppose nobody wrote down the ground.
+
+00:00:04.963 --> 00:00:09.543 line:80%
+We have 300 pieces of drives with three signs of shaking, and that's all.
+
+00:00:09.573 --> 00:00:12.006 line:80%
+Do they fall into groups by themselves?
+
+00:00:12.486 --> 00:00:14.853 line:80%
+The strongest tone is a number in hertz,
+
+00:00:14.883 --> 00:00:19.109 line:80%
+up to a hundred times larger than the others, so it would decide alone.
+
+00:00:19.139 --> 00:00:21.986 line:80%
+Normalize gives all three signs the same weight.
+
+00:00:24.238 --> 00:00:28.979 line:80%
+In Neural Net Clustering, take the signs, samples in rows,
+
+00:00:29.009 --> 00:00:30.702 line:80%
+and a map of 8 by 8 neurons.
+
+00:00:30.732 --> 00:00:33.596 line:80%
+Each neuron will stand for one kind of shaking,
+
+00:00:33.626 --> 00:00:36.058 line:80%
+and neighbours on the map will be alike.
+
+00:00:36.588 --> 00:00:36.966 line:80%
+Train.
+
+00:00:36.996 --> 00:00:45.146 line:80%
+The hits say how many samples each neuron has won, and two of them won nothing.
+
+00:00:45.176 --> 00:00:48.340 line:80%
+Such empty places often lie between two groups.
+
+00:00:49.985 --> 00:00:51.672 line:80%
+The distances show it better.
+
+00:00:51.702 --> 00:00:55.049 line:80%
+A dark link means that two neighbours are very different.
+
+00:00:55.079 --> 00:00:58.958 line:80%
+The links at this side are pale, so these neurons belong together.
+
+00:00:58.988 --> 00:01:01.565 line:80%
+Then comes a dark band, and that's a border.
+
+00:01:02.045 --> 00:01:03.388 line:80%
+Now for the test.
+
+00:01:03.418 --> 00:01:07.806 line:80%
+Export the result and count the grounds in each column of the map.
+
+00:01:07.836 --> 00:01:12.287 line:80%
+Concrete is on the left, grass in the middle, gravel on the right,
+
+00:01:12.317 --> 00:01:14.264 line:80%
+and the map has never seen a name.

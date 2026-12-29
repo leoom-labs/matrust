@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.929 line:80%
+The app can choose the states of a small model by itself.
+
+00:00:05.959 --> 00:00:10.440 line:80%
+But the camera on the mast suffers from the shaking, so we decide what stays.
+
+00:00:11.211 --> 00:00:14.684 line:80%
+A mode is one way in which the rover moves by itself.
+
+00:00:14.714 --> 00:00:19.311 line:80%
+These commands sort the model, so that each state belongs to one mode.
+
+00:00:21.496 --> 00:00:25.760 line:80%
+The first mode is the current in the motor, the second is the drive.
+
+00:00:25.790 --> 00:00:29.676 line:80%
+Then come the bouncing wheel, the shaking body and the sensor.
+
+00:00:30.156 --> 00:00:32.624 line:80%
+Back to the Model Reducer.
+
+00:00:32.654 --> 00:00:35.948 line:80%
+With Mode selection we untick what is too quick to matter.
+
+00:00:35.978 --> 00:00:40.534 line:80%
+The current goes first, because it settles within a few thousandths of a second.
+
+00:00:40.564 --> 00:00:43.113 line:80%
+Then go the two states of the bouncing wheel.
+
+00:00:45.475 --> 00:00:49.185 line:80%
+Four states are left, and the curve still lies on the original.
+
+00:00:49.665 --> 00:00:53.200 line:80%
+Without the shaking body, the curve gets smooth and wrong,
+
+00:00:53.230 --> 00:00:55.651 line:80%
+as if the rover had no springs.
+
+00:00:55.681 --> 00:01:00.506 line:80%
+That mode has to stay, so we tick both of its states again and export the model
+
+00:01:00.536 --> 00:01:01.121 line:80%
+with them.
+
+00:01:03.132 --> 00:01:07.263 line:80%
+A closed loop written as a fraction carries the same poles twice,
+
+00:01:07.293 --> 00:01:08.864 line:80%
+above and below the line.
+
+00:01:08.894 --> 00:01:11.233 line:80%
+That makes it look larger than it is.
+
+00:01:11.263 --> 00:01:15.522 line:80%
+Pole-zero simplification cancels them, and six states become three.
+
+00:01:16.380 --> 00:01:19.640 line:80%
+The model with the shaking goes into small-model.mat.
+
+00:01:19.670 --> 00:01:23.550 line:80%
+Before you shrink a model, decide which motion you want to see.

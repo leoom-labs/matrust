@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.748 line:80%
+Our radio mast can stand anywhere in the hall.
+
+00:00:05.778 --> 00:00:09.044 line:80%
+The function mast gives the loss for each place.
+
+00:00:09.074 --> 00:00:13.370 line:80%
+At 5 and 5 metres it's 51.5 decibels, and less would be better.
+
+00:00:13.900 --> 00:00:15.528 line:80%
+We open the app Optimize.
+
+00:00:15.558 --> 00:00:20.570 line:80%
+This time the rule is a file, so we choose Function file, and type its name.
+
+00:00:22.199 --> 00:00:26.646 line:80%
+We start near one corner, at 5 and 5 metres, and press Run.
+
+00:00:26.676 --> 00:00:30.208 line:80%
+The solver finds 48 decibels, near 9 and 6 metres.
+
+00:00:30.238 --> 00:00:32.702 line:80%
+Is that the best place in the hall?
+
+00:00:33.182 --> 00:00:35.507 line:80%
+Let me try it from the other side.
+
+00:00:35.537 --> 00:00:40.124 line:80%
+I start at 35 and 10 metres, and run it again.
+
+00:00:40.154 --> 00:00:41.718 line:80%
+Now we get 44 decibels.
+
+00:00:41.748 --> 00:00:45.043 line:80%
+So the first answer was only the nearest valley.
+
+00:00:46.723 --> 00:00:52.290 line:80%
+Global minimum looks in every corner, so no hill can stop it.
+
+00:00:52.320 --> 00:00:54.448 line:80%
+It needs the borders of the hall.
+
+00:00:54.478 --> 00:00:57.521 line:80%
+They begin at zero and end at 40 and 20 metres.
+
+00:00:58.443 --> 00:01:02.776 line:80%
+We run it and open the map, which now shows the whole hall.
+
+00:01:02.806 --> 00:01:06.907 line:80%
+Here's the first valley, and here's the deeper one, where the search ended.
+
+00:01:07.387 --> 00:01:10.042 line:80%
+The mast belongs at 29 and 13 metres.
+
+00:01:10.072 --> 00:01:14.251 line:80%
+But the search took 820 tries, and the simple one only 21.
+
+00:01:14.281 --> 00:01:17.517 line:80%
+Use it when you can't trust your start point.

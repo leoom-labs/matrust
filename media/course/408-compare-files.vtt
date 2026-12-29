@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.559 line:80%
+We have two versions of the range calculator, and they don't agree.
+
+00:00:07.589 --> 00:00:13.122 line:80%
+The old one promises 25.7 kilometres with a full battery, the new one 21.7.
+
+00:00:13.152 --> 00:00:15.050 line:80%
+Which line is behind that?
+
+00:00:15.530 --> 00:00:18.728 line:80%
+Reading both files line by line takes too long.
+
+00:00:18.758 --> 00:00:20.858 line:80%
+Press Ctrl+K and type "compar".
+
+00:00:20.888 --> 00:00:23.880 line:80%
+The Comparison Tool does the reading for us.
+
+00:00:24.410 --> 00:00:30.494 line:80%
+The old version goes on the left, the new one on the right.
+
+00:00:30.524 --> 00:00:31.627 line:80%
+Then press Compare.
+
+00:00:31.657 --> 00:00:33.953 line:80%
+With the older file always on the left,
+
+00:00:33.983 --> 00:00:36.875 line:80%
+you read the changes in the order they were made.
+
+00:00:37.355 --> 00:00:39.634 line:80%
+Now the two files stand side by side.
+
+00:00:39.664 --> 00:00:43.129 line:80%
+Lines with a colour are different, all others are equal.
+
+00:00:43.159 --> 00:00:45.625 line:80%
+On the right you see how many there are.
+
+00:00:46.105 --> 00:00:47.819 line:80%
+You don't have to scroll.
+
+00:00:47.849 --> 00:00:52.354 line:80%
+Next change goes to the first one, and here only the name is new.
+
+00:00:52.384 --> 00:00:54.657 line:80%
+The second is "parfor" for "for".
+
+00:00:54.687 --> 00:00:58.215 line:80%
+That changes the time it takes, but not the result.
+
+00:00:59.760 --> 00:01:02.973 line:80%
+In this line somebody added a space, nothing more.
+
+00:01:03.003 --> 00:01:08.030 line:80%
+Tick Ignore whitespace, press Compare again, and the line is no longer marked.
+
+00:01:08.510 --> 00:01:10.067 line:80%
+What's left is the formula.
+
+00:01:10.097 --> 00:01:12.888 line:80%
+The old version counts 8 watts for the computer.
+
+00:01:12.918 --> 00:01:15.767 line:80%
+The new one has 12, because it includes the lamp.
+
+00:01:15.797 --> 00:01:18.000 line:80%
+That's where the four kilometres went.

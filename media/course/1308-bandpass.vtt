@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.840 line:80%
+One of the rover's bearings may be wearing out.
+
+00:00:05.870 --> 00:00:11.095 line:80%
+It hums at 180 Hz, but the motor next to it is almost seven times as strong.
+
+00:00:11.125 --> 00:00:13.170 line:80%
+We need only this narrow band.
+
+00:00:13.934 --> 00:00:18.346 line:80%
+In the Filter Designer that's called a bandpass.
+
+00:00:18.376 --> 00:00:21.887 line:80%
+I take IIR, for steep edges with few coefficients.
+
+00:00:22.367 --> 00:00:24.625 line:80%
+Every edge needs two numbers.
+
+00:00:24.655 --> 00:00:30.344 line:80%
+On the left we block up to 160 Hz, and from 170 everything passes.
+
+00:00:30.374 --> 00:00:35.947 line:80%
+The right side is the mirror image, open up to 190 and closed from 200.
+
+00:00:36.805 --> 00:00:39.635 line:80%
+The sensor takes 1000 samples a second.
+
+00:00:39.665 --> 00:00:44.915 line:80%
+Outside the band we ask for 60 dB, so at most a thousandth gets through.
+
+00:00:45.679 --> 00:00:48.334 line:80%
+Butterworth needs order 24 for these limits.
+
+00:00:48.364 --> 00:00:52.045 line:80%
+Let's try Elliptic instead, which falls off faster.
+
+00:00:52.075 --> 00:00:55.949 line:80%
+It's down to 10, at the price of a small ripple inside the band.
+
+00:00:56.917 --> 00:01:01.457 line:80%
+At 180 Hz the curve is up at 0 dB, so the bearing passes.
+
+00:01:01.487 --> 00:01:05.707 line:80%
+The motor at 33 lies far below the dashed limit line.
+
+00:01:06.187 --> 00:01:10.097 line:80%
+Direct form gives the plain coefficients b and a.
+
+00:01:10.127 --> 00:01:16.205 line:80%
+Our signal is called shake, and filtfilt doesn't shift it in time.
+
+00:01:16.235 --> 00:01:17.705 line:80%
+The result lands in y.
+
+00:01:18.526 --> 00:01:22.472 line:80%
+Let's plot two seconds of the result.
+
+00:01:22.502 --> 00:01:27.144 line:80%
+The tone swells and fades about three times a second, typical of a worn bearing.
+
+00:01:27.174 --> 00:01:30.472 line:80%
+We'll need this filter again, so save it in its own file.

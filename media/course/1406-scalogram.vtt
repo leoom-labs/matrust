@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:04.706 line:80%
+This is the rover's start again.
+
+00:00:04.736 --> 00:00:07.945 line:80%
+The spectrogram cut it into pieces of one length.
+
+00:00:07.975 --> 00:00:12.507 line:80%
+Early on, a piece holds two or three swings, later more than a dozen.
+
+00:00:12.537 --> 00:00:14.490 line:80%
+Slow tones need longer pieces.
+
+00:00:14.970 --> 00:00:18.816 line:80%
+The Wavelet Time-Frequency Analyzer works without pieces.
+
+00:00:18.846 --> 00:00:20.380 line:80%
+Choose the signal, run.
+
+00:00:20.410 --> 00:00:24.392 line:80%
+Then untick normalised frequency, so the scale is in hertz,
+
+00:00:24.422 --> 00:00:26.160 line:80%
+and enter the sample rate.
+
+00:00:26.640 --> 00:00:28.699 line:80%
+This picture is called a scalogram.
+
+00:00:28.729 --> 00:00:32.458 line:80%
+It shows how well a wavelet of each length fits at each moment.
+
+00:00:32.488 --> 00:00:35.143 line:80%
+The long ones at the bottom find slow swings,
+
+00:00:35.173 --> 00:00:37.590 line:80%
+the short ones at the top find fast ones.
+
+00:00:38.070 --> 00:00:39.223 line:80%
+You know these lines.
+
+00:00:39.253 --> 00:00:43.334 line:80%
+The strong one is the motor, with twice and ten times its speed above it.
+
+00:00:43.364 --> 00:00:47.220 line:80%
+This time all three are clear, and we didn't have to choose a length.
+
+00:00:47.700 --> 00:00:50.632 line:80%
+Point at the line of the motor, at 4 seconds.
+
+00:00:50.662 --> 00:00:53.660 line:80%
+Down here you read the time and the frequency.
+
+00:00:53.690 --> 00:00:57.280 line:80%
+It's about 19 Hz, so the motor turns 19 times a second.
+
+00:00:57.760 --> 00:01:01.467 line:80%
+The pale part under the dashed line is the cone of influence.
+
+00:01:01.497 --> 00:01:05.326 line:80%
+There the wavelet reaches past the start or the end of the log.
+
+00:01:05.356 --> 00:01:07.960 line:80%
+This patch may be the motor, or it may not.
+
+00:01:07.990 --> 00:01:08.940 line:80%
+Nobody can tell.
+
+00:01:09.420 --> 00:01:12.531 line:80%
+The longer the wavelet, the wider the pale part gets.
+
+00:01:12.561 --> 00:01:17.390 line:80%
+So if you're after something slower than 1 Hz, record for longer than ten seconds.

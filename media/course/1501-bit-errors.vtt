@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:08.077 line:80%
+The rover sends its reports by radio, and noise turns some of the bits around.
+
+00:00:08.107 --> 00:00:12.650 line:80%
+Our signal is 12 decibels above the noise, counted for every bit.
+
+00:00:12.680 --> 00:00:14.760 line:80%
+We accept 1 wrong bit in 1000.
+
+00:00:16.103 --> 00:00:20.014 line:80%
+Bit Error Rate Analysis knows how many bits get lost.
+
+00:00:20.044 --> 00:00:24.551 line:80%
+We begin with PSK and 4 points, a slow but safe choice,
+
+00:00:24.581 --> 00:00:26.931 line:80%
+at levels from 2 to 12 decibels.
+
+00:00:27.501 --> 00:00:30.645 line:80%
+Add dataset draws the curve.
+
+00:00:30.675 --> 00:00:34.167 line:80%
+Mind the scale: from a hundredth down to a thousandth,
+
+00:00:34.197 --> 00:00:36.319 line:80%
+there are ten times fewer errors.
+
+00:00:36.799 --> 00:00:38.873 line:80%
+The table has the exact numbers.
+
+00:00:38.903 --> 00:00:41.896 line:80%
+At 12 decibels it's 9 wrong bits in a billion.
+
+00:00:41.926 --> 00:00:46.299 line:80%
+That's far better than we need, so each symbol can carry more bits.
+
+00:00:46.779 --> 00:00:49.447 line:80%
+A symbol of PSK 4 carries 2 bits.
+
+00:00:49.477 --> 00:00:55.523 line:80%
+QAM 16 carries 4 bits, so it's twice as fast, and QAM 64 carries 6.
+
+00:00:55.553 --> 00:01:00.999 line:80%
+More points sit closer together, so noise mixes them up more often.
+
+00:01:01.529 --> 00:01:04.510 line:80%
+QAM 64 loses about 1 bit in 100.
+
+00:01:04.540 --> 00:01:06.015 line:80%
+That's too many.
+
+00:01:06.045 --> 00:01:11.189 line:80%
+QAM 16 loses 1.4 in 10000, and that's inside our limit.
+
+00:01:11.719 --> 00:01:13.595 line:80%
+So the rover sends with QAM 16.
+
+00:01:13.625 --> 00:01:18.512 line:80%
+We write it down in link.m, with the level of the signal and the limit for wrong
+
+00:01:18.542 --> 00:01:22.191 line:80%
+bits, and the next lessons start from there.
+
+00:01:22.221 --> 00:01:23.543 line:80%
+That's our radio link.

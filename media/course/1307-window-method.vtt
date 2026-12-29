@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:03.037 --> 00:00:05.435 line:80%
+The rover's FIR filter has order 39.
+
+00:00:05.465 --> 00:00:08.673 line:80%
+It came from a search for the best coefficients.
+
+00:00:08.703 --> 00:00:12.787 line:80%
+There's an older way that needs no search, the window method.
+
+00:00:13.267 --> 00:00:16.713 line:80%
+In the Filter Designer choose Window as the method.
+
+00:00:16.743 --> 00:00:19.507 line:80%
+An ideal lowpass would be endlessly long.
+
+00:00:19.537 --> 00:00:23.869 line:80%
+So the method cuts a piece out of it, and I set its order to 56.
+
+00:00:23.899 --> 00:00:25.777 line:80%
+Then it fades out both ends.
+
+00:00:26.676 --> 00:00:32.121 line:80%
+The Kaiser window has one number for this fade, beta.
+
+00:00:32.151 --> 00:00:34.353 line:80%
+At a half it's nearly a hard cut.
+
+00:00:34.383 --> 00:00:38.478 line:80%
+The edge is steep, but the ripples are only 21 decibels down.
+
+00:00:39.003 --> 00:00:42.644 line:80%
+Set beta to 3.4, and both ends fade out more gently.
+
+00:00:42.674 --> 00:00:47.233 line:80%
+The ripples sink to 42 decibels, and the edge got a little wider.
+
+00:00:47.713 --> 00:00:51.651 line:80%
+At 8 the ripples almost disappear.
+
+00:00:51.681 --> 00:00:56.755 line:80%
+But now the edge is so wide that at 120 Hz only 20 decibels are gone.
+
+00:00:56.785 --> 00:00:59.196 line:80%
+So beta trades one for the other.
+
+00:00:59.676 --> 00:01:03.908 line:80%
+Minimum works both out from our limits, the order and beta.
+
+00:01:03.938 --> 00:01:05.786 line:80%
+That gives order 56 again.
+
+00:01:06.688 --> 00:01:10.188 line:80%
+So the window needs order 56 where the search needed 39.
+
+00:01:10.218 --> 00:01:14.097 line:80%
+I take a window when I want a quick filter that I can explain,
+
+00:01:14.127 --> 00:01:16.618 line:80%
+and Equiripple when every sample counts.

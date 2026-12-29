@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:03.373 --> 00:00:07.431 line:80%
+The rover wrote down its position 150 times along the route.
+
+00:00:07.461 --> 00:00:09.680 line:80%
+It didn't really shake like this.
+
+00:00:09.710 --> 00:00:11.793 line:80%
+Every position is a little off.
+
+00:00:12.273 --> 00:00:15.826 line:80%
+In the Spline Tool the first curve goes through every point.
+
+00:00:15.856 --> 00:00:18.573 line:80%
+So it shakes as well, and that's no use to us.
+
+00:00:19.053 --> 00:00:21.618 line:80%
+We choose Smoothing with a tolerance.
+
+00:00:21.648 --> 00:00:24.845 line:80%
+That's how much the curve may miss the points.
+
+00:00:24.875 --> 00:00:26.879 line:80%
+0.01 still follows the noise.
+
+00:00:26.909 --> 00:00:28.633 line:80%
+With 1 the curve is calm.
+
+00:00:30.069 --> 00:00:34.712 line:80%
+Least squares does it another way: it joins a few simple pieces,
+
+00:00:34.742 --> 00:00:37.049 line:80%
+and the joints are called knots.
+
+00:00:37.079 --> 00:00:39.459 line:80%
+We put them at 10, 20, 25 and 30.
+
+00:00:40.235 --> 00:00:45.721 line:80%
+The curve runs below the points here, and the residual norm is 2.55.
+
+00:00:45.751 --> 00:00:47.951 line:80%
+So we add a knot at 15.
+
+00:00:47.981 --> 00:00:50.709 line:80%
+Now it's 2.19, and the curve fits.
+
+00:00:51.239 --> 00:00:52.990 line:80%
+Do we need the one at 25?
+
+00:00:53.020 --> 00:00:56.836 line:80%
+One click and it's gone, but the number is still 2.19.
+
+00:00:56.866 --> 00:01:01.109 line:80%
+So we leave it out, because fewer knots make a calmer curve.
+
+00:01:02.536 --> 00:01:07.551 line:80%
+We name the curve "track" and its values track_y, and export both to the workspace,
+
+00:01:07.581 --> 00:01:09.721 line:80%
+as with the route.
+
+00:01:09.751 --> 00:01:14.462 line:80%
+One line saves both in track-smooth.mat, and there it is in the list of files.

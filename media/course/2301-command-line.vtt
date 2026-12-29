@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.294 line:80%
+The rover drives every day, and every morning somebody wants the numbers.
+
+00:00:07.324 --> 00:00:10.388 line:80%
+This is a terminal, a window for typed commands.
+
+00:00:10.418 --> 00:00:12.450 line:80%
+A script runs from here as well.
+
+00:00:12.930 --> 00:00:16.239 line:80%
+The report is a short script, and cat shows its lines.
+
+00:00:16.269 --> 00:00:20.443 line:80%
+It cleans the recording of the drive and prints distance and energy.
+
+00:00:20.473 --> 00:00:22.360 line:80%
+At the end it draws the curves.
+
+00:00:23.299 --> 00:00:27.017 line:80%
+The name of the program, then the name of the script.
+
+00:00:27.047 --> 00:00:30.341 line:80%
+Two hours, 4.46 kilometres and 60.7 watt-hours.
+
+00:00:30.371 --> 00:00:35.009 line:80%
+The terminal is ready for the next line, and no window has opened.
+
+00:00:35.489 --> 00:00:38.605 line:80%
+But without a window, where are the curves?
+
+00:00:38.635 --> 00:00:44.313 line:80%
+A word with two dashes is called an option, and --svg writes them into a file.
+
+00:00:44.343 --> 00:00:47.679 line:80%
+There it is, ready for a report or a web page.
+
+00:00:48.671 --> 00:00:51.851 line:80%
+For a single question you don't need a file.
+
+00:00:51.881 --> 00:00:54.769 line:80%
+--eval runs the text between the quotes:
+
+00:00:54.799 --> 00:00:58.781 line:80%
+the top speed of this drive was 1.01 metres per second.
+
+00:00:59.725 --> 00:01:04.317 line:80%
+--help lists the options, and head stops after the first ten lines.
+
+00:01:04.347 --> 00:01:09.215 line:80%
+One option, -batch, is made for scripts that run while nobody is there.

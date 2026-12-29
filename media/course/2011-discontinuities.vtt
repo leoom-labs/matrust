@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.577 line:80%
+At the start the error is one, so our controller asks for forty volts.
+
+00:00:07.607 --> 00:00:11.210 line:80%
+The battery has 24, so the model promises too much.
+
+00:00:11.690 --> 00:00:16.166 line:80%
+The Saturation block cuts off everything above and below two limits.
+
+00:00:16.196 --> 00:00:19.546 line:80%
+I put it in front of the motor and call it Battery.
+
+00:00:19.576 --> 00:00:21.600 line:80%
+The limits are 24 and minus 24.
+
+00:00:22.130 --> 00:00:24.459 line:80%
+I let it drive for five seconds.
+
+00:00:24.489 --> 00:00:28.704 line:80%
+With the limit it takes longer, and the speed goes a little too high.
+
+00:00:28.734 --> 00:00:30.304 line:80%
+That's the version I save.
+
+00:00:30.334 --> 00:00:32.150 line:80%
+What follows is an experiment.
+
+00:00:32.630 --> 00:00:37.106 line:80%
+Now I ask for 1.5 metres per second, which this motor can't reach,
+
+00:00:37.136 --> 00:00:39.700 line:80%
+and at three seconds I ask it to stop.
+
+00:00:40.230 --> 00:00:42.821 line:80%
+The rover drives on for more than a second.
+
+00:00:42.851 --> 00:00:46.660 line:80%
+While the goal was out of reach, the integrator kept adding up.
+
+00:00:46.690 --> 00:00:47.940 line:80%
+That's called windup.
+
+00:00:48.420 --> 00:00:52.147 line:80%
+To cut the voltage in time, I make room in front of the motor.
+
+00:00:52.177 --> 00:00:56.399 line:80%
+A relay turns on above one limit and off below another.
+
+00:00:56.429 --> 00:01:00.277 line:80%
+This one watches the wanted speed, and answers with one or zero.
+
+00:01:01.804 --> 00:01:03.267 line:80%
+A switch has three inputs.
+
+00:01:03.297 --> 00:01:08.301 line:80%
+It passes on the first one while the middle one is at least one half.
+
+00:01:08.331 --> 00:01:12.204 line:80%
+So the motor gets the volts of the battery while the relay says one,
+
+00:01:12.234 --> 00:01:14.615 line:80%
+and after that the zero of a Ground block.
+
+00:01:15.303 --> 00:01:19.742 line:80%
+The rover slows down as soon as the wish is zero.
+
+00:01:19.772 --> 00:01:21.674 line:80%
+Test with a goal out of reach.
+
+00:01:21.704 --> 00:01:25.666 line:80%
+Against windup, the PID block has its own limit with clamping.

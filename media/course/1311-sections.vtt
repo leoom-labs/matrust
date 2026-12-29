@@ -1,0 +1,76 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.124 line:80%
+The rover's bandpass lets 20 Hz around the bearing through.
+
+00:00:06.154 --> 00:00:08.999 line:80%
+I'd like it much tighter, so less noise gets in.
+
+00:00:09.029 --> 00:00:11.395 line:80%
+But a tighter band needs a higher order,
+
+00:00:11.425 --> 00:00:14.090 line:80%
+and then it matters how the filter is stored.
+
+00:00:14.853 --> 00:00:20.742 line:80%
+The band opens at 176 now, 4 Hz below the bearing, and closes at 184.
+
+00:00:20.772 --> 00:00:22.201 line:80%
+Only 8 Hz in all.
+
+00:00:22.231 --> 00:00:25.803 line:80%
+One hertz further out, all should be gone.
+
+00:00:27.767 --> 00:00:31.081 line:80%
+And gone means 80 dB down.
+
+00:00:31.111 --> 00:00:33.055 line:80%
+That takes order 18.
+
+00:00:33.535 --> 00:00:35.736 line:80%
+Now look at the top of the curve.
+
+00:00:35.766 --> 00:00:39.725 line:80%
+It should be flat at 0 dB, but it's jagged and far too low.
+
+00:00:40.205 --> 00:00:43.039 line:80%
+Info says why: this filter isn't stable.
+
+00:00:43.069 --> 00:00:45.903 line:80%
+In Direct form it's one long polynomial,
+
+00:00:45.933 --> 00:00:49.555 line:80%
+and a tiny rounding error pushes the poles outside.
+
+00:00:50.035 --> 00:00:53.398 line:80%
+Now switch the structure to Sections.
+
+00:00:53.428 --> 00:00:56.054 line:80%
+With the same limits, the filter is stable.
+
+00:00:56.084 --> 00:00:58.710 line:80%
+It's stored as nine small filters in a row,
+
+00:00:58.740 --> 00:01:01.366 line:80%
+and rounding in one can't upset the others.
+
+00:01:01.396 --> 00:01:02.972 line:80%
+And the top is flat again.
+
+00:01:03.452 --> 00:01:06.480 line:80%
+Our own bandpass has order 10, so let's measure.
+
+00:01:06.510 --> 00:01:12.151 line:80%
+We split its b and a into sections, send one knock through both forms, and compare.
+
+00:01:12.181 --> 00:01:15.464 line:80%
+The difference is far below what the sensor can see.
+
+00:01:16.535 --> 00:01:18.458 line:80%
+Being safe costs nothing, though.
+
+00:01:18.488 --> 00:01:23.192 line:80%
+We add sos and g to the file, and from now on we use the sections when the order
+
+00:01:23.222 --> 00:01:23.665 line:80%
+goes up.

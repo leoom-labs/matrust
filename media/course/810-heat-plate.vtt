@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.260 line:80%
+The rover's motor sits on a plate that takes its heat.
+
+00:00:06.290 --> 00:00:09.930 line:80%
+Our model says almost 18 watts, so let's plan with 20.
+
+00:00:10.460 --> 00:00:13.736 line:80%
+The PDE Modeler solves this for any flat shape.
+
+00:00:13.766 --> 00:00:17.042 line:80%
+PDE is short for partial differential equation.
+
+00:00:17.072 --> 00:00:22.810 line:80%
+Draw a rectangle, no matter how big, and type the real size, 20 by 20 centimetres.
+
+00:00:24.863 --> 00:00:29.843 line:80%
+The motor covers 4 by 4 centimetres, so that's our second rectangle.
+
+00:00:29.873 --> 00:00:34.577 line:80%
+Decompose cuts the drawing into faces, so each part can get its own heat,
+
+00:00:34.607 --> 00:00:36.133 line:80%
+and the motor is face 2.
+
+00:00:36.613 --> 00:00:38.904 line:80%
+The frame stays as cool as the hall.
+
+00:00:38.934 --> 00:00:41.935 line:80%
+So the first edge of the plate gets 20 degrees,
+
+00:00:41.965 --> 00:00:44.965 line:80%
+and this button gives the other three the same.
+
+00:00:44.995 --> 00:00:46.963 line:80%
+So only the inside can warm up.
+
+00:00:47.493 --> 00:00:50.445 line:80%
+c says how well the plate conducts.
+
+00:00:50.475 --> 00:00:53.512 line:80%
+3 millimetres of aluminium make 0.6.
+
+00:00:53.542 --> 00:00:55.897 line:80%
+f is the heat that comes in.
+
+00:00:55.927 --> 00:01:00.923 line:80%
+20 watts on 16 square centimetres is 1.25, for face 2 only.
+
+00:01:01.403 --> 00:01:07.866 line:80%
+Generate mesh cuts the plate into triangles, with small ones around the motor.
+
+00:01:07.896 --> 00:01:10.413 line:80%
+Solve finds the temperature at every corner.
+
+00:01:10.943 --> 00:01:13.299 line:80%
+It's hottest right under the motor.
+
+00:01:13.329 --> 00:01:16.911 line:80%
+The range ends at 30 degrees, only 10 above the hall.
+
+00:01:16.941 --> 00:01:19.093 line:80%
+The motor itself is much hotter.
+
+00:01:19.573 --> 00:01:23.621 line:80%
+Export brings the result into the Workspace.
+
+00:01:23.651 --> 00:01:26.477 line:80%
+We save all the points together with their temperatures,
+
+00:01:26.507 --> 00:01:28.057 line:80%
+and the project has a new file.

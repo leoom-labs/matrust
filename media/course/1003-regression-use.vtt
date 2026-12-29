@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.627 --> 00:00:07.315 line:80%
+This model predicts the rover's current from speed, slope and load.
+
+00:00:07.345 --> 00:00:11.048 line:80%
+On short pieces of test drives it's about 0.22 A off.
+
+00:00:11.078 --> 00:00:14.217 line:80%
+How does it do on a whole drive of two hours?
+
+00:00:14.697 --> 00:00:19.325 line:80%
+Export to workspace trains it once more, now on all 300 pieces,
+
+00:00:19.355 --> 00:00:21.247 line:80%
+and calls it trainedModel.
+
+00:00:22.076 --> 00:00:26.352 line:80%
+The long drive is loaded already, one reading every 10 seconds.
+
+00:00:26.382 --> 00:00:29.017 line:80%
+The slowest training piece did 0.3 m/s,
+
+00:00:29.047 --> 00:00:32.298 line:80%
+so the model knows nothing about standing still.
+
+00:00:32.328 --> 00:00:35.306 line:80%
+We only keep the rows where the rover moves.
+
+00:00:35.836 --> 00:00:40.806 line:80%
+predictFcn wants the predictors in the order they had in the app: speed, slope,
+
+00:00:40.836 --> 00:00:41.123 line:80%
+load.
+
+00:00:41.153 --> 00:00:44.604 line:80%
+This drive carried no load, so the last column is zero.
+
+00:00:44.634 --> 00:00:47.706 line:80%
+From the prediction we subtract the true current.
+
+00:00:48.469 --> 00:00:50.272 line:80%
+Now we plot it over time.
+
+00:00:50.302 --> 00:00:54.156 line:80%
+A good model would leave a flat band around zero.
+
+00:00:54.186 --> 00:00:59.950 line:80%
+Ours is 0.3 A too high for 50 minutes, then it's right, and later it's too low.
+
+00:01:00.430 --> 00:01:02.239 line:80%
+The steps come from the ground.
+
+00:01:02.269 --> 00:01:06.214 line:80%
+The drive starts on concrete, goes over gravel, then through grass,
+
+00:01:06.244 --> 00:01:09.418 line:80%
+where the wheels roll harder, and ends on a hard yard.
+
+00:01:09.448 --> 00:01:12.860 line:80%
+Nobody told the model, so it assumes something in between.
+
+00:01:13.732 --> 00:01:16.609 line:80%
+Generate script writes the whole training into a file,
+
+00:01:16.639 --> 00:01:20.158 line:80%
+so you can repeat it with new data.
+
+00:01:20.188 --> 00:01:22.418 line:80%
+The seven coefficients go into a MAT file.
+
+00:01:22.448 --> 00:01:25.648 line:80%
+What the rover has to learn next is the ground it drives on.

@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.714 line:80%
+Every drive takes some charge out of the rover's battery.
+
+00:00:05.744 --> 00:00:09.769 line:80%
+We have the current of the long drive, and we'd like to know what is left.
+
+00:00:09.799 --> 00:00:12.400 line:80%
+Let's give the battery a small class of its own.
+
+00:00:12.880 --> 00:00:15.465 line:80%
+"classdef" and a name begin the class.
+
+00:00:15.495 --> 00:00:18.836 line:80%
+Under properties stands what every battery knows.
+
+00:00:18.866 --> 00:00:22.620 line:80%
+Ours knows its charge, and a full one has 10 amp hours.
+
+00:00:23.100 --> 00:00:25.768 line:80%
+Methods are the functions that belong to it.
+
+00:00:25.798 --> 00:00:26.934 line:80%
+Ours is called use.
+
+00:00:26.964 --> 00:00:31.104 line:80%
+It gets the battery, a current and the seconds between two readings,
+
+00:00:31.134 --> 00:00:32.760 line:80%
+and takes that charge away.
+
+00:00:34.062 --> 00:00:37.006 line:80%
+Save it as Battery.m, the name of the class.
+
+00:00:37.036 --> 00:00:40.242 line:80%
+Battery makes a new one, and it's full.
+
+00:00:41.257 --> 00:00:45.479 line:80%
+Now send it on the long drive, and then ask for its charge again.
+
+00:00:45.509 --> 00:00:46.068 line:80%
+Still 10.
+
+00:00:46.098 --> 00:00:51.237 line:80%
+This is a value class, so "use" has changed a copy, and we threw the copy away.
+
+00:00:51.717 --> 00:00:55.463 line:80%
+So let's put the answer back into b.
+
+00:00:55.493 --> 00:00:57.730 line:80%
+Now 7.6 amp hours are left.
+
+00:00:58.210 --> 00:01:01.638 line:80%
+The other way is one word in the first line, handle.
+
+00:01:01.668 --> 00:01:05.384 line:80%
+Every method then works on the battery itself.
+
+00:01:05.414 --> 00:01:09.311 line:80%
+The same call as before, and this time the charge has gone down.
+
+00:01:10.735 --> 00:01:13.932 line:80%
+A handle suits a thing that exists once, like this battery.
+
+00:01:13.962 --> 00:01:17.103 line:80%
+For plain numbers and results I'd stay with a value class,
+
+00:01:17.133 --> 00:01:19.345 line:80%
+because nothing changes behind your back.

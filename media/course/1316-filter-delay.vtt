@@ -1,0 +1,49 @@
+WEBVTT
+
+00:00:03.105 --> 00:00:06.151 line:80%
+Both of our lowpass filters keep the same tones.
+
+00:00:06.181 --> 00:00:08.842 line:80%
+But every filter also makes a signal wait.
+
+00:00:08.872 --> 00:00:11.085 line:80%
+The group delay shows for how long.
+
+00:00:11.565 --> 00:00:14.796 line:80%
+The FIR filter is flat at 19 and a half samples.
+
+00:00:14.826 --> 00:00:17.785 line:80%
+That's about 20 milliseconds for every tone.
+
+00:00:18.265 --> 00:00:22.542 line:80%
+The IIR filter starts at 15, but near 80 Hz it's more than 30.
+
+00:00:22.572 --> 00:00:26.363 line:80%
+Point at the first motor tone, and it waits 16 samples.
+
+00:00:26.393 --> 00:00:31.365 line:80%
+The second one waits 22, so the two come out shifted against each other.
+
+00:00:31.845 --> 00:00:34.125 line:80%
+Impulse shows a single short knock.
+
+00:00:34.155 --> 00:00:37.227 line:80%
+The FIR filter spreads it evenly to both sides.
+
+00:00:37.257 --> 00:00:42.705 line:80%
+Behind the IIR filter it rings on, and that looks like shaking that never happened.
+
+00:00:43.185 --> 00:00:46.071 line:80%
+Step shows a value that jumps from 0 to 1.
+
+00:00:46.101 --> 00:00:50.655 line:80%
+The IIR filter gets there first, but it shoots over by 20 percent.
+
+00:00:51.135 --> 00:00:55.361 line:80%
+So when the rover has to react, I look at the step and count the milliseconds.
+
+00:00:55.391 --> 00:00:57.925 line:80%
+For the shape of a knock I take the FIR filter.
+
+00:00:57.955 --> 00:01:01.745 line:80%
+And when the recording is finished, filtfilt removes the delay anyway.

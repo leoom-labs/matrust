@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.350 line:80%
+This script adds up the energy of the drive row by row, in a loop.
+
+00:00:07.380 --> 00:00:09.716 line:80%
+This one does it with whole columns.
+
+00:00:09.746 --> 00:00:12.542 line:80%
+The second looks shorter, but is it faster?
+
+00:00:13.022 --> 00:00:17.753 line:80%
+Before we measure anything, we run both scripts, one after the other,
+
+00:00:17.783 --> 00:00:19.546 line:80%
+and compare what they say.
+
+00:00:19.576 --> 00:00:21.340 line:80%
+Both find 60.7 watt-hours.
+
+00:00:21.370 --> 00:00:23.962 line:80%
+A fast wrong answer would help nobody.
+
+00:00:24.908 --> 00:00:28.415 line:80%
+Measuring your own code like this is called a benchmark.
+
+00:00:28.445 --> 00:00:30.753 line:80%
+bench runs each script several times.
+
+00:00:30.783 --> 00:00:33.848 line:80%
+tail shows only the end of the output, the table.
+
+00:00:34.378 --> 00:00:38.240 line:80%
+Each script has its own row, and the times are in milliseconds.
+
+00:00:38.270 --> 00:00:43.428 line:80%
+Each number is a median: sort all runs by their time and take the one in the middle.
+
+00:00:43.458 --> 00:00:45.158 line:80%
+One slow run can't spoil it.
+
+00:00:45.638 --> 00:00:48.539 line:80%
+The range goes from the fastest run to the slowest.
+
+00:00:48.569 --> 00:00:53.252 line:80%
+The computer has other things to do as well, so a single run can take much longer.
+
+00:00:53.282 --> 00:00:57.218 line:80%
+That's why we compare the medians, and only trust a clear difference.
+
+00:00:57.698 --> 00:01:00.628 line:80%
+The columns need less than a tenth of the time.
+
+00:01:00.658 --> 00:01:04.785 line:80%
+For one drive you'd never notice, for a thousand drives you would.
+
+00:01:04.815 --> 00:01:06.548 line:80%
+Measure first, then rewrite.

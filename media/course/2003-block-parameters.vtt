@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:08.079 line:80%
+The model of the drive runs, but its numbers are typed into the blocks.
+
+00:00:08.109 --> 00:00:11.480 line:80%
+In a month nobody will know what 0.0522 was.
+
+00:00:12.247 --> 00:00:16.547 line:80%
+The file rover.mat keeps every value of our rover under a name.
+
+00:00:16.577 --> 00:00:21.907 line:80%
+After loading, gain and tau stand in the Workspace, the list of all variables.
+
+00:00:22.642 --> 00:00:25.394 line:80%
+Double click the name under a block to change it.
+
+00:00:25.424 --> 00:00:30.422 line:80%
+The gain becomes Volts to speed, and the transfer function is our Rover speed.
+
+00:00:33.833 --> 00:00:36.440 line:80%
+Open the gain and write gain into the field.
+
+00:00:36.470 --> 00:00:39.916 line:80%
+From now on the block looks up the value in the Workspace.
+
+00:00:39.946 --> 00:00:43.573 line:80%
+In the denominator, tau takes the place of the time constant.
+
+00:00:46.166 --> 00:00:48.455 line:80%
+The curve is the same as before.
+
+00:00:48.485 --> 00:00:52.586 line:80%
+Half a second after the start, the rover does almost 0.6.
+
+00:00:53.517 --> 00:00:58.747 line:80%
+With thirty kilos on board the motor needs longer, so tau grows to 0.38.
+
+00:00:58.777 --> 00:01:02.400 line:80%
+Run again, and at the same moment we're below 0.5.
+
+00:01:02.430 --> 00:01:04.737 line:80%
+The blocks didn't change at all.
+
+00:01:05.561 --> 00:01:08.323 line:80%
+Without these two names the model wouldn't run.
+
+00:01:08.353 --> 00:01:12.421 line:80%
+This command tells it to set them itself, every time before it opens.
+
+00:01:13.217 --> 00:01:17.990 line:80%
+Save and close the model, clear the Workspace, and open it again.
+
+00:01:18.020 --> 00:01:20.318 line:80%
+The command who lists the variables.
+
+00:01:20.348 --> 00:01:24.587 line:80%
+Gain and tau are back, so this one file is all that anybody needs.

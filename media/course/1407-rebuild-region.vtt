@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.622 --> 00:00:05.017 line:80%
+These are the three knocks, without the hum.
+
+00:00:05.047 --> 00:00:09.482 line:80%
+The time from one to the next can tell us which part of the rover they come from.
+
+00:00:10.545 --> 00:00:15.002 line:80%
+In the Time-Frequency Analyzer, choose the signal, clean.
+
+00:00:15.032 --> 00:00:19.417 line:80%
+Switch to hertz, and enter the sample rate of the sound, 16000.
+
+00:00:19.947 --> 00:00:22.158 line:80%
+Every knock is one bright spot.
+
+00:00:22.188 --> 00:00:25.555 line:80%
+All three are at the same height, near 2300 Hz,
+
+00:00:25.585 --> 00:00:28.807 line:80%
+so it's the same thing that knocks each time.
+
+00:00:29.287 --> 00:00:33.252 line:80%
+Now drag a box around the second one.
+
+00:00:33.282 --> 00:00:36.236 line:80%
+The app rebuilds the signal from this box alone.
+
+00:00:36.266 --> 00:00:39.282 line:80%
+Orange is our knock, and the other two stay grey.
+
+00:00:39.762 --> 00:00:44.048 line:80%
+We don't need the coefficients or the frequencies, so untick them.
+
+00:00:44.078 --> 00:00:46.264 line:80%
+Call the signal "one", and export it.
+
+00:00:46.869 --> 00:00:51.388 line:80%
+Point at the first spot, and you read 0.12 seconds.
+
+00:00:51.418 --> 00:00:53.350 line:80%
+The second is at 0.42.
+
+00:00:53.380 --> 00:00:58.969 line:80%
+That's 0.3 seconds from knock to knock, or 3.3 knocks a second.
+
+00:00:59.759 --> 00:01:04.273 line:80%
+The motor turns 33.2 times a second, and the gear is 10 to 1.
+
+00:01:04.303 --> 00:01:09.264 line:80%
+So the wheel turns 3.3 times a second, and it knocks once per turn.
+
+00:01:09.294 --> 00:01:12.989 line:80%
+The bad bearing is at the wheel, not in the motor.
+
+00:01:13.469 --> 00:01:17.800 line:80%
+We save the knock with its sample rate.
+
+00:01:17.830 --> 00:01:21.379 line:80%
+If the rover makes that noise again, you have something to compare it with.

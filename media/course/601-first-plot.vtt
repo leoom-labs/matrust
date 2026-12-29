@@ -1,0 +1,85 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.325 line:80%
+The rover drove through the hall for two hours, and this is its speed.
+
+00:00:07.355 --> 00:00:09.692 line:80%
+But nothing in the picture says so.
+
+00:00:09.722 --> 00:00:13.683 line:80%
+The time runs past seven thousand, but seven thousand what?
+
+00:00:13.713 --> 00:00:15.441 line:80%
+And up here there's a one.
+
+00:00:15.471 --> 00:00:16.050 line:80%
+One what?
+
+00:00:16.530 --> 00:00:18.158 line:80%
+The log counts in seconds.
+
+00:00:18.188 --> 00:00:22.240 line:80%
+Divide by 60 right inside the plot command, and you get minutes.
+
+00:00:22.720 --> 00:00:23.805 line:80%
+Next, the names.
+
+00:00:23.835 --> 00:00:28.878 line:80%
+xlabel writes the one at the bottom, and ylabel the one on the left.
+
+00:00:28.908 --> 00:00:31.805 line:80%
+The unit goes in brackets behind the name.
+
+00:00:32.285 --> 00:00:33.490 line:80%
+F5 draws it again.
+
+00:00:33.520 --> 00:00:37.609 line:80%
+If the figure stays behind the editor, Alt+Tab brings it up.
+
+00:00:37.639 --> 00:00:41.248 line:80%
+Now the axis says minutes, and the drive ends at 120.
+
+00:00:41.278 --> 00:00:44.475 line:80%
+And the one up here means one metre per second.
+
+00:00:44.955 --> 00:00:46.297 line:80%
+Is that fast or slow?
+
+00:00:46.327 --> 00:00:47.734 line:80%
+An average would help.
+
+00:00:47.764 --> 00:00:52.112 line:80%
+yline draws a flat line across the plot, and the first curve stays.
+
+00:00:52.142 --> 00:00:54.465 line:80%
+Its height is the mean of the speed.
+
+00:00:54.945 --> 00:00:56.372 line:80%
+Two lines need a legend.
+
+00:00:56.402 --> 00:00:59.485 line:80%
+The names go in the order the lines were drawn.
+
+00:00:59.515 --> 00:01:03.553 line:80%
+Then a title, a grid to read values from, and some room at the top.
+
+00:01:04.033 --> 00:01:05.027 line:80%
+Once more, F5.
+
+00:01:05.057 --> 00:01:07.658 line:80%
+The legend says which line is which.
+
+00:01:07.688 --> 00:01:09.923 line:80%
+The average is a bit above 0.6.
+
+00:01:09.953 --> 00:01:13.943 line:80%
+Most of the curve is higher, but every stop counts too.
+
+00:01:15.007 --> 00:01:19.774 line:80%
+The star means that these changes aren't saved, and F5 doesn't save them.
+
+00:01:19.804 --> 00:01:22.272 line:80%
+So press Ctrl+S, and the star is gone.
+
+00:01:22.302 --> 00:01:25.097 line:80%
+Now one short file draws the whole picture.

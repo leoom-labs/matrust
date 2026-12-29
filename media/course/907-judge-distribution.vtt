@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:05.718 line:80%
+Two lines describe how long the rover's motors live,
+
+00:00:05.748 --> 00:00:07.702 line:80%
+and in the middle both look good.
+
+00:00:07.732 --> 00:00:12.091 line:80%
+But we care about the first failures, and those are out here on the left.
+
+00:00:12.571 --> 00:00:16.207 line:80%
+The probability plot pulls the two ends of the scale apart.
+
+00:00:16.237 --> 00:00:20.121 line:80%
+Each cross is a motor, and a good fit runs through the crosses.
+
+00:00:20.601 --> 00:00:23.495 line:80%
+Down here the normal line is above the crosses,
+
+00:00:23.525 --> 00:00:26.667 line:80%
+so it promises more early failures than there were.
+
+00:00:26.697 --> 00:00:28.471 line:80%
+Weibull stays closer to them.
+
+00:00:28.951 --> 00:00:31.561 line:80%
+Evaluate gives us numbers.
+
+00:00:31.591 --> 00:00:36.646 line:80%
+With the normal fit, 1.5 percent of the motors have failed at zero hours,
+
+00:00:36.676 --> 00:00:38.876 line:80%
+before anybody switched them on.
+
+00:00:38.906 --> 00:00:40.130 line:80%
+Weibull says zero.
+
+00:00:41.377 --> 00:00:47.003 line:80%
+AIC rewards a close fit and charges for every parameter.
+
+00:00:47.033 --> 00:00:53.366 line:80%
+Smaller is better, and Weibull wins with 1298.8 against 1302.8.
+
+00:00:53.396 --> 00:00:54.477 line:80%
+BIC agrees.
+
+00:00:54.957 --> 00:01:00.486 line:80%
+Take the check mark off Normal and export the Weibull fit.
+
+00:01:00.516 --> 00:01:03.070 line:80%
+Save its scale and shape with the project.
+
+00:01:03.100 --> 00:01:05.593 line:80%
+A gap of 4 in the AIC is worth something.
+
+00:01:05.623 --> 00:01:08.916 line:80%
+Below 2 I'd call it a draw and look at the plot again.

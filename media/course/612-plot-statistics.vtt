@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.394 line:80%
+Here's the raw current of the long drive, with the sensor's faults still in it.
+
+00:00:07.424 --> 00:00:09.462 line:80%
+Eight readings jump to about 40 A.
+
+00:00:09.492 --> 00:00:11.530 line:80%
+What do they do to our statistics?
+
+00:00:13.065 --> 00:00:15.342 line:80%
+Press Ctrl+K and type "statistics".
+
+00:00:15.372 --> 00:00:18.505 line:80%
+The app reads the line straight from the figure.
+
+00:00:18.535 --> 00:00:20.615 line:80%
+The column for Y is our current.
+
+00:00:21.095 --> 00:00:22.026 line:80%
+It says 44 A.
+
+00:00:22.056 --> 00:00:24.391 line:80%
+The rover never draws that much.
+
+00:00:24.421 --> 00:00:28.235 line:80%
+A single wrong reading is enough to set the maximum.
+
+00:00:28.715 --> 00:00:33.976 line:80%
+The figure holds a second line, the same log without those eight readings.
+
+00:00:34.006 --> 00:00:38.415 line:80%
+We pick it in the list on the left, and the maximum is down to 3.06 A.
+
+00:00:38.895 --> 00:00:41.964 line:80%
+The mean was 1.29 and is 1.21 now.
+
+00:00:41.994 --> 00:00:44.699 line:80%
+The median is 1.28 both times.
+
+00:00:44.729 --> 00:00:51.355 line:80%
+It's the reading in the middle, and eight out of 3595 can't push it away.
+
+00:00:52.185 --> 00:00:54.785 line:80%
+Back to the raw line.
+
+00:00:54.815 --> 00:00:59.481 line:80%
+We tick max and median in the column for Y, then press Apply to figure.
+
+00:00:59.511 --> 00:01:03.846 line:80%
+One line hangs on a single spike, the other runs through the data.
+
+00:01:04.326 --> 00:01:07.884 line:80%
+For a sensor that sometimes lies, the median is the safer number.
+
+00:01:07.914 --> 00:01:11.416 line:80%
+And before you believe a maximum, look at the reading behind it.

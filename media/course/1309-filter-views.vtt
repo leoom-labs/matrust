@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.923 --> 00:00:06.760 line:80%
+The rover's lowpass takes the noise out of the shaking signal.
+
+00:00:06.790 --> 00:00:10.002 line:80%
+This curve shows how much of each tone gets through.
+
+00:00:10.032 --> 00:00:11.312 line:80%
+It doesn't show when.
+
+00:00:11.342 --> 00:00:13.183 line:80%
+For that, there are more tabs.
+
+00:00:13.663 --> 00:00:14.382 line:80%
+Open Phase.
+
+00:00:14.412 --> 00:00:18.770 line:80%
+The line falls because the filter holds every tone back.
+
+00:00:18.800 --> 00:00:22.038 line:80%
+Where it's straight, they all wait equally long.
+
+00:00:22.068 --> 00:00:26.259 line:80%
+But it gets steeper towards 80 Hz, so those tones wait longer.
+
+00:00:26.739 --> 00:00:29.614 line:80%
+Group delay says the same thing as a number.
+
+00:00:29.644 --> 00:00:34.698 line:80%
+At 33 Hz, where the motor is, it's about 16 samples, so 16 milliseconds here.
+
+00:00:34.728 --> 00:00:37.999 line:80%
+At the edge of the band, it's about twice as much.
+
+00:00:38.479 --> 00:00:42.361 line:80%
+Step is my favourite for a machine that drives over things.
+
+00:00:42.391 --> 00:00:44.218 line:80%
+The input jumps from 0 to 1.
+
+00:00:44.248 --> 00:00:49.059 line:80%
+The output gets there late, and it shoots 20 % too far before it settles.
+
+00:00:49.539 --> 00:00:52.526 line:80%
+Impulse sends one single knock through the filter.
+
+00:00:52.556 --> 00:00:55.785 line:80%
+One knock goes in, and a whole row of waves comes out.
+
+00:00:55.815 --> 00:00:58.199 line:80%
+Keep that in mind when you count knocks.
+
+00:00:58.973 --> 00:01:05.044 line:80%
+The same filter lies in the project as lowpass.mat, so we can ask it for numbers.
+
+00:01:05.074 --> 00:01:08.585 line:80%
+We give grpdelay two frequencies, 33 and 80 Hz.
+
+00:01:08.615 --> 00:01:11.673 line:80%
+About 16 and 32 samples, as in the curve.
+
+00:01:12.153 --> 00:01:13.801 line:80%
+And that's the habit I'd keep.
+
+00:01:13.831 --> 00:01:18.443 line:80%
+Before you compare a filtered signal with anything else in time, look up its delay.

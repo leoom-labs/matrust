@@ -1,0 +1,55 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:05.298 line:80%
+When is the stop at the mast good enough?
+
+00:00:05.328 --> 00:00:08.136 line:80%
+We say it has to be over within one second,
+
+00:00:08.166 --> 00:00:11.371 line:80%
+and the rover may roll 5 percent too far at most.
+
+00:00:11.851 --> 00:00:18.638 line:80%
+Tick the settling time and enter 1 second, because that is our limit for the stop.
+
+00:00:18.668 --> 00:00:21.484 line:80%
+Then tick the overshoot and enter 5 percent.
+
+00:00:21.514 --> 00:00:23.554 line:80%
+From now on the app checks both.
+
+00:00:24.557 --> 00:00:28.542 line:80%
+The app shades every place where a pole would break one of the limits.
+
+00:00:28.572 --> 00:00:31.067 line:80%
+Only the bright part on the left is allowed.
+
+00:00:31.547 --> 00:00:34.976 line:80%
+With gain alone, the poles move up and down on this line.
+
+00:00:35.006 --> 00:00:38.617 line:80%
+It never touches the bright part, so no gain can do the job.
+
+00:00:39.097 --> 00:00:42.953 line:80%
+Now we put the lead back in, with the three numbers from lead.mat.
+
+00:00:42.983 --> 00:00:46.847 line:80%
+The line moves to the left, and all three poles are allowed.
+
+00:00:47.327 --> 00:00:49.425 line:80%
+Both requirements say pass.
+
+00:00:49.455 --> 00:00:53.917 line:80%
+The rover stops in 0.56 seconds and doesn't roll too far.
+
+00:00:54.397 --> 00:00:59.343 line:80%
+Now drag the upper pole further up, almost to the edge of the bright part.
+
+00:00:59.373 --> 00:01:02.319 line:80%
+The stop gets quicker, and both limits still hold.
+
+00:01:03.087 --> 00:01:06.109 line:80%
+We round the new gain to 600 and save it in lead.mat.
+
+00:01:06.139 --> 00:01:09.737 line:80%
+Write your limits down first, and you know when to stop tuning.

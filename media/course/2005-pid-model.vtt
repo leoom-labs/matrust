@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.622 --> 00:00:06.031 line:80%
+The PID Tuner has found gains for our controller.
+
+00:00:06.061 --> 00:00:10.452 line:80%
+They're in the file pid.mat, forty for P and two hundred for I.
+
+00:00:10.482 --> 00:00:14.242 line:80%
+Before the rover gets them, the model has to try them.
+
+00:00:15.007 --> 00:00:19.252 line:80%
+The two motor blocks move to the right, and the old line goes.
+
+00:00:19.282 --> 00:00:22.165 line:80%
+From now on the step isn't a voltage any more.
+
+00:00:22.195 --> 00:00:25.015 line:80%
+It's the speed we want, one metre per second.
+
+00:00:25.571 --> 00:00:30.472 line:80%
+A sum block with a plus and a minus takes the measured speed away from the wanted
+
+00:00:30.502 --> 00:00:30.715 line:80%
+one.
+
+00:00:30.745 --> 00:00:32.724 line:80%
+I type the signs into its dialog.
+
+00:00:32.754 --> 00:00:34.671 line:80%
+What's left is called the error.
+
+00:00:36.751 --> 00:00:39.810 line:80%
+A PID controller turns that error into volts.
+
+00:00:39.840 --> 00:00:42.350 line:80%
+I drag one in and name it Controller.
+
+00:00:42.380 --> 00:00:47.291 line:80%
+P reacts to the error of this moment, and I adds the error up over time.
+
+00:00:49.281 --> 00:00:53.995 line:80%
+Now connect the row, from the wanted speed to the motor.
+
+00:00:54.025 --> 00:00:58.375 line:80%
+One more line brings the speed back to the minus, and the loop is closed.
+
+00:00:58.905 --> 00:01:01.451 line:80%
+I run it and open the scope.
+
+00:01:01.481 --> 00:01:05.592 line:80%
+The rover reaches one metre per second in less than half a second,
+
+00:01:05.622 --> 00:01:07.035 line:80%
+and it doesn't go over.
+
+00:01:07.515 --> 00:01:10.612 line:80%
+What if P is only ten, a quarter of what it was?
+
+00:01:10.642 --> 00:01:14.899 line:80%
+I change it in the dialog and run again.
+
+00:01:14.929 --> 00:01:19.785 line:80%
+The speed goes 15 percent too far, because the I part is too strong for it.
+
+00:01:20.265 --> 00:01:22.962 line:80%
+Forty goes back in, I run it again and save.
+
+00:01:22.992 --> 00:01:26.555 line:80%
+Change one gain at a time, then you know which one did it.

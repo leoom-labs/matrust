@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.685 line:80%
+Our rover stands in front of the plate, but it still wants to drive.
+
+00:00:06.715 --> 00:00:08.853 line:80%
+Only the braking rule holds it back.
+
+00:00:08.883 --> 00:00:10.840 line:80%
+Who tells it that it has arrived?
+
+00:00:11.320 --> 00:00:16.657 line:80%
+That's a job for a state chart, and it takes the place of the step.
+
+00:00:16.687 --> 00:00:21.304 line:80%
+A state is what the rover is doing right now, and it's always in exactly one.
+
+00:00:21.784 --> 00:00:23.835 line:80%
+The first state is called Drive.
+
+00:00:23.865 --> 00:00:27.216 line:80%
+What stands behind entry happens once, at its start:
+
+00:00:27.246 --> 00:00:29.817 line:80%
+the wish v becomes one metre per second.
+
+00:00:29.847 --> 00:00:34.564 line:80%
+The second state is Stop, and when it begins, the wish goes back to zero.
+
+00:00:37.031 --> 00:00:41.151 line:80%
+The small arrow shows where the chart begins.
+
+00:00:41.181 --> 00:00:46.581 line:80%
+An arrow from one state to another is called a transition.
+
+00:00:46.611 --> 00:00:50.952 line:80%
+In square brackets stands its condition: less than 0.3 metres left.
+
+00:00:51.432 --> 00:00:57.714 line:80%
+The chart has to know the way that's left, so that's an input.
+
+00:00:57.744 --> 00:00:59.328 line:80%
+The wish v is its output.
+
+00:00:59.358 --> 00:01:02.040 line:80%
+Apply takes the chart over into the model.
+
+00:01:04.141 --> 00:01:08.516 line:80%
+Back in the model, I call the chart Modes and draw the two lines.
+
+00:01:08.546 --> 00:01:12.109 line:80%
+What's left goes in, the wish goes out.
+
+00:01:12.139 --> 00:01:15.932 line:80%
+I run it and open the scope.
+
+00:01:15.962 --> 00:01:18.643 line:80%
+Shortly after four seconds, Stop begins.
+
+00:01:18.673 --> 00:01:21.557 line:80%
+Now the wish is zero, and the rover stands.
+
+00:01:23.165 --> 00:01:25.416 line:80%
+I save it under a new name, modes.
+
+00:01:25.446 --> 00:01:29.775 line:80%
+For your own chart, write down the states first, then the arrows.

@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.244 line:80%
+The rover reaches its speed, but in this small picture I can't tell how well.
+
+00:00:07.274 --> 00:00:10.810 line:80%
+Pull the corner of the scope down, and there's more to see.
+
+00:00:11.340 --> 00:00:15.448 line:80%
+Hold the right mouse button and draw a box around the part you care about.
+
+00:00:15.478 --> 00:00:18.245 line:80%
+The curve gets close to one without going over it.
+
+00:00:18.275 --> 00:00:20.090 line:80%
+That's what we want from a drive.
+
+00:00:20.570 --> 00:00:22.760 line:80%
+Reset shows all of it again.
+
+00:00:23.257 --> 00:00:26.317 line:80%
+What does the controller ask of the battery for this?
+
+00:00:26.347 --> 00:00:32.371 line:80%
+A right click leads to the parameters of the scope, and there I set two input ports.
+
+00:00:32.401 --> 00:00:35.403 line:80%
+Then pull a line from the controller to the new one.
+
+00:00:35.933 --> 00:00:41.209 line:80%
+Run, and there are two plots with the same time below.
+
+00:00:41.239 --> 00:00:44.444 line:80%
+The voltage jumps to forty and then holds nineteen.
+
+00:00:44.981 --> 00:00:46.568 line:80%
+Our battery has 24 volts.
+
+00:00:46.598 --> 00:00:50.771 line:80%
+So the first moment of this curve can't happen in the real rover.
+
+00:00:51.251 --> 00:00:55.701 line:80%
+Rest the mouse on the curve, and a small box shows the time and the value.
+
+00:00:55.731 --> 00:00:57.881 line:80%
+The speed ended at one, as we asked.
+
+00:00:58.361 --> 00:00:59.908 line:80%
+Always look at the voltage too.
+
+00:00:59.938 --> 00:01:01.891 line:80%
+The speed alone would have looked fine.

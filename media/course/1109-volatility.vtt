@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.804 line:80%
+The rover reports by radio, and the level isn't always steady.
+
+00:00:06.834 --> 00:00:10.203 line:80%
+This is its change from hour to hour, in decibels.
+
+00:00:10.233 --> 00:00:12.650 line:80%
+Here it's rough, and here it's calm.
+
+00:00:13.170 --> 00:00:17.431 line:80%
+The average change is always near zero, so there's little to forecast.
+
+00:00:17.461 --> 00:00:21.600 line:80%
+What changes is the size of the swing, and that's called volatility.
+
+00:00:22.080 --> 00:00:27.404 line:80%
+The ARCH test asks if a large change is followed by another large one.
+
+00:00:27.434 --> 00:00:27.907 line:80%
+Run it.
+
+00:00:27.937 --> 00:00:31.639 line:80%
+h is one and p is tiny, so yes, they come in groups.
+
+00:00:33.319 --> 00:00:36.066 line:80%
+A GARCH model gives the variance a memory.
+
+00:00:36.096 --> 00:00:39.239 line:80%
+The variance is the square of the typical swing.
+
+00:00:39.269 --> 00:00:42.874 line:80%
+One past variance and one past change are a good start.
+
+00:00:42.904 --> 00:00:43.469 line:80%
+Estimate.
+
+00:00:45.495 --> 00:00:50.511 line:80%
+GARCH is 0.82, so most of the roughness stays for the next hour.
+
+00:00:50.541 --> 00:00:54.925 line:80%
+ARCH is 0.15, and that's how much a new jump adds to it.
+
+00:00:55.405 --> 00:00:58.844 line:80%
+Here every change is divided by the swing the model expected.
+
+00:00:58.874 --> 00:01:02.995 line:80%
+Rough and calm days look much the same now, so the model has caught them.
+
+00:01:04.057 --> 00:01:08.130 line:80%
+Ask for 24 hours, press Forecast and scroll down to the last plot.
+
+00:01:08.160 --> 00:01:12.607 line:80%
+The grey curve is the variance so far, with its peaks in the rough days.
+
+00:01:13.137 --> 00:01:16.383 line:80%
+For the next day it goes up a little, to 0.76.
+
+00:01:16.413 --> 00:01:21.227 line:80%
+That's a swing of 0.9 decibels, half of what the roughest hours had.

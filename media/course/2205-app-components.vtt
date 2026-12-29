@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.624 --> 00:00:05.067 line:80%
+So far, the dashboard only shows the speed.
+
+00:00:05.097 --> 00:00:08.116 line:80%
+The drive also holds the current and the temperature,
+
+00:00:08.146 --> 00:00:11.164 line:80%
+and the shaking from the test bench belongs here too.
+
+00:00:11.644 --> 00:00:15.445 line:80%
+A Drop Down shows one choice and opens the others with a click.
+
+00:00:15.475 --> 00:00:18.426 line:80%
+It goes into the free cell and gets a clear name.
+
+00:00:18.456 --> 00:00:20.615 line:80%
+The items are the words people read.
+
+00:00:20.645 --> 00:00:24.264 line:80%
+Value is the one they picked, and at the start that's Speed.
+
+00:00:24.794 --> 00:00:26.523 line:80%
+A switch knows two positions.
+
+00:00:26.553 --> 00:00:31.134 line:80%
+I've put one in the next cell, for the whole drive or for ten minutes of it.
+
+00:00:32.214 --> 00:00:36.714 line:80%
+Each of them gets a callback, with one single line: draw again.
+
+00:00:39.483 --> 00:00:45.987 line:80%
+The name from the list picks the column of the drive, and its unit is ready below.
+
+00:00:46.017 --> 00:00:51.011 line:80%
+If the switch says ten minutes, xlim shows five before the slider and five after it.
+
+00:00:51.541 --> 00:00:55.194 line:80%
+The shaking gets a place of its own.
+
+00:00:55.224 --> 00:01:00.094 line:80%
+Tabs are pages in one window, and these lines in the startup function make two of
+
+00:01:00.124 --> 00:01:00.396 line:80%
+them.
+
+00:01:00.426 --> 00:01:04.147 line:80%
+The second page draws the tones, before and after the filters.
+
+00:01:04.627 --> 00:01:07.955 line:80%
+Time to try it out, so I save the app and run it.
+
+00:01:07.985 --> 00:01:13.232 line:80%
+I open the list and choose the current, then I pull the slider to minute 105,
+
+00:01:13.262 --> 00:01:14.055 line:80%
+to the hill.
+
+00:01:14.085 --> 00:01:18.647 line:80%
+Switched to ten minutes, the hill stands out with almost 3 amperes.
+
+00:01:19.311 --> 00:01:23.031 line:80%
+On the other page, the motor's tone at 33 hertz stays,
+
+00:01:23.061 --> 00:01:25.601 line:80%
+and the tones at 50 and 180 are gone.

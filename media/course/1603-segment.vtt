@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.700 line:80%
+To count bolts, a program must first know which pixels belong to them.
+
+00:00:06.730 --> 00:00:11.220 line:80%
+This is the cropped plate, and the bolts are clearly brighter than the paint.
+
+00:00:11.250 --> 00:00:13.040 line:80%
+That difference is all we need.
+
+00:00:13.520 --> 00:00:18.163 line:80%
+The app works in steps, so add one, and take the Otsu threshold.
+
+00:00:18.193 --> 00:00:22.554 line:80%
+A threshold is one brightness value, and only brighter pixels get in.
+
+00:00:22.584 --> 00:00:26.500 line:80%
+Otsu's method finds a good value from the histogram by itself.
+
+00:00:26.980 --> 00:00:29.622 line:80%
+Everything tinted is now part of the mask,
+
+00:00:29.652 --> 00:00:32.295 line:80%
+a second image that knows only yes and no.
+
+00:00:32.325 --> 00:00:36.240 line:80%
+It has 86 separate regions, though, and most of them are dust.
+
+00:00:36.720 --> 00:00:40.455 line:80%
+Look closely: there are dark lines inside the bolt heads.
+
+00:00:40.485 --> 00:00:44.220 line:80%
+Fill holes closes every gap that has metal all around it.
+
+00:00:45.876 --> 00:00:50.321 line:80%
+The next step drops every region with fewer than 50 pixels.
+
+00:00:50.351 --> 00:00:53.356 line:80%
+A bolt has more than 3000, so it's safe.
+
+00:00:53.386 --> 00:00:55.176 line:80%
+Now 15 regions are left.
+
+00:00:55.656 --> 00:00:58.401 line:80%
+Mask only shows it in black and white.
+
+00:00:58.431 --> 00:01:03.495 line:80%
+You'll find eleven bolts and one gap, but also the name plate and three small spots.
+
+00:01:03.525 --> 00:01:06.467 line:80%
+We'll sort those out when we measure the regions.
+
+00:01:06.947 --> 00:01:10.488 line:80%
+Export sends the mask to the Workspace.
+
+00:01:10.518 --> 00:01:15.296 line:80%
+Under a clear name it goes into the project, and every later step can start from it.

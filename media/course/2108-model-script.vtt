@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.622 --> 00:00:06.204 line:80%
+The more our rover carries, the longer the start takes.
+
+00:00:06.234 --> 00:00:07.254 line:80%
+How much longer?
+
+00:00:07.284 --> 00:00:12.442 line:80%
+By hand I'd change the load, run and write down the time, seven times in a row.
+
+00:00:12.922 --> 00:00:15.165 line:80%
+In a script, that's three commands.
+
+00:00:15.195 --> 00:00:18.866 line:80%
+The first one reads the model without opening its window.
+
+00:00:18.896 --> 00:00:23.542 line:80%
+set param changes a value, like the dialog does, and sim runs the model.
+
+00:00:24.022 --> 00:00:27.097 line:80%
+The loop goes from no load to thirty kilograms.
+
+00:00:27.127 --> 00:00:32.052 line:80%
+After every run, it looks for the first moment above 0.8 metres per second.
+
+00:00:32.532 --> 00:00:36.134 line:80%
+I press Run, and the loop goes through all seven loads.
+
+00:00:36.164 --> 00:00:39.701 line:80%
+Without a load, the start takes a quarter of a second,
+
+00:00:39.731 --> 00:00:41.682 line:80%
+and with thirty kilograms 0.4.
+
+00:00:42.559 --> 00:00:44.418 line:80%
+Commands can build a model too.
+
+00:00:44.448 --> 00:00:49.171 line:80%
+new system makes an empty one, add block puts blocks from the library into it,
+
+00:00:49.201 --> 00:00:52.219 line:80%
+with a place for each, and add line connects them.
+
+00:00:52.739 --> 00:00:54.429 line:80%
+open system shows the result.
+
+00:00:54.459 --> 00:00:56.625 line:80%
+For three blocks the mouse is faster,
+
+00:00:56.655 --> 00:00:59.889 line:80%
+but a script builds the hundredth model like the first.
+
+00:01:01.619 --> 00:01:03.254 line:80%
+The script stays in the project.
+
+00:01:03.284 --> 00:01:06.949 line:80%
+Whoever reads it later sees which loads were tested, and can repeat it.

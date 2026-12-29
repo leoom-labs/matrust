@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:06.680 line:80%
+The rover drives over gravel here, and its shaking signal shows it.
+
+00:00:06.710 --> 00:00:11.441 line:80%
+In this tenth of a second, the wave of the motor is covered with jagged noise.
+
+00:00:11.921 --> 00:00:15.281 line:80%
+The Filter Designer already holds a lowpass for this.
+
+00:00:15.311 --> 00:00:19.311 line:80%
+It's a Butterworth filter of order 4 with the cutoff at 100 Hz.
+
+00:00:19.341 --> 00:00:22.381 line:80%
+The motor passes, and most of the noise doesn't.
+
+00:00:22.911 --> 00:00:24.795 line:80%
+Now we use it on the signal.
+
+00:00:24.825 --> 00:00:29.692 line:80%
+Type the name, shake, and press filter.
+
+00:00:29.722 --> 00:00:33.042 line:80%
+The result is in the workspace, under the name y.
+
+00:00:33.522 --> 00:00:37.882 line:80%
+The next result will be called y as well, so we keep this one as "late".
+
+00:00:37.912 --> 00:00:39.102 line:80%
+You'll soon see why.
+
+00:00:40.252 --> 00:00:42.156 line:80%
+Next to it there's filtfilt.
+
+00:00:42.186 --> 00:00:46.299 line:80%
+It runs the filter twice, first forwards and then backwards.
+
+00:00:46.329 --> 00:00:48.232 line:80%
+That result we call "clean".
+
+00:00:49.662 --> 00:00:53.142 line:80%
+Let's draw the raw signal and both results.
+
+00:00:53.172 --> 00:00:57.192 line:80%
+A legend tells us which is which, and light blue is the raw signal.
+
+00:00:58.261 --> 00:00:59.832 line:80%
+Both results are smooth.
+
+00:00:59.862 --> 00:01:03.969 line:80%
+But the red one, from filter, comes about 4 milliseconds late,
+
+00:01:03.999 --> 00:01:05.837 line:80%
+because a filter needs time.
+
+00:01:05.867 --> 00:01:08.505 line:80%
+The blue one, from filtfilt, is on time.
+
+00:01:08.535 --> 00:01:11.841 line:80%
+The way back takes out the delay of the way there.
+
+00:01:12.321 --> 00:01:16.955 line:80%
+filtfilt needs the whole recording, so you can't use it while the rover is driving.
+
+00:01:16.985 --> 00:01:18.248 line:80%
+For our log it's right.
+
+00:01:18.278 --> 00:01:20.945 line:80%
+We save the clean signal with its time and rate,
+
+00:01:20.975 --> 00:01:23.811 line:80%
+and the project has a log without the gravel noise.

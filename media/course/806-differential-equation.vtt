@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.634 --> 00:00:05.494 line:80%
+We switch our rover on.
+
+00:00:05.524 --> 00:00:08.045 line:80%
+It can reach 1.25 metres per second.
+
+00:00:08.075 --> 00:00:12.652 line:80%
+And this number says how long the start takes, about 0.2 seconds.
+
+00:00:12.682 --> 00:00:14.353 line:80%
+What happens in between?
+
+00:00:14.833 --> 00:00:16.507 line:80%
+We open the app Solve ODE.
+
+00:00:16.537 --> 00:00:20.504 line:80%
+It doesn't need a finished curve, only a rule for the change.
+
+00:00:20.534 --> 00:00:23.453 line:80%
+It starts with an example, and we replace it.
+
+00:00:25.133 --> 00:00:29.401 line:80%
+The change of the speed y1 is what's still missing to the top speed,
+
+00:00:29.431 --> 00:00:30.791 line:80%
+divided by the time T.
+
+00:00:30.821 --> 00:00:34.393 line:80%
+So the rover pulls hard at first, and then less and less.
+
+00:00:36.073 --> 00:00:38.124 line:80%
+The top speed is 1.25.
+
+00:00:38.154 --> 00:00:43.848 line:80%
+We add a second parameter, and T is 0.2 seconds.
+
+00:00:44.378 --> 00:00:47.888 line:80%
+At the beginning the rover stands still, so we type zero.
+
+00:00:47.918 --> 00:00:49.502 line:80%
+One second is long enough.
+
+00:00:49.532 --> 00:00:52.918 line:80%
+The app solves it after every change, without a button.
+
+00:00:53.448 --> 00:00:59.228 line:80%
+After 0.2 seconds the rover does 0.79 metres per second, or 63 percent.
+
+00:00:59.258 --> 00:01:02.828 line:80%
+And after one second it's almost at the top.
+
+00:01:03.308 --> 00:01:07.546 line:80%
+Generate script writes all this into a file, and we name it speed_up.m.
+
+00:01:07.576 --> 00:01:10.371 line:80%
+The command edit opens this file in the editor.
+
+00:01:10.401 --> 00:01:16.079 line:80%
+Here's our rule, ready for the day when the rover has to brake.

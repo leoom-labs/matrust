@@ -1,0 +1,82 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.397 line:80%
+The rover's shaking sensor picks up two strong tones.
+
+00:00:06.427 --> 00:00:10.133 line:80%
+At 33 Hz that's the motor, the one we want to watch.
+
+00:00:10.163 --> 00:00:13.366 line:80%
+The other one, at 50, isn't the rover at all.
+
+00:00:13.396 --> 00:00:15.090 line:80%
+It's hum from the mains.
+
+00:00:15.887 --> 00:00:18.001 line:80%
+Press Ctrl+K and type "filter".
+
+00:00:18.031 --> 00:00:22.637 line:80%
+The Filter Designer is the first hit, so a press of Enter opens it.
+
+00:00:23.117 --> 00:00:27.752 line:80%
+A lowpass won't help much here, because the hum sits so close to the motor.
+
+00:00:27.782 --> 00:00:30.178 line:80%
+We need a narrow slot at one frequency.
+
+00:00:30.208 --> 00:00:31.547 line:80%
+That's called a notch.
+
+00:00:32.845 --> 00:00:34.165 line:80%
+We make it 4 Hz wide.
+
+00:00:34.195 --> 00:00:37.380 line:80%
+Much wider, and it would start to touch the motor.
+
+00:00:37.410 --> 00:00:40.081 line:80%
+It sits at 50 Hz, right on top of the hum,
+
+00:00:40.111 --> 00:00:42.845 line:80%
+and our sensor takes 1000 samples a second.
+
+00:00:42.875 --> 00:00:45.675 line:80%
+The curve on the right follows every change.
+
+00:00:46.155 --> 00:00:48.606 line:80%
+This curve tells you what gets through.
+
+00:00:48.636 --> 00:00:52.487 line:80%
+Zero decibels means untouched, and that's where the motor is.
+
+00:00:52.517 --> 00:00:56.305 line:80%
+At 50 Hz there's a deep hole, and next to nothing comes out.
+
+00:00:56.785 --> 00:00:57.529 line:80%
+Now use it.
+
+00:00:57.559 --> 00:01:02.140 line:80%
+Type the name of the signal, "shake", and press filtfilt.
+
+00:01:02.170 --> 00:01:07.347 line:80%
+It runs the filter forwards and then backwards, so nothing shifts in time.
+
+00:01:07.377 --> 00:01:08.895 line:80%
+The result lands in y.
+
+00:01:09.375 --> 00:01:10.166 line:80%
+Did it work?
+
+00:01:10.196 --> 00:01:15.283 line:80%
+We draw the same plot again, this time for y, and in a new figure.
+
+00:01:15.313 --> 00:01:20.005 line:80%
+The hum is gone, and the motor still stands at 0.8, as it did before.
+
+00:01:20.485 --> 00:01:22.708 line:80%
+The next drive will hum too.
+
+00:01:22.738 --> 00:01:25.452 line:80%
+So save b and a, the numbers of the filter,
+
+00:01:25.482 --> 00:01:28.642 line:80%
+and the notch is now a file in the rover's folder.

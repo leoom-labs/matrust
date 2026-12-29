@@ -1,0 +1,49 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:08.505 line:80%
+At 1 metre and 0.9 metres per second our careful driver brakes with 58 percent.
+
+00:00:08.535 --> 00:00:11.200 line:80%
+What about all the other situations?
+
+00:00:11.680 --> 00:00:14.587 line:80%
+Surface calculates a whole grid of situations.
+
+00:00:14.617 --> 00:00:19.630 line:80%
+The distance goes to the right, the speed goes up, and the colour is the brake.
+
+00:00:20.110 --> 00:00:22.318 line:80%
+Near and fast, it brakes hardest.
+
+00:00:22.348 --> 00:00:24.149 line:80%
+Far away, it hardly brakes.
+
+00:00:24.179 --> 00:00:29.100 line:80%
+In between the colour changes slowly, and there's no hole that we forgot.
+
+00:00:29.580 --> 00:00:32.782 line:80%
+More grid points show smaller details.
+
+00:00:32.812 --> 00:00:36.323 line:80%
+41 in each direction are enough to see small steps.
+
+00:00:36.803 --> 00:00:39.553 line:80%
+The range starts at 6 percent, not at 0.
+
+00:00:39.583 --> 00:00:42.889 line:80%
+The centre of a triangle never lies at its edge.
+
+00:00:42.919 --> 00:00:46.433 line:80%
+In the code, treat everything below 10 as no brake.
+
+00:00:47.876 --> 00:00:53.178 line:80%
+readfis loads the file, and evalfis answers for one distance and one speed:
+
+00:00:53.208 --> 00:00:55.026 line:80%
+58 percent, as in the app.
+
+00:00:55.556 --> 00:00:57.697 line:80%
+Four distances go in as four rows.
+
+00:00:57.727 --> 00:01:03.511 line:80%
+The closer the wall, the harder the brake, without a single if in the code.

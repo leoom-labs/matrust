@@ -1,0 +1,76 @@
+WEBVTT
+
+00:00:02.623 --> 00:00:06.430 line:80%
+So far, every look at a drive of the rover needed a script.
+
+00:00:06.460 --> 00:00:09.226 line:80%
+With a small dashboard, anyone could do it.
+
+00:00:09.256 --> 00:00:11.372 line:80%
+App Designer builds such windows.
+
+00:00:11.402 --> 00:00:13.323 line:80%
+This one is ours, still empty.
+
+00:00:14.164 --> 00:00:17.569 line:80%
+Its parts sit in a grid, a table without visible lines.
+
+00:00:17.599 --> 00:00:20.753 line:80%
+Plus Row adds one at a time, until there are eight.
+
+00:00:20.783 --> 00:00:22.689 line:80%
+Then the same for four columns.
+
+00:00:22.719 --> 00:00:24.624 line:80%
+The cells grow with the window.
+
+00:00:25.104 --> 00:00:26.874 line:80%
+Every part is called a component.
+
+00:00:26.904 --> 00:00:30.964 line:80%
+Pick Button in the list, then click the cell where it should go.
+
+00:00:32.226 --> 00:00:35.741 line:80%
+On the right are its properties, the things you can change.
+
+00:00:35.771 --> 00:00:37.816 line:80%
+Text is what people read.
+
+00:00:37.846 --> 00:00:40.700 line:80%
+The name is for our code, so call it LoadButton.
+
+00:00:41.946 --> 00:00:45.436 line:80%
+A label only shows text, nobody can press it.
+
+00:00:45.466 --> 00:00:48.060 line:80%
+This one will tell us which drive is open.
+
+00:00:48.090 --> 00:00:49.434 line:80%
+For now, there's none.
+
+00:00:50.760 --> 00:00:55.987 line:80%
+Axes are the area where a plot is drawn, and ours gets a name too.
+
+00:00:56.017 --> 00:00:59.348 line:80%
+Two, colon, seven means from row two to row seven,
+
+00:00:59.378 --> 00:01:01.633 line:80%
+and one to four takes all columns.
+
+00:01:01.663 --> 00:01:04.120 line:80%
+The last row stays free for a slider.
+
+00:01:05.694 --> 00:01:09.702 line:80%
+The app needs a name as well, and a title for its window.
+
+00:01:09.732 --> 00:01:13.511 line:80%
+Its file must carry the same name, so I save it as dashboard too,
+
+00:01:13.541 --> 00:01:15.211 line:80%
+in the folder of the project.
+
+00:01:16.036 --> 00:01:18.310 line:80%
+Nothing happens yet when you press the button.
+
+00:01:18.340 --> 00:01:21.366 line:80%
+But every part has a clear name, and the code can ask for it.

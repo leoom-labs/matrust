@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.348 line:80%
+The rover may only drive while somebody holds the drive button.
+
+00:00:06.378 --> 00:00:09.570 line:80%
+So the rest of the time, the controller has to be off.
+
+00:00:10.050 --> 00:00:12.899 line:80%
+The library has the Enabled Subsystem for that.
+
+00:00:12.929 --> 00:00:14.921 line:80%
+I've put our controller into one.
+
+00:00:14.951 --> 00:00:19.760 line:80%
+It has an extra input on top, and it only works while that input is above zero.
+
+00:00:20.240 --> 00:00:24.525 line:80%
+A pulse plays the button: two seconds pressed, two seconds not.
+
+00:00:24.555 --> 00:00:26.990 line:80%
+I draw the line to the input on top.
+
+00:00:28.424 --> 00:00:30.663 line:80%
+After a run, look at second three.
+
+00:00:30.693 --> 00:00:34.133 line:80%
+The button is let go, but the rover keeps its speed.
+
+00:00:34.163 --> 00:00:39.204 line:80%
+A sleeping part holds its last output, so the motor still gets its 19 volts.
+
+00:00:39.684 --> 00:00:41.190 line:80%
+Inside, I open Out1.
+
+00:00:41.220 --> 00:00:46.617 line:80%
+When disabled, it should reset, to an initial output of zero.
+
+00:00:48.493 --> 00:00:52.418 line:80%
+Now the rover stops soon after the button is let go, and that's right.
+
+00:00:52.448 --> 00:00:54.903 line:80%
+But the second start goes far over the goal.
+
+00:00:54.933 --> 00:00:59.083 line:80%
+The controller has kept the sum of its integral part from the first drive.
+
+00:00:59.563 --> 00:01:01.533 line:80%
+This belongs to the Enable block.
+
+00:01:01.563 --> 00:01:05.593 line:80%
+When it wakes up, its states start again from their initial values.
+
+00:01:06.964 --> 00:01:08.741 line:80%
+Now both starts look the same.
+
+00:01:08.771 --> 00:01:12.294 line:80%
+Ask for every part you switch off: what should it remember?

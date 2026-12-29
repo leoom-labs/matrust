@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.623 --> 00:00:05.820 line:80%
+The rover has a bandpass that picks out one bearing.
+
+00:00:05.850 --> 00:00:09.855 line:80%
+Its edges are this steep because it feeds its own output back in.
+
+00:00:09.885 --> 00:00:14.013 line:80%
+Such a filter can run away, so let's check it before we rely on it.
+
+00:00:14.493 --> 00:00:15.441 line:80%
+Open Pole-zero.
+
+00:00:15.471 --> 00:00:19.660 line:80%
+The crosses are the poles, and they belong to the feedback.
+
+00:00:19.690 --> 00:00:21.551 line:80%
+The big circle is the border.
+
+00:00:21.581 --> 00:00:25.136 line:80%
+While every cross lies inside it, the filter is stable.
+
+00:00:25.967 --> 00:00:27.581 line:80%
+Ours sit very close to it.
+
+00:00:27.611 --> 00:00:29.604 line:80%
+That's normal for a narrow band.
+
+00:00:29.634 --> 00:00:34.157 line:80%
+The closer a pole gets, the sharper the filter, and the longer it rings.
+
+00:00:34.637 --> 00:00:37.952 line:80%
+If you can't tell by eye, open Info.
+
+00:00:37.982 --> 00:00:39.067 line:80%
+Stable, yes.
+
+00:00:39.864 --> 00:00:45.494 line:80%
+The file holds the coefficients b and a, and the poles are the roots of a.
+
+00:00:45.524 --> 00:00:49.088 line:80%
+The largest one is about 0.996 from the centre.
+
+00:00:49.118 --> 00:00:50.694 line:80%
+Below 1 means stable.
+
+00:00:51.174 --> 00:00:52.137 line:80%
+Now the trap.
+
+00:00:52.167 --> 00:00:57.102 line:80%
+Say a small controller takes the numbers with four decimals only.
+
+00:00:57.132 --> 00:01:00.691 line:80%
+We round a, and the largest pole moves to 1.05.
+
+00:01:00.721 --> 00:01:01.684 line:80%
+It's outside.
+
+00:01:02.164 --> 00:01:05.284 line:80%
+We send one knock through the rounded filter.
+
+00:01:05.314 --> 00:01:08.224 line:80%
+In a healthy filter, the answer dies away.
+
+00:01:08.254 --> 00:01:10.394 line:80%
+This one grows and never stops.
+
+00:01:11.577 --> 00:01:14.158 line:80%
+So the design was fine, and the rounding broke it.
+
+00:01:14.188 --> 00:01:17.187 line:80%
+Check the poles of the numbers that end up in the machine.

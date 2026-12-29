@@ -1,0 +1,76 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.512 line:80%
+Our lowpass keeps every limit we set, but its order is 13.
+
+00:00:06.542 --> 00:00:09.082 line:80%
+That's a lot of work for every sample.
+
+00:00:09.112 --> 00:00:10.840 line:80%
+Is there a cheaper method?
+
+00:00:12.143 --> 00:00:15.436 line:80%
+The Filter Designer still has the same limits.
+
+00:00:15.466 --> 00:00:19.305 line:80%
+Pick Chebyshev I and leave the order on Minimum.
+
+00:00:19.335 --> 00:00:20.894 line:80%
+It drops from 13 to 6.
+
+00:00:21.374 --> 00:00:22.491 line:80%
+Here's the price.
+
+00:00:22.521 --> 00:00:26.879 line:80%
+In the part we keep, the curve waves by the 1 decibel we allowed.
+
+00:00:26.909 --> 00:00:29.444 line:80%
+In return it falls faster at the edge.
+
+00:00:30.524 --> 00:00:35.179 line:80%
+Elliptic goes one step further, and order 4 is enough.
+
+00:00:35.209 --> 00:00:39.687 line:80%
+It ripples in the part we stop too, but stays under our line at 40.
+
+00:00:40.167 --> 00:00:44.445 line:80%
+Group delay says how long a tone stays in the filter.
+
+00:00:44.475 --> 00:00:49.870 line:80%
+The motor at 33 Hz comes out after 7 samples, but at 80 Hz it takes 22.
+
+00:00:49.900 --> 00:00:51.856 line:80%
+That smears a sharp knock.
+
+00:00:52.336 --> 00:00:54.234 line:80%
+Bessel goes the other way.
+
+00:00:54.264 --> 00:00:57.862 line:80%
+It has no minimum order, so I've set 4.
+
+00:00:57.892 --> 00:00:58.974 line:80%
+Mind the scale.
+
+00:00:59.004 --> 00:01:04.981 line:80%
+Every tone up to 80 Hz waits a little over 3 samples, so a knock keeps its shape.
+
+00:01:05.461 --> 00:01:06.803 line:80%
+Now the magnitude.
+
+00:01:06.833 --> 00:01:12.821 line:80%
+It falls so gently that nearly a quarter of the bearing at 180 Hz gets through.
+
+00:01:12.851 --> 00:01:17.011 line:80%
+At 120 Hz we wanted 40 decibels, and here it's about 5.
+
+00:01:17.491 --> 00:01:18.228 line:80%
+So which one?
+
+00:01:18.258 --> 00:01:20.648 line:80%
+Bessel when the shape of a knock matters.
+
+00:01:20.678 --> 00:01:23.186 line:80%
+Elliptic for a steep edge with little work.
+
+00:01:23.216 --> 00:01:27.021 line:80%
+I start with Butterworth and change when the order gets too high.

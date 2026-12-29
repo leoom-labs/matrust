@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.960 --> 00:00:07.601 line:80%
+The camera of the rover is calibrated with ten pictures of a checkerboard.
+
+00:00:07.631 --> 00:00:11.830 line:80%
+Most errors are small, but one bar is twice as high as the average.
+
+00:00:12.310 --> 00:00:16.125 line:80%
+Click the bar, and the picture opens.
+
+00:00:16.155 --> 00:00:18.633 line:80%
+The circles are the corners that were found,
+
+00:00:18.663 --> 00:00:21.426 line:80%
+the crosses are where the camera model puts them.
+
+00:00:22.192 --> 00:00:27.069 line:80%
+Remove takes the picture off the list, the file stays.
+
+00:00:27.099 --> 00:00:29.691 line:80%
+After Calibrate the average error is lower,
+
+00:00:29.721 --> 00:00:33.716 line:80%
+and the distortion comes closer to the true values of this sample.
+
+00:00:34.196 --> 00:00:38.347 line:80%
+Now choose a board that reaches the edge.
+
+00:00:38.377 --> 00:00:41.421 line:80%
+Show Undistorted removes what the lens has bent.
+
+00:00:42.155 --> 00:00:47.070 line:80%
+In the middle nearly nothing moves, near the edge it's several pixels.
+
+00:00:47.100 --> 00:00:50.545 line:80%
+That's why a length at the edge of a raw photo is wrong.
+
+00:00:51.392 --> 00:00:55.160 line:80%
+Show extrinsics draws the boards in front of the camera.
+
+00:00:55.190 --> 00:00:58.310 line:80%
+Extrinsics are the place and the angle of each board.
+
+00:00:58.340 --> 00:01:02.053 line:80%
+A board that floats alone in a strange spot would be a mistake.
+
+00:01:03.579 --> 00:01:07.329 line:80%
+Export once more and save the new numbers over the old ones.
+
+00:01:10.553 --> 00:01:13.371 line:80%
+Nine boards from different angles are still enough.
+
+00:01:13.401 --> 00:01:16.833 line:80%
+Take out one bad picture, not every bar that's above the line,
+
+00:01:16.863 --> 00:01:18.843 line:80%
+because the camera needs many views.

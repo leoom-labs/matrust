@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.442 line:80%
+This is the plan for the rover's first test drive.
+
+00:00:05.472 --> 00:00:09.891 line:80%
+Every row is one moment, with the time on the left and the speed on the right.
+
+00:00:09.921 --> 00:00:13.770 line:80%
+Two things have to change, so first we need to point at parts of it.
+
+00:00:14.250 --> 00:00:18.790 line:80%
+Round brackets pick from a matrix, row first, then column.
+
+00:00:18.820 --> 00:00:22.621 line:80%
+Row 2, and a colon for all columns.
+
+00:00:22.651 --> 00:00:27.113 line:80%
+At 2 seconds the rover should do 0.175 metres per second.
+
+00:00:27.593 --> 00:00:30.006 line:80%
+The word "end" stands for the last row,
+
+00:00:30.036 --> 00:00:32.825 line:80%
+so you don't have to know how many there are.
+
+00:00:32.855 --> 00:00:35.143 line:80%
+At 36 seconds the rover stands still.
+
+00:00:35.623 --> 00:00:40.195 line:80%
+Between 10 and 16 seconds the rover will cross a cable on the floor.
+
+00:00:40.225 --> 00:00:42.835 line:80%
+Rows 6 to 9 are that part of the drive.
+
+00:00:42.865 --> 00:00:46.693 line:80%
+The plan says 0.7 there, and that's too fast for a cable.
+
+00:00:47.173 --> 00:00:51.652 line:80%
+Put the brackets on the left of the equals sign, and you write into the matrix.
+
+00:00:51.682 --> 00:00:55.763 line:80%
+We only want the speed, so this time it's column 2 instead of the colon.
+
+00:00:56.243 --> 00:00:58.618 line:80%
+We can also stop 2 seconds earlier.
+
+00:00:58.648 --> 00:01:03.222 line:80%
+Set the last row to a pair of empty square brackets, and it's gone.
+
+00:01:03.252 --> 00:01:05.353 line:80%
+The Workspace says 18 by 2 now.
+
+00:01:06.937 --> 00:01:11.107 line:80%
+So that the changes stay, I add both lines to the script.
+
+00:01:11.137 --> 00:01:15.633 line:80%
+The plot now takes its two columns from the matrix, a colon for all rows.
+
+00:01:16.149 --> 00:01:17.551 line:80%
+F5 draws the new plan.
+
+00:01:17.581 --> 00:01:22.039 line:80%
+There's the dip where the cable is, and the drive ends at 34 seconds.

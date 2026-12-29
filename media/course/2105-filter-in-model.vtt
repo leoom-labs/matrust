@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:05.657 line:80%
+Until now, the controller knew the speed exactly.
+
+00:00:05.687 --> 00:00:09.661 line:80%
+A real speed sensor is noisy, so I've put one into the way back.
+
+00:00:09.691 --> 00:00:14.041 line:80%
+It gives a thousand readings a second, and each one is a little wrong.
+
+00:00:14.521 --> 00:00:18.823 line:80%
+The voltage jumps up and down all the time, over a range of four volts.
+
+00:00:18.853 --> 00:00:21.141 line:80%
+That heats the motor and wears it out.
+
+00:00:21.621 --> 00:00:24.416 line:80%
+In the Filter Designer I've set our lowpass again:
+
+00:00:24.446 --> 00:00:29.104 line:80%
+it keeps everything up to 80 hertz, and it's made for a thousand readings a second.
+
+00:00:29.134 --> 00:00:31.251 line:80%
+One button adds it to the block model.
+
+00:00:31.802 --> 00:00:33.108 line:80%
+It arrives as a block.
+
+00:00:33.138 --> 00:00:38.152 line:80%
+The signal runs from right to left here, so I turn the filter round with a command.
+
+00:00:39.551 --> 00:00:43.564 line:80%
+The old line goes, and the filter takes its place.
+
+00:00:43.594 --> 00:00:47.490 line:80%
+Then the sensor goes to the filter, and the filter to the controller.
+
+00:00:49.214 --> 00:00:51.737 line:80%
+The dashed line is the voltage from before.
+
+00:00:51.767 --> 00:00:55.004 line:80%
+With the filter, less than half of the jumping is left.
+
+00:00:55.534 --> 00:00:59.882 line:80%
+But the filter needs time, so the controller learns the speed a bit later.
+
+00:00:59.912 --> 00:01:03.137 line:80%
+Now the rover gets 13 percent too fast instead of nine.
+
+00:01:03.167 --> 00:01:05.504 line:80%
+A stronger filter would make that worse.

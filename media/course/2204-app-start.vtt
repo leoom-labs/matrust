@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:05.085 line:80%
+When the dashboard opens, it's empty.
+
+00:00:05.115 --> 00:00:08.792 line:80%
+Nearly always, somebody then loads the same long drive.
+
+00:00:08.822 --> 00:00:10.881 line:80%
+The app can do that on its own.
+
+00:00:12.561 --> 00:00:15.566 line:80%
+Select the window itself, it's called UIFigure.
+
+00:00:15.596 --> 00:00:17.568 line:80%
+Its startup function runs once,
+
+00:00:17.598 --> 00:00:20.991 line:80%
+when all parts are there and before anyone can click.
+
+00:00:22.671 --> 00:00:25.992 line:80%
+isfile checks that the file is in the folder.
+
+00:00:26.022 --> 00:00:30.770 line:80%
+Then load puts the drive into UserData, the place where the button puts it too.
+
+00:00:31.250 --> 00:00:33.391 line:80%
+The label gets the name of the file.
+
+00:00:33.421 --> 00:00:37.974 line:80%
+The slider starts at 60, in the middle, so people see at once what it's for.
+
+00:00:38.004 --> 00:00:39.360 line:80%
+That's a default value.
+
+00:00:39.840 --> 00:00:42.468 line:80%
+The last line calls the slider's function.
+
+00:00:42.498 --> 00:00:44.873 line:80%
+Only one function draws, so the start,
+
+00:00:44.903 --> 00:00:48.670 line:80%
+the button and the slider always show the same kind of plot.
+
+00:00:49.150 --> 00:00:51.602 line:80%
+Run saves the app and starts it again.
+
+00:00:51.632 --> 00:00:53.887 line:80%
+The curve is there without a click,
+
+00:00:53.917 --> 00:00:57.740 line:80%
+with the red line at 60 minutes and 0.80 metres per second.
+
+00:00:59.420 --> 00:01:04.005 line:80%
+To test the other case, I give the file another name for a moment and start the
+
+00:01:04.035 --> 00:01:05.290 line:80%
+dashboard by its name.
+
+00:01:05.320 --> 00:01:08.094 line:80%
+It opens empty, as before, and there's no error.
+
+00:01:08.124 --> 00:01:10.430 line:80%
+Try both cases whenever you write an if.

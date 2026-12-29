@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.820 line:80%
+This is still our drive, but I've pushed the blocks around on purpose.
+
+00:00:06.850 --> 00:00:09.720 line:80%
+It runs as before, and yet nobody can follow it.
+
+00:00:11.174 --> 00:00:15.164 line:80%
+Drag a block and let go, its lines find a new way by themselves.
+
+00:00:15.194 --> 00:00:17.613 line:80%
+A signal should run from left to right,
+
+00:00:17.643 --> 00:00:20.754 line:80%
+so the wanted speed goes first and the scope last.
+
+00:00:21.234 --> 00:00:24.119 line:80%
+Hold Shift and draw a box around several blocks.
+
+00:00:24.149 --> 00:00:26.974 line:80%
+Now they move together and keep their distance.
+
+00:00:28.417 --> 00:00:29.914 line:80%
+One block is called Gain.
+
+00:00:29.944 --> 00:00:32.968 line:80%
+That says what it is, but not what it does for us.
+
+00:00:32.998 --> 00:00:36.877 line:80%
+Volts to speed is better, because the name now tells us its job.
+
+00:00:38.179 --> 00:00:41.675 line:80%
+Control C and Control V copy a block with all its values.
+
+00:00:41.705 --> 00:00:45.759 line:80%
+We don't need a second one here, so Control Z takes it away again.
+
+00:00:46.239 --> 00:00:49.141 line:80%
+Control and the mouse wheel zoom in and out.
+
+00:00:49.171 --> 00:00:52.939 line:80%
+Fit brings the whole diagram back, as large as it can be.
+
+00:00:53.419 --> 00:00:57.550 line:80%
+Run it, and compare with the run before I started.
+
+00:00:57.580 --> 00:00:59.364 line:80%
+The largest difference is zero.
+
+00:00:59.394 --> 00:01:03.343 line:80%
+The order on the screen is for people, the calculation doesn't care.

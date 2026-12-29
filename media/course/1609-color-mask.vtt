@@ -1,0 +1,55 @@
+WEBVTT
+
+00:00:02.904 --> 00:00:06.740 line:80%
+Photo eleven has marks from a red pen, an arrow with a dash,
+
+00:00:06.770 --> 00:00:08.479 line:80%
+and a stroke near the edge.
+
+00:00:08.509 --> 00:00:11.894 line:80%
+We want a program to find such marks by their colour.
+
+00:00:12.374 --> 00:00:16.092 line:80%
+A photo stores red, green and blue for every pixel.
+
+00:00:16.122 --> 00:00:21.502 line:80%
+HSV describes the same colour differently: hue is the kind of colour,
+
+00:00:21.532 --> 00:00:25.543 line:80%
+saturation says how strong it is, and value how bright.
+
+00:00:26.023 --> 00:00:31.014 line:80%
+Hue goes from 0 to 1, and both ends are red.
+
+00:00:31.044 --> 00:00:34.627 line:80%
+So start at 0.95, and stop at 0.05.
+
+00:00:34.657 --> 00:00:37.413 line:80%
+The range runs across zero.
+
+00:00:38.443 --> 00:00:41.583 line:80%
+The marker is selected, but small specks came with it,
+
+00:00:41.613 --> 00:00:44.458 line:80%
+around the bolts and along the edge of the plate.
+
+00:00:44.488 --> 00:00:48.273 line:80%
+They're almost grey, and the hue of a grey pixel can be anything.
+
+00:00:48.753 --> 00:00:51.736 line:80%
+Now raise the smallest saturation to 0.5.
+
+00:00:51.766 --> 00:00:55.703 line:80%
+The grey pixels drop out, and only the marker is left.
+
+00:00:56.183 --> 00:01:01.333 line:80%
+That's 10982 pixels, about one percent of the photo.
+
+00:01:01.813 --> 00:01:06.660 line:80%
+The button Mask shows the selection in black and white only, the arrow,
+
+00:01:06.690 --> 00:01:08.106 line:80%
+the dash and the stroke.
+
+00:01:08.136 --> 00:01:12.383 line:80%
+Choose the hue first, then raise the saturation until the rest is gone.

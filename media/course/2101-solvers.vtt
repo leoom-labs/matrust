@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.980 --> 00:00:07.226 line:80%
+Uphill, the motor of our rover gets warm, and I've added that to the model.
+
+00:00:07.256 --> 00:00:11.730 line:80%
+The current heats the motor, and these blocks turn the heat into a temperature.
+
+00:00:12.210 --> 00:00:14.691 line:80%
+The temperature takes minutes to settle.
+
+00:00:14.721 --> 00:00:17.076 line:80%
+That's the 1020 seconds in this block.
+
+00:00:17.106 --> 00:00:20.906 line:80%
+The current in the motor settles in a thousandth of a second.
+
+00:00:20.936 --> 00:00:23.040 line:80%
+A model with both is called stiff.
+
+00:00:23.520 --> 00:00:27.933 line:80%
+A solver goes through the time in small steps.
+
+00:00:27.963 --> 00:00:31.283 line:80%
+I run one minute and ask how many it took.
+
+00:00:31.313 --> 00:00:33.190 line:80%
+More than eighteen thousand.
+
+00:00:33.670 --> 00:00:36.664 line:80%
+The solver here is ode45, the usual choice.
+
+00:00:36.694 --> 00:00:39.406 line:80%
+Its longest step was four milliseconds.
+
+00:00:39.436 --> 00:00:46.127 line:80%
+The fast part forces it to go on like that, even when nothing moves any more.
+
+00:00:46.607 --> 00:00:50.514 line:80%
+Another one, ode15s, is made for stiff models.
+
+00:00:50.544 --> 00:00:53.595 line:80%
+I choose it by name, with set_param.
+
+00:00:53.625 --> 00:00:59.507 line:80%
+I run the same minute again and ask once more.
+
+00:00:59.537 --> 00:01:01.133 line:80%
+Now it's 185 steps.
+
+00:01:01.613 --> 00:01:03.996 line:80%
+So a whole hour is no problem.
+
+00:01:04.026 --> 00:01:06.810 line:80%
+The stop time becomes 3600 seconds.
+
+00:01:06.840 --> 00:01:14.251 line:80%
+The motor warms up from 21 to 62 degrees, and at the end the curve is almost flat.
+
+00:01:14.731 --> 00:01:17.138 line:80%
+I save the model with this solver.
+
+00:01:17.168 --> 00:01:21.081 line:80%
+Stay with ode45 until a model takes far too many steps.
+
+00:01:21.111 --> 00:01:25.381 line:80%
+Then try ode15s, and check that the curve is still the same.

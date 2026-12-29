@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.676 line:80%
+The rover's dashboard has a button for loading a drive,
+
+00:00:05.706 --> 00:00:07.808 line:80%
+but nothing happens when you press it.
+
+00:00:07.838 --> 00:00:09.267 line:80%
+It still needs a callback.
+
+00:00:09.297 --> 00:00:12.970 line:80%
+That's a function which runs when something happens in the window.
+
+00:00:13.450 --> 00:00:14.571 line:80%
+Select the button.
+
+00:00:14.601 --> 00:00:17.830 line:80%
+ButtonPushedFcn stands for the moment it's pressed.
+
+00:00:17.860 --> 00:00:19.940 line:80%
+Such a moment is called an event.
+
+00:00:19.970 --> 00:00:22.880 line:80%
+The plus sign writes an empty function for it.
+
+00:00:23.410 --> 00:00:29.385 line:80%
+Press Code, and the whole file opens in the Code View.
+
+00:00:29.415 --> 00:00:33.296 line:80%
+App Designer looks after these lines, and this box is ours.
+
+00:00:33.326 --> 00:00:37.936 line:80%
+The word app stands for the window, so app dot FileLabel is our label.
+
+00:00:39.395 --> 00:00:41.697 line:80%
+uigetfile lets people choose a file.
+
+00:00:41.727 --> 00:00:45.907 line:80%
+If they press Cancel, it returns a zero, and we stop right there.
+
+00:00:45.937 --> 00:00:49.015 line:80%
+Without this line, Cancel would end in an error.
+
+00:00:49.495 --> 00:00:51.360 line:80%
+Now the chosen file is loaded.
+
+00:00:51.390 --> 00:00:55.086 line:80%
+The label shows its name, and plot draws into our own axes,
+
+00:00:55.116 --> 00:00:57.675 line:80%
+because they stand first in the brackets.
+
+00:00:58.155 --> 00:01:00.150 line:80%
+Run saves the app and starts it.
+
+00:01:00.180 --> 00:01:02.817 line:80%
+The window looks like our layout.
+
+00:01:02.847 --> 00:01:07.748 line:80%
+Press the button, a window for files opens, and I take the long drive.
+
+00:01:09.044 --> 00:01:12.355 line:80%
+Here is its speed, minute by minute, over two hours.
+
+00:01:12.385 --> 00:01:13.961 line:80%
+The label names the file.
+
+00:01:13.991 --> 00:01:17.174 line:80%
+From now on, nobody has to open a script for that.

@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:03.207 --> 00:00:06.808 line:80%
+The voltage of the rover's battery should fall in a smooth line.
+
+00:00:06.838 --> 00:00:11.517 line:80%
+Three readings in this log are about a volt off, and they pull the curve with them.
+
+00:00:11.997 --> 00:00:15.010 line:80%
+Click the worst one in the plot.
+
+00:00:15.040 --> 00:00:18.310 line:80%
+It turns into a cross, and the fit no longer counts it.
+
+00:00:18.790 --> 00:00:21.151 line:80%
+Now the second one, and the third.
+
+00:00:21.181 --> 00:00:22.980 line:80%
+The curve is smooth again.
+
+00:00:23.510 --> 00:00:26.850 line:80%
+RMSE is the typical distance from the curve.
+
+00:00:26.880 --> 00:00:30.756 line:80%
+With all readings it was 0.31 volts, now it's 0.03.
+
+00:00:30.786 --> 00:00:36.500 line:80%
+Leave a point out only when you have a reason, for example a loose contact.
+
+00:00:36.980 --> 00:00:39.687 line:80%
+Nobody clicks through a thousand readings.
+
+00:00:39.717 --> 00:00:44.014 line:80%
+So duplicate the fit, and the first one stays as it is.
+
+00:00:44.044 --> 00:00:47.990 line:80%
+In the copy, bring the three points back and choose Bisquare.
+
+00:00:48.020 --> 00:00:50.792 line:80%
+Readings far from the curve now count less.
+
+00:00:51.272 --> 00:00:55.312 line:80%
+This is fit 1 without the three readings, and this is fit 2 with them.
+
+00:00:55.342 --> 00:00:59.382 line:80%
+The curve doesn't move, and this time we didn't have to pick anything.
+
+00:00:59.862 --> 00:01:00.779 line:80%
+One warning.
+
+00:01:00.809 --> 00:01:05.356 line:80%
+Fit 2 has a far higher RMSE, yet its curve looks the same.
+
+00:01:05.386 --> 00:01:07.092 line:80%
+So compare the curves.
+
+00:01:08.595 --> 00:01:09.973 line:80%
+Fit 2 is the one we keep.
+
+00:01:10.003 --> 00:01:13.408 line:80%
+Export puts it into the Workspace, where a script can use it.
+
+00:01:13.438 --> 00:01:15.887 line:80%
+Then save its coefficients with the project,
+
+00:01:15.917 --> 00:01:18.365 line:80%
+and nobody has to sort these readings again.

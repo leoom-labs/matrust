@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:05.893 line:80%
+The rover wrote one log a day, from Monday to Friday.
+
+00:00:05.923 --> 00:00:10.191 line:80%
+This script opens them one after the other and prints the mean speed.
+
+00:00:10.221 --> 00:00:11.001 line:80%
+Let's run it.
+
+00:00:11.748 --> 00:00:15.875 line:80%
+Monday and Tuesday are fine, and then the script stops with an error.
+
+00:00:15.905 --> 00:00:19.309 line:80%
+Wednesday's file has lost the line with the column names,
+
+00:00:19.339 --> 00:00:21.297 line:80%
+so nothing in it is called speed.
+
+00:00:21.327 --> 00:00:23.768 line:80%
+Thursday and Friday never got their turn.
+
+00:00:24.248 --> 00:00:26.662 line:80%
+One bad file shouldn't stop the others.
+
+00:00:26.692 --> 00:00:29.985 line:80%
+We put "try" in front of the two lines that can fail.
+
+00:00:30.912 --> 00:00:32.419 line:80%
+"catch" comes after them.
+
+00:00:32.449 --> 00:00:35.124 line:80%
+When something fails, the script jumps here.
+
+00:00:35.154 --> 00:00:38.137 line:80%
+The error lands in a variable, I call it problem.
+
+00:00:38.167 --> 00:00:42.195 line:80%
+We print the file name and the message, and then the loop goes on.
+
+00:00:44.718 --> 00:00:45.587 line:80%
+Run it again.
+
+00:00:45.617 --> 00:00:48.422 line:80%
+Wednesday is skipped, and we're told why.
+
+00:00:48.452 --> 00:00:50.428 line:80%
+Thursday and Friday are back.
+
+00:00:50.908 --> 00:00:53.719 line:80%
+The error is still in the Workspace.
+
+00:00:53.749 --> 00:00:57.508 line:80%
+Its message is a sentence for you and me.
+
+00:00:57.538 --> 00:00:59.396 line:80%
+The identifier is a fixed name,
+
+00:00:59.426 --> 00:01:02.989 line:80%
+so your code can tell a missing column from a missing file.
+
+00:01:03.469 --> 00:01:05.845 line:80%
+Whatever you do in catch, print something.
+
+00:01:05.875 --> 00:01:08.079 line:80%
+A silent one hides the day you've lost.

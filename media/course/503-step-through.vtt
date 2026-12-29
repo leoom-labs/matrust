@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:03.237 --> 00:00:07.076 line:80%
+range_left gets its energy from energy_used in line 6,
+
+00:00:07.106 --> 00:00:09.799 line:80%
+and that number is 60 times too small.
+
+00:00:09.829 --> 00:00:13.238 line:80%
+So put a breakpoint there and call the function.
+
+00:00:13.268 --> 00:00:14.600 line:80%
+It stops in line 6.
+
+00:00:15.274 --> 00:00:17.952 line:80%
+"Step" would run the whole line at once.
+
+00:00:17.982 --> 00:00:21.811 line:80%
+"Step In" follows the call, and now we're in energy_used.
+
+00:00:22.341 --> 00:00:26.315 line:80%
+The stack lists where we are: energy_used, called by range_left.
+
+00:00:26.345 --> 00:00:30.731 line:80%
+Click on range_left to see its variables, and then come back.
+
+00:00:31.261 --> 00:00:34.543 line:80%
+Three steps, and the first piece is there.
+
+00:00:34.573 --> 00:00:35.253 line:80%
+It's 5.5.
+
+00:00:35.283 --> 00:00:36.514 line:80%
+But 5.5 of what?
+
+00:00:36.544 --> 00:00:38.801 line:80%
+The number alone doesn't say.
+
+00:00:38.831 --> 00:00:43.611 line:80%
+The line says power times minutes, so these are watt-minutes.
+
+00:00:44.091 --> 00:00:46.733 line:80%
+And here they're divided by 3600.
+
+00:00:46.763 --> 00:00:49.973 line:80%
+That turns watt-seconds into watt-hours.
+
+00:00:50.003 --> 00:00:52.321 line:80%
+For minutes, it has to be 60.
+
+00:00:52.801 --> 00:00:57.338 line:80%
+Quit, take the breakpoint away and correct the number.
+
+00:00:57.368 --> 00:00:57.857 line:80%
+Save it.
+
+00:00:57.887 --> 00:00:59.802 line:80%
+Now the function says 13.2 km.
+
+00:00:59.832 --> 00:01:03.238 line:80%
+That fits a battery that's still three quarters full.

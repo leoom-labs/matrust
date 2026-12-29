@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.257 line:80%
+Typing one line every evening goes well until you're on holiday.
+
+00:00:06.287 --> 00:00:10.840 line:80%
+The rover has five logs from this week, and nobody should have to wait for them.
+
+00:00:11.320 --> 00:00:14.939 line:80%
+-batch runs the script read_all and never waits for a key.
+
+00:00:14.969 --> 00:00:19.532 line:80%
+Wednesday's log has lost the line with its names, so the script skips it.
+
+00:00:19.562 --> 00:00:22.300 line:80%
+Thursday and Friday still get their numbers.
+
+00:00:22.780 --> 00:00:26.245 line:80%
+Every command leaves a number behind, the exit status.
+
+00:00:26.275 --> 00:00:28.640 line:80%
+Zero means that everything went well.
+
+00:00:29.600 --> 00:00:33.702 line:80%
+Here I read Wednesday's log directly, and that ends with an error.
+
+00:00:33.732 --> 00:00:34.954 line:80%
+Now the status is 1.
+
+00:00:34.984 --> 00:00:37.020 line:80%
+A shell script can react to that.
+
+00:00:38.596 --> 00:00:42.728 line:80%
+A mistake in a loop could keep the computer busy all night.
+
+00:00:42.758 --> 00:00:46.608 line:80%
+With --max-steps it ends after a fixed number of steps,
+
+00:00:46.638 --> 00:00:48.936 line:80%
+and that counts as a failure too.
+
+00:00:50.425 --> 00:00:53.639 line:80%
+A shell script is a file with terminal commands.
+
+00:00:53.669 --> 00:00:55.897 line:80%
+The first one writes the report,
+
+00:00:55.927 --> 00:00:59.203 line:80%
+the second one reads all logs and adds their numbers.
+
+00:00:59.233 --> 00:01:02.197 line:80%
+Two bars mean: only if that fails, note it down.
+
+00:01:03.877 --> 00:01:08.512 line:80%
+We start it by hand once, and the status is zero.
+
+00:01:08.542 --> 00:01:11.628 line:80%
+The file holds the report and one line for each log.
+
+00:01:11.658 --> 00:01:15.105 line:80%
+Wednesday is marked as skipped, so somebody can repair it.
+
+00:01:15.585 --> 00:01:18.937 line:80%
+The scheduler of your computer can start this file every night.
+
+00:01:18.967 --> 00:01:20.708 line:80%
+Look into the result once a week,
+
+00:01:20.738 --> 00:01:23.715 line:80%
+because a script that says nothing isn't always healthy.

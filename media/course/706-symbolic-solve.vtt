@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.901 line:80%
+Our motors push the rover with 204 newtons at most.
+
+00:00:05.931 --> 00:00:08.367 line:80%
+What's the steepest ramp it can climb?
+
+00:00:08.397 --> 00:00:11.094 line:80%
+This script has the formula for the force.
+
+00:00:11.124 --> 00:00:13.690 line:80%
+Now we need the angle that goes with it.
+
+00:00:14.170 --> 00:00:16.892 line:80%
+Fmax is a new symbol for the strongest push.
+
+00:00:16.922 --> 00:00:20.207 line:80%
+solve looks for the angle where both sides are equal.
+
+00:00:20.237 --> 00:00:23.960 line:80%
+Mind the two equals signs, that's how you write an equation.
+
+00:00:25.640 --> 00:00:28.250 line:80%
+The first one is what we're after.
+
+00:00:28.280 --> 00:00:31.004 line:80%
+The second one adds pi, which is half a turn.
+
+00:00:31.034 --> 00:00:34.309 line:80%
+No ramp looks like that, but the sine doesn't know it.
+
+00:00:35.989 --> 00:00:40.951 line:80%
+Mass, gravity, the force to roll and those 204 newtons go in at once.
+
+00:00:40.981 --> 00:00:43.453 line:80%
+The motors can do 42 degrees.
+
+00:00:43.483 --> 00:00:47.143 line:80%
+On a real ramp the tyres may slip long before that.
+
+00:00:47.623 --> 00:00:51.151 line:80%
+latex writes the formula in the language of scientific papers.
+
+00:00:51.181 --> 00:00:55.053 line:80%
+Copy this line into your report, and it prints as a proper fraction.
+
+00:00:55.533 --> 00:00:56.388 line:80%
+Now the motor.
+
+00:00:56.418 --> 00:01:01.131 line:80%
+Its answer to a voltage is often written with an s, as a Laplace transform.
+
+00:01:01.161 --> 00:01:04.166 line:80%
+ilaplace turns that back into a speed over time.
+
+00:01:04.196 --> 00:01:08.403 line:80%
+The part with the e fades away, and what's left is the final speed.
+
+00:01:08.883 --> 00:01:12.695 line:80%
+With the rover's numbers in it, fplot can draw the formula.
+
+00:01:12.725 --> 00:01:17.253 line:80%
+After one second it's almost at the top speed, 1.25 metres per second.

@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:03.037 --> 00:00:06.378 line:80%
+This elliptic filter keeps our limits with order 4.
+
+00:00:06.408 --> 00:00:10.411 line:80%
+But a tone near 80 Hz waits three times as long as the motor,
+
+00:00:10.441 --> 00:00:12.923 line:80%
+and that changes the shape of a knock.
+
+00:00:12.953 --> 00:00:14.907 line:80%
+An FIR filter doesn't do that.
+
+00:00:15.856 --> 00:00:17.807 line:80%
+Choose FIR as the filter type.
+
+00:00:17.837 --> 00:00:22.430 line:80%
+The method is Equiripple, the one that makes all ripples equally high.
+
+00:00:22.460 --> 00:00:24.147 line:80%
+Now look at the same plot.
+
+00:00:24.177 --> 00:00:29.166 line:80%
+The delay is a flat line, and that means every tone waits for the same time.
+
+00:00:29.646 --> 00:00:33.365 line:80%
+The order is still on Minimum, and for this filter it's 39.
+
+00:00:33.395 --> 00:00:36.415 line:80%
+Under Magnitude we see that it keeps our limits.
+
+00:00:36.445 --> 00:00:40.800 line:80%
+Every ripple in the part we stop stays below the line at 40 decibels,
+
+00:00:40.830 --> 00:00:43.596 line:80%
+and in the part we keep less than 1 is lost.
+
+00:00:44.574 --> 00:00:45.603 line:80%
+We export it.
+
+00:00:45.633 --> 00:00:49.755 line:80%
+An FIR filter is only b, because its a is always 1.
+
+00:00:49.785 --> 00:00:52.604 line:80%
+And we save b with the sample rate.
+
+00:00:53.895 --> 00:00:55.047 line:80%
+What does it cost?
+
+00:00:55.077 --> 00:01:00.434 line:80%
+Ask for the delay at three tones, and it's 19 and a half samples for each of them.
+
+00:01:00.464 --> 00:01:02.667 line:80%
+That's about 20 milliseconds here.
+
+00:01:02.697 --> 00:01:06.805 line:80%
+And order 39 instead of 4 means far more work for every sample.
+
+00:01:07.285 --> 00:01:09.306 line:80%
+The project has both kinds now.
+
+00:01:09.336 --> 00:01:12.283 line:80%
+When something has to react fast, I take IIR.
+
+00:01:12.313 --> 00:01:15.855 line:80%
+When the shape has to stay and I can wait, I take FIR.

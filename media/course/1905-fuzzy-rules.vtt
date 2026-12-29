@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.466 line:80%
+The words for the distance, the speed and the brake are all in the file.
+
+00:00:07.496 --> 00:00:09.768 line:80%
+Near, middle and far, for example.
+
+00:00:09.798 --> 00:00:13.290 line:80%
+But there are 0 rules, so nothing connects them yet.
+
+00:00:14.711 --> 00:00:17.112 line:80%
+A rule reads like something you'd say:
+
+00:00:17.142 --> 00:00:21.591 line:80%
+if the distance is near and the speed is fast, then the brake is hard.
+
+00:00:21.621 --> 00:00:25.941 line:80%
+Add rule puts it into the list as rule 1, and from now on it counts.
+
+00:00:26.471 --> 00:00:28.981 line:80%
+Four more sentences cover the rest.
+
+00:00:29.011 --> 00:00:33.190 line:80%
+Near but slow means soft, for example, and far means none,
+
+00:00:33.220 --> 00:00:35.221 line:80%
+no matter how fast we drive.
+
+00:00:36.239 --> 00:00:39.695 line:80%
+Rule inference works the rules out for one moment.
+
+00:00:39.725 --> 00:00:43.949 line:80%
+The wall is 1 metre away, and we drive 0.9 metres per second.
+
+00:00:44.479 --> 00:00:49.192 line:80%
+Rule 1 counts one half: the wall is only half near, and with and,
+
+00:00:49.222 --> 00:00:50.871 line:80%
+the smaller value wins.
+
+00:00:50.901 --> 00:00:55.469 line:80%
+Rule 5 says far, and that isn't true at all, so it counts zero.
+
+00:00:55.949 --> 00:01:00.300 line:80%
+Every rule adds its piece of the brake, as high as the rule counts.
+
+00:01:00.330 --> 00:01:03.897 line:80%
+The line stands at the centre of that area: 58 percent.
+
+00:01:03.927 --> 00:01:06.579 line:80%
+This last step is called defuzzification.
+
+00:01:07.059 --> 00:01:10.125 line:80%
+Now the wall is 2 metres away, at the same speed.
+
+00:01:10.155 --> 00:01:14.169 line:80%
+The pieces shift to the left, and the brake falls to 36 percent.
+
+00:01:14.649 --> 00:01:20.661 line:80%
+We save under the same name, so one file now holds the words and the rules.
+
+00:01:20.691 --> 00:01:23.818 line:80%
+In the Command Window, showrule lists them.
+
+00:01:23.848 --> 00:01:27.472 line:80%
+Someone who has never programmed can read them and disagree.

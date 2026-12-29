@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.895 line:80%
+The rover has done its first test drive, and we kept a short log of it.
+
+00:00:06.925 --> 00:00:11.746 line:80%
+readtable reads the file and takes the names of the columns from its first line.
+
+00:00:11.776 --> 00:00:15.930 line:80%
+The head of the table shows time, ground, speed, voltage and current.
+
+00:00:16.410 --> 00:00:20.542 line:80%
+Write the table, a dot and the name, and you have that column.
+
+00:00:20.572 --> 00:00:23.899 line:80%
+You never have to know that speed is number three.
+
+00:00:23.929 --> 00:00:26.920 line:80%
+The average speed was 0.58 metres per second.
+
+00:00:27.400 --> 00:00:29.716 line:80%
+What did the drive cost the battery?
+
+00:00:29.746 --> 00:00:34.865 line:80%
+Power is voltage times current, line by line, so there's a dot before the star.
+
+00:00:34.895 --> 00:00:38.710 line:80%
+The name "power" is new, and the table gets a sixth column.
+
+00:00:39.190 --> 00:00:43.613 line:80%
+sortrows puts the hungriest moments first, and every line stays together.
+
+00:00:43.643 --> 00:00:46.235 line:80%
+The top one took 38 watts from the battery,
+
+00:00:46.265 --> 00:00:48.980 line:80%
+and there's no concrete among the first five.
+
+00:00:49.460 --> 00:00:52.006 line:80%
+Does the ground make such a difference?
+
+00:00:52.036 --> 00:00:57.357 line:80%
+groupsummary makes one group for every kind of ground and takes the mean power of
+
+00:00:57.387 --> 00:00:57.687 line:80%
+each.
+
+00:00:57.717 --> 00:01:00.263 line:80%
+Concrete needs 25 watts, and gravel 30.
+
+00:01:00.743 --> 00:01:04.132 line:80%
+writetable saves it all as trip.csv, under a new name,
+
+00:01:04.162 --> 00:01:06.221 line:80%
+so the first log stays as it was.
+
+00:01:06.251 --> 00:01:10.526 line:80%
+The file lies in the project folder, and now it knows the power too.

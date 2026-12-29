@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.145 line:80%
+The Data Cleaner works through its list from top to bottom.
+
+00:00:06.175 --> 00:00:09.760 line:80%
+Here two steps fill the gaps, the third smooths the current,
+
+00:00:09.790 --> 00:00:12.290 line:80%
+and the fourth should take out its spikes.
+
+00:00:12.770 --> 00:00:15.842 line:80%
+In the Summary, the highest current is still 13 A.
+
+00:00:15.872 --> 00:00:19.131 line:80%
+Smoothing has spread every spike over its neighbours,
+
+00:00:19.161 --> 00:00:23.040 line:80%
+so it doesn't stand out as clearly, and the search misses some.
+
+00:00:23.520 --> 00:00:26.727 line:80%
+Select the outlier step and press "Up".
+
+00:00:26.757 --> 00:00:31.123 line:80%
+It moves in front of the smoothing, and the maximum drops to 3 A.
+
+00:00:31.153 --> 00:00:32.340 line:80%
+The order matters.
+
+00:00:32.820 --> 00:00:36.494 line:80%
+"Retime" comes last, so it goes in after step 4.
+
+00:00:36.524 --> 00:00:42.974 line:80%
+Choose a custom step, because we give the time between two values ourselves.
+
+00:00:43.004 --> 00:00:49.473 line:80%
+10 seconds from one value to the next is enough for a two-hour drive.
+
+00:00:49.503 --> 00:00:51.094 line:80%
+3595 rows become 720.
+
+00:00:51.574 --> 00:00:57.325 line:80%
+"Generate script" writes one line of code for every step.
+
+00:00:57.355 --> 00:00:59.550 line:80%
+We call the file clean_drive.m.
+
+00:01:00.080 --> 00:01:06.926 line:80%
+Clear the Workspace, so that nothing old can help, and open the script.
+
+00:01:06.956 --> 00:01:11.387 line:80%
+Two lines at the top load the raw log as a timetable.
+
+00:01:11.417 --> 00:01:15.516 line:80%
+Two more at the end save the result in drive.mat, column by column.
+
+00:01:16.973 --> 00:01:18.841 line:80%
+Now its name runs everything.
+
+00:01:18.871 --> 00:01:24.746 line:80%
+There's drive.mat, clean and ready, and the next log won't take longer than this.

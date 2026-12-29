@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.516 line:80%
+A window keeps strong tones from leaking, but it also changes heights and widths.
+
+00:00:07.546 --> 00:00:11.530 line:80%
+The Window Designer tells you by how much, so we can put it right.
+
+00:00:12.010 --> 00:00:14.489 line:80%
+We take a Hann window.
+
+00:00:14.519 --> 00:00:17.574 line:80%
+It has to be as long as the piece you measure.
+
+00:00:17.604 --> 00:00:20.593 line:80%
+For a quarter of a second that's 250 samples.
+
+00:00:21.073 --> 00:00:23.319 line:80%
+Fading in and out costs height.
+
+00:00:23.349 --> 00:00:27.651 line:80%
+The coherent gain says how much is left, here about a half.
+
+00:00:27.681 --> 00:00:31.983 line:80%
+If you don't correct that, the motor reads 0.4 and not 0.8.
+
+00:00:32.463 --> 00:00:34.191 line:80%
+ENBW is the noise bandwidth.
+
+00:00:34.221 --> 00:00:39.341 line:80%
+One and a half means that each point of the spectrum picks up noise from one and a
+
+00:00:39.371 --> 00:00:40.032 line:80%
+half steps.
+
+00:00:40.062 --> 00:00:42.293 line:80%
+Without a window that number is one.
+
+00:00:42.773 --> 00:00:46.255 line:80%
+The leakage stays at least 31 decibels below a tone.
+
+00:00:46.285 --> 00:00:50.173 line:80%
+The width counts in parts of 500 Hz, half our sample rate.
+
+00:00:50.203 --> 00:00:54.833 line:80%
+That makes almost 6 Hz, and two tones closer than that melt into one.
+
+00:00:55.313 --> 00:00:57.813 line:80%
+The export needs a name, so I call it w.
+
+00:00:57.843 --> 00:01:00.154 line:80%
+Export it, and it's in the workspace.
+
+00:01:00.184 --> 00:01:04.013 line:80%
+Its mean is the coherent gain, the same number as in the app.
+
+00:01:06.484 --> 00:01:09.635 line:80%
+In our function the window is made as long as the signal,
+
+00:01:09.665 --> 00:01:14.562 line:80%
+and every sample of the signal is multiplied by its value there.
+
+00:01:14.592 --> 00:01:18.190 line:80%
+We divide by the sum of the window, and that corrects the height.
+
+00:01:19.116 --> 00:01:22.383 line:80%
+Run it on the whole log.
+
+00:01:22.413 --> 00:01:24.630 line:80%
+The motor stands at 0.8 as before.
+
+00:01:24.660 --> 00:01:28.397 line:80%
+From now on a short piece won't fool us with its leakage.

@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.592 line:80%
+The rover has two motors and stops when one of them fails.
+
+00:00:06.622 --> 00:00:09.490 line:80%
+We know the life of one motor from a test.
+
+00:00:09.520 --> 00:00:12.250 line:80%
+How often do two get through 1000 hours?
+
+00:00:12.730 --> 00:00:17.076 line:80%
+Choose Random samples, and the app draws 1000 motors from this curve,
+
+00:00:17.106 --> 00:00:18.535 line:80%
+each with its own life.
+
+00:00:18.565 --> 00:00:21.960 line:80%
+The line is the theory, and the bars stay close to it.
+
+00:00:23.040 --> 00:00:27.725 line:80%
+New seed draws another 1000 from the same curve, and the bars change a little.
+
+00:00:27.755 --> 00:00:30.687 line:80%
+Type the old seed, and the first motors are back.
+
+00:00:30.717 --> 00:00:33.710 line:80%
+That way a colleague gets the same numbers as you.
+
+00:00:34.843 --> 00:00:38.101 line:80%
+This script draws two lives for each of 1000 rovers.
+
+00:00:38.131 --> 00:00:42.273 line:80%
+The smaller one counts, because the first failure stops the rover.
+
+00:00:43.073 --> 00:00:45.851 line:80%
+Its name is enough to run it.
+
+00:00:45.881 --> 00:00:49.155 line:80%
+88 percent of the rovers get through 1000 hours.
+
+00:00:49.635 --> 00:00:53.888 line:80%
+One motor makes it in 93.5 percent of all cases.
+
+00:00:53.918 --> 00:00:58.705 line:80%
+Both together make 87.5, so our 1000 rovers are close.
+
+00:00:59.185 --> 00:01:03.175 line:80%
+Now you know what to pack: about one rover in eight needs a spare motor.
+
+00:01:03.205 --> 00:01:06.915 line:80%
+And when a rule gets too hard to calculate, the script still works.

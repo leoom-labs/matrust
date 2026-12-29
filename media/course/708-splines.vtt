@@ -1,0 +1,55 @@
+WEBVTT
+
+00:00:03.370 --> 00:00:06.005 line:80%
+The rover has to pass these eight points.
+
+00:00:06.035 --> 00:00:09.255 line:80%
+Straight lines give a sharp corner at every point.
+
+00:00:09.285 --> 00:00:11.400 line:80%
+We want one smooth curve instead.
+
+00:00:11.880 --> 00:00:13.570 line:80%
+Ctrl+K opens the search.
+
+00:00:13.600 --> 00:00:15.719 line:80%
+Type "spline" and press Enter.
+
+00:00:15.749 --> 00:00:20.950 line:80%
+The tool finds our x and y, and draws a smooth curve through every point.
+
+00:00:21.430 --> 00:00:24.228 line:80%
+The first derivative shows how steep the route is.
+
+00:00:24.258 --> 00:00:28.641 line:80%
+At the start it's below zero, so the rover would first turn away from the next
+
+00:00:28.671 --> 00:00:28.980 line:80%
+point.
+
+00:00:29.460 --> 00:00:32.533 line:80%
+Under End conditions we pick End slopes.
+
+00:00:32.563 --> 00:00:36.533 line:80%
+Both are zero, so the rover starts and arrives straight ahead.
+
+00:00:37.013 --> 00:00:41.075 line:80%
+Now the slope is zero at the start, and zero again at the end.
+
+00:00:41.105 --> 00:00:43.583 line:80%
+The steepest place has a slope of 1.2.
+
+00:00:43.613 --> 00:00:45.563 line:80%
+That's an angle of 50 degrees.
+
+00:00:47.564 --> 00:00:53.154 line:80%
+We name the curve "route" and its values route_y, and export both to the workspace.
+
+00:00:55.167 --> 00:00:58.979 line:80%
+ppval reads the curve at any x, for example at 20 metres.
+
+00:00:59.009 --> 00:01:01.204 line:80%
+There the rover is at 2.7 metres.
+
+00:01:01.234 --> 00:01:04.777 line:80%
+We save the route, because later it has to follow it.

@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.971 --> 00:00:07.303 line:80%
+The rover has two lowpass filters now, each in its own file.
+
+00:00:07.333 --> 00:00:12.275 line:80%
+Both files hold a b, and the last one loaded wins.
+
+00:00:12.305 --> 00:00:17.218 line:80%
+So b is the FIR filter, and we take the other one from its sections.
+
+00:00:17.698 --> 00:00:21.327 line:80%
+Open Filter Visualization.
+
+00:00:21.357 --> 00:00:26.759 line:80%
+Click Add for the first filter, and call it IIR, so the plot can name its line.
+
+00:00:27.757 --> 00:00:31.825 line:80%
+It's given as sections, which stay accurate at a high order.
+
+00:00:31.855 --> 00:00:35.088 line:80%
+Choose sos, the variable from the file.
+
+00:00:35.118 --> 00:00:38.707 line:80%
+Then enter g as the gain and 1000 as the sample rate.
+
+00:00:39.260 --> 00:00:41.498 line:80%
+Add another one and call it FIR.
+
+00:00:41.528 --> 00:00:44.450 line:80%
+It gets a colour of its own.
+
+00:00:44.480 --> 00:00:49.836 line:80%
+This one is given as FIR coefficients, so it only needs b and the same rate.
+
+00:00:49.866 --> 00:00:51.537 line:80%
+Now both share one plot.
+
+00:00:52.067 --> 00:00:53.440 line:80%
+Now point at 120 Hz.
+
+00:00:53.470 --> 00:00:59.050 line:80%
+The line below the plot reads both, and each has lost more than 40 decibels.
+
+00:00:59.080 --> 00:01:02.486 line:80%
+Up to 80 Hz they lie almost on top of each other.
+
+00:01:02.516 --> 00:01:04.379 line:80%
+Here you could take either.
+
+00:01:04.859 --> 00:01:08.047 line:80%
+Now look at the phase.
+
+00:01:08.077 --> 00:01:11.781 line:80%
+In the part we keep, the FIR filter is a straight line.
+
+00:01:11.811 --> 00:01:15.854 line:80%
+The IIR filter bends, so some tones wait longer than others.
+
+00:01:16.778 --> 00:01:19.154 line:80%
+The panel on the right says it in words.
+
+00:01:19.184 --> 00:01:21.560 line:80%
+One has linear phase, the other doesn't.
+
+00:01:21.590 --> 00:01:24.748 line:80%
+When two filters seem equal, I check that line first.

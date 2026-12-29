@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:03.245 --> 00:00:08.404 line:80%
+Photo seven shows rust, a large patch between two bolts and a small one further up.
+
+00:00:08.434 --> 00:00:12.905 line:80%
+We want both as a mask, so the project knows how much steel is affected.
+
+00:00:13.385 --> 00:00:16.694 line:80%
+Rust is orange, and orange contains very little blue.
+
+00:00:16.724 --> 00:00:20.474 line:80%
+So take only the blue numbers of the photo, the third layer.
+
+00:00:20.504 --> 00:00:22.805 line:80%
+The painted plate has plenty of blue.
+
+00:00:24.075 --> 00:00:29.201 line:80%
+Open the Image Segmenter and choose the new variable, blue, from the list.
+
+00:00:29.231 --> 00:00:32.895 line:80%
+It looks like a grey image, and the rust stands out clearly.
+
+00:00:34.467 --> 00:00:42.039 line:80%
+A flood fill starts at one point and spreads to every neighbour that looks alike.
+
+00:00:42.069 --> 00:00:44.652 line:80%
+It asks for that point, so click into the rust,
+
+00:00:44.682 --> 00:00:46.987 line:80%
+and most of the patch is selected at once.
+
+00:00:47.839 --> 00:00:51.612 line:80%
+The tolerance says how different a neighbour may be.
+
+00:00:51.642 --> 00:00:54.025 line:80%
+At 0.1 some dark grains stay out.
+
+00:00:54.055 --> 00:00:57.389 line:80%
+With 0.4 the fill runs across the whole plate.
+
+00:00:59.230 --> 00:01:03.580 line:80%
+0.2 takes the patch with all its grains and stops at the paint.
+
+00:01:07.482 --> 00:01:12.220 line:80%
+Add one more flood fill with the same tolerance, and click into the small patch.
+
+00:01:12.250 --> 00:01:17.112 line:80%
+The two areas are joined in one mask, almost three percent of the photo.
+
+00:01:19.011 --> 00:01:22.361 line:80%
+Export it to the Workspace, where it becomes a variable,
+
+00:01:22.391 --> 00:01:26.710 line:80%
+and save it under a clear name, here rust-mask.
+
+00:01:26.740 --> 00:01:30.452 line:80%
+If a click ever selects everything, lower the tolerance first.

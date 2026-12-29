@@ -1,0 +1,76 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.739 line:80%
+The rover's battery voltage depends on the current,
+
+00:00:05.769 --> 00:00:07.962 line:80%
+the used charge and the temperature.
+
+00:00:07.992 --> 00:00:12.223 line:80%
+The battery test has 500 mixes of these three, each with its voltage.
+
+00:00:12.253 --> 00:00:14.570 line:80%
+A small neural network can learn that.
+
+00:00:15.050 --> 00:00:21.491 line:80%
+In Neural Net Fitting, the three inputs are the predictors and the voltage is the
+
+00:00:21.521 --> 00:00:22.034 line:80%
+response.
+
+00:00:22.064 --> 00:00:24.627 line:80%
+Every sample is a row, so tell it that too.
+
+00:00:26.089 --> 00:00:29.973 line:80%
+15 percent of the samples are for validation and 15 for the test.
+
+00:00:30.003 --> 00:00:32.141 line:80%
+The network never learns from those.
+
+00:00:32.171 --> 00:00:37.199 line:80%
+The seed starts the random numbers, so with zero you'll get the same result as I do.
+
+00:00:37.679 --> 00:00:39.644 line:80%
+Ten neurons are a fair start.
+
+00:00:39.674 --> 00:00:43.980 line:80%
+A neuron adds up its inputs and bends the sum into a soft step,
+
+00:00:44.010 --> 00:00:47.696 line:80%
+and the network mixes ten such steps into one voltage.
+
+00:00:47.726 --> 00:00:48.109 line:80%
+Train.
+
+00:00:49.505 --> 00:00:52.564 line:80%
+One pass through the training samples is an epoch.
+
+00:00:52.594 --> 00:00:54.541 line:80%
+The error falls for a long time.
+
+00:00:54.571 --> 00:00:58.309 line:80%
+Six times in a row validation got no better than at epoch 56,
+
+00:00:58.339 --> 00:01:01.522 line:80%
+so the training stopped and went back to that point.
+
+00:01:02.002 --> 00:01:05.204 line:80%
+The test samples are new to the network.
+
+00:01:05.234 --> 00:01:07.951 line:80%
+Their mean squared error is 0.001.
+
+00:01:07.981 --> 00:01:13.366 line:80%
+Take the root, and a typical miss is 0.03 volts on a battery of 24.
+
+00:01:13.846 --> 00:01:17.588 line:80%
+Export it and ask.
+
+00:01:17.618 --> 00:01:22.111 line:80%
+At 3 amps, 5 amp hours used and 20 degrees, it says 23.96 volts.
+
+00:01:22.141 --> 00:01:24.585 line:80%
+The weights are all it has learned,
+
+00:01:24.615 --> 00:01:28.049 line:80%
+so save them together with the number of neurons.

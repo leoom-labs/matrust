@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.850 line:80%
+A life test of the rover's motor left us two numbers:
+
+00:00:06.880 --> 00:00:10.146 line:80%
+a scale of 2378 hours and a shape of 3.1.
+
+00:00:10.176 --> 00:00:13.200 line:80%
+What do they say about the next motor?
+
+00:00:14.191 --> 00:00:18.371 line:80%
+Ctrl+K and "probability" open an app that draws any distribution.
+
+00:00:18.401 --> 00:00:21.933 line:80%
+We scroll down the list of families and choose Weibull,
+
+00:00:21.963 --> 00:00:23.941 line:80%
+the one that suited our motors.
+
+00:00:25.317 --> 00:00:31.032 line:80%
+A is the scale in hours, so our 2378 goes in there, and B is the shape.
+
+00:00:31.062 --> 00:00:34.106 line:80%
+The curve changes as soon as you type.
+
+00:00:34.136 --> 00:00:37.747 line:80%
+Most motors fail somewhere around 2000 hours.
+
+00:00:38.227 --> 00:00:42.206 line:80%
+Now drag the shape down to about one, and the hump is gone.
+
+00:00:42.236 --> 00:00:46.011 line:80%
+These motors fail by chance, no matter how old they are.
+
+00:00:46.041 --> 00:00:47.777 line:80%
+Back at 3.1 they wear out.
+
+00:00:48.677 --> 00:00:53.354 line:80%
+Switch to cdf, the share of all motors that has failed so far.
+
+00:00:53.384 --> 00:00:58.667 line:80%
+At 1000 hours that's 6.5 percent, so more than 93 percent live longer.
+
+00:00:59.188 --> 00:01:01.761 line:80%
+When have 10 percent failed?
+
+00:01:01.791 --> 00:01:06.338 line:80%
+Type 0.1 as the probability, and the answer is about 1160 hours.
+
+00:01:06.368 --> 00:01:11.558 line:80%
+If one failure in ten is too much for you, change the motors before that.

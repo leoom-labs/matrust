@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.073 line:80%
+No radio signal arrives as clean as we built it.
+
+00:00:06.103 --> 00:00:09.846 line:80%
+Our waveform is still in waveform.mat, 1024 samples,
+
+00:00:09.876 --> 00:00:12.241 line:80%
+and each one is a complex number.
+
+00:00:12.271 --> 00:00:17.610 line:80%
+We damage it now, one fault at a time, and learn what each one looks like.
+
+00:00:18.090 --> 00:00:21.203 line:80%
+The app shows the same 16 points as before.
+
+00:00:21.233 --> 00:00:24.200 line:80%
+The faults wait below, under Impairments.
+
+00:00:24.907 --> 00:00:29.095 line:80%
+AWGN adds noise, here 20 decibels below the signal,
+
+00:00:29.125 --> 00:00:31.578 line:80%
+so it has a hundredth of the power.
+
+00:00:31.608 --> 00:00:33.990 line:80%
+Every point becomes a small cloud.
+
+00:00:34.020 --> 00:00:37.537 line:80%
+When two clouds touch, the receiver mixes them up.
+
+00:00:38.017 --> 00:00:41.438 line:80%
+We switch the noise off and try something else.
+
+00:00:41.468 --> 00:00:44.957 line:80%
+The receiver listens 200 hertz beside the right frequency,
+
+00:00:44.987 --> 00:00:46.837 line:80%
+and the points turn into rings.
+
+00:00:48.415 --> 00:00:52.102 line:80%
+A radio sends two halves, I and Q, and they should match.
+
+00:00:52.132 --> 00:00:57.101 line:80%
+We make one half 3 decibels stronger, and turn the other by 10 degrees,
+
+00:00:57.131 --> 00:01:00.907 line:80%
+like a cheap mixer would do.
+
+00:01:00.937 --> 00:01:04.103 line:80%
+Now the square is wide, and it leans to one side.
+
+00:01:04.583 --> 00:01:08.591 line:80%
+So clouds mean noise, rings mean a wrong frequency,
+
+00:01:08.621 --> 00:01:12.186 line:80%
+and a leaning square means that I and Q don't match.

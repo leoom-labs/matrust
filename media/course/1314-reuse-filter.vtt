@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.623 --> 00:00:07.177 line:80%
+Each log of the rover needs the same cleaning: a notch against the mains hum,
+
+00:00:07.207 --> 00:00:09.082 line:80%
+and a lowpass against the noise.
+
+00:00:09.112 --> 00:00:14.083 line:80%
+Clicking that together again every time is slow, and one day a number will be wrong.
+
+00:00:14.563 --> 00:00:17.712 line:80%
+Export puts the coefficients into the workspace.
+
+00:00:17.742 --> 00:00:21.721 line:80%
+That's fine for a quick try, but they're gone when you close the program,
+
+00:00:21.751 --> 00:00:23.807 line:80%
+and nobody can see how they were made.
+
+00:00:24.558 --> 00:00:26.995 line:80%
+Copy script writes the design down as code.
+
+00:00:27.025 --> 00:00:30.520 line:80%
+Pasted into a new script, all the limits are there,
+
+00:00:30.550 --> 00:00:33.388 line:80%
+so you can change a number later and run it again.
+
+00:00:33.868 --> 00:00:36.655 line:80%
+For daily work I'd rather have one function.
+
+00:00:36.685 --> 00:00:39.408 line:80%
+Its name and a help text are there already.
+
+00:00:39.438 --> 00:00:41.265 line:80%
+First it loads the two files.
+
+00:00:41.295 --> 00:00:46.578 line:80%
+Both hold a b and an a, so each file gets its own name, and nothing is overwritten.
+
+00:00:47.658 --> 00:00:52.886 line:80%
+Then the notch runs over the signal, and the lowpass runs over the result.
+
+00:00:52.916 --> 00:00:54.309 line:80%
+Save it, and it's ready.
+
+00:00:55.224 --> 00:01:01.102 line:80%
+Before I trust a function, I give it something I know: tones at 33, 50 and 180 Hz,
+
+00:01:01.132 --> 00:01:02.471 line:80%
+all equally strong.
+
+00:01:02.501 --> 00:01:07.178 line:80%
+One call cleans them, and the spectrum shows what's left.
+
+00:01:07.208 --> 00:01:09.484 line:80%
+Blue is before, orange is after.
+
+00:01:10.406 --> 00:01:14.885 line:80%
+At 33 Hz, where the motor is, the tone is still there in full.
+
+00:01:14.915 --> 00:01:19.394 line:80%
+Of the hum at 50, almost nothing is left, and the 180 is gone.
+
+00:01:19.424 --> 00:01:22.376 line:80%
+From now on, one line cleans a whole log.
