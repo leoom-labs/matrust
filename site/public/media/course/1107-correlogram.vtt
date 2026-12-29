@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.385 line:80%
+The rover's energy goes up and down, and this is its change from day to day.
+
+00:00:07.415 --> 00:00:11.170 line:80%
+If it went up yesterday, does that say anything about today?
+
+00:00:11.650 --> 00:00:12.800 line:80%
+Ask for 20 lags.
+
+00:00:12.830 --> 00:00:14.865 line:80%
+A lag is a distance in days.
+
+00:00:14.895 --> 00:00:20.256 line:80%
+Update the diagnostics, and we get two pictures called correlograms.
+
+00:00:20.736 --> 00:00:24.542 line:80%
+The ACF compares every day with an earlier one.
+
+00:00:24.572 --> 00:00:29.766 line:80%
+One day apart the value is 0.59, so a rise often follows a rise.
+
+00:00:29.796 --> 00:00:31.806 line:80%
+After that it fades away.
+
+00:00:32.286 --> 00:00:36.107 line:80%
+The dashed lines show how large a value can get by chance alone.
+
+00:00:36.137 --> 00:00:39.356 line:80%
+Whatever stays between them, I don't build a model on.
+
+00:00:39.836 --> 00:00:44.347 line:80%
+Day three is like day one partly because both are like day two.
+
+00:00:44.377 --> 00:00:46.077 line:80%
+The PACF takes that out.
+
+00:00:46.107 --> 00:00:50.186 line:80%
+Lag 1 stands out, and from lag 2 on nothing new is added.
+
+00:00:50.666 --> 00:00:53.979 line:80%
+The ACF fades and the PACF stops after one lag.
+
+00:00:54.009 --> 00:00:56.966 line:80%
+That's an autoregressive model of order 1,
+
+00:00:56.996 --> 00:01:01.376 line:80%
+so today's change depends on yesterday's change and on chance.
+
+00:01:01.856 --> 00:01:04.331 line:80%
+Look at the energy itself for comparison.
+
+00:01:04.361 --> 00:01:06.347 line:80%
+Its ACF stays high for many days.
+
+00:01:06.377 --> 00:01:10.746 line:80%
+When you see that, take a difference first and read the lags afterwards.

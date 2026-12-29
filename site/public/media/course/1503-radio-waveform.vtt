@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.725 line:80%
+QAM 16 fits the rover's radio, so now we build the signal itself.
+
+00:00:06.755 --> 00:00:11.405 line:80%
+These are the numbers we chose for the link.
+
+00:00:11.435 --> 00:00:15.921 line:80%
+An app turns them into a waveform, the signal that goes to the antenna.
+
+00:00:16.401 --> 00:00:22.124 line:80%
+In Wireless Waveform Generator we pick QAM, the same as in the last two lessons,
+
+00:00:22.154 --> 00:00:24.785 line:80%
+and order 16, as it stands in link.m.
+
+00:00:24.815 --> 00:00:27.661 line:80%
+256 symbols are enough for a first look.
+
+00:00:28.141 --> 00:00:33.081 line:80%
+Every symbol lasts for 4 samples, and the radio sends a million samples a second.
+
+00:00:33.561 --> 00:00:39.849 line:80%
+Generate waveform builds it from random bits, and we get 1024 samples.
+
+00:00:39.879 --> 00:00:42.871 line:80%
+That's 4 for each of the 256 symbols.
+
+00:00:43.351 --> 00:00:45.847 line:80%
+Constellation shows where the symbols sit.
+
+00:00:45.877 --> 00:00:48.974 line:80%
+There are 16 points, and each one stands for 4 bits.
+
+00:00:49.004 --> 00:00:52.341 line:80%
+Clean points like these are what the receiver hopes for.
+
+00:00:52.821 --> 00:00:55.012 line:80%
+Spectrum shows how wide the signal is.
+
+00:00:55.042 --> 00:01:00.377 line:80%
+Most of the power is in the middle, but these side lobes reach into other channels.
+
+00:01:00.407 --> 00:01:01.605 line:80%
+We repair that later.
+
+00:01:02.085 --> 00:01:09.021 line:80%
+Export sends it to the Workspace, and waveform.mat keeps it with all its settings.
+
+00:01:09.051 --> 00:01:10.135 line:80%
+There's our signal.

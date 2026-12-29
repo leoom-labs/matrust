@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00:02.622 --> 00:00:06.741 line:80%
+Three models name the ground under the rover from its shaking.
+
+00:00:06.771 --> 00:00:09.351 line:80%
+One of them gets all 300 samples right.
+
+00:00:09.381 --> 00:00:11.292 line:80%
+That's a score I don't trust.
+
+00:00:11.772 --> 00:00:12.987 line:80%
+The reason is here.
+
+00:00:13.017 --> 00:00:18.362 line:80%
+Resubstitution means that a model is tested on the same samples it was trained on.
+
+00:00:20.042 --> 00:00:24.281 line:80%
+Fine KNN copies the answer of the one sample that is most alike.
+
+00:00:24.311 --> 00:00:28.951 line:80%
+Ask it about a sample it already knows, and it finds that very sample.
+
+00:00:28.981 --> 00:00:30.952 line:80%
+So the answer has to be right.
+
+00:00:32.408 --> 00:00:35.861 line:80%
+So we switch to K-fold cross-validation.
+
+00:00:35.891 --> 00:00:40.607 line:80%
+With 5 folds, every sample is judged by a model that has never seen it.
+
+00:00:41.087 --> 00:00:48.193 line:80%
+Train all tests the three models again, and the 100 percent turn into 93.67.
+
+00:00:48.223 --> 00:00:51.117 line:80%
+The tree falls too, from 97 to 91.
+
+00:00:51.597 --> 00:00:54.674 line:80%
+Medium KNN asks ten neighbours instead of one.
+
+00:00:54.704 --> 00:00:59.267 line:80%
+It came last on its own samples, and now it's the best of the three.
+
+00:00:59.747 --> 00:01:03.755 line:80%
+A model that learns its samples by heart, noise and all, is overfitted.
+
+00:01:03.785 --> 00:01:06.427 line:80%
+You can tell by the gap between the two scores.
+
+00:01:06.457 --> 00:01:10.237 line:80%
+So look at the training score if you like, but choose by the folds.

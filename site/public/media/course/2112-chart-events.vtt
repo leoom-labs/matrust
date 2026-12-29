@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.594 line:80%
+Our rover drives to the plate, and there it stays.
+
+00:00:05.624 --> 00:00:12.206 line:80%
+But it should only wait three seconds for a photo, and then drive back to the start.
+
+00:00:12.736 --> 00:00:17.770 line:80%
+The first new state is called Back, and I put it below Stop.
+
+00:00:17.800 --> 00:00:20.572 line:80%
+The arrow to it says after three seconds.
+
+00:00:20.602 --> 00:00:23.716 line:80%
+That's an event, a moment the chart waits for.
+
+00:00:23.746 --> 00:00:26.039 line:80%
+The clock starts when Stop begins.
+
+00:00:27.629 --> 00:00:31.964 line:80%
+When Back begins, its entry action sets the wish to minus 0.5.
+
+00:00:31.994 --> 00:00:35.132 line:80%
+Minus means backwards, and only half as fast,
+
+00:00:35.162 --> 00:00:38.299 line:80%
+because the rover can't see what's behind it.
+
+00:00:38.779 --> 00:00:40.576 line:80%
+The last state is called Home.
+
+00:00:40.606 --> 00:00:44.695 line:80%
+There the wish is zero again, because the rover is back.
+
+00:00:44.725 --> 00:00:49.017 line:80%
+The arrow to it waits until more than 3.9 metres are left to the plate.
+
+00:00:49.047 --> 00:00:52.000 line:80%
+Ten centimetres before the start is close enough.
+
+00:00:53.039 --> 00:00:57.414 line:80%
+I press Apply, go back to the model, and run the whole trip once.
+
+00:00:57.444 --> 00:00:59.808 line:80%
+The scope shows the speed.
+
+00:00:59.838 --> 00:01:05.221 line:80%
+The rover drives, it waits for three seconds, it drives back and stops.
+
+00:01:05.751 --> 00:01:06.741 line:80%
+Below is the way.
+
+00:01:06.771 --> 00:01:10.761 line:80%
+It goes up to the plate, stays there for the photo, and comes back,
+
+00:01:10.791 --> 00:01:12.861 line:80%
+almost to the point where it began.
+
+00:01:14.394 --> 00:01:18.225 line:80%
+I save the model as rover, because that's what it is now.
+
+00:01:18.255 --> 00:01:20.957 line:80%
+It began with one motor.
+
+00:01:20.987 --> 00:01:26.511 line:80%
+Now it drives, waits, comes home and cools its motor, and nobody touches a button.

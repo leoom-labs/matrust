@@ -10,6 +10,7 @@
 /research/performance/*.log
 *.svg
 !tests/fixtures/svg_ordinary_795.svg
+!/training/**/*.svg
 
 # Reproducible build products and large generated benchmark payloads.
 *.exe

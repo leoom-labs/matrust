@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.622 --> 00:00:05.682 line:80%
+The plot of the rover's long drive goes into a report.
+
+00:00:05.712 --> 00:00:08.372 line:80%
+But the title doesn't say which drive that was,
+
+00:00:08.402 --> 00:00:12.492 line:80%
+and the battery curve falls through its whole panel, as if it ran empty.
+
+00:00:12.972 --> 00:00:14.308 line:80%
+We fix that by hand.
+
+00:00:14.338 --> 00:00:16.973 line:80%
+Click the name of a tile, not the plot,
+
+00:00:17.003 --> 00:00:20.047 line:80%
+and an orange frame shows what you'll change.
+
+00:00:20.077 --> 00:00:21.482 line:80%
+Then open Properties.
+
+00:00:22.705 --> 00:00:27.155 line:80%
+Here's the title, and we add the date.
+
+00:00:27.185 --> 00:00:30.817 line:80%
+Nothing happens in the figure until you press Apply changes.
+
+00:00:32.301 --> 00:00:33.848 line:80%
+The battery is next.
+
+00:00:33.878 --> 00:00:40.555 line:80%
+Choose tile 3, open Properties again, and turn off the automatic limits.
+
+00:00:40.585 --> 00:00:45.363 line:80%
+It's a 24 V battery, so the axis starts at 24 and ends at 26.
+
+00:00:45.893 --> 00:00:49.585 line:80%
+The line itself is on the Series page.
+
+00:00:49.615 --> 00:00:55.811 line:80%
+Tick Custom line width, and give it 3 points, so that it shows on a bad print.
+
+00:00:55.841 --> 00:00:57.069 line:80%
+Then we apply both.
+
+00:00:59.425 --> 00:01:04.649 line:80%
+The panel runs from 24 to 26 V now, and the battery stays well above the bottom.
+
+00:01:04.679 --> 00:01:06.685 line:80%
+The title has its date as well.
+
+00:01:07.648 --> 00:01:14.073 line:80%
+Undo takes back everything from the last Apply, here the limits and the line.
+
+00:01:14.103 --> 00:01:15.597 line:80%
+Redo brings both back.
+
+00:01:17.681 --> 00:01:21.006 line:80%
+The star behind the name means that the figure isn't saved.
+
+00:01:21.036 --> 00:01:25.727 line:80%
+The script doesn't know our changes, so if you run it again, it draws the old plot.
+
+00:01:25.757 --> 00:01:27.491 line:80%
+Save the figure, and they stay.

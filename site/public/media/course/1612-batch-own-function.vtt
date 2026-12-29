@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.622 --> 00:00:05.597 line:80%
+That's the question this project started with.
+
+00:00:05.627 --> 00:00:08.798 line:80%
+Our function find_bolts answers it for one photo.
+
+00:00:08.828 --> 00:00:10.692 line:80%
+Now it gets the whole folder.
+
+00:00:11.222 --> 00:00:17.798 line:80%
+Pick Function by name, and type the name of ours, find_bolts.
+
+00:00:17.828 --> 00:00:21.962 line:80%
+It returns an image and a struct, a small set of named values.
+
+00:00:22.825 --> 00:00:25.529 line:80%
+Press Run all, the button above the list.
+
+00:00:25.559 --> 00:00:30.799 line:80%
+Every photo goes through our function, and its line changes from pending to ok.
+
+00:00:30.829 --> 00:00:33.267 line:80%
+The whole folder takes a few seconds.
+
+00:00:33.297 --> 00:00:36.135 line:80%
+Twelve photos are ok, but one has an error.
+
+00:00:36.615 --> 00:00:41.456 line:80%
+Photo thirteen is an empty file, because the power went while it was saved.
+
+00:00:41.486 --> 00:00:44.474 line:80%
+The program reports that, and finishes all the others.
+
+00:00:44.954 --> 00:00:47.494 line:80%
+Every good photo has a row with its bolts.
+
+00:00:47.524 --> 00:00:49.574 line:80%
+Export the table to the Workspace.
+
+00:00:52.710 --> 00:00:56.290 line:80%
+Which rows have fewer than twelve?
+
+00:00:56.320 --> 00:00:58.150 line:80%
+Plates 3, 5, 8, 9 and 12.
+
+00:00:58.180 --> 00:01:01.499 line:80%
+Let's look at number nine in the table first.
+
+00:01:01.529 --> 00:01:06.410 line:80%
+That plate is another type with only four bolts, so it's complete.
+
+00:01:06.890 --> 00:01:12.618 line:80%
+Four plates are incomplete, and the counts go into the project.
+
+00:01:12.648 --> 00:01:16.070 line:80%
+Look at those four photos yourself before you order any bolts.

@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:06.038 line:80%
+Our rover's motor turns the wheel through a gearbox.
+
+00:00:06.068 --> 00:00:10.280 line:80%
+Somebody has already built a model of it and sends me two files.
+
+00:00:10.310 --> 00:00:12.931 line:80%
+They end in slx, the format of Simulink.
+
+00:00:13.411 --> 00:00:15.806 line:80%
+The button Open takes this format too.
+
+00:00:15.836 --> 00:00:18.550 line:80%
+I pick the first of the two files, gearbox.
+
+00:00:18.580 --> 00:00:23.995 line:80%
+All five blocks are there, and so are the four lines between them.
+
+00:00:24.475 --> 00:00:27.708 line:80%
+Before I trust it, I look into the dialogs.
+
+00:00:27.738 --> 00:00:31.654 line:80%
+The gear multiplies by 0.1, so ten turns become one.
+
+00:00:31.684 --> 00:00:34.537 line:80%
+And the worn teeth have a play of 0.4.
+
+00:00:34.567 --> 00:00:37.345 line:80%
+That's a small gap between two teeth.
+
+00:00:37.875 --> 00:00:42.855 line:80%
+I run it for eight seconds and open the scope.
+
+00:00:42.885 --> 00:00:47.282 line:80%
+Whenever the motor turns back, the wheel stands still for 0.3 seconds.
+
+00:00:47.312 --> 00:00:49.686 line:80%
+In that time, the teeth cross the gap.
+
+00:00:51.366 --> 00:00:54.168 line:80%
+It works, so I save it as gearbox once more.
+
+00:00:54.198 --> 00:00:58.159 line:80%
+This time it ends in mrsim, that's the format of this program.
+
+00:00:58.189 --> 00:01:04.488 line:80%
+From now on I work with this copy, and the file from outside stays as it was.
+
+00:01:04.968 --> 00:01:11.964 line:80%
+In the second file, the gearbox has a shaft as well, and this one doesn't open.
+
+00:01:11.994 --> 00:01:15.564 line:80%
+The message names the block, Shaft, and where it comes from.
+
+00:01:16.044 --> 00:01:17.441 line:80%
+Shaft belongs to Simscape.
+
+00:01:17.471 --> 00:01:20.569 line:80%
+Those are physical blocks that this program doesn't have.
+
+00:01:20.599 --> 00:01:22.271 line:80%
+Ask for a version without them,
+
+00:01:22.301 --> 00:01:25.454 line:80%
+or build that part yourself from a gain and an integrator.

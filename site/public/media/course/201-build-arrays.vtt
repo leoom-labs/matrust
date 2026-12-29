@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:08.529 line:80%
+Before its first test drive, the rover needs a plan: one speed for every 2 seconds.
+
+00:00:08.559 --> 00:00:13.109 line:80%
+Write the start, the step and the end, with colons between them.
+
+00:00:13.139 --> 00:00:17.760 line:80%
+That makes 19 moments, the first at 0 and the last at 36 seconds.
+
+00:00:18.240 --> 00:00:20.970 line:80%
+The rover shouldn't jerk when it starts.
+
+00:00:21.000 --> 00:00:26.282 line:80%
+linspace goes from 0 to 0.7 metres per second, in five values with even gaps.
+
+00:00:26.312 --> 00:00:28.627 line:80%
+With the colon you choose the gap.
+
+00:00:28.657 --> 00:00:31.180 line:80%
+Here you choose the number of values.
+
+00:00:31.660 --> 00:00:36.462 line:80%
+Then it drives at a steady speed, so we take four ones, times 0.7.
+
+00:00:36.492 --> 00:00:38.878 line:80%
+At the plate it stands and looks.
+
+00:00:38.908 --> 00:00:40.195 line:80%
+That's five zeros.
+
+00:00:40.225 --> 00:00:42.318 line:80%
+The 1 in front means one row.
+
+00:00:42.348 --> 00:00:45.320 line:80%
+Leave it out, and you get a whole square.
+
+00:00:46.052 --> 00:00:48.239 line:80%
+Square brackets join the pieces.
+
+00:00:48.269 --> 00:00:51.218 line:80%
+The way down is the way up, flipped around.
+
+00:00:51.248 --> 00:00:52.742 line:80%
+Now look at the sizes.
+
+00:00:52.772 --> 00:00:57.522 line:80%
+Time and speed must have the same number of values, and both have 19.
+
+00:00:58.002 --> 00:00:59.923 line:80%
+Ctrl+N opens a new script.
+
+00:00:59.953 --> 00:01:05.553 line:80%
+It gets the same lines, and one more that puts time and speed side by side,
+
+00:01:05.583 --> 00:01:06.679 line:80%
+in two columns.
+
+00:01:06.709 --> 00:01:07.879 line:80%
+Ctrl+S saves it.
+
+00:01:07.909 --> 00:01:11.737 line:80%
+The name is plan.m, and now it's on the tab.
+
+00:01:12.357 --> 00:01:15.203 line:80%
+F5 runs it, and there's the first test drive.
+
+00:01:15.233 --> 00:01:19.485 line:80%
+It takes 8 seconds to speed up, drives on at 0.7 metres per second,
+
+00:01:19.515 --> 00:01:23.127 line:80%
+and stands in front of the plate for the last 10 seconds.

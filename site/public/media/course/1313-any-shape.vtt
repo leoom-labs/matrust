@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.863 line:80%
+The rover's shaking sensor doesn't treat all tones alike.
+
+00:00:06.893 --> 00:00:11.586 line:80%
+Low ones come through in full, but at 500 Hz only 38 % is left.
+
+00:00:11.616 --> 00:00:13.610 line:80%
+A filter can lift that end.
+
+00:00:14.090 --> 00:00:19.703 line:80%
+We need one divided by the sensor's curve, at six frequencies from 0 to 500 Hz.
+
+00:00:19.733 --> 00:00:25.560 line:80%
+So the filter leaves low tones alone and makes the highest ones 2.64 times larger.
+
+00:00:26.040 --> 00:00:30.453 line:80%
+No standard shape fits that, but Arbitrary magnitude, further down,
+
+00:00:30.483 --> 00:00:32.310 line:80%
+takes any curve you give it.
+
+00:00:32.840 --> 00:00:35.544 line:80%
+The frequencies are already the ones we want.
+
+00:00:35.574 --> 00:00:37.670 line:80%
+The amplitudes are our six numbers.
+
+00:00:40.003 --> 00:00:42.824 line:80%
+Between our points the curve dips by 3 dB.
+
+00:00:42.854 --> 00:00:47.489 line:80%
+Least-squares follows the line much better, so I switch to it.
+
+00:00:48.019 --> 00:00:50.973 line:80%
+Most of the rover's shaking lies below 100 Hz.
+
+00:00:51.003 --> 00:00:54.931 line:80%
+With weights, that part counts ten times as much as the rest.
+
+00:00:54.961 --> 00:00:58.889 line:80%
+Now the filter is almost flat there and then climbs steadily.
+
+00:00:59.369 --> 00:01:02.046 line:80%
+We export b and a to the workspace.
+
+00:01:02.076 --> 00:01:09.033 line:80%
+Sensor times filter is what comes out, so let's draw that.
+
+00:01:09.063 --> 00:01:11.431 line:80%
+The sensor alone drops to 0.38.
+
+00:01:11.461 --> 00:01:14.139 line:80%
+Together they stay within 5 % of 1.
+
+00:01:14.891 --> 00:01:20.403 line:80%
+The coefficients go into a file, for every log of this sensor.
+
+00:01:20.433 --> 00:01:25.512 line:80%
+One warning: the filter lifts the noise as well, so correct only as far as you need.

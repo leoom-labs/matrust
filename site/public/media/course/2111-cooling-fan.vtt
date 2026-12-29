@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.298 line:80%
+Uphill, our motor reached 62 degrees after an hour.
+
+00:00:06.328 --> 00:00:10.443 line:80%
+Now its heat is one block with a second input, for a fan.
+
+00:00:10.473 --> 00:00:12.770 line:80%
+A small chart switches that fan.
+
+00:00:14.450 --> 00:00:18.678 line:80%
+It has two states, Off and On, and it starts in Off.
+
+00:00:18.708 --> 00:00:24.000 line:80%
+Above 55 degrees it goes to On, and below 55 it goes back to Off.
+
+00:00:24.480 --> 00:00:30.013 line:80%
+I run the model for one hour uphill, and look only at the signal of the fan.
+
+00:00:30.043 --> 00:00:35.429 line:80%
+After almost 28 minutes, the fan begins to switch on and off all the time,
+
+00:00:35.459 --> 00:00:37.112 line:80%
+253 times in this hour.
+
+00:00:37.142 --> 00:00:38.430 line:80%
+No fan likes that.
+
+00:00:38.910 --> 00:00:43.116 line:80%
+So the way back gets a limit of its own, 45 degrees instead of 55.
+
+00:00:43.146 --> 00:00:48.380 line:80%
+That's called hysteresis, and it's the same idea as the relay in the last chapter.
+
+00:00:48.860 --> 00:00:53.291 line:80%
+I press Apply, and run the same hour again.
+
+00:00:53.321 --> 00:00:57.615 line:80%
+Now the fan runs only twice, for about four minutes each time.
+
+00:00:57.645 --> 00:01:00.823 line:80%
+And the motor stays between 45 and 55 degrees.
+
+00:01:02.495 --> 00:01:05.376 line:80%
+The chart works alone, so it may go into the rover.
+
+00:01:05.406 --> 00:01:09.657 line:80%
+One command copies it into the model modes, with its states and its arrows.
+
+00:01:09.687 --> 00:01:14.697 line:80%
+There, the temperature goes in, and the signal for the fan comes out.
+
+00:01:17.951 --> 00:01:21.986 line:80%
+One chart decides where to drive, the other one keeps the motor cool.
+
+00:01:22.016 --> 00:01:25.521 line:80%
+Each knows only its own job, so you can test each one alone.

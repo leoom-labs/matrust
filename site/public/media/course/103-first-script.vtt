@@ -1,0 +1,79 @@
+WEBVTT
+
+00:00:02.623 --> 00:00:05.530 line:80%
+We'll need the rover's numbers again and again.
+
+00:00:05.561 --> 00:00:08.656 line:80%
+Nobody wants to type them at the prompt every day.
+
+00:00:08.686 --> 00:00:11.718 line:80%
+They belong in a script, a file full of commands.
+
+00:00:11.748 --> 00:00:13.843 line:80%
+New script gives us an empty page.
+
+00:00:14.590 --> 00:00:16.450 line:80%
+The rover weighs 30 kilograms.
+
+00:00:16.480 --> 00:00:20.356 line:80%
+The text after the percent sign is a comment, for people only.
+
+00:00:20.386 --> 00:00:21.679 line:80%
+I put the unit there.
+
+00:00:21.709 --> 00:00:24.010 line:80%
+The other numbers go in the same way.
+
+00:00:26.104 --> 00:00:28.398 line:80%
+Now the script can work with these names.
+
+00:00:28.428 --> 00:00:31.402 line:80%
+The gain says how fast the rover gets for every volt.
+
+00:00:31.432 --> 00:00:37.436 line:80%
+Multiply it by the battery, without a semicolon, because we want to see that answer.
+
+00:00:37.916 --> 00:00:40.720 line:80%
+F5 runs every line, from top to bottom.
+
+00:00:40.750 --> 00:00:43.481 line:80%
+The answer appears in the main window.
+
+00:00:43.511 --> 00:00:46.896 line:80%
+It's the same 1.25 metres per second as before.
+
+00:00:47.650 --> 00:00:49.174 line:80%
+Now save it with Ctrl+S.
+
+00:00:49.204 --> 00:00:50.921 line:80%
+Type the ending too, dot m.
+
+00:00:50.951 --> 00:00:54.222 line:80%
+Without it, the file gets the program's own ending,
+
+00:00:54.252 --> 00:00:57.070 line:80%
+and other people may not be able to open it.
+
+00:00:57.550 --> 00:01:01.350 line:80%
+Let's add a picture of the speed.
+
+00:01:01.380 --> 00:01:05.081 line:80%
+We don't need the whole script to test these new lines.
+
+00:01:05.111 --> 00:01:06.561 line:80%
+Select them, and press F9.
+
+00:01:07.041 --> 00:01:09.713 line:80%
+There's our curve, a straight line.
+
+00:01:09.743 --> 00:01:13.341 line:80%
+It ends at 24 volts and 1.25 metres per second.
+
+00:01:13.821 --> 00:01:16.878 line:80%
+Save once more, and the file is up to date.
+
+00:01:16.908 --> 00:01:20.873 line:80%
+From now on, the word "rover" at the prompt runs the whole script.
+
+00:01:20.903 --> 00:01:23.476 line:80%
+And all the numbers are back, ready to use.

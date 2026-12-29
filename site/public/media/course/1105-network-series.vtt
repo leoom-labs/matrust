@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.902 line:80%
+The rover's motor gets warm when it works and cools down in the breaks.
+
+00:00:06.932 --> 00:00:10.911 line:80%
+This log has its temperature for every minute of a ten hour shift.
+
+00:00:10.941 --> 00:00:13.280 line:80%
+What will it do in the next 20 minutes?
+
+00:00:13.760 --> 00:00:16.373 line:80%
+In Neural Net Time Series, choose NAR.
+
+00:00:16.403 --> 00:00:20.407 line:80%
+That's a network that predicts a series from its own past.
+
+00:00:20.437 --> 00:00:25.110 line:80%
+The response is the temperature, and every minute is a row.
+
+00:00:27.561 --> 00:00:30.938 line:80%
+Two delays mean that it sees the last two minutes.
+
+00:00:30.968 --> 00:00:35.982 line:80%
+So it knows how warm the motor is, and if it's warming up or cooling down.
+
+00:00:36.012 --> 00:00:36.391 line:80%
+Train.
+
+00:00:39.865 --> 00:00:44.070 line:80%
+In open loop it gets the real temperatures and predicts one minute ahead.
+
+00:00:44.100 --> 00:00:46.390 line:80%
+The two curves lie on top of each other,
+
+00:00:46.420 --> 00:00:49.175 line:80%
+and the root of the test error is half a degree.
+
+00:00:49.655 --> 00:00:52.283 line:80%
+The errors jump to two degrees at some points.
+
+00:00:52.313 --> 00:00:54.536 line:80%
+That's where the motor starts or stops,
+
+00:00:54.566 --> 00:00:57.195 line:80%
+and the past can't tell when that will happen.
+
+00:00:58.767 --> 00:01:00.746 line:80%
+The prediction closes the loop.
+
+00:01:00.776 --> 00:01:04.505 line:80%
+Every value it predicts becomes an input for the next one.
+
+00:01:04.535 --> 00:01:08.847 line:80%
+It climbs to 51 degrees in seven minutes, then it cools down again,
+
+00:01:08.877 --> 00:01:10.467 line:80%
+as the motor did all day.
+
+00:01:10.947 --> 00:01:14.179 line:80%
+A small error goes back in and grows with every step.
+
+00:01:14.209 --> 00:01:18.917 line:80%
+So trust the first minutes most, and predict again when new readings come in.

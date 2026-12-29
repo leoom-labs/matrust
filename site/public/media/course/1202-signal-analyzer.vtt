@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.622 --> 00:00:05.819 line:80%
+The rover shakes for ten seconds in this log.
+
+00:00:05.849 --> 00:00:09.262 line:80%
+When is it worst, and which tones are behind it?
+
+00:00:09.292 --> 00:00:11.629 line:80%
+The Signal Analyzer answers both.
+
+00:00:11.659 --> 00:00:13.852 line:80%
+Press Ctrl+K and type "signal".
+
+00:00:14.382 --> 00:00:17.208 line:80%
+The app lists every signal in the workspace.
+
+00:00:17.238 --> 00:00:18.570 line:80%
+Ours is called shake.
+
+00:00:18.600 --> 00:00:20.842 line:80%
+It has a tick, so it's in the plot.
+
+00:00:21.322 --> 00:00:26.141 line:80%
+The app can't know how often the sensor measured, so it assumes once a second.
+
+00:00:26.171 --> 00:00:30.782 line:80%
+Type 1000 here, and the log is ten seconds long, as it should be.
+
+00:00:31.262 --> 00:00:34.366 line:80%
+Between six and eight seconds the curve gets taller.
+
+00:00:34.396 --> 00:00:36.898 line:80%
+That's where the rover drives over gravel.
+
+00:00:36.928 --> 00:00:39.969 line:80%
+Drag the two dashed cursors to both ends,
+
+00:00:39.999 --> 00:00:42.682 line:80%
+and the line above the plot says two seconds.
+
+00:00:43.162 --> 00:00:44.482 line:80%
+Now click Spectrum.
+
+00:00:44.512 --> 00:00:47.964 line:80%
+The app marks the highest peak for you, at 33 Hz.
+
+00:00:47.994 --> 00:00:49.171 line:80%
+That's the motor.
+
+00:00:49.201 --> 00:00:52.582 line:80%
+The second one is the hum from the mains, at 50.
+
+00:00:53.062 --> 00:00:54.795 line:80%
+The scale is in decibels.
+
+00:00:54.825 --> 00:00:59.732 line:80%
+Ten less means a tenth of the power, so even weak tones get some room.
+
+00:00:59.762 --> 00:01:02.553 line:80%
+This one at 180 Hz comes from a bearing.
+
+00:01:02.583 --> 00:01:05.162 line:80%
+The rough line below it all is noise.
+
+00:01:05.642 --> 00:01:09.316 line:80%
+The panel on the right has the exact peak, and how strong it is.
+
+00:01:09.346 --> 00:01:13.772 line:80%
+When a log is new to me, I look at the time first and at the spectrum second.

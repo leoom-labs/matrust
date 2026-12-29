@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.057 line:80%
+The rover may get a better motor.
+
+00:00:05.087 --> 00:00:07.748 line:80%
+Its life test stopped at 2400 hours,
+
+00:00:07.778 --> 00:00:11.560 line:80%
+and by then 21 of the 60 motors were still running.
+
+00:00:12.822 --> 00:00:16.445 line:80%
+Here every motor counts as failed at its last hour.
+
+00:00:16.475 --> 00:00:19.812 line:80%
+That's why the blue line falls to zero at 2400.
+
+00:00:20.292 --> 00:00:26.061 line:80%
+At 2400 hours the fit says 17 percent: that many motors live longer.
+
+00:00:26.091 --> 00:00:29.472 line:80%
+But 21 of 60 did, and that's 35 percent.
+
+00:00:29.952 --> 00:00:31.988 line:80%
+The answer is called censoring.
+
+00:00:32.018 --> 00:00:36.186 line:80%
+We pick stillRunning, a list with a 1 for each of these motors.
+
+00:00:36.216 --> 00:00:39.052 line:80%
+It says: this one lived at least this long.
+
+00:00:39.954 --> 00:00:43.614 line:80%
+The line now ends at 36 percent, close to what we counted.
+
+00:00:45.395 --> 00:00:47.470 line:80%
+The scale is 2378 hours.
+
+00:00:47.500 --> 00:00:51.417 line:80%
+By then 63 percent of the motors have failed.
+
+00:00:51.447 --> 00:00:56.415 line:80%
+The shape is about 3.1, well above one, so they wear out.
+
+00:00:57.593 --> 00:01:01.055 line:80%
+Export puts the fit into the Workspace, under the name pd1,
+
+00:01:01.085 --> 00:01:02.534 line:80%
+with both numbers inside.
+
+00:01:02.564 --> 00:01:05.020 line:80%
+Save its scale and shape with the project.
+
+00:01:05.050 --> 00:01:06.973 line:80%
+And when you run a test yourself,
+
+00:01:07.003 --> 00:01:10.523 line:80%
+write down for every part if it failed or was still running.

@@ -1,0 +1,55 @@
+WEBVTT
+
+00:00:02.972 --> 00:00:05.826 line:80%
+Our range function gives the right answer now.
+
+00:00:05.856 --> 00:00:10.215 line:80%
+Later it will run hundreds of times, so let's see where its time goes.
+
+00:00:10.245 --> 00:00:13.072 line:80%
+On the Apps page, open the Profiler.
+
+00:00:14.736 --> 00:00:18.476 line:80%
+Type the call as in the Command Window and press "Run and Profile".
+
+00:00:19.302 --> 00:00:21.265 line:80%
+Every function has a row.
+
+00:00:21.295 --> 00:00:26.209 line:80%
+distance needs most of the time, though it's called only once.
+
+00:00:26.239 --> 00:00:28.442 line:80%
+But sum is called 720 times.
+
+00:00:28.922 --> 00:00:30.898 line:80%
+Click on distance.
+
+00:00:30.928 --> 00:00:35.856 line:80%
+Below, the time stands next to each line, and one line has nearly all of it.
+
+00:00:35.886 --> 00:00:39.704 line:80%
+For every reading, it adds up the whole way from the start.
+
+00:00:40.592 --> 00:00:42.570 line:80%
+These four lines aren't needed.
+
+00:00:42.600 --> 00:00:46.263 line:80%
+cumsum keeps a running total, and the result is the same.
+
+00:00:46.293 --> 00:00:46.782 line:80%
+Save it.
+
+00:00:48.722 --> 00:00:50.745 line:80%
+Run the Profiler once more.
+
+00:00:50.775 --> 00:00:54.624 line:80%
+distance has dropped down the list.
+
+00:00:54.654 --> 00:00:55.764 line:80%
+And the answer?
+
+00:00:55.794 --> 00:00:56.829 line:80%
+Still 13.2 km.
+
+00:00:56.859 --> 00:00:59.110 line:80%
+Check that after every change.

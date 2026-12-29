@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:05.778 line:80%
+On grass the rover needs more current than on concrete,
+
+00:00:05.808 --> 00:00:08.037 line:80%
+so it should know what it's driving on.
+
+00:00:08.067 --> 00:00:11.688 line:80%
+In this table every piece of a drive has a name for its ground,
+
+00:00:11.718 --> 00:00:14.121 line:80%
+and three numbers from the shaking sensor.
+
+00:00:14.601 --> 00:00:16.142 line:80%
+A name isn't a number.
+
+00:00:16.172 --> 00:00:21.356 line:80%
+For names we need a classifier, a model that picks one class from a list.
+
+00:00:21.386 --> 00:00:24.141 line:80%
+Press Ctrl+K and type "classification".
+
+00:00:25.048 --> 00:00:29.782 line:80%
+The response is what we want to predict, the ground.
+
+00:00:29.812 --> 00:00:34.525 line:80%
+As predictors we take only what the sensor gives us: how strong it shakes,
+
+00:00:34.555 --> 00:00:38.179 line:80%
+how much of that is above 100 Hz, and the strongest tone.
+
+00:00:39.859 --> 00:00:42.020 line:80%
+A tree is a good first classifier.
+
+00:00:42.050 --> 00:00:46.916 line:80%
+It asks one yes-or-no question after another, until only one ground is left.
+
+00:00:46.947 --> 00:00:51.596 line:80%
+Add model puts it into the list, and Train selected does the rest.
+
+00:00:52.076 --> 00:00:55.019 line:80%
+About 91 percent of the samples got the right name.
+
+00:00:55.049 --> 00:00:59.857 line:80%
+That's an honest number, because with 5 folds every sample is judged by a tree that
+
+00:00:59.887 --> 00:01:00.906 line:80%
+has never seen it.
+
+00:01:02.586 --> 00:01:07.009 line:80%
+The scatter plot has the strength of the shaking along the bottom and the share of
+
+00:01:07.039 --> 00:01:08.258 line:80%
+high tones up the side.
+
+00:01:08.288 --> 00:01:10.050 line:80%
+Concrete keeps to its own corner.
+
+00:01:10.080 --> 00:01:11.896 line:80%
+Grass and gravel touch each other.
+
+00:01:12.376 --> 00:01:14.533 line:80%
+A cross is a sample with the wrong name,
+
+00:01:14.563 --> 00:01:17.376 line:80%
+and nearly all of them sit where grass meets gravel.
+
+00:01:17.406 --> 00:01:18.906 line:80%
+That's the place to work on.

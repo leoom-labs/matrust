@@ -1,0 +1,55 @@
+WEBVTT
+
+00:00:02.623 --> 00:00:06.316 line:80%
+A tree names the ground under the rover from its shaking.
+
+00:00:06.346 --> 00:00:08.928 line:80%
+It's right in 91 percent of all samples.
+
+00:00:08.958 --> 00:00:11.083 line:80%
+But which grounds does it mix up?
+
+00:00:11.563 --> 00:00:13.410 line:80%
+The confusion matrix tells you.
+
+00:00:13.440 --> 00:00:17.465 line:80%
+Each row is the true ground, and each column is what the tree said.
+
+00:00:17.495 --> 00:00:21.703 line:80%
+So all the right answers stand on the diagonal, from corner to corner.
+
+00:00:22.183 --> 00:00:25.279 line:80%
+Concrete is almost clean, 99 out of 100.
+
+00:00:25.309 --> 00:00:31.453 line:80%
+But 15 pieces of gravel were taken for grass, and 9 pieces of grass for gravel.
+
+00:00:31.933 --> 00:00:36.284 line:80%
+Recall asks how much of the real gravel was found: 85 percent.
+
+00:00:36.314 --> 00:00:41.443 line:80%
+Precision asks how often it's true when the tree says gravel: 90 percent.
+
+00:00:41.923 --> 00:00:47.122 line:80%
+The tree also gives a score, and we decide from which score on we call it gravel.
+
+00:00:47.152 --> 00:00:49.963 line:80%
+The ROC curve goes through all these limits.
+
+00:00:49.993 --> 00:00:54.353 line:80%
+Up means more gravel is found, to the right means more false alarms.
+
+00:00:54.833 --> 00:00:57.270 line:80%
+Concrete goes straight into the corner.
+
+00:00:57.300 --> 00:00:59.483 line:80%
+Gravel and grass turn away earlier.
+
+00:00:59.513 --> 00:01:04.543 line:80%
+The area under a curve puts that into one number, and 1 is the best you can get.
+
+00:01:05.023 --> 00:01:09.175 line:80%
+If the rover has to slow down on gravel, missing it is the worse mistake.
+
+00:01:09.205 --> 00:01:13.873 line:80%
+Then choose a point higher up on this curve and live with a few more false alarms.

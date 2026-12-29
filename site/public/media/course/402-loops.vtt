@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:04.656 line:80%
+The long drive took two hours.
+
+00:00:04.686 --> 00:00:08.513 line:80%
+Its log holds the speed every ten seconds, 720 readings.
+
+00:00:08.543 --> 00:00:12.920 line:80%
+It doesn't say how far the rover went, but we can work that out.
+
+00:00:13.400 --> 00:00:17.943 line:80%
+Each reading is good for ten seconds, so speed times ten gives a few metres.
+
+00:00:17.973 --> 00:00:20.470 line:80%
+We add them up in a variable called total.
+
+00:00:20.500 --> 00:00:24.020 line:80%
+It starts at zero, or it would keep growing with every run.
+
+00:00:24.500 --> 00:00:27.745 line:80%
+"for" counts k from 1 to the number of readings.
+
+00:00:27.775 --> 00:00:31.703 line:80%
+The line inside runs once for every k, and adds one piece.
+
+00:00:31.733 --> 00:00:36.480 line:80%
+"end" closes the loop, and the last line turns metres into kilometres.
+
+00:00:36.960 --> 00:00:38.139 line:80%
+F5 runs the script.
+
+00:00:38.169 --> 00:00:42.340 line:80%
+There's the answer in kilometres, a bit less than four and a half.
+
+00:00:42.820 --> 00:00:45.966 line:80%
+Adding up is so common that there's a function for it.
+
+00:00:45.996 --> 00:00:49.142 line:80%
+cumsum takes the whole column at once, without a loop.
+
+00:00:49.172 --> 00:00:51.200 line:80%
+The last value should be our total.
+
+00:00:51.680 --> 00:00:52.401 line:80%
+Run it again.
+
+00:00:52.431 --> 00:00:53.500 line:80%
+Both numbers agree.
+
+00:00:53.530 --> 00:00:56.910 line:80%
+That's a check I like to make before I throw the loop away.
+
+00:00:57.691 --> 00:01:00.267 line:80%
+So the loop can go.
+
+00:01:00.297 --> 00:01:05.159 line:80%
+cumsum has a bonus: it keeps every step on the way, so we can plot it.
+
+00:01:07.019 --> 00:01:09.893 line:80%
+Now we see where the rover was at any minute.
+
+00:01:09.923 --> 00:01:13.315 line:80%
+The small flat steps are moments when it stood still.
+
+00:01:13.345 --> 00:01:16.349 line:80%
+After two hours it has reached 4.46 kilometres.

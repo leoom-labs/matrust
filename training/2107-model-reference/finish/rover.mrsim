@@ -1,0 +1,93 @@
+{
+  "format": "matrust-blocksim",
+  "version": 2,
+  "name": "rover",
+  "config": {
+    "AbsTol": "auto",
+    "AlgebraicLoopMsg": "warning",
+    "CloseFcn": "",
+    "ContinueFcn": "",
+    "ExternalInput": "[t, u]",
+    "FixedStep": "auto",
+    "InitFcn": "",
+    "InitialState": "xInitial",
+    "InitialStep": "auto",
+    "LoadExternalInput": "off",
+    "LoadInitialState": "off",
+    "MaxStep": "0.01",
+    "MinStep": "auto",
+    "OutputOption": "RefineOutputTimes",
+    "OutputSaveName": "yout",
+    "OutputTimes": "[]",
+    "ParameterArgumentNames": "",
+    "PauseFcn": "",
+    "PostLoadFcn": "",
+    "PostSaveFcn": "",
+    "PreLoadFcn": "",
+    "PreSaveFcn": "",
+    "Refine": "1",
+    "RelTol": "1e-3",
+    "ReturnWorkspaceOutputs": "on",
+    "SaveFormat": "Dataset",
+    "SaveOutput": "on",
+    "SaveState": "off",
+    "SaveTime": "on",
+    "SignalLogging": "on",
+    "SignalLoggingName": "logsout",
+    "Solver": "auto",
+    "SolverType": "Variable-step",
+    "SortedOrder": "off",
+    "StartFcn": "",
+    "StartTime": "0.0",
+    "StateSaveName": "xout",
+    "StopFcn": "",
+    "StopTime": "3",
+    "TimeSaveName": "tout",
+    "ZeroCrossControl": "UseLocalSettings"
+  },
+  "blocks": [
+    {
+      "name": "Speed wanted",
+      "type": "Step",
+      "mask": "",
+      "position": [160, 256, 224, 296],
+      "params": [["Time", "0"], ["Before", "0"], ["After", "1"], ["SampleTime", "0"], ["VectorParams1D", "on"], ["ZeroCross", "on"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    },
+    {
+      "name": "Scope",
+      "type": "Scope",
+      "mask": "",
+      "position": [800, 256, 864, 296],
+      "params": [["NumInputPorts", "2"], ["Floating", "off"], ["TimeRange", "auto"], ["SampleTime", "-1"], ["DataLogging", "off"], ["DataLoggingVariableName", "ScopeData"], ["DataLoggingSaveFormat", "Dataset"], ["DataLoggingLimitDataPoints", "on"], ["DataLoggingMaxPoints", "5000"], ["DataLoggingDecimateData", "off"], ["DataLoggingDecimation", "2"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    },
+    {
+      "name": "Left",
+      "type": "ModelReference",
+      "mask": "",
+      "position": [480, 192, 544, 232],
+      "ports": [1, 1],
+      "params": [["ModelName", "wheel"], ["ModelNameDialog", "wheel"], ["ParameterArgumentValues", ""], ["SimulationMode", "Normal"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    },
+    {
+      "name": "Right",
+      "type": "ModelReference",
+      "mask": "",
+      "position": [480, 328, 544, 368],
+      "ports": [1, 1],
+      "params": [["ModelName", "wheel"], ["ModelNameDialog", "wheel"], ["ParameterArgumentValues", ""], ["SimulationMode", "Normal"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    }
+  ],
+  "lines": [
+    {"src": {"block": 0, "port": 1, "kind": "out"}, "dst": [{"block": 2, "port": 1}, {"block": 3, "port": 1}]},
+    {"src": {"block": 2, "port": 1, "kind": "out"}, "dst": [{"block": 1, "port": 1}]},
+    {"src": {"block": 3, "port": 1, "kind": "out"}, "dst": [{"block": 1, "port": 2}]}
+  ]
+}

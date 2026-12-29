@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:07.130 line:80%
+Here are two test drives in one variable, with a column of speeds each.
+
+00:00:07.160 --> 00:00:08.152 line:80%
+What's the mean?
+
+00:00:08.182 --> 00:00:09.431 line:80%
+How fast did we get?
+
+00:00:09.461 --> 00:00:14.161 line:80%
+Every question needs the same loop, and only the calculation is different.
+
+00:00:14.641 --> 00:00:18.349 line:80%
+So we write that loop once, in a function called summarize.
+
+00:00:18.379 --> 00:00:20.756 line:80%
+The first input is our list of drives.
+
+00:00:20.786 --> 00:00:24.621 line:80%
+The second one, f, is a calculation that somebody hands over.
+
+00:00:26.301 --> 00:00:28.937 line:80%
+Each drive gets one place in the answer.
+
+00:00:28.967 --> 00:00:32.002 line:80%
+In the loop, f receives the speeds of drive k.
+
+00:00:32.032 --> 00:00:35.401 line:80%
+What f does with them is none of our business here.
+
+00:00:35.881 --> 00:00:40.001 line:80%
+Saved as summarize.m, it can answer the first question.
+
+00:00:40.031 --> 00:00:45.625 line:80%
+The at sign means: don't calculate a mean now, pass the function on.
+
+00:00:45.655 --> 00:00:49.473 line:80%
+The two drives had 0.58 and 0.62 metres per second.
+
+00:00:49.953 --> 00:00:52.993 line:80%
+Swap mean for max and leave the rest as it is.
+
+00:00:53.023 --> 00:00:56.264 line:80%
+The loop runs again, now with the other function.
+
+00:00:56.294 --> 00:00:57.933 line:80%
+These are the top speeds.
+
+00:00:58.413 --> 00:01:00.241 line:80%
+How often did we drive fast?
+
+00:01:00.271 --> 00:01:04.088 line:80%
+No ready function knows that, so we write one on the spot.
+
+00:01:04.118 --> 00:01:05.681 line:80%
+x stands for the speeds.
+
+00:01:05.711 --> 00:01:09.993 line:80%
+The comparison gives ones and zeros, and their mean is the share.
+
+00:01:10.473 --> 00:01:16.015 line:80%
+On the short trip about 6 percent of the readings were above 0.8 metres per second.
+
+00:01:16.045 --> 00:01:17.895 line:80%
+On the long drive it was 35.
+
+00:01:17.925 --> 00:01:20.043 line:80%
+We never touched the loop again.

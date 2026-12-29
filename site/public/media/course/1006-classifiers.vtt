@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.971 line:80%
+A tree names the ground under the rover from its shaking,
+
+00:00:06.001 --> 00:00:08.582 line:80%
+and it's right in 91 percent of the samples.
+
+00:00:08.612 --> 00:00:11.370 line:80%
+Let's see if another kind of model does better.
+
+00:00:11.850 --> 00:00:14.292 line:80%
+Medium KNN learns nothing in advance.
+
+00:00:14.322 --> 00:00:19.170 line:80%
+It looks up the ten known samples that are most alike and lets them vote.
+
+00:00:19.200 --> 00:00:20.440 line:80%
+Add it to the list.
+
+00:00:21.521 --> 00:00:25.057 line:80%
+The other one is a support vector machine, SVM for short.
+
+00:00:25.087 --> 00:00:30.125 line:80%
+It draws a straight border between two classes and keeps it as far away from both
+
+00:00:30.155 --> 00:00:30.751 line:80%
+as it can.
+
+00:00:32.247 --> 00:00:34.203 line:80%
+Both of them measure distances.
+
+00:00:34.233 --> 00:00:39.008 line:80%
+The strongest tone goes past 70, the share of high tones never gets past 1,
+
+00:00:39.038 --> 00:00:40.994 line:80%
+so the tone would decide alone.
+
+00:00:41.024 --> 00:00:44.517 line:80%
+Standardize predictors puts them all on the same scale.
+
+00:00:46.029 --> 00:00:50.129 line:80%
+Train all uses the same five folds for the three of them.
+
+00:00:50.159 --> 00:00:55.709 line:80%
+Sorted by accuracy, the SVM leads with 96.33 percent, the neighbours have 95,
+
+00:00:55.739 --> 00:00:57.449 line:80%
+and the tree comes last.
+
+00:00:57.929 --> 00:01:01.995 line:80%
+Export takes the selected model, trained again on all samples.
+
+00:01:02.025 --> 00:01:07.749 line:80%
+We give predictFcn a weak and a strong shake, and it says concrete and gravel.
+
+00:01:08.229 --> 00:01:10.621 line:80%
+A MAT file can't hold the model itself.
+
+00:01:10.651 --> 00:01:17.749 line:80%
+It can hold the samples, their classes, and the centre and spread of the scale.
+
+00:01:17.779 --> 00:01:20.979 line:80%
+With these four, one line builds the same SVM again.

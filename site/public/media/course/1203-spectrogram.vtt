@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.284 line:80%
+In this log the rover goes from standstill to full speed.
+
+00:00:06.314 --> 00:00:08.488 line:80%
+At first you can count the swings.
+
+00:00:08.518 --> 00:00:11.210 line:80%
+Later they're too close together for that.
+
+00:00:11.690 --> 00:00:15.151 line:80%
+One spectrum of the whole log would mix slow and fast.
+
+00:00:15.181 --> 00:00:19.869 line:80%
+The spectrogram cuts the log into pieces and gives each its own spectrum.
+
+00:00:19.899 --> 00:00:24.200 line:80%
+Time runs to the right, frequency goes up, and yellow means strong.
+
+00:00:24.680 --> 00:00:26.987 line:80%
+The lowest line is the motor itself.
+
+00:00:27.017 --> 00:00:30.688 line:80%
+The next one is twice as high, and the top one ten times.
+
+00:00:30.718 --> 00:00:32.830 line:80%
+All of them climb with the speed.
+
+00:00:33.310 --> 00:00:35.195 line:80%
+But they climb in broad steps.
+
+00:00:35.225 --> 00:00:40.429 line:80%
+Each piece is more than two seconds long, and the motor speeds up in the meantime.
+
+00:00:40.459 --> 00:00:43.940 line:80%
+Only at the end, at a steady speed, the lines are thin.
+
+00:00:44.770 --> 00:00:47.396 line:80%
+So set the window length to 250 samples.
+
+00:00:47.426 --> 00:00:50.318 line:80%
+That's a quarter of a second for each piece.
+
+00:00:50.348 --> 00:00:53.240 line:80%
+Now you can follow the motor all the way up.
+
+00:00:53.720 --> 00:00:56.511 line:80%
+At the end the lines are thicker than before.
+
+00:00:56.541 --> 00:01:01.590 line:80%
+That's the trade: short pieces tell you when, long ones tell you which frequency.
+
+00:01:01.620 --> 00:01:03.910 line:80%
+You never get both at their sharpest.
+
+00:01:04.390 --> 00:01:08.045 line:80%
+With an overlap, every piece shares samples with its neighbour.
+
+00:01:08.075 --> 00:01:12.900 line:80%
+At 90 percent the picture looks smoother, but the lines stay as thick as they were.
+
+00:01:13.430 --> 00:01:17.383 line:80%
+At eight seconds the lines go flat, and the rover is at full speed.
+
+00:01:17.413 --> 00:01:21.960 line:80%
+From here the motor is steady, so longer pieces will give you its exact tone.

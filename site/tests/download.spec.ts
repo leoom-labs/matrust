@@ -211,8 +211,8 @@ test('a draft or ambiguous archive list cannot displace the bundled release', as
   const ambiguous = metadata('v9.0.1');
   ambiguous.assets.push({ ...ambiguous.assets[0], digest: 'sha256:' + 'b'.repeat(64) });
   await page.route(api + '/latest', route => route.fulfill({ json: draft }));
-  await page.route(api + '?per_page=1', route => route.fulfill({ json: [ambiguous] }));
-  const response = page.waitForResponse(api + '?per_page=1');
+  await page.route(api + '?per_page=5', route => route.fulfill({ json: [ambiguous] }));
+  const response = page.waitForResponse(api + '?per_page=5');
   await page.goto('/download/');
   await (await response).finished();
   await expect(page.locator('#release-tag')).toHaveText(release.version);

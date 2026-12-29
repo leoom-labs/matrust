@@ -1,0 +1,124 @@
+---
+import Base from '../../layouts/Base.astro';
+import { chapters, featured, kit, lessons, minutes, needs, recorded } from '../../lib/course';
+
+const length = minutes < 90 ? `${minutes} minutes` : `${Math.round(minutes / 30) / 2} hours`;
+---
+<Base title="Video course" description={`${lessons.length} short narrated lessons on MatRust. One project, a small inspection rover, grows from the first command to a finished app.`}>
+  <div class="container page-body">
+    <div class="page-heading">
+      <h1>Video course</h1>
+      <p>{lessons.length} short lessons, about {length} in all. They follow one project: a small rover that inspects a factory hall. You plan its first drive, clean its log, fit its battery, filter its vibrations, control its speed and build its dashboard.</p>
+      <p class="muted">New to this kind of program? Start at the top. If you know MATLAB already, pick what you need: every lesson brings the files it starts with.</p>
+      <div class="filters" hidden>
+        <input type="search" aria-label="Search lessons" placeholder="Search lessons" />
+        <button type="button">Clear</button>
+        <span class="small muted" role="status"></span>
+      </div>
+    </div>
+    <section class="group featured" aria-labelledby="featured">
+      <h2 id="featured">Good places to start</h2>
+      <div class="grid-3">
+        {featured.map(lesson =>
+          <a class="poster" href={lesson.href}>
+            <img decoding="async" src={lesson.media+'-small.webp'} width="640" height="360" alt="" />
+            <span class="title">{lesson.title}</span>
+            <span class="small muted">{lesson.chapter.title} · {lesson.duration}</span>
+          </a>
+        )}
+      </div>
+    </section>
+    <nav class="contents" aria-labelledby="contents">
+      <h2 id="contents">Chapters</h2>
+      <ol>
+        {chapters.map(chapter => <li><a href={'#'+chapter.id}>{chapter.title}</a></li>)}
+      </ol>
+    </nav>
+    {chapters.map((chapter, i) =>
+      <section class="group chapter" aria-labelledby={chapter.id}>
+        <div class="chapter-heading">
+          <h2 id={chapter.id}><span class="number">{i+1}</span>{chapter.title}</h2>
+          <p class="muted">{chapter.about}</p>
+        </div>
+        <ul>
+          {chapter.lessons.map(lesson =>
+            <li class="lesson">
+              <a href={lesson.href}>{lesson.title}</a>
+              <span class="about muted">{lesson.about}</span>
+              <span class="time">{lesson.duration}</span>
+            </li>
+          )}
+        </ul>
+      </section>
+    )}
+    <p class="small muted">Use MatRust {needs} or newer to follow along; many recordings, made on Linux, still show {recorded} in the window. The rover and its readings are made up, the results on the screen are real. The voice is computer-generated. All lesson files: <a href={kit}>training kit on GitHub</a>.</p>
+  </div>
+  <script>
+    const field = document.querySelector<HTMLElement>('.filters')!;
+    const input = field.querySelector('input')!;
+    const status = field.querySelector<HTMLElement>('[role=status]')!;
+    const chapters = [...document.querySelectorAll<HTMLElement>('.chapter')];
+    const extras = document.querySelectorAll<HTMLElement>('.featured, .contents');
+    function filter() {
+      const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      let count = 0;
+      for (const chapter of chapters) {
+        const before = count;
+        const name = chapter.querySelector('.chapter-heading')!.textContent;
+        for (const row of chapter.querySelectorAll<HTMLElement>('.lesson')) {
+          const text = (name + ' ' + row.textContent).toLowerCase();
+          row.hidden = !words.every(word => text.includes(word));
+          if (!row.hidden) count++;
+        }
+        chapter.hidden = before === count;
+      }
+      for (const extra of extras) extra.hidden = words.length > 0;
+      status.textContent = !words.length ? '' : count
+        ? count + (count === 1 ? ' lesson' : ' lessons')
+        : 'No lesson found. Try another word.';
+    }
+    field.hidden = false;
+    input.addEventListener('input', filter);
+    field.querySelector('button')!.addEventListener('click', () => {
+      input.value = '';
+      filter();
+      input.focus();
+    });
+    window.addEventListener('pageshow', filter);
+  </script>
+</Base>
+<style>
+  .page-heading { padding-block:40px 24px; gap:16px }
+  .filters { display:flex; flex-wrap:wrap; gap:12px; align-items:center }
+  .filters input { flex:0 1 24rem; min-width:0 }
+  .filters button { font-size:.9375rem }
+  .group,.contents { padding-block:32px; border-top:1px solid var(--border) }
+  h2 { font-size:1.5rem; scroll-margin-top:24px }
+  .featured h2,.contents h2 { margin-bottom:24px }
+  .grid-3 { gap:24px }
+  .poster { display:grid; gap:4px; text-decoration:none; color:var(--text); min-width:0 }
+  .poster img { width:100%; height:auto; aspect-ratio:16/9; object-fit:cover; margin-bottom:8px; border:1px solid var(--border); border-radius:var(--radius); background:var(--surface) }
+  .poster .title { font-weight:600 }
+  .poster:is(:hover,:focus-visible) .title { color:var(--accent) }
+  .contents ol { columns:3 16rem; column-gap:24px; margin:0; padding-left:28px }
+  .contents li { break-inside:avoid; padding-block:8px }
+  .contents a { padding-block:8px; font-size:.9375rem }
+  .chapter-heading { display:grid; gap:8px; margin-bottom:16px }
+  .number { display:inline-block; min-width:2.5rem; color:var(--muted) }
+  .chapter-heading p,.chapter ul { margin-left:2.5rem }
+  ul { list-style:none; padding:0; margin-block:0 }
+  .lesson { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr) auto; gap:4px 24px; align-items:baseline; border-top:1px solid var(--border) }
+  .lesson:first-child { border-top:0 }
+  .lesson[hidden] { display:none }
+  .lesson a { padding-block:12px }
+  .about { font-size:.9375rem }
+  .time { font:.875rem/1.5 var(--mono); color:var(--muted) }
+  @media(max-width:54em) {
+    .grid-3 { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
+    .chapter-heading p,.chapter ul { margin-left:0 }
+    .number { min-width:2rem }
+    .lesson { grid-template-columns:minmax(0,1fr) auto; padding-bottom:12px }
+    .lesson a { padding-bottom:0 }
+    .about { grid-row:2; grid-column:1/-1 }
+  }
+</style>

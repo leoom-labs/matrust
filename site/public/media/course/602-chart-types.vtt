@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.973 line:80%
+Does the rover need more current when it drives faster?
+
+00:00:06.003 --> 00:00:10.403 line:80%
+Here's the current over the speed, drawn as a line, and it's a scribble.
+
+00:00:10.433 --> 00:00:15.570 line:80%
+A line joins the readings in the order they came, and that order means nothing here.
+
+00:00:16.304 --> 00:00:19.880 line:80%
+So we take scatter, which draws one dot for each reading.
+
+00:00:19.910 --> 00:00:25.131 line:80%
+The slope of the ground goes in as the colour, and colorbar puts a scale beside it.
+
+00:00:25.161 --> 00:00:28.294 line:80%
+Green is level ground, and yellow goes steeply up.
+
+00:00:29.019 --> 00:00:32.868 line:80%
+Now it's clear: the faster it drives, the more current it takes.
+
+00:00:32.898 --> 00:00:36.566 line:80%
+The yellow dots up here aren't mistakes, that's a steep hill.
+
+00:00:36.596 --> 00:00:40.809 line:80%
+Down here the rover rolls downhill, and the motors charge the battery.
+
+00:00:41.289 --> 00:00:44.098 line:80%
+What does a metre cost on each kind of ground?
+
+00:00:44.128 --> 00:00:48.974 line:80%
+From the trip log, groupsummary gives us the mean power and speed for each one.
+
+00:00:49.004 --> 00:00:51.999 line:80%
+Power divided by speed is the energy for a metre.
+
+00:00:52.607 --> 00:00:57.799 line:80%
+There's nothing between concrete and grass, so we take bars, not a line.
+
+00:00:57.829 --> 00:01:01.790 line:80%
+Concrete costs about 40 joules a metre, and grass almost 60.
+
+00:01:02.270 --> 00:01:04.798 line:80%
+And how fast does it usually drive?
+
+00:01:04.828 --> 00:01:09.036 line:80%
+A histogram sorts the readings into slots, here 0.05 wide,
+
+00:01:09.066 --> 00:01:11.740 line:80%
+and counts how many land in each one.
+
+00:01:12.270 --> 00:01:16.449 line:80%
+The tallest bar stands at zero, and that's every stop.
+
+00:01:16.479 --> 00:01:20.347 line:80%
+While it drives, it's mostly between 0.6 and 0.95.
+
+00:01:20.377 --> 00:01:24.400 line:80%
+The average, 0.62, would've hidden these two groups.

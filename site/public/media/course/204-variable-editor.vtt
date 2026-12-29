@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.626 --> 00:00:05.711 line:80%
+This is the plan for the rover's first test drive.
+
+00:00:05.741 --> 00:00:09.511 line:80%
+It speeds up to 0.7 and then brakes for a cable on the floor.
+
+00:00:09.541 --> 00:00:11.754 line:80%
+Behind the cable it does that again.
+
+00:00:11.784 --> 00:00:15.056 line:80%
+A few numbers like these are quick to change by hand.
+
+00:00:16.030 --> 00:00:18.394 line:80%
+Double-click "planned" in the Workspace.
+
+00:00:18.424 --> 00:00:21.267 line:80%
+The Variable Editor opens it like a spreadsheet,
+
+00:00:21.297 --> 00:00:24.380 line:80%
+with the time in column 1 and the speed in column 2.
+
+00:00:24.860 --> 00:00:26.828 line:80%
+The first peak is in row 5.
+
+00:00:26.858 --> 00:00:29.419 line:80%
+Click it, type 0.5 and press Enter.
+
+00:00:29.449 --> 00:00:33.490 line:80%
+The matrix has changed, you don't have to run anything.
+
+00:00:33.970 --> 00:00:37.680 line:80%
+For the second peak, drag over two cells and press Ctrl+C.
+
+00:00:37.710 --> 00:00:42.000 line:80%
+Then click the cell where the block should start, and press Ctrl+V.
+
+00:00:42.480 --> 00:00:44.523 line:80%
+That was one row too low.
+
+00:00:44.553 --> 00:00:48.338 line:80%
+The 0.35, where the rover slows down, is gone.
+
+00:00:48.368 --> 00:00:50.162 line:80%
+Ctrl+Z brings it back.
+
+00:00:50.192 --> 00:00:53.977 line:80%
+One row higher, Ctrl+V again, and now it fits.
+
+00:00:54.457 --> 00:00:58.105 line:80%
+The script plan.m knows nothing about these changes.
+
+00:00:58.135 --> 00:01:00.722 line:80%
+Run it, and the old numbers are back.
+
+00:01:00.752 --> 00:01:04.754 line:80%
+So save the matrix in a file of its own, called plan.mat.
+
+00:01:05.746 --> 00:01:08.353 line:80%
+Draw it on top of the old plan, in red.
+
+00:01:08.383 --> 00:01:11.328 line:80%
+Column 1 is the time, column 2 is the speed.
+
+00:01:11.358 --> 00:01:16.196 line:80%
+Both peaks are gone, and the rover rolls over the cable at a steady 0.5.

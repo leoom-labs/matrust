@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.622 --> 00:00:07.829 line:80%
+The rover has been on a long drive, and its logger wrote a line every two seconds.
+
+00:00:07.859 --> 00:00:09.746 line:80%
+All of it is in this one file.
+
+00:00:09.776 --> 00:00:12.492 line:80%
+Double click it, and the Import Tool opens.
+
+00:00:13.022 --> 00:00:15.367 line:80%
+Loggers often put some text at the top.
+
+00:00:15.397 --> 00:00:20.118 line:80%
+The names of the columns are in line 3 here, and the readings start in line 4.
+
+00:00:20.148 --> 00:00:23.772 line:80%
+Both were found by themselves, but I always check these two.
+
+00:00:24.539 --> 00:00:29.305 line:80%
+The first column became a date and time, the others are double, ordinary numbers.
+
+00:00:29.335 --> 00:00:30.489 line:80%
+That's what we want.
+
+00:00:30.969 --> 00:00:34.442 line:80%
+These are only the first 200 rows, and they look fine.
+
+00:00:34.472 --> 00:00:37.232 line:80%
+Further down, the wheel sensor dropped out.
+
+00:00:37.262 --> 00:00:39.826 line:80%
+So let's start at line 250 for a moment.
+
+00:00:40.356 --> 00:00:42.767 line:80%
+The shaded cells are empty in the file.
+
+00:00:42.797 --> 00:00:44.957 line:80%
+They turn into NaN, "not a number".
+
+00:00:44.987 --> 00:00:47.773 line:80%
+That way, nobody takes them for a standstill.
+
+00:00:48.253 --> 00:00:52.390 line:80%
+Clear the field again, and all 3600 rows are back.
+
+00:00:52.420 --> 00:00:58.092 line:80%
+The table gets a short name, "drive", because we'll type it often.
+
+00:00:58.122 --> 00:00:59.304 line:80%
+Now press Import.
+
+00:01:00.989 --> 00:01:02.912 line:80%
+Our table waits in the Workspace.
+
+00:01:02.942 --> 00:01:05.043 line:80%
+Type its name, a dot and the column.
+
+00:01:05.073 --> 00:01:08.813 line:80%
+There's the whole morning, with every stop.
+
+00:01:08.843 --> 00:01:11.891 line:80%
+Even the clock times on the axis come from the file.

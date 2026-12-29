@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.573 line:80%
+How much of the battery did the long drive use?
+
+00:00:05.603 --> 00:00:08.175 line:80%
+This is the power during those two hours.
+
+00:00:08.205 --> 00:00:10.650 line:80%
+The area under the curve is the energy.
+
+00:00:11.399 --> 00:00:15.254 line:80%
+trapz cuts the area into narrow slices and adds them up.
+
+00:00:15.284 --> 00:00:19.624 line:80%
+The time is in seconds, so we divide by 3600 to get watt-hours.
+
+00:00:19.654 --> 00:00:22.469 line:80%
+With the current alone we get the charge.
+
+00:00:23.744 --> 00:00:29.012 line:80%
+We load the log, and call the function with the time, the voltage and the current.
+
+00:00:29.042 --> 00:00:33.438 line:80%
+The whole drive took 61 watt-hours of energy, or 2.4 amp-hours of charge.
+
+00:00:33.468 --> 00:00:35.741 line:80%
+That's about a quarter of our battery.
+
+00:00:36.221 --> 00:00:39.134 line:80%
+The log has a reading every 10 seconds.
+
+00:00:39.164 --> 00:00:40.266 line:80%
+And in between?
+
+00:00:40.296 --> 00:00:45.850 line:80%
+interp1 takes the times, the voltages and the moment we want, second 6345.
+
+00:00:45.880 --> 00:00:51.131 line:80%
+It draws a straight line between the neighbours, so we get 24.7 volts.
+
+00:00:51.611 --> 00:00:54.733 line:80%
+There are other ways, so let's draw three.
+
+00:00:54.763 --> 00:00:58.331 line:80%
+"previous" holds the last value until the next one comes.
+
+00:00:58.361 --> 00:01:00.226 line:80%
+"linear" is the straight line.
+
+00:01:00.256 --> 00:01:02.941 line:80%
+"spline" bends smoothly through all points.
+
+00:01:03.421 --> 00:01:04.210 line:80%
+But look here.
+
+00:01:04.240 --> 00:01:07.018 line:80%
+The spline swings below every reading around it.
+
+00:01:07.048 --> 00:01:11.231 line:80%
+For a sudden jump like this one, the straight line is the honest choice.

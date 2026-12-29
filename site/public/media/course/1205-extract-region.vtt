@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.973 --> 00:00:07.770 line:80%
+Between six and eight seconds the rover drives over gravel, and it shakes more.
+
+00:00:07.800 --> 00:00:08.931 line:80%
+Is that a new tone?
+
+00:00:08.961 --> 00:00:12.963 line:80%
+The spectrum of the whole log can't tell, so we cut this part out.
+
+00:00:13.443 --> 00:00:16.941 line:80%
+Hold the right mouse button and drag across the loud part.
+
+00:00:16.971 --> 00:00:20.713 line:80%
+Stay a little inside, so nothing from before or after gets in.
+
+00:00:21.193 --> 00:00:24.612 line:80%
+Extract region turns the visible part into a signal of its own.
+
+00:00:24.642 --> 00:00:27.623 line:80%
+It's in the list now, and the whole log is still there.
+
+00:00:28.103 --> 00:00:30.145 line:80%
+The gravel alone doesn't say much.
+
+00:00:30.175 --> 00:00:33.131 line:80%
+Click the whole log and go back to its full view.
+
+00:00:33.161 --> 00:00:36.970 line:80%
+Now drag from two to four seconds, where the floor is concrete,
+
+00:00:37.000 --> 00:00:38.493 line:80%
+and extract that as well.
+
+00:00:39.023 --> 00:00:42.149 line:80%
+Open Spectrum and take the tick away from the whole log.
+
+00:00:42.179 --> 00:00:44.686 line:80%
+The strong tones are the same in both pieces,
+
+00:00:44.716 --> 00:00:48.293 line:80%
+but the noise below them is about ten decibels higher on gravel.
+
+00:00:48.773 --> 00:00:50.544 line:80%
+There's no new peak anywhere.
+
+00:00:50.574 --> 00:00:54.643 line:80%
+The whole floor goes up, from the lowest frequency to the highest.
+
+00:00:54.673 --> 00:00:59.673 line:80%
+That's what noise looks like: gravel shakes the rover at every frequency at once.
+
+00:01:00.153 --> 00:01:02.564 line:80%
+Export brings both pieces into the workspace.
+
+00:01:02.594 --> 00:01:05.928 line:80%
+I call this one gravel and give it a time that starts at zero.
+
+00:01:05.958 --> 00:01:09.563 line:80%
+Save it, and the next test on gravel has something to compare with.

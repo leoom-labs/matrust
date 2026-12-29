@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.378 line:80%
+The long drive used a quarter of the battery.
+
+00:00:05.408 --> 00:00:08.723 line:80%
+Our function range_left says how far the rest will go,
+
+00:00:08.753 --> 00:00:11.635 line:80%
+but it wants four variables in the right order.
+
+00:00:11.665 --> 00:00:15.290 line:80%
+A small window is easier, and this time I write it in code.
+
+00:00:15.770 --> 00:00:22.150 line:80%
+uifigure opens a window, and uigridlayout divides it into two rows and two columns.
+
+00:00:22.180 --> 00:00:26.000 line:80%
+The top row gets 40 pixels, and the plot gets the rest.
+
+00:00:26.480 --> 00:00:31.382 line:80%
+A button, a label and axes go into the grid, and the axes fill the second row.
+
+00:00:31.412 --> 00:00:33.532 line:80%
+The names on the left are handles.
+
+00:00:33.562 --> 00:00:36.630 line:80%
+With them, the code can change these parts later.
+
+00:00:37.813 --> 00:00:42.477 line:80%
+The at sign makes a small function that runs later, when the button is pressed.
+
+00:00:42.507 --> 00:00:46.194 line:80%
+It passes on the axes and the label, because those two will change.
+
+00:00:46.674 --> 00:00:50.026 line:80%
+calculate first asks for a file, as in the dashboard.
+
+00:00:50.056 --> 00:00:54.199 line:80%
+range_left gives the kilometres, and through its handle,
+
+00:00:54.229 --> 00:00:56.624 line:80%
+the label shows them with one decimal.
+
+00:00:58.513 --> 00:01:01.921 line:80%
+These lines work out the distance and the energy that's left.
+
+00:01:01.951 --> 00:01:06.543 line:80%
+The solid line shows how the energy went down, and the dashed one goes on to zero.
+
+00:01:07.023 --> 00:01:10.575 line:80%
+I save and run it, and the window opens with an empty plot.
+
+00:01:10.605 --> 00:01:15.493 line:80%
+The button asks for a file, I choose the long drive, and calculate does the rest.
+
+00:01:16.735 --> 00:01:18.498 line:80%
+And there's the answer.
+
+00:01:18.528 --> 00:01:20.916 line:80%
+The label says 13.2 kilometres.
+
+00:01:20.946 --> 00:01:25.985 line:80%
+The dashed line ends near 17.7, because we've already driven 4.5.

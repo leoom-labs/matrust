@@ -1,0 +1,55 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:04.732 line:80%
+We have two test drives by now.
+
+00:00:04.762 --> 00:00:09.983 line:80%
+The short trip is a table with 36 rows, and the long drive has 720 readings.
+
+00:00:10.013 --> 00:00:14.611 line:80%
+A matrix can't hold both, because its columns must be equally long.
+
+00:00:15.091 --> 00:00:15.893 line:80%
+A struct can.
+
+00:00:15.923 --> 00:00:20.434 line:80%
+It keeps values under names, so the first drive gets a name of its own,
+
+00:00:20.464 --> 00:00:23.121 line:80%
+and next to it the column with its speeds.
+
+00:00:25.356 --> 00:00:28.483 line:80%
+With a 2 in the brackets we describe the second drive,
+
+00:00:28.513 --> 00:00:31.040 line:80%
+under the same names as before.
+
+00:00:31.070 --> 00:00:34.372 line:80%
+Its column is twenty times as long, and that's fine here.
+
+00:00:34.852 --> 00:00:39.598 line:80%
+Then there are my notes, one for the first drive and two for the second.
+
+00:00:39.628 --> 00:00:44.685 line:80%
+Curly brackets make a cell array, and every cell keeps its own text, short or long.
+
+00:00:45.165 --> 00:00:48.861 line:80%
+This is the first note of drive two.
+
+00:00:48.891 --> 00:00:51.833 line:80%
+Mind the brackets: curly ones give you the text.
+
+00:00:51.863 --> 00:00:56.723 line:80%
+With round ones you'd get a cell that holds the text, and that's a common trap.
+
+00:00:57.253 --> 00:00:59.466 line:80%
+Now one loop is enough for everything.
+
+00:00:59.496 --> 00:01:04.775 line:80%
+It takes one drive after the other, and prints the name with the mean speed.
+
+00:01:05.255 --> 00:01:08.200 line:80%
+All we know about the drives sits in one variable.
+
+00:01:08.230 --> 00:01:13.025 line:80%
+We save it as drives.mat, and the next test drive becomes number three.

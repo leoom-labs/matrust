@@ -1,0 +1,79 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:08.046 line:80%
+I'd rather say what the rover's lowpass has to do and get its order from that.
+
+00:00:08.076 --> 00:00:12.383 line:80%
+The motor's tones end below 80 Hz, so all of that has to pass.
+
+00:00:12.413 --> 00:00:15.321 line:80%
+From 120 Hz on it's the bearing and noise.
+
+00:00:15.351 --> 00:00:16.370 line:80%
+That has to go.
+
+00:00:17.336 --> 00:00:21.957 line:80%
+In the Filter Designer choose IIR, which gives us a Butterworth filter.
+
+00:00:21.987 --> 00:00:23.726 line:80%
+The order stays on Minimum.
+
+00:00:24.206 --> 00:00:28.007 line:80%
+In the part we keep, 1 decibel, and that's already set.
+
+00:00:28.037 --> 00:00:30.444 line:80%
+In the part we stop, 40 have to go.
+
+00:00:30.474 --> 00:00:32.116 line:80%
+That leaves a hundredth.
+
+00:00:32.596 --> 00:00:35.940 line:80%
+Fpass is the end of the part we keep, 80 Hz.
+
+00:00:35.970 --> 00:00:39.162 line:80%
+Fstop is where the other part begins, 120.
+
+00:00:39.192 --> 00:00:42.306 line:80%
+And the signal has 1000 samples a second.
+
+00:00:43.120 --> 00:00:43.730 line:80%
+Order 13.
+
+00:00:43.760 --> 00:00:46.719 line:80%
+No smaller Butterworth keeps these limits.
+
+00:00:46.749 --> 00:00:50.633 line:80%
+At 80 Hz the curve ends right on the first dashed line,
+
+00:00:50.663 --> 00:00:53.550 line:80%
+and at 120 it's already below the second.
+
+00:00:54.030 --> 00:00:58.017 line:80%
+What costs so much is the gap between 80 and 120.
+
+00:00:58.047 --> 00:01:02.035 line:80%
+Let's try 100 instead, and the order jumps to 23.
+
+00:01:02.065 --> 00:01:05.396 line:80%
+So leave all the room your signal allows.
+
+00:01:05.426 --> 00:01:06.380 line:80%
+Back to 120.
+
+00:01:07.677 --> 00:01:09.311 line:80%
+Export the sections first.
+
+00:01:09.341 --> 00:01:11.550 line:80%
+They stay accurate at a high order.
+
+00:01:11.580 --> 00:01:16.284 line:80%
+Then change the structure from Sections to Direct form and export b and a,
+
+00:01:16.314 --> 00:01:17.947 line:80%
+which many functions want.
+
+00:01:18.943 --> 00:01:22.936 line:80%
+Everything goes into one file, with the rate.
+
+00:01:22.966 --> 00:01:25.220 line:80%
+That's the rover's lowpass from now on.

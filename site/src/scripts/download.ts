@@ -94,10 +94,11 @@ async function refresh() {
   const cached = cachedRelease();
   if (cached && compareTags(cached.version, fallback.version) >= 0) return applyRelease(cached, true);
   // GitHub excludes prereleases from latest.
-  for (const path of ['/releases/latest', '/releases?per_page=1']) {
+  for (const path of ['/releases/latest', '/releases?per_page=5']) {
     let response: unknown;
     try { response = await fetchRelease(path); } catch { continue; }
-    const release = Array.isArray(response) ? response[0] : response;
+    // The films of the course are a release too: take the newest one that holds the program.
+    const release = (Array.isArray(response) ? response : [response]).find(verifiedRelease);
     const verified = verifiedRelease(release);
     if (!verified || compareTags(verified.version, fallback.version) < 0) continue;
     // Another tab may have finished checking for a release while we waited.

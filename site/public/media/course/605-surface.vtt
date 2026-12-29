@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.622 --> 00:00:05.643 line:80%
+How far does the rover get on one battery?
+
+00:00:05.673 --> 00:00:09.421 line:80%
+range_map works that out for 23 speeds and 21 loads.
+
+00:00:09.451 --> 00:00:13.562 line:80%
+That makes 483 numbers, and nobody reads them in a table.
+
+00:00:14.042 --> 00:00:17.177 line:80%
+We write this as a script.
+
+00:00:17.207 --> 00:00:20.546 line:80%
+surf takes the speeds, the loads and the kilometres.
+
+00:00:20.576 --> 00:00:24.108 line:80%
+Save it and press F5, and the numbers become a surface.
+
+00:00:24.138 --> 00:00:27.023 line:80%
+The further the rover gets, the higher it is.
+
+00:00:28.753 --> 00:00:32.365 line:80%
+There's a third axis now, so there's a third label, zlabel.
+
+00:00:32.395 --> 00:00:36.253 line:80%
+And colorbar shows which colour stands for how many kilometres.
+
+00:00:38.192 --> 00:00:42.628 line:80%
+Every height gets its colour from a colour map, and jet is the old rainbow.
+
+00:00:42.658 --> 00:00:46.618 line:80%
+It draws bright bands where nothing special happens in the numbers.
+
+00:00:46.648 --> 00:00:50.132 line:80%
+parula runs evenly from dark to light, so we take that one.
+
+00:00:52.393 --> 00:00:54.283 line:80%
+Hold the left button and drag.
+
+00:00:54.313 --> 00:00:57.868 line:80%
+From this side you see a ridge, so there's a best speed.
+
+00:00:57.898 --> 00:01:00.813 line:80%
+And if you creep, the range falls off a cliff.
+
+00:01:02.493 --> 00:01:05.198 line:80%
+For reading values, a flat map is better.
+
+00:01:05.228 --> 00:01:09.269 line:80%
+contourf colours the steps, like the heights on a hiking map,
+
+00:01:09.299 --> 00:01:11.471 line:80%
+here one step every 2 kilometres.
+
+00:01:11.501 --> 00:01:13.473 line:80%
+Save it, and run it once more.
+
+00:01:14.593 --> 00:01:18.743 line:80%
+The best speed is 0.7 metres per second, whatever the load.
+
+00:01:18.773 --> 00:01:23.206 line:80%
+Even with 20 kilos on top, the rover gets almost 20 kilometres.
+
+00:01:23.236 --> 00:01:28.803 line:80%
+At 0.2 it's only 12, because the computer and the lamp draw power all the time.

@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.470 line:80%
+How hard does the long drive work the battery?
+
+00:00:05.500 --> 00:00:09.038 line:80%
+For that we need speed, current and voltage side by side.
+
+00:00:09.068 --> 00:00:11.480 line:80%
+In one plot, the voltage takes the top,
+
+00:00:11.510 --> 00:00:14.610 line:80%
+and the other two are squeezed flat at the bottom.
+
+00:00:15.939 --> 00:00:20.438 line:80%
+So in the script that draws the speed, we keep the data and drop the rest.
+
+00:00:20.468 --> 00:00:24.049 line:80%
+tiledlayout cuts the figure into three rows and one column.
+
+00:00:24.529 --> 00:00:26.459 line:80%
+nexttile takes the first panel.
+
+00:00:26.489 --> 00:00:30.190 line:80%
+From here on, plot, ylabel and grid work as they always do.
+
+00:00:30.220 --> 00:00:33.479 line:80%
+The title goes on this one, because it's at the top.
+
+00:00:33.959 --> 00:00:39.197 line:80%
+The other two panels repeat that line with another curve.
+
+00:00:39.227 --> 00:00:43.041 line:80%
+Only the last one gets the time below it, because all three share it.
+
+00:00:43.521 --> 00:00:49.000 line:80%
+One more line: linkaxes keeps the three time axes the same, whatever you zoom into.
+
+00:00:49.030 --> 00:00:51.191 line:80%
+That's why each panel got a name.
+
+00:00:51.671 --> 00:00:52.288 line:80%
+Press F5.
+
+00:00:52.318 --> 00:00:56.093 line:80%
+Now look here, shortly after minute 104.
+
+00:00:56.123 --> 00:01:00.550 line:80%
+The speed is nothing special, but the current jumps to 3 amps,
+
+00:01:00.580 --> 00:01:02.131 line:80%
+and the voltage drops.
+
+00:01:02.161 --> 00:01:04.072 line:80%
+That's the rover on a hill.
+
+00:01:04.835 --> 00:01:07.380 line:80%
+Hold Ctrl and turn the wheel over one panel.
+
+00:01:07.410 --> 00:01:11.185 line:80%
+The other two come along, so you always compare the same minutes.
+
+00:01:12.056 --> 00:01:16.182 line:80%
+The first line should say what the script does now.
+
+00:01:16.212 --> 00:01:19.336 line:80%
+Then Ctrl+S, and the whole drive is one key press away.

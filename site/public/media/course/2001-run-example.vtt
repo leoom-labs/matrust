@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:04.734 line:80%
+The rover will get a new controller,
+
+00:00:04.764 --> 00:00:07.950 line:80%
+and I want to try it in a model before anything moves.
+
+00:00:07.980 --> 00:00:10.094 line:80%
+Such a model can be a block diagram.
+
+00:00:10.124 --> 00:00:12.000 line:80%
+Let's see how a ready one works.
+
+00:00:12.480 --> 00:00:15.004 line:80%
+Under Examples there are six small models.
+
+00:00:15.034 --> 00:00:19.260 line:80%
+Bouncing Ball is a ball that falls from ten metres and jumps up again.
+
+00:00:19.790 --> 00:00:23.325 line:80%
+Every box is a block, and it does one small calculation.
+
+00:00:23.355 --> 00:00:27.398 line:80%
+The lines carry signals, which are values that change over time.
+
+00:00:27.428 --> 00:00:29.690 line:80%
+The arrow shows where a signal goes.
+
+00:00:30.170 --> 00:00:33.471 line:80%
+Gravity is a source, a block that needs no input.
+
+00:00:33.501 --> 00:00:38.095 line:80%
+An integrator adds up what comes in, so gravity turns into velocity.
+
+00:00:38.125 --> 00:00:40.950 line:80%
+A second one turns velocity into position.
+
+00:00:41.430 --> 00:00:44.696 line:80%
+Run calculates eight seconds of the fall.
+
+00:00:44.726 --> 00:00:47.053 line:80%
+It's done, but we don't see a ball.
+
+00:00:47.083 --> 00:00:50.555 line:80%
+The line at the bottom says what's missing, a scope.
+
+00:00:51.035 --> 00:00:53.140 line:80%
+A scope draws a signal over time.
+
+00:00:53.170 --> 00:00:55.082 line:80%
+I drag one out of the library.
+
+00:00:55.112 --> 00:00:58.317 line:80%
+Then I pull a line from the position to its input.
+
+00:00:58.347 --> 00:01:00.775 line:80%
+The little triangles are called ports.
+
+00:01:01.255 --> 00:01:05.069 line:80%
+Run once more, and double click the scope.
+
+00:01:05.099 --> 00:01:06.215 line:80%
+There's the ball.
+
+00:01:06.245 --> 00:01:11.407 line:80%
+It lands after about 1.4 seconds, and each jump is lower than the one before.
+
+00:01:11.887 --> 00:01:16.379 line:80%
+When a diagram is new to you, start at a source and follow one signal to the end.
+
+00:01:16.409 --> 00:01:19.617 line:80%
+The model of our drive will need no more than four blocks.

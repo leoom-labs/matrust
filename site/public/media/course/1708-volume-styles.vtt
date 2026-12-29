@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.995 line:80%
+In this scan of a gear box there's a housing, there are gears, and there are shafts.
+
+00:00:08.025 --> 00:00:11.920 line:80%
+From outside we see only the housing, so we need other views.
+
+00:00:12.400 --> 00:00:16.308 line:80%
+Choose Maximum intensity, MIP for short, from the list of styles.
+
+00:00:16.338 --> 00:00:21.448 line:80%
+Every point now shows the highest number along the line of sight.
+
+00:00:21.478 --> 00:00:23.750 line:80%
+That's a maximum intensity projection,
+
+00:00:23.780 --> 00:00:27.022 line:80%
+and the shafts shine because they're the densest part.
+
+00:00:27.502 --> 00:00:30.200 line:80%
+While it turns, you can't tell front from back.
+
+00:00:30.230 --> 00:00:33.682 line:80%
+It's good for finding things, and less good for their shape.
+
+00:00:34.212 --> 00:00:36.159 line:80%
+An isosurface is like a skin.
+
+00:00:36.189 --> 00:00:42.254 line:80%
+It lies where the numbers cross one value, and here we see gears with real edges.
+
+00:00:42.734 --> 00:00:47.690 line:80%
+At 40 the skin lies on the housing and hides everything inside.
+
+00:00:47.720 --> 00:00:50.241 line:80%
+At 220 only the two shafts are left.
+
+00:00:50.271 --> 00:00:53.076 line:80%
+So the value decides which part you see.
+
+00:00:53.556 --> 00:00:56.038 line:80%
+Back to volume rendering.
+
+00:00:56.068 --> 00:01:00.931 line:80%
+This curve says how solid each number looks, low numbers left, high ones right.
+
+00:01:00.961 --> 00:01:04.709 line:80%
+Click to add a point and pull it down, and the housing fades.
+
+00:01:05.979 --> 00:01:09.747 line:80%
+Now the housing is almost clear, and the gears stay solid.
+
+00:01:09.777 --> 00:01:12.169 line:80%
+Linear brings the straight line back.
+
+00:01:12.649 --> 00:01:17.310 line:80%
+Look for something bright with maximum intensity, take the isosurface for shape,
+
+00:01:17.340 --> 00:01:20.504 line:80%
+and use the curve when two materials should show together.

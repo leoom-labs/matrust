@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:04.833 line:80%
+The rover looks at steel plates now.
+
+00:00:04.863 --> 00:00:07.014 line:80%
+This is the first of twelve photos,
+
+00:00:07.044 --> 00:00:10.815 line:80%
+and one day a program should tell us where a bolt is missing.
+
+00:00:10.845 --> 00:00:12.560 line:80%
+A complete plate has twelve.
+
+00:00:13.040 --> 00:00:16.859 line:80%
+Every photo is a grid of tiny squares, called pixels.
+
+00:00:16.889 --> 00:00:21.071 line:80%
+Move the mouse over one, and the line below shows its row,
+
+00:00:21.101 --> 00:00:24.992 line:80%
+its column and three numbers, for red, green and blue.
+
+00:00:25.022 --> 00:00:26.590 line:80%
+They go from 0 to 255.
+
+00:00:27.070 --> 00:00:30.030 line:80%
+The bolt is bright, so all three numbers are high.
+
+00:00:30.060 --> 00:00:33.619 line:80%
+On the painted plate they're lower, and blue is the largest.
+
+00:00:33.649 --> 00:00:36.250 line:80%
+A program sees nothing but such differences.
+
+00:00:36.730 --> 00:00:38.405 line:80%
+Now turn the wheel over a bolt.
+
+00:00:38.435 --> 00:00:41.155 line:80%
+The zoom keeps the point under the mouse in place,
+
+00:00:41.185 --> 00:00:44.070 line:80%
+and the small map shows which part you're looking at.
+
+00:00:44.100 --> 00:00:45.830 line:80%
+Fit brings the whole photo back.
+
+00:00:46.650 --> 00:00:48.499 line:80%
+How far apart are two bolts?
+
+00:00:48.529 --> 00:00:54.469 line:80%
+Choose Distance, and drag from the middle of one bolt to the middle of the next.
+
+00:00:54.499 --> 00:00:56.080 line:80%
+That's about 234 pixels.
+
+00:00:56.560 --> 00:00:59.664 line:80%
+The zero degrees behind it tell us that this row is level.
+
+00:00:59.694 --> 00:01:04.096 line:80%
+Pixels aren't millimetres, but they tell us how large a bolt is and where the next
+
+00:01:04.126 --> 00:01:04.853 line:80%
+one should be.
+
+00:01:04.883 --> 00:01:06.690 line:80%
+That's what our program will need.

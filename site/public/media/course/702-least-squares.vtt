@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.622 --> 00:00:05.841 line:80%
+How much force does it take to roll through the hall?
+
+00:00:05.871 --> 00:00:10.192 line:80%
+Each dot is one reading: the power of the motors, divided by the speed.
+
+00:00:10.222 --> 00:00:13.012 line:80%
+The dots scatter, so no line can hit them all.
+
+00:00:13.492 --> 00:00:17.564 line:80%
+We're looking for two numbers, the force it takes to get rolling,
+
+00:00:17.594 --> 00:00:19.457 line:80%
+and the extra force for speed.
+
+00:00:19.487 --> 00:00:22.991 line:80%
+So A gets a column of ones and a column with the speeds.
+
+00:00:23.021 --> 00:00:25.642 line:80%
+That's 40 equations for only two unknowns.
+
+00:00:26.122 --> 00:00:27.859 line:80%
+Again we use the backslash.
+
+00:00:27.889 --> 00:00:32.898 line:80%
+With too many equations, it looks for the smallest sum of the squared misses.
+
+00:00:32.928 --> 00:00:34.731 line:80%
+That's called least squares.
+
+00:00:34.761 --> 00:00:40.032 line:80%
+The answer is 5.8 newtons to roll at all, and 24 more for every metre per second.
+
+00:00:40.512 --> 00:00:42.699 line:80%
+A times x gives the force on the line.
+
+00:00:42.729 --> 00:00:47.542 line:80%
+It runs right through the middle of the dots, with about as many above it as below.
+
+00:00:48.313 --> 00:00:52.498 line:80%
+Take the line away from the readings, and look at how much is left.
+
+00:00:52.528 --> 00:00:54.637 line:80%
+They miss it by about 0.7 newtons.
+
+00:00:54.667 --> 00:00:58.223 line:80%
+That's fine, because the smallest force here is almost 7.
+
+00:00:58.703 --> 00:01:02.801 line:80%
+For a line or another polynomial, polyfit saves you the matrix.
+
+00:01:02.831 --> 00:01:06.208 line:80%
+The numbers are the same, but the slope comes first.
+
+00:01:06.238 --> 00:01:07.453 line:80%
+It's a common trap.
+
+00:01:07.933 --> 00:01:11.015 line:80%
+We store the two numbers under names that make sense,
+
+00:01:11.045 --> 00:01:13.832 line:80%
+with the 12 watts for the computer and the lamp.
+
+00:01:13.862 --> 00:01:16.063 line:80%
+Now loss.mat knows what driving costs.

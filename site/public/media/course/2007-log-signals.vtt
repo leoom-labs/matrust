@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.377 line:80%
+A scope shows the last run only, the one before is gone.
+
+00:00:06.407 --> 00:00:11.720 line:80%
+To compare two gains, we want both curves in one picture, and their values too.
+
+00:00:13.400 --> 00:00:17.385 line:80%
+Right click the line of the speed and choose Log Signal.
+
+00:00:17.415 --> 00:00:20.941 line:80%
+The small mark says that every run now records this signal.
+
+00:00:21.421 --> 00:00:24.475 line:80%
+After a run, open Logged Signals.
+
+00:00:24.505 --> 00:00:26.960 line:80%
+Here's the speed, with P at 40.
+
+00:00:27.440 --> 00:00:30.447 line:80%
+Now P goes down to 10, a quarter of what it was.
+
+00:00:30.477 --> 00:00:34.533 line:80%
+I run it again and leave everything else alone.
+
+00:00:35.063 --> 00:00:39.447 line:80%
+Compare with previous run brings the old curve back as a dashed line.
+
+00:00:39.477 --> 00:00:41.557 line:80%
+The new one shoots over the goal.
+
+00:00:41.587 --> 00:00:45.203 line:80%
+At the worst moment they're 0.28 metres per second apart.
+
+00:00:45.995 --> 00:00:49.544 line:80%
+The run is in the Workspace too, under the name out.
+
+00:00:49.574 --> 00:00:53.998 line:80%
+One line picks the speed, and its largest value is 1.15.
+
+00:00:54.028 --> 00:00:58.815 line:80%
+So with the small P the rover drives 15 percent too fast for a moment.
+
+00:00:59.561 --> 00:01:01.292 line:80%
+P goes back to 40 before I save.
+
+00:01:01.322 --> 00:01:04.814 line:80%
+The mark stays in the file, so the next run is recorded as well,
+
+00:01:04.844 --> 00:01:07.291 line:80%
+and there's always something to compare with.

@@ -8,7 +8,7 @@ const help = readFileSync(new URL('../../assets/help/functions.md', import.meta.
 const functions = [...new Set([...help.matchAll(/^## ([^\r\n]+)\r?$/gm)].map(match => match[1].trim()))];
 // Rendered in every theme and viewport: plain, duplicate, dotted, apostrophe, longest and plotting help.
 const sampleFunctions = ['linspace', 'norm', 'containers.Map', 'annotation', 'isequalwithequalnans', 'plot'];
-const routes = ['/', '/download/', '/try/', '/docs/', '/privacy/', '/404.html', ...sampleFunctions.map(name => `/docs/functions/${name}/`)];
+const routes = ['/', '/download/', '/try/', '/docs/', '/privacy/', '/404.html', '/course/', '/course/101-first-commands/', ...sampleFunctions.map(name => `/docs/functions/${name}/`)];
 const viewports = [{ name:'desktop', width:1440, height:900 }, { name:'mobile', width:390, height:844 }];
 mkdirSync(new URL('../test-results/screenshots/', import.meta.url), { recursive:true });
 for (const colorScheme of ['light','dark'] as const) {
@@ -381,11 +381,12 @@ for (const action of ['download', 'copy']) test(`a late release response keeps t
   await expect(page.locator(`a[href="https://github.com/leoom-labs/matrust/releases/tag/${release.tag_name}"]`)).toHaveCount(2);
 });
 
-test('prerelease API fallback is cached and checksum matches the live asset', async ({ page }) => {
+test('prerelease API fallback skips the course films, is cached and checksum matches the live asset', async ({ page }) => {
   let latestCalls=0, listCalls=0;
   const release = previewRelease();
+  const films = { tag_name: 'training-1', prerelease: true, assets: [{ name: '101-first-commands.mp4', size: 1912451, browser_download_url: 'https://github.com/leoom-labs/matrust/releases/download/training-1/101-first-commands.mp4', digest: 'sha256:' + 'b'.repeat(64) }] };
   await page.route('https://api.github.com/repos/leoom-labs/matrust/releases/latest', route=>{latestCalls++;return route.fulfill({status:404,json:{message:'Not found'}});});
-  await page.route('https://api.github.com/repos/leoom-labs/matrust/releases?per_page=1',route=>{listCalls++;return route.fulfill({json:[release]});});
+  await page.route('https://api.github.com/repos/leoom-labs/matrust/releases?per_page=5',route=>{listCalls++;return route.fulfill({json:[films,release]});});
   await page.goto('/download/');
   await expect(page.locator('#release-status')).toContainText('9.9.9-preview');
   await expect(page.locator('[data-filename]').first()).toContainText('9.9.9');
@@ -417,7 +418,7 @@ test('missing live checksums keep complete bundled download cards', async ({ pag
   const release = previewRelease();
   delete release.assets.at(-1).digest;
   await page.route('https://api.github.com/**', route => route.fulfill({json:route.request().url().endsWith('latest') ? release : [release]}));
-  const retry = page.waitForResponse(response => response.url().includes('releases?per_page=1'));
+  const retry = page.waitForResponse(response => response.url().includes('releases?per_page=5'));
   await page.goto('/download/');
   await (await retry).finished();
   await expect(page.locator('.release-card')).toHaveCount(3);
@@ -692,7 +693,7 @@ test.describe('navigation without scripting', () => {
     await page.goto('/');
     await expect(page.locator('#theme-toggle')).toBeHidden();
     await expect(page.locator('#menu-toggle')).toBeHidden();
-    await expect(page.locator('.header-nav a:visible')).toHaveCount(4);
+    await expect(page.locator('.header-nav a:visible')).toHaveCount(5);
     await page.locator('.header-download').click();
     await expect(page).toHaveURL(/\/download\/$/);
     await expect(page.locator('[data-asset-download]:visible')).toHaveCount(3);

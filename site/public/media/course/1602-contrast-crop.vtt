@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:06.394 line:80%
+Some photos turn out too dark to use, like number five here.
+
+00:00:06.424 --> 00:00:09.881 line:80%
+A bolt is missing on this plate, but it's hard to spot.
+
+00:00:10.361 --> 00:00:13.626 line:80%
+The histogram counts how many pixels have each brightness.
+
+00:00:13.656 --> 00:00:17.375 line:80%
+All of them crowd at the dark end, so there's hardly any contrast,
+
+00:00:17.405 --> 00:00:19.591 line:80%
+the difference between dark and bright.
+
+00:00:20.071 --> 00:00:24.966 line:80%
+Data range takes the darkest and the brightest value in the photo and spreads them
+
+00:00:24.996 --> 00:00:26.167 line:80%
+from black to white.
+
+00:00:26.197 --> 00:00:29.891 line:80%
+Better, but a few very bright pixels still hold the rest down.
+
+00:00:30.371 --> 00:00:35.154 line:80%
+Saturate 1% leaves out the most extreme one percent before it stretches.
+
+00:00:35.184 --> 00:00:39.231 line:80%
+Now every bolt is there, and so is the gap in the bottom row.
+
+00:00:39.711 --> 00:00:42.419 line:80%
+These are the limits for red, green and blue.
+
+00:00:42.449 --> 00:00:45.157 line:80%
+What lies below the first number turns black,
+
+00:00:45.187 --> 00:00:47.773 line:80%
+and what lies above the second turns white.
+
+00:00:47.803 --> 00:00:49.781 line:80%
+The photo itself stays as it was.
+
+00:00:50.261 --> 00:00:51.742 line:80%
+We only need the plate.
+
+00:00:51.772 --> 00:00:55.363 line:80%
+Choose Crop, and drag a frame inside its edge.
+
+00:00:55.393 --> 00:00:56.611 line:80%
+The ground is gone.
+
+00:00:56.641 --> 00:01:01.844 line:80%
+The limits follow by themselves, because now only the plate counts.
+
+00:01:02.374 --> 00:01:07.884 line:80%
+Give it a short name, and send it to the Workspace, where every command can use it.
+
+00:01:09.714 --> 00:01:13.048 line:80%
+This line writes the variable into a picture file.
+
+00:01:13.078 --> 00:01:15.284 line:80%
+Next we'll search that file for bolts.
+
+00:01:15.314 --> 00:01:19.345 line:80%
+I always keep the original photo too, because a crop can't be undone.

@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:04.889 line:80%
+The rover's top speed is worked out.
+
+00:00:04.919 --> 00:00:07.699 line:80%
+Before the project grows, let's look around.
+
+00:00:07.729 --> 00:00:09.551 line:80%
+Four pages sit along the top.
+
+00:00:09.581 --> 00:00:12.680 line:80%
+We're on Command, the place to try something out.
+
+00:00:13.160 --> 00:00:15.975 line:80%
+Editor is for code you'll need again.
+
+00:00:16.005 --> 00:00:19.378 line:80%
+It opens in its own window, with an empty script waiting.
+
+00:00:19.408 --> 00:00:21.587 line:80%
+The main window stays open behind it.
+
+00:00:22.067 --> 00:00:26.794 line:80%
+Back in the main window, we draw the speed against the voltage.
+
+00:00:26.824 --> 00:00:31.957 line:80%
+At 24 volts, the full battery, the line reaches our 1.25 metres per second.
+
+00:00:32.437 --> 00:00:34.897 line:80%
+Figure windows like to hide behind others.
+
+00:00:34.927 --> 00:00:38.189 line:80%
+The Figures page keeps a list of them all.
+
+00:00:38.219 --> 00:00:41.390 line:80%
+Press Show figure window, and yours is in front again.
+
+00:00:42.232 --> 00:00:44.823 line:80%
+On Apps you'll find tools for bigger jobs.
+
+00:00:44.853 --> 00:00:47.632 line:80%
+Each card says in one line what its app does.
+
+00:00:47.662 --> 00:00:51.502 line:80%
+The Curve Fitter, for example, puts a curve through your data.
+
+00:00:51.982 --> 00:00:54.159 line:80%
+Now the panels around the Command page.
+
+00:00:54.189 --> 00:00:57.271 line:80%
+Files, on the left, shows the folder you're working in.
+
+00:00:57.301 --> 00:00:59.592 line:80%
+It's empty, because nothing is saved yet.
+
+00:00:59.622 --> 00:01:02.252 line:80%
+The name of the folder stands at the top right.
+
+00:01:02.732 --> 00:01:06.912 line:80%
+Below that is the Workspace, with every name you've used and its value.
+
+00:01:06.942 --> 00:01:09.522 line:80%
+Look here first when a result surprises you.
+
+00:01:10.002 --> 00:01:12.889 line:80%
+The line at the bottom tells you if the program is working.
+
+00:01:12.919 --> 00:01:14.670 line:80%
+I'll make it wait for three seconds.
+
+00:01:14.700 --> 00:01:18.732 line:80%
+Now it's running, and the green dot says it's ready for the next line.

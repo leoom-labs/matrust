@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.558 line:80%
+How much charge is left in the rover's battery?
+
+00:00:05.588 --> 00:00:08.905 line:80%
+The voltage can tell us, once we have a curve for it.
+
+00:00:08.935 --> 00:00:12.000 line:80%
+This log holds one discharge, from full to empty,
+
+00:00:12.030 --> 00:00:14.210 line:80%
+and three of its readings look odd.
+
+00:00:14.740 --> 00:00:18.196 line:80%
+A polynomial of degree 2 is a calm start.
+
+00:00:18.226 --> 00:00:22.774 line:80%
+Near empty, though, the voltage drops fast, and the curve misses that.
+
+00:00:23.254 --> 00:00:26.673 line:80%
+Residuals show how far each reading is from the curve.
+
+00:00:26.703 --> 00:00:30.121 line:80%
+These follow a bend, so the curve has the wrong shape.
+
+00:00:30.151 --> 00:00:32.484 line:80%
+The last one is more than a volt off.
+
+00:00:34.147 --> 00:00:38.075 line:80%
+New fit adds a second curve and keeps the first one in the table.
+
+00:00:38.105 --> 00:00:41.241 line:80%
+This time we take degree 9, the highest in the list.
+
+00:00:41.271 --> 00:00:43.798 line:80%
+Now the curve follows the drop at the end,
+
+00:00:43.828 --> 00:00:46.417 line:80%
+but it also bends towards the odd readings.
+
+00:00:47.181 --> 00:00:51.344 line:80%
+R-square never falls when you add a coefficient, even a useless one.
+
+00:00:51.374 --> 00:00:55.291 line:80%
+Adjusted R-square charges for each of them, so compare that one.
+
+00:00:55.771 --> 00:00:59.621 line:80%
+Let's add a third fit with degree 5.
+
+00:00:59.651 --> 00:01:02.874 line:80%
+It has the highest adjusted R-square of the three,
+
+00:01:02.904 --> 00:01:06.258 line:80%
+and it needs 6 coefficients where degree 9 needs 10.
+
+00:01:07.670 --> 00:01:11.236 line:80%
+Export puts the fit into the Workspace, where a script can use it.
+
+00:01:11.266 --> 00:01:13.361 line:80%
+Save its coefficients with the project.
+
+00:01:13.391 --> 00:01:17.120 line:80%
+When two fits are this close, I take the one with fewer coefficients.

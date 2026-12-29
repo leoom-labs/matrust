@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.466 line:80%
+The new controller should drive a model before it drives the rover.
+
+00:00:06.496 --> 00:00:10.052 line:80%
+Our motor is in the Workspace already, as a transfer function.
+
+00:00:10.082 --> 00:00:12.250 line:80%
+That's a formula from input to output.
+
+00:00:12.730 --> 00:00:16.193 line:80%
+One volt gives 0.052 metres per second.
+
+00:00:16.223 --> 00:00:23.000 line:80%
+And 0.197 seconds is the time constant, it says how slowly the motor reacts.
+
+00:00:23.819 --> 00:00:26.113 line:80%
+New model opens an empty canvas.
+
+00:00:26.143 --> 00:00:29.236 line:80%
+I save it right away, under the name drive.
+
+00:00:31.076 --> 00:00:35.349 line:80%
+The first block is a step, a source that jumps from one value to another.
+
+00:00:35.379 --> 00:00:38.120 line:80%
+Type its name into the library and drag it out.
+
+00:00:39.465 --> 00:00:42.834 line:80%
+A gain multiplies, and here it turns volts into speed.
+
+00:00:42.864 --> 00:00:47.428 line:80%
+The transfer function lets that speed build up slowly, like a real motor.
+
+00:00:47.458 --> 00:00:50.322 line:80%
+The scope goes at the end, it draws the curve.
+
+00:00:52.365 --> 00:00:56.258 line:80%
+Press on the output port, pull to the next input and let go.
+
+00:00:56.288 --> 00:00:57.435 line:80%
+Three lines do it.
+
+00:01:00.623 --> 00:01:04.635 line:80%
+A double click opens the parameters, the settings of a block.
+
+00:01:04.665 --> 00:01:08.076 line:80%
+The step goes to twelve volts.
+
+00:01:08.106 --> 00:01:12.714 line:80%
+The gain gets its 0.0522, and the transfer function the time constant,
+
+00:01:12.744 --> 00:01:13.907 line:80%
+followed by a one.
+
+00:01:16.306 --> 00:01:21.268 line:80%
+Three seconds of simulated time are enough.
+
+00:01:21.298 --> 00:01:26.305 line:80%
+The scope shows the speed, and it levels off a little above 0.6.
+
+00:01:26.335 --> 00:01:30.004 line:80%
+That fits, because twelve times 0.0522 is 0.63.

@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.647 --> 00:00:07.047 line:80%
+The drive model of our rover is finished, and a colleague wants to use it.
+
+00:00:07.077 --> 00:00:11.717 line:80%
+But they work with another program, and that can't read our own format, mrsim.
+
+00:00:12.197 --> 00:00:16.620 line:80%
+Before I save anything, I run the model by command and keep the result as a.
+
+00:00:16.650 --> 00:00:19.667 line:80%
+That's the original, and I'll compare with it later.
+
+00:00:20.432 --> 00:00:26.389 line:80%
+Back in the diagram, I choose Save As, and it asks me for a name.
+
+00:00:26.419 --> 00:00:31.763 line:80%
+The ending decides the format, so I type slx, the format that Simulink uses.
+
+00:00:32.243 --> 00:00:35.270 line:80%
+Never send a file that you haven't opened yourself.
+
+00:00:35.300 --> 00:00:38.387 line:80%
+So I close the model, and open the new file instead.
+
+00:00:38.417 --> 00:00:42.103 line:80%
+Both have the same name, and only the ending tells them apart.
+
+00:00:44.853 --> 00:00:47.434 line:80%
+Blocks, lines and names are in their places.
+
+00:00:47.464 --> 00:00:50.282 line:80%
+The motor still has its three numbers: the load,
+
+00:00:50.312 --> 00:00:52.715 line:80%
+the speed per volt and the time constant.
+
+00:00:52.745 --> 00:00:56.513 line:80%
+And both controllers came along, with limited as the chosen one.
+
+00:00:57.915 --> 00:01:02.501 line:80%
+A look isn't enough, so I run this file too, and keep its result as b.
+
+00:01:02.531 --> 00:01:05.204 line:80%
+Then I subtract one speed from the other.
+
+00:01:05.234 --> 00:01:09.095 line:80%
+The largest difference is zero, so both files say the same.
+
+00:01:09.575 --> 00:01:11.393 line:80%
+Go on working in your own format,
+
+00:01:11.423 --> 00:01:14.529 line:80%
+and save the other one fresh whenever somebody needs it.
+
+00:01:14.559 --> 00:01:16.265 line:80%
+Then there's only one original.

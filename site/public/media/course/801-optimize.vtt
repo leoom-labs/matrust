@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:06.982 line:80%
+How fast should the rover drive to get the most out of one battery?
+
+00:00:07.012 --> 00:00:09.014 line:80%
+Our test gave us three numbers.
+
+00:00:09.044 --> 00:00:13.143 line:80%
+A force of about 6 newtons, 24 more for every metre per second,
+
+00:00:13.173 --> 00:00:15.961 line:80%
+and 12 watts for the computer and the lamp.
+
+00:00:16.441 --> 00:00:19.448 line:80%
+Creeping wastes energy, and so does racing.
+
+00:00:19.478 --> 00:00:23.191 line:80%
+The app Optimize looks for the best speed in between.
+
+00:00:23.671 --> 00:00:28.602 line:80%
+Here goes the energy for one metre, and x is the speed.
+
+00:00:28.632 --> 00:00:31.978 line:80%
+The last part is the 12 watts divided by the speed.
+
+00:00:32.008 --> 00:00:33.501 line:80%
+It grows when we creep.
+
+00:00:33.981 --> 00:00:36.954 line:80%
+The solver walks downhill from a start point.
+
+00:00:36.984 --> 00:00:41.219 line:80%
+I take 1 metre per second, a sensible guess, and press Run.
+
+00:00:42.731 --> 00:00:46.737 line:80%
+We get 0.70 metres per second, for about 40 joules a metre.
+
+00:00:46.767 --> 00:00:50.841 line:80%
+A positive exit flag means that the solver is happy with it.
+
+00:00:51.321 --> 00:00:53.041 line:80%
+The objective map shows why.
+
+00:00:53.071 --> 00:00:57.228 line:80%
+There's one valley, and the red line marks its lowest point.
+
+00:00:57.708 --> 00:01:02.548 line:80%
+What happens if I start at 3, far away from the valley?
+
+00:01:02.578 --> 00:01:07.031 line:80%
+The solver steps across zero, and x runs off to a huge negative speed.
+
+00:01:07.061 --> 00:01:08.953 line:80%
+Now the exit flag is negative.
+
+00:01:08.983 --> 00:01:11.515 line:80%
+Look at it before you believe an answer.
+
+00:01:11.995 --> 00:01:14.897 line:80%
+We go back to 1 and run it again.
+
+00:01:14.927 --> 00:01:20.601 line:80%
+Generate script writes the whole search into a file, and we call it cost dot m.
+
+00:01:20.631 --> 00:01:21.570 line:80%
+Enter saves it.
+
+00:01:21.600 --> 00:01:23.856 line:80%
+Now it's part of our project.

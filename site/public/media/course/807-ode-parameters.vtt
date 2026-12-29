@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.259 line:80%
+A wheel of the rover hits a bump, and the body sits 2 centimetres too high.
+
+00:00:07.289 --> 00:00:11.368 line:80%
+This file has the numbers for the mass, the spring and the damper.
+
+00:00:11.398 --> 00:00:13.360 line:80%
+But is the damper strong enough?
+
+00:00:13.840 --> 00:00:18.960 line:80%
+We open Solve ODE again, remove the example and type the motion as one line.
+
+00:00:18.990 --> 00:00:22.823 line:80%
+Two dashes mean the acceleration, and one dash the speed.
+
+00:00:22.853 --> 00:00:25.940 line:80%
+The spring and the damper bring the body back.
+
+00:00:27.423 --> 00:00:32.134 line:80%
+The mass is 6.7 kilograms, and a click adds the next one.
+
+00:00:32.164 --> 00:00:37.308 line:80%
+Our spring has 3000 newtons per metre, the number from the file,
+
+00:00:37.338 --> 00:00:38.880 line:80%
+and the damper has 60.
+
+00:00:40.063 --> 00:00:43.163 line:80%
+We start 2 centimetres high, without any speed.
+
+00:00:43.193 --> 00:00:45.693 line:80%
+One second is long enough to watch it.
+
+00:00:46.374 --> 00:00:48.155 line:80%
+The big curve is the speed.
+
+00:00:48.185 --> 00:00:51.174 line:80%
+A click in the legend hides it.
+
+00:00:51.204 --> 00:00:52.650 line:80%
+Now we see the height.
+
+00:00:52.680 --> 00:00:56.944 line:80%
+The body drops 1 centimetre too far, and then it keeps swinging.
+
+00:00:57.424 --> 00:01:00.782 line:80%
+The phase plane shows height and speed in one picture.
+
+00:01:00.812 --> 00:01:05.614 line:80%
+Every swing is one turn of the spiral, and in the middle the body is at rest.
+
+00:01:06.094 --> 00:01:10.162 line:80%
+We change the damper to 200, and the spiral is almost gone.
+
+00:01:10.192 --> 00:01:13.914 line:80%
+Against time, the body comes down once and stays calm.
+
+00:01:14.444 --> 00:01:18.657 line:80%
+Generate script keeps all this in a file, and its name is bump.m.
+
+00:01:18.687 --> 00:01:23.553 line:80%
+So the rover needs a damper more than three times as strong.

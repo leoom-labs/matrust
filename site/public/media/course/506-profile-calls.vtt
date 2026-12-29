@@ -1,0 +1,46 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.808 line:80%
+This function calculates how far the rover gets, for many speeds and loads.
+
+00:00:07.838 --> 00:00:10.591 line:80%
+For each pair, it calls joule_per_metre.
+
+00:00:10.621 --> 00:00:12.400 line:80%
+So where does the time go?
+
+00:00:13.231 --> 00:00:16.411 line:80%
+Type the call, with 200 speeds, and run it.
+
+00:00:17.685 --> 00:00:21.096 line:80%
+The total time of range_map includes everything it calls.
+
+00:00:21.126 --> 00:00:23.269 line:80%
+The self time is only its own lines.
+
+00:00:23.299 --> 00:00:25.985 line:80%
+What's missing went into the functions below.
+
+00:00:26.465 --> 00:00:28.290 line:80%
+Click on joule_per_metre.
+
+00:00:28.320 --> 00:00:32.964 line:80%
+Under Parents, you see who called it and how often: 4200 times.
+
+00:00:32.994 --> 00:00:36.525 line:80%
+Each call is short, it's the number that counts.
+
+00:00:37.005 --> 00:00:38.585 line:80%
+Click the parent to go there.
+
+00:00:38.615 --> 00:00:43.083 line:80%
+This is the line with the call, in the inner loop, and it takes most of the time.
+
+00:00:43.113 --> 00:00:46.025 line:80%
+One call for a whole column of loads would be faster.
+
+00:00:46.505 --> 00:00:48.915 line:80%
+Type a folder name and save the HTML report.
+
+00:00:48.945 --> 00:00:52.795 line:80%
+It opens in any browser, so you can compare it with your next version.

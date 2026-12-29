@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.925 line:80%
+Is a knock as high after denoising as it was before?
+
+00:00:05.955 --> 00:00:08.170 line:80%
+That depends on the threshold rule.
+
+00:00:08.200 --> 00:00:13.301 line:80%
+Soft makes everything that stays a little smaller, by the size of the threshold.
+
+00:00:13.331 --> 00:00:14.840 line:80%
+Hard leaves it as it is.
+
+00:00:16.327 --> 00:00:18.753 line:80%
+This is the soft result from the last lesson.
+
+00:00:18.783 --> 00:00:21.427 line:80%
+We keep it, and make a second version next to it.
+
+00:00:21.957 --> 00:00:24.409 line:80%
+In version 2, set the rule to Hard.
+
+00:00:24.439 --> 00:00:27.457 line:80%
+The table now has one row for each version.
+
+00:00:27.937 --> 00:00:31.035 line:80%
+The SNR values are 0.30 and 0.33 dB.
+
+00:00:31.065 --> 00:00:37.637 line:80%
+Both are mostly about the hum, so they won't tell you which knock is better.
+
+00:00:38.117 --> 00:00:40.475 line:80%
+So look at the knock itself.
+
+00:00:40.505 --> 00:00:46.103 line:80%
+With hard it goes up to 0.43, close to the 0.47 of the grey curve.
+
+00:00:46.133 --> 00:00:47.894 line:80%
+Go back to version 1.
+
+00:00:47.924 --> 00:00:50.537 line:80%
+With soft it only reaches 0.38.
+
+00:00:51.280 --> 00:00:54.334 line:80%
+And the lowpass from the last chapter?
+
+00:00:54.364 --> 00:00:56.943 line:80%
+We run it over the same second of sound.
+
+00:00:56.973 --> 00:01:00.988 line:80%
+At this sample rate it cuts at 1600 Hz, still below the knock.
+
+00:01:01.018 --> 00:01:04.315 line:80%
+The plot shows both curves around the second knock.
+
+00:01:04.845 --> 00:01:08.678 line:80%
+The hum is still there, but the knock is gone.
+
+00:01:08.708 --> 00:01:12.155 line:80%
+A lowpass keeps slow swings, and a knock is fast.
+
+00:01:12.635 --> 00:01:15.730 line:80%
+So if you're after short events, denoise with wavelets.
+
+00:01:15.760 --> 00:01:19.765 line:80%
+Take hard when the height counts, and soft when you only need the time.

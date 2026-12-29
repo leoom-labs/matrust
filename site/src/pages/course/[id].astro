@@ -1,0 +1,108 @@
+---
+import Base from '../../layouts/Base.astro';
+import { clock, lessons } from '../../lib/course';
+
+export function getStaticPaths() {
+  return lessons.map((lesson, i) => ({
+    params: { id: lesson.id },
+    props: { lesson, previous: lessons[i-1], next: lessons[i+1] },
+  }));
+}
+
+const { lesson, previous, next } = Astro.props;
+---
+<Base title={lesson.title} description={`${lesson.about}. A short narrated MatRust lesson with every step in words.`}>
+  <div class="container page-body">
+    <div class="intro">
+      <div class="metadata small muted"><a href="/course/">← All lessons</a><a href={'/course/#'+lesson.chapter.id}>{lesson.chapter.title}</a><span>{lesson.duration}</span></div>
+      <h1>{lesson.title}</h1>
+      <p class="muted">{lesson.about}.</p>
+    </div>
+    <div class="watch">
+      <div class="stage">
+        <video id="film" aria-label={lesson.title} controls playsinline preload="none" width="1920" height="1080" poster={lesson.media+'.webp'}>
+          <source src={lesson.film} type="video/mp4" />
+          <track kind="captions" src={lesson.media+'.vtt'} srclang="en" label="English" />
+          <a href={lesson.film}>Download this film</a>
+        </video>
+        <div class="actions">
+          <a class="button" href={lesson.kit}>{lesson.files.length ? 'Lesson files' : 'Lesson text'} on GitHub</a>
+          <a class="small" href={lesson.film}>Download MP4</a>
+        </div>
+        <p class="small muted">{lesson.start ? 'Copy the files from start/ to a folder of your own to follow along.' : 'You need no files for this lesson.'} The voice is computer-generated.</p>
+      </div>
+      <nav class="steps" aria-labelledby="steps-title">
+        <h2 id="steps-title">Steps</h2>
+        <ol>
+          {lesson.steps.map(step =>
+            <li>
+              <button type="button" data-start={step.start} disabled>
+                <span class="time">{clock(step.start)}</span>
+                <span>{step.caption}</span>
+              </button>
+            </li>
+          )}
+        </ol>
+      </nav>
+    </div>
+    <section class="transcript" aria-labelledby="text-title">
+      <h2 id="text-title">In words</h2>
+      <ol>
+        {lesson.steps.map(step => <li><h3>{step.caption}</h3><p>{step.text}</p></li>)}
+      </ol>
+    </section>
+    <nav class="pager" aria-label="More lessons">
+      {previous ? <a href={previous.href}>← {previous.title}</a> : <span></span>}
+      {next && <a href={next.href}>{next.title} →</a>}
+    </nav>
+  </div>
+  <script>
+    const player = document.querySelector<HTMLVideoElement>('#film')!;
+    const steps = [...document.querySelectorAll<HTMLButtonElement>('.steps button')];
+    function highlight() {
+      let current: HTMLButtonElement | undefined;
+      for (const step of steps) if (player.currentTime >= Number(step.dataset.start) - .1) current = step;
+      if (current?.hasAttribute('aria-current')) return;
+      for (const step of steps) step.removeAttribute('aria-current');
+      current?.setAttribute('aria-current', 'step');
+    }
+    for (const step of steps) {
+      step.disabled = false;
+      step.addEventListener('click', () => {
+        player.currentTime = Number(step.dataset.start);
+        void player.play().catch(() => { /* The controls of the player remain. */ });
+        if (player.getBoundingClientRect().top < 0) player.scrollIntoView({ block: 'start' });
+      });
+    }
+    player.addEventListener('timeupdate', highlight);
+    player.addEventListener('seeked', highlight);
+  </script>
+</Base>
+<style>
+  .intro { padding-block:32px 24px; display:grid; gap:12px }
+  .metadata,.pager { display:flex; align-items:center; flex-wrap:wrap; gap:8px 24px }
+  .metadata a { padding-block:8px }
+  h1 { font-size:clamp(2rem,4vw,2.5rem) }
+  h2 { font-size:1.25rem }
+  .watch { display:grid; grid-template-columns:minmax(0,2.4fr) minmax(17rem,1fr); gap:24px; align-items:start }
+  video { display:block; width:100%; height:auto; aspect-ratio:16/9; max-height:85svh; background:#181b22; border-radius:var(--radius); scroll-margin-top:12px }
+  .actions { margin-block:16px 12px }
+  .actions a.small { display:inline-flex; align-items:center; min-height:44px }
+  ol { list-style:none; padding:0; margin:12px 0 0 }
+  .steps li + li { margin-top:4px }
+  .steps button { width:100%; text-align:left; display:grid; grid-template-columns:auto 1fr; gap:12px; padding:8px 12px; background:transparent; color:var(--text); border-color:transparent; font-size:.9375rem; line-height:1.5 }
+  .steps button:disabled { opacity:1; cursor:default }
+  .steps button:enabled:hover { background:var(--surface) }
+  .steps button[aria-current] { background:var(--accent-soft); border-color:var(--accent) }
+  .time { font:.875rem/1.6 var(--mono); color:var(--accent) }
+  .transcript { margin-top:40px; padding-top:32px; border-top:1px solid var(--border) }
+  .transcript li { padding-block:12px; display:grid; gap:4px }
+  .transcript h3 { font-size:1rem }
+  .transcript p { color:var(--muted) }
+  .pager { margin-top:32px; padding-top:16px; border-top:1px solid var(--border); justify-content:space-between }
+  .pager a { padding-block:12px }
+  @media(max-width:56em) {
+    .watch { grid-template-columns:minmax(0,1fr) }
+    .intro { padding-block:24px 16px }
+  }
+</style>

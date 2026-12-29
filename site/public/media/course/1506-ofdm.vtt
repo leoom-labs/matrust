@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:08.705 line:80%
+The rover's camera needs a faster radio, and in the hall every wall sends an echo.
+
+00:00:08.735 --> 00:00:11.538 line:80%
+With a short pause before each symbol,
+
+00:00:11.568 --> 00:00:15.789 line:80%
+an echo may take a detour of 240 metres and does no harm.
+
+00:00:15.819 --> 00:00:17.280 line:80%
+OFDM has that pause.
+
+00:00:17.760 --> 00:00:23.055 line:80%
+In Wireless Waveform Generator we switch on OFDM and take QAM 16 again,
+
+00:00:23.085 --> 00:00:26.674 line:80%
+the same points as in the rover's radio.
+
+00:00:26.704 --> 00:00:32.599 line:80%
+FFT length 64 means 64 slow carriers side by side, instead of one fast carrier.
+
+00:00:33.079 --> 00:00:37.764 line:80%
+Cyclic prefix 16 repeats the last 16 samples in front of every symbol.
+
+00:00:37.794 --> 00:00:41.939 line:80%
+Echoes end in this part, and the symbol behind it stays clean.
+
+00:00:43.619 --> 00:00:46.585 line:80%
+For video we go up to 80 million samples a second.
+
+00:00:46.615 --> 00:00:51.183 line:80%
+We choose the Spectrum view, and Generate waveform builds the signal.
+
+00:00:53.009 --> 00:00:55.994 line:80%
+The signal is a flat block, 20 megahertz wide.
+
+00:00:56.024 --> 00:01:00.189 line:80%
+The small gap in the middle is carrier 33, which we leave empty.
+
+00:01:00.669 --> 00:01:06.102 line:80%
+This is the average power, but sometimes many carriers add up and make a high peak.
+
+00:01:06.132 --> 00:01:08.801 line:80%
+PAPR compares that peak with the average.
+
+00:01:08.831 --> 00:01:11.565 line:80%
+9.9 decibels is almost 10 times the power,
+
+00:01:11.595 --> 00:01:14.329 line:80%
+and the amplifier must have room for that.
+
+00:01:14.809 --> 00:01:19.663 line:80%
+Export to workspace hands over the signal, with all the settings we made here,
+
+00:01:19.693 --> 00:01:22.714 line:80%
+and ofdm.mat keeps both for the video link.
+
+00:01:22.744 --> 00:01:23.778 line:80%
+There's the file.

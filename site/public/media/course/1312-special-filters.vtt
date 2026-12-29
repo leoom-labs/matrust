@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.616 line:80%
+This is the tone of the rover's bearing, cut out with a bandpass.
+
+00:00:06.646 --> 00:00:09.527 line:80%
+It swells and fades about three times a second.
+
+00:00:09.557 --> 00:00:12.810 line:80%
+I'd like one smooth line along the top, the envelope.
+
+00:00:13.551 --> 00:00:17.412 line:80%
+The Filter Designer has a filter for that, the Hilbert transformer.
+
+00:00:17.442 --> 00:00:21.651 line:80%
+It moves every tone by a quarter of a wave and leaves its strength alone.
+
+00:00:22.131 --> 00:00:27.117 line:80%
+Order 40 is enough here, with a band from 100 to 400 Hz,
+
+00:00:27.147 --> 00:00:30.193 line:80%
+so the bearing at 180 sits well inside.
+
+00:00:30.223 --> 00:00:33.031 line:80%
+There the curve stays flat, at 0 dB.
+
+00:00:33.511 --> 00:00:36.850 line:80%
+The signal is called band.
+
+00:00:36.880 --> 00:00:39.336 line:80%
+With filter, the result lands in y.
+
+00:00:39.366 --> 00:00:42.533 line:80%
+It comes out 20 samples late, half the order.
+
+00:00:43.266 --> 00:00:47.524 line:80%
+We shift the tone by those 20 samples and join the two with hypot.
+
+00:00:47.554 --> 00:00:51.033 line:80%
+Where one wave crosses zero, the other is at its peak,
+
+00:00:51.063 --> 00:00:52.982 line:80%
+so the wave itself disappears.
+
+00:00:53.012 --> 00:00:54.736 line:80%
+What's left is the outline.
+
+00:00:55.216 --> 00:00:59.132 line:80%
+When a bearing fails, the outline jumps, so we want its slope.
+
+00:00:59.162 --> 00:01:03.078 line:80%
+I keep the first filter, because the next one is called b too.
+
+00:01:03.108 --> 00:01:08.006 line:80%
+Then we choose Differentiator, with order 20, and good up to 400 Hz.
+
+00:01:10.636 --> 00:01:13.710 line:80%
+Export brings the coefficients, as b again.
+
+00:01:13.740 --> 00:01:17.535 line:80%
+Run them over the envelope and multiply by the sample rate,
+
+00:01:17.565 --> 00:01:21.096 line:80%
+for the change per second.
+
+00:01:21.126 --> 00:01:24.337 line:80%
+Above zero the shaking grows, below zero it fades.
+
+00:01:25.159 --> 00:01:28.365 line:80%
+Both filters go into one file, with the envelope,
+
+00:01:28.395 --> 00:01:30.409 line:80%
+which we'll watch from drive to drive.

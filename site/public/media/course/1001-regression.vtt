@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.843 line:80%
+How much current will the rover's next route need?
+
+00:00:05.873 --> 00:00:09.876 line:80%
+This table holds 300 pieces of test drives, five seconds each.
+
+00:00:09.906 --> 00:00:12.933 line:80%
+Speed, slope and load are known before a drive.
+
+00:00:12.963 --> 00:00:15.600 line:80%
+The current is what we'd like to predict.
+
+00:00:16.080 --> 00:00:18.527 line:80%
+Press Ctrl+K and type "regression".
+
+00:00:18.557 --> 00:00:21.996 line:80%
+A regression model is one that predicts a number.
+
+00:00:22.026 --> 00:00:24.190 line:80%
+Our table T can go in as it is.
+
+00:00:26.178 --> 00:00:30.007 line:80%
+The response is the number we want, so that's the current.
+
+00:00:30.037 --> 00:00:34.399 line:80%
+The predictors are the things we know beforehand: speed, slope and load.
+
+00:00:36.067 --> 00:00:38.220 line:80%
+That's what K-fold validation is for.
+
+00:00:38.250 --> 00:00:43.119 line:80%
+The app cuts the table into five parts, trains on four of them, tests on the fifth,
+
+00:00:43.149 --> 00:00:44.063 line:80%
+and takes turns.
+
+00:00:44.093 --> 00:00:47.487 line:80%
+Keep the seed, and you'll get the same cut again tomorrow.
+
+00:00:48.250 --> 00:00:50.953 line:80%
+The model Linear is in the list from the start.
+
+00:00:50.983 --> 00:00:54.558 line:80%
+Begin with this one, because every other model has to beat it.
+
+00:00:54.588 --> 00:00:56.070 line:80%
+Then press Train selected.
+
+00:00:56.600 --> 00:01:02.063 line:80%
+RMSE is the typical size of a miss, in the same unit as the current.
+
+00:01:02.093 --> 00:01:06.910 line:80%
+So on drives it hasn't seen, this model is about 0.32 A off.
+
+00:01:07.390 --> 00:01:09.319 line:80%
+Each dot is one piece of a drive,
+
+00:01:09.349 --> 00:01:13.177 line:80%
+the true current along the bottom and the prediction up the side.
+
+00:01:13.207 --> 00:01:15.018 line:80%
+On the grey line the two agree.
+
+00:01:15.048 --> 00:01:17.392 line:80%
+At high currents the dots hang below it,
+
+00:01:17.422 --> 00:01:20.360 line:80%
+so on steep climbs this model promises too little.

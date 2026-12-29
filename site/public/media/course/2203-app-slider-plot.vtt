@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:04.818 line:80%
+The dashboard draws the whole drive,
+
+00:00:04.848 --> 00:00:08.098 line:80%
+but I can't ask how fast the rover was at one moment.
+
+00:00:08.128 --> 00:00:10.450 line:80%
+A slider under the plot can choose it.
+
+00:00:10.930 --> 00:00:12.659 line:80%
+It goes into the last row.
+
+00:00:12.689 --> 00:00:18.653 line:80%
+I call it TimeSlider, and it takes the first three columns.
+
+00:00:18.683 --> 00:00:22.848 line:80%
+The limits are 0 and 120, because the drive takes 120 minutes.
+
+00:00:22.878 --> 00:00:26.163 line:80%
+Beside it I've put a second label, for the value.
+
+00:00:26.643 --> 00:00:31.227 line:80%
+ValueChangingFcn runs again and again while someone drags the handle.
+
+00:00:31.257 --> 00:00:33.233 line:80%
+Code opens the empty function.
+
+00:00:33.714 --> 00:00:38.990 line:80%
+The drive will wait in UserData, a free place for data that every component has.
+
+00:00:39.020 --> 00:00:41.842 line:80%
+event dot Value is where the handle stands.
+
+00:00:41.872 --> 00:00:45.424 line:80%
+So we draw the curve, and xline puts a red line there.
+
+00:00:46.688 --> 00:00:50.392 line:80%
+interp1 looks for the reading nearest to that moment,
+
+00:00:50.422 --> 00:00:53.652 line:80%
+and sprintf puts it into the label, with two decimals.
+
+00:00:54.182 --> 00:00:57.407 line:80%
+A variable in a callback is gone when the callback ends.
+
+00:00:57.437 --> 00:00:59.906 line:80%
+So the button stores the drive in UserData,
+
+00:00:59.936 --> 00:01:02.696 line:80%
+and leaves the drawing to the slider's function.
+
+00:01:02.726 --> 00:01:05.892 line:80%
+It hands over the slider, because that has a Value too.
+
+00:01:06.372 --> 00:01:09.005 line:80%
+I run the app and load the drive, as before.
+
+00:01:09.035 --> 00:01:12.998 line:80%
+This time, the button passes the work on to the slider's function.
+
+00:01:13.028 --> 00:01:15.842 line:80%
+The curve is back, now with a red line at zero.
+
+00:01:16.560 --> 00:01:18.590 line:80%
+Take the handle and drag it.
+
+00:01:18.620 --> 00:01:20.998 line:80%
+The line follows.
+
+00:01:21.028 --> 00:01:26.368 line:80%
+At 105 minutes, on the hill, the rover still does 0.89 metres per second.

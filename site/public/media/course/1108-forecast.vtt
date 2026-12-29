@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.624 --> 00:00:05.602 line:80%
+The rover's battery holds 240 watt hours.
+
+00:00:05.632 --> 00:00:10.663 line:80%
+In the last days it used about 155, but it has been above 200 before.
+
+00:00:10.693 --> 00:00:13.964 line:80%
+How much will it need in the next seven days?
+
+00:00:15.610 --> 00:00:17.317 line:80%
+ARIMA takes three orders.
+
+00:00:17.347 --> 00:00:20.278 line:80%
+One day of memory, one difference,
+
+00:00:20.308 --> 00:00:25.280 line:80%
+because the energy wanders but its changes don't, and no moving average.
+
+00:00:26.419 --> 00:00:27.123 line:80%
+Estimate.
+
+00:00:27.153 --> 00:00:35.295 line:80%
+The AR value is 0.59, so more than half of a change carries over to the next day.
+
+00:00:35.325 --> 00:00:39.614 line:80%
+The constant is far from certain, its p value is 0.8.
+
+00:00:39.644 --> 00:00:41.570 line:80%
+There's no steady trend.
+
+00:00:42.050 --> 00:00:45.326 line:80%
+Residuals are what the model couldn't explain.
+
+00:00:45.356 --> 00:00:48.560 line:80%
+They should look like noise, with no pattern.
+
+00:00:48.590 --> 00:00:52.800 line:80%
+The Ljung-Box test looks for one and finds none: p is 0.63.
+
+00:00:53.280 --> 00:00:58.110 line:80%
+Set the horizon to 7, one value for each day of the week, and forecast.
+
+00:00:59.867 --> 00:01:03.279 line:80%
+The forecast stays near 155 watt hours.
+
+00:01:03.309 --> 00:01:08.399 line:80%
+The dashed bounds should hold each day in 95 of 100 cases,
+
+00:01:08.429 --> 00:01:10.871 line:80%
+and they open up day by day.
+
+00:01:10.901 --> 00:01:14.137 line:80%
+On day seven they go from 136 to 174.
+
+00:01:14.617 --> 00:01:17.861 line:80%
+Export it and keep the three numbers of the model.
+
+00:01:17.891 --> 00:01:23.767 line:80%
+As plain numbers, other programs can read them, too.
+
+00:01:23.797 --> 00:01:26.976 line:80%
+Plan with the upper bound: 174 of 240 watt hours.
+
+00:01:27.006 --> 00:01:30.447 line:80%
+The battery will last through every day of that week.

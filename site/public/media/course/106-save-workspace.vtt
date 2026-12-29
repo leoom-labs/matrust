@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.625 --> 00:00:06.357 line:80%
+The script has filled the Workspace with the rover's numbers.
+
+00:00:06.387 --> 00:00:10.674 line:80%
+Other parts of the project need them too, so let's put them in a file.
+
+00:00:10.704 --> 00:00:12.586 line:80%
+First, whos lists what we have.
+
+00:00:12.616 --> 00:00:15.485 line:80%
+Every line gives a name, its size and its type.
+
+00:00:15.965 --> 00:00:18.699 line:80%
+voltage and speed were only for the plot.
+
+00:00:18.729 --> 00:00:21.462 line:80%
+clear with their names removes these two.
+
+00:00:21.492 --> 00:00:22.945 line:80%
+11 variables are left.
+
+00:00:23.425 --> 00:00:26.979 line:80%
+Save workspace writes all of them to a MAT file.
+
+00:00:27.009 --> 00:00:28.846 line:80%
+Version 7 is fine for us.
+
+00:00:28.876 --> 00:00:31.161 line:80%
+7.3 is meant for very big data.
+
+00:00:31.191 --> 00:00:35.495 line:80%
+We call it rover.mat, and there it is under Files.
+
+00:00:36.265 --> 00:00:38.080 line:80%
+Would we really get them back?
+
+00:00:38.110 --> 00:00:40.655 line:80%
+clear on its own removes everything.
+
+00:00:40.685 --> 00:00:42.807 line:80%
+Now there's nothing left in memory.
+
+00:00:43.287 --> 00:00:46.238 line:80%
+Double click the file, and you see what's inside.
+
+00:00:46.268 --> 00:00:47.942 line:80%
+You could tick single names.
+
+00:00:47.972 --> 00:00:51.864 line:80%
+We take them all, and press Load selected.
+
+00:00:51.894 --> 00:00:53.994 line:80%
+All 11 are back, with their values.
+
+00:00:54.474 --> 00:00:58.212 line:80%
+At 12 volts, half the battery, the rover drives this fast.
+
+00:00:58.242 --> 00:01:02.111 line:80%
+The result is called ans, and the next one would replace it.
+
+00:01:02.141 --> 00:01:05.685 line:80%
+Click it, press F2, type a better name and press Enter.
+
+00:01:05.715 --> 00:01:08.284 line:80%
+Now half_speed stays until you clear it.

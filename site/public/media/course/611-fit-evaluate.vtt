@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.626 --> 00:00:08.097 line:80%
+The long drive left us 720 readings of battery voltage against used charge.
+
+00:00:08.127 --> 00:00:11.472 line:80%
+What was the voltage at exactly 1.5 amp hours?
+
+00:00:11.502 --> 00:00:14.846 line:80%
+No reading sits on that spot, so we ask a fit.
+
+00:00:16.526 --> 00:00:20.762 line:80%
+In Basic Fitting the quadratic is ticked already.
+
+00:00:20.792 --> 00:00:25.986 line:80%
+Type 1.5 into Evaluate at x, and the answer is 24.963 volts.
+
+00:00:26.950 --> 00:00:29.882 line:80%
+A spline goes through every single reading.
+
+00:00:29.912 --> 00:00:33.582 line:80%
+We choose it in the list, and it says 24.961.
+
+00:00:33.612 --> 00:00:38.610 line:80%
+Two very different curves agree to two millivolts, so I trust this value.
+
+00:00:39.574 --> 00:00:43.483 line:80%
+But look here: the spline shoots up past 25.5 volts,
+
+00:00:43.513 --> 00:00:46.588 line:80%
+and the readings around it stay below 25.
+
+00:00:46.618 --> 00:00:50.754 line:80%
+It has to hit every reading, so noise throws it around.
+
+00:00:51.234 --> 00:00:53.677 line:80%
+The drive ended at 2.4 amp hours.
+
+00:00:53.707 --> 00:00:58.774 line:80%
+We ask the spline for 3 anyway, and it says minus 60 thousand volts.
+
+00:00:59.605 --> 00:01:06.285 line:80%
+So we drop the spline, plot the evaluated point, and ask the quadratic for 5.
+
+00:01:06.315 --> 00:01:08.848 line:80%
+It says 25.18, more than at 1.5.
+
+00:01:08.878 --> 00:01:11.650 line:80%
+No battery fills itself by driving.
+
+00:01:12.130 --> 00:01:17.283 line:80%
+We type 1.5 once more, and our point sits right between the readings.
+
+00:01:17.313 --> 00:01:19.142 line:80%
+There a fit is a good guess.
+
+00:01:19.172 --> 00:01:23.260 line:80%
+Beyond them it's only a formula, so look where your data ends.

@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:07.089 line:80%
+A wheel of the rover hits a stone, and I want to see how the body moves.
+
+00:00:07.119 --> 00:00:10.359 line:80%
+The script suspension has the numbers.
+
+00:00:10.389 --> 00:00:15.420 line:80%
+The rule is short: mass times acceleration is the push minus the damper and minus
+
+00:00:15.450 --> 00:00:16.107 line:80%
+the spring.
+
+00:00:16.587 --> 00:00:18.804 line:80%
+All blocks are on the canvas already.
+
+00:00:18.834 --> 00:00:22.874 line:80%
+The sum block has three signs, a plus for the push and two minuses.
+
+00:00:22.904 --> 00:00:26.457 line:80%
+Divide its result by the mass, and that's the acceleration.
+
+00:00:27.162 --> 00:00:30.620 line:80%
+An integrator adds up acceleration, which gives speed.
+
+00:00:30.650 --> 00:00:35.488 line:80%
+The next one adds up speed, which gives height, and the scope will draw it.
+
+00:00:36.757 --> 00:00:41.208 line:80%
+The damper pushes harder the faster the body moves, so it needs the speed.
+
+00:00:41.238 --> 00:00:43.994 line:80%
+Its force runs back to one of the minus signs.
+
+00:00:44.024 --> 00:00:45.387 line:80%
+That's called feedback.
+
+00:00:46.790 --> 00:00:49.809 line:80%
+The spring needs the height and takes the other minus.
+
+00:00:49.839 --> 00:00:51.220 line:80%
+Now the circle is closed.
+
+00:00:53.734 --> 00:00:55.383 line:80%
+The push is thirty newtons.
+
+00:00:55.413 --> 00:00:58.137 line:80%
+I run two seconds and open the scope.
+
+00:00:58.167 --> 00:01:00.313 line:80%
+The body goes up by one centimetre,
+
+00:01:00.343 --> 00:01:05.099 line:80%
+but first it swings half as far again and needs almost a second to calm down.
+
+00:01:05.579 --> 00:01:10.943 line:80%
+From top to top it takes 0.3 seconds, a little more than three swings per second.
+
+00:01:10.973 --> 00:01:13.406 line:80%
+Our script had 3.2 hertz, so it fits.
+
+00:01:13.436 --> 00:01:16.669 line:80%
+If one sign were wrong, the curve would run away.

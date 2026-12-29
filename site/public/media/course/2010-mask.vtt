@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.623 --> 00:00:04.946 line:80%
+The rover will carry up to thirty kilos.
+
+00:00:04.976 --> 00:00:09.653 line:80%
+To try that, nobody should have to search inside the motor for the right number.
+
+00:00:10.133 --> 00:00:14.122 line:80%
+In the parameters of the Motor, open Edit mask.
+
+00:00:14.152 --> 00:00:18.366 line:80%
+A mask is a dialog of your own that sits in front of the subsystem.
+
+00:00:19.623 --> 00:00:23.076 line:80%
+Three variables: the load, the gain and the time constant.
+
+00:00:23.106 --> 00:00:26.378 line:80%
+The number behind each name is its place in the dialog.
+
+00:00:26.408 --> 00:00:29.741 line:80%
+Each one gets a starting value, with a bar between them.
+
+00:00:29.771 --> 00:00:32.443 line:80%
+The last line holds the texts for the dialog.
+
+00:00:34.741 --> 00:00:38.740 line:80%
+Look under mask opens the subsystem behind the dialog.
+
+00:00:38.770 --> 00:00:42.298 line:80%
+Every kilo makes the motor slower by one part in 32,
+
+00:00:42.328 --> 00:00:45.104 line:80%
+so the time constant grows with the load.
+
+00:00:46.834 --> 00:00:51.199 line:80%
+Now a double click on Motor opens our own fields, and nothing else.
+
+00:00:51.229 --> 00:00:54.544 line:80%
+I set thirty kilos, the most this rover will carry.
+
+00:00:55.329 --> 00:00:57.335 line:80%
+I run it and open the scope.
+
+00:00:57.365 --> 00:01:00.679 line:80%
+At the top, the curve isn't as flat as before.
+
+00:01:00.709 --> 00:01:05.041 line:80%
+Closer up, the speed climbs to 1.07, seven percent too high.
+
+00:01:05.071 --> 00:01:07.949 line:80%
+The gains were found for an empty rover.
+
+00:01:08.429 --> 00:01:11.076 line:80%
+The empty rover stays our normal case.
+
+00:01:11.106 --> 00:01:12.349 line:80%
+Back to zero and save.
+
+00:01:12.379 --> 00:01:17.037 line:80%
+The numbers live in the block now, so the model needs nothing from the Workspace.

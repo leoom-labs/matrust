@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.685 line:80%
+A PID controller reacts to the error it has now.
+
+00:00:05.715 --> 00:00:09.360 line:80%
+Predictive control calculates the next second in advance.
+
+00:00:09.390 --> 00:00:12.970 line:80%
+For that it needs a model, and we have one of the motor.
+
+00:00:13.450 --> 00:00:16.952 line:80%
+In MPC Designer, the thing we control is called the plant.
+
+00:00:16.982 --> 00:00:22.241 line:80%
+Ours is the motor, and Create controller builds a first controller around it,
+
+00:00:22.271 --> 00:00:23.520 line:80%
+which we adjust next.
+
+00:00:25.723 --> 00:00:29.267 line:80%
+The sample time is the pause between two decisions.
+
+00:00:29.297 --> 00:00:34.313 line:80%
+We take 0.05 seconds, the motor needs about four times as long to react.
+
+00:00:34.793 --> 00:00:39.919 line:80%
+The prediction horizon says how far it looks ahead: 20 steps are one second.
+
+00:00:39.949 --> 00:00:45.210 line:80%
+With a control horizon of 3 it plans three changes, then it holds the voltage.
+
+00:00:45.240 --> 00:00:46.703 line:80%
+Apply takes that over.
+
+00:00:47.767 --> 00:00:50.451 line:80%
+A scenario is a test drive on the computer.
+
+00:00:50.481 --> 00:00:55.974 line:80%
+31 samples are one and a half seconds, and the reference is the speed we want,
+
+00:00:56.004 --> 00:00:57.173 line:80%
+1 metre per second.
+
+00:00:57.203 --> 00:00:57.867 line:80%
+Now run it.
+
+00:00:58.347 --> 00:00:59.722 line:80%
+Here's the drive.
+
+00:00:59.752 --> 00:01:03.127 line:80%
+Reference is what we asked for, the curve is the motor.
+
+00:01:03.157 --> 00:01:05.479 line:80%
+After half a second it's nearly there.
+
+00:01:05.959 --> 00:01:10.012 line:80%
+The second tab, Manipulated variables, shows the voltage.
+
+00:01:10.042 --> 00:01:12.861 line:80%
+It climbs to 21 volts and comes back to 19.
+
+00:01:12.891 --> 00:01:17.896 line:80%
+The controller uses only the first change of each plan, then it plans again.
+
+00:01:18.675 --> 00:01:23.418 line:80%
+The model goes into a file, together with the sample time and both horizons,
+
+00:01:23.448 --> 00:01:25.725 line:80%
+enough to build the same controller again.

@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.625 --> 00:00:06.664 line:80%
+The log of the long drive has eight spikes in the current,
+
+00:00:06.694 --> 00:00:09.611 line:80%
+about 40 A high and only one reading long.
+
+00:00:09.641 --> 00:00:11.225 line:80%
+Around 1.5 A is normal.
+
+00:00:11.255 --> 00:00:15.575 line:80%
+The spikes have to go, but this climb is real and should stay.
+
+00:00:16.055 --> 00:00:20.759 line:80%
+Tick the current and add the step "Clean outlier data".
+
+00:00:20.789 --> 00:00:24.349 line:80%
+It compares every value with the median of the whole drive.
+
+00:00:24.379 --> 00:00:27.513 line:80%
+88 values have changed, and the climb is among them.
+
+00:00:27.993 --> 00:00:29.664 line:80%
+So choose "Moving median".
+
+00:00:29.694 --> 00:00:33.327 line:80%
+Then each value is compared with the readings around it.
+
+00:00:33.357 --> 00:00:35.943 line:80%
+A window of 30 seconds holds 15 of them.
+
+00:00:36.498 --> 00:00:38.673 line:80%
+That still changes 43 values.
+
+00:00:38.703 --> 00:00:42.096 line:80%
+The threshold factor says how far is too far.
+
+00:00:42.126 --> 00:00:46.128 line:80%
+We raise it from 3 to 20, and exactly eight are left.
+
+00:00:46.608 --> 00:00:48.531 line:80%
+What should replace a spike?
+
+00:00:48.561 --> 00:00:52.500 line:80%
+"Clip" cuts it off at the threshold.
+
+00:00:52.530 --> 00:00:55.920 line:80%
+In the Summary the highest current is 4.6 A then.
+
+00:00:55.950 --> 00:00:57.455 line:80%
+That's still too much.
+
+00:00:59.135 --> 00:01:03.271 line:80%
+"Linear interpolation" connects the two neighbours instead.
+
+00:01:03.301 --> 00:01:07.085 line:80%
+The highest value is 3.06 A now, and that's the climb.
+
+00:01:07.565 --> 00:01:08.456 line:80%
+Back to the plot.
+
+00:01:08.486 --> 00:01:11.220 line:80%
+Click on the thresholds in the legend to hide them.
+
+00:01:11.250 --> 00:01:14.255 line:80%
+Eight repaired values, and all the others are untouched.

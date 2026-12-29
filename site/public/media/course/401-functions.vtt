@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.628 --> 00:00:06.063 line:80%
+Motor speed, divided by the gear, times the wheel radius:
+
+00:00:06.093 --> 00:00:08.069 line:80%
+that's how fast our rover drives.
+
+00:00:08.099 --> 00:00:10.622 line:80%
+All its numbers are here in the Workspace.
+
+00:00:10.652 --> 00:00:15.728 line:80%
+I don't want to repeat that formula in ten places, so let's turn it into a function.
+
+00:00:17.408 --> 00:00:19.447 line:80%
+The word "function" starts it.
+
+00:00:19.477 --> 00:00:21.723 line:80%
+On the left stands the result, v.
+
+00:00:21.753 --> 00:00:26.068 line:80%
+Then comes the name, and in brackets the three inputs it needs.
+
+00:00:26.548 --> 00:00:29.084 line:80%
+The comment under it is more than a note.
+
+00:00:29.114 --> 00:00:32.338 line:80%
+We'll read it again in a minute, so I add the units.
+
+00:00:32.368 --> 00:00:34.528 line:80%
+Then the formula itself, and "end".
+
+00:00:35.058 --> 00:00:36.208 line:80%
+Save it with Ctrl+S.
+
+00:00:36.238 --> 00:00:40.398 line:80%
+The file must have the name of the function, or the call won't find it.
+
+00:00:42.642 --> 00:00:44.457 line:80%
+Now try it at full battery.
+
+00:00:44.487 --> 00:00:49.376 line:80%
+The motor speed is the battery voltage divided by K, the motor constant.
+
+00:00:49.406 --> 00:00:53.612 line:80%
+Gear and radius follow in the same order as in the first line.
+
+00:00:53.642 --> 00:00:55.662 line:80%
+We get 1.25 metres per second.
+
+00:00:56.142 --> 00:00:57.790 line:80%
+Look for v in the Workspace.
+
+00:00:57.820 --> 00:01:01.686 line:80%
+It isn't there, because a function keeps its variables to itself.
+
+00:01:01.716 --> 00:01:05.402 line:80%
+Only the result comes out, and without a name it lands in ans.
+
+00:01:05.882 --> 00:01:09.166 line:80%
+You can also hand over three motor speeds in one go.
+
+00:01:09.196 --> 00:01:10.632 line:80%
+Three speeds come back.
+
+00:01:11.198 --> 00:01:14.511 line:80%
+In half a year I'll have forgotten the order of the inputs.
+
+00:01:14.541 --> 00:01:18.568 line:80%
+Then I ask for help, and there's our comment, units included.

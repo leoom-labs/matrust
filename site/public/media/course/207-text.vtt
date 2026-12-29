@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.359 line:80%
+The rover reports by radio while it drives,
+
+00:00:05.389 --> 00:00:08.256 line:80%
+and all its messages end up in one text file.
+
+00:00:08.286 --> 00:00:11.669 line:80%
+readlines makes a list with one message in every row.
+
+00:00:11.699 --> 00:00:16.240 line:80%
+The battery voltage is in there twelve times, but always between words.
+
+00:00:16.720 --> 00:00:19.789 line:80%
+Take the first message and split it at the spaces.
+
+00:00:19.819 --> 00:00:21.710 line:80%
+The third piece is the voltage.
+
+00:00:22.190 --> 00:00:25.889 line:80%
+Add 1 to that piece, and the 1 is glued to the end.
+
+00:00:25.919 --> 00:00:27.455 line:80%
+The piece is still text.
+
+00:00:27.485 --> 00:00:31.371 line:80%
+str2double turns it into a number, and now the sum is right.
+
+00:00:31.901 --> 00:00:36.019 line:80%
+Counting pieces goes wrong as soon as a message has one more word.
+
+00:00:36.049 --> 00:00:40.607 line:80%
+So look for a pattern instead: the word "battery", then digits and a dot.
+
+00:00:40.637 --> 00:00:43.561 line:80%
+The round brackets say which part we want back.
+
+00:00:44.126 --> 00:00:49.805 line:80%
+Square brackets make one list of them, and str2double takes it in one go.
+
+00:00:49.835 --> 00:00:53.716 line:80%
+The battery starts at 25.6 volts and ends at 25.2.
+
+00:00:55.396 --> 00:00:58.289 line:80%
+The script read_messages.m has the same steps,
+
+00:00:58.319 --> 00:01:01.277 line:80%
+and a second pattern for the motor temperature.
+
+00:01:01.307 --> 00:01:04.709 line:80%
+At the end, sprintf puts both numbers into a sentence.
+
+00:01:04.739 --> 00:01:07.506 line:80%
+Each percent sign is a place for one number.
+
+00:01:09.186 --> 00:01:11.505 line:80%
+Now run it by its name.
+
+00:01:11.535 --> 00:01:17.462 line:80%
+Twelve messages have become one line: 25.2 volts, and a motor at 41 degrees.

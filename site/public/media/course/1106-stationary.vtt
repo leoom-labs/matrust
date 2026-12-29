@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.306 line:80%
+Before we can forecast the rover's energy,
+
+00:00:05.336 --> 00:00:08.021 line:80%
+we need to know what kind of series it is.
+
+00:00:08.051 --> 00:00:10.672 line:80%
+This is the energy per day in watt hours.
+
+00:00:10.702 --> 00:00:14.810 line:80%
+It climbs, then it drops, and it doesn't come back to one level.
+
+00:00:15.290 --> 00:00:20.015 line:80%
+A series is stationary when its level and its spread stay the same over time.
+
+00:00:20.045 --> 00:00:22.794 line:80%
+Then its past is a good guide for the future.
+
+00:00:22.824 --> 00:00:27.240 line:80%
+This one doesn't look like it, but looks can fool you, so let's test it.
+
+00:00:27.720 --> 00:00:31.825 line:80%
+The ADF test starts from a claim: the series has a unit root,
+
+00:00:31.855 --> 00:00:34.740 line:80%
+so it wanders and keeps every push it gets.
+
+00:00:34.770 --> 00:00:37.790 line:80%
+Run the test and read the row for the energy.
+
+00:00:38.582 --> 00:00:42.313 line:80%
+The p value is 0.30, far above 5 percent.
+
+00:00:42.343 --> 00:00:46.349 line:80%
+So h is zero, and we can't reject the claim.
+
+00:00:46.379 --> 00:00:48.092 line:80%
+The energy wanders.
+
+00:00:48.572 --> 00:00:51.256 line:80%
+Now take the change from one day to the next.
+
+00:00:51.286 --> 00:00:54.844 line:80%
+That's the first difference.
+
+00:00:54.874 --> 00:00:58.821 line:80%
+Add it, and now we get a series that swings around zero.
+
+00:00:59.887 --> 00:01:02.554 line:80%
+Run the same test on the changes.
+
+00:01:02.584 --> 00:01:08.031 line:80%
+This time p is only 0.001 and h is one, so we can reject the claim.
+
+00:01:08.061 --> 00:01:10.237 line:80%
+The changes are stationary.
+
+00:01:10.717 --> 00:01:14.044 line:80%
+So a model should work on the changes and add them up at the end.
+
+00:01:14.074 --> 00:01:16.625 line:80%
+Stop at the first difference that passes the test,
+
+00:01:16.655 --> 00:01:19.207 line:80%
+because one more would only make the noise larger.

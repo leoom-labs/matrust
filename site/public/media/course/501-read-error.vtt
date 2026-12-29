@@ -1,0 +1,55 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:06.803 line:80%
+After the long drive, I'd like to know how far the rover still gets with this
+
+00:00:06.833 --> 00:00:07.240 line:80%
+battery.
+
+00:00:07.270 --> 00:00:09.319 line:80%
+A colleague left us a function for it:
+
+00:00:09.349 --> 00:00:12.491 line:80%
+it takes the columns of the log and gives back kilometres.
+
+00:00:13.276 --> 00:00:18.787 line:80%
+So load the clean log with its seven columns, and call range_left with four of them.
+
+00:00:19.754 --> 00:00:21.808 line:80%
+It stops with an error.
+
+00:00:21.838 --> 00:00:25.615 line:80%
+First comes the place: range_left, line 4.
+
+00:00:25.645 --> 00:00:31.144 line:80%
+Then the reason: 720 by 1 times 720 by 1 can't be multiplied.
+
+00:00:32.258 --> 00:00:35.265 line:80%
+The Editor has a button for that, "Go to error".
+
+00:00:35.295 --> 00:00:38.808 line:80%
+It marks line 4, where voltage is multiplied by current.
+
+00:00:39.288 --> 00:00:41.585 line:80%
+The star alone multiplies matrices.
+
+00:00:41.615 --> 00:00:46.707 line:80%
+We want each voltage times its own current, so the star needs a dot in front.
+
+00:00:46.737 --> 00:00:47.638 line:80%
+Save the file.
+
+00:00:48.507 --> 00:00:53.890 line:80%
+Go back to the Command Window and call it again.
+
+00:00:53.920 --> 00:00:56.216 line:80%
+No error now, but 1055 km?
+
+00:00:56.696 --> 00:01:00.274 line:80%
+Add up the speeds, times 10 seconds for each reading.
+
+00:01:00.304 --> 00:01:04.972 line:80%
+The whole drive was about 4 km, and it took a quarter of the battery.
+
+00:01:05.002 --> 00:01:09.466 line:80%
+So 1055 km can't be right, and no message will ever tell you that.

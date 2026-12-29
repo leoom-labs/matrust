@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.214 line:80%
+Photo nine shows another kind of plate, with four bolts.
+
+00:00:06.244 --> 00:00:09.320 line:80%
+Somebody left two washers on it, and they touch.
+
+00:00:09.800 --> 00:00:14.766 line:80%
+The usual steps have made a mask: threshold, clear the border, remove the dust.
+
+00:00:14.796 --> 00:00:20.293 line:80%
+It has five regions, because the program takes the two washers for one object.
+
+00:00:20.323 --> 00:00:21.495 line:80%
+Six would be right.
+
+00:00:21.975 --> 00:00:25.844 line:80%
+Fill holes closes the openings, so each washer becomes a full disk.
+
+00:00:25.874 --> 00:00:30.584 line:80%
+The next step needs that, since it looks for the middle of every object.
+
+00:00:31.064 --> 00:00:34.736 line:80%
+Think of every object as a pond that is deepest in its middle.
+
+00:00:34.766 --> 00:00:39.453 line:80%
+Water rises in all the ponds, and where two of them would meet, a wall goes up.
+
+00:00:39.483 --> 00:00:41.364 line:80%
+That wall is called a watershed.
+
+00:00:41.995 --> 00:00:45.215 line:80%
+The wall stands exactly where the washers touch.
+
+00:00:45.245 --> 00:00:46.975 line:80%
+Now there are six regions.
+
+00:00:47.455 --> 00:00:50.715 line:80%
+Export the mask to the Workspace, where commands can work with it.
+
+00:00:51.658 --> 00:00:55.553 line:80%
+The command regionprops measures every region, here its area,
+
+00:00:55.583 --> 00:00:57.483 line:80%
+and gives one number for each.
+
+00:00:57.513 --> 00:01:00.764 line:80%
+The two large ones differ by less than one percent,
+
+00:01:00.794 --> 00:01:02.888 line:80%
+as they should for equal washers.
+
+00:01:04.080 --> 00:01:06.892 line:80%
+A watershed is good at round things that touch.
+
+00:01:06.922 --> 00:01:09.673 line:80%
+Long or ragged shapes often break into pieces,
+
+00:01:09.703 --> 00:01:11.970 line:80%
+so look at the count before and after.

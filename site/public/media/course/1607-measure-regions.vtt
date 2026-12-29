@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:04.374 line:80%
+We have a mask of the plate.
+
+00:00:04.404 --> 00:00:08.643 line:80%
+It still holds everything bright, the bolts and a few other things.
+
+00:00:08.673 --> 00:00:11.000 line:80%
+To find out what is what, we measure.
+
+00:00:11.480 --> 00:00:16.580 line:80%
+The app finds 15 connected regions, and lists the area of each one, in pixels.
+
+00:00:17.060 --> 00:00:20.387 line:80%
+One click on the heading sorts the list.
+
+00:00:20.417 --> 00:00:24.152 line:80%
+At the small end are three specks of 74 to 80 pixels.
+
+00:00:24.182 --> 00:00:25.715 line:80%
+No bolt is that small.
+
+00:00:26.195 --> 00:00:30.822 line:80%
+Another click, and the largest comes first, with almost twice the area of the next.
+
+00:00:30.852 --> 00:00:34.885 line:80%
+Select its row in the table, and the picture shows what it is.
+
+00:00:34.915 --> 00:00:36.119 line:80%
+That's the name plate.
+
+00:00:36.925 --> 00:00:40.222 line:80%
+Two more clicks sort from small to large again.
+
+00:00:40.252 --> 00:00:44.611 line:80%
+Scroll past the specks, and eleven regions lie close together,
+
+00:00:44.641 --> 00:00:46.239 line:80%
+all around 3270 pixels.
+
+00:00:46.269 --> 00:00:50.345 line:80%
+So this plate has eleven bolts, and it should have twelve.
+
+00:00:50.825 --> 00:00:55.247 line:80%
+The mask shows where the bolt is missing, the second place in the bottom row.
+
+00:00:55.277 --> 00:00:57.445 line:80%
+Nobody has to search the photo for it.
+
+00:00:57.925 --> 00:01:04.496 line:80%
+A name plate as small as a bolt would fool us, so we need a second number.
+
+00:01:04.526 --> 00:01:06.886 line:80%
+Eccentricity describes the shape.
+
+00:01:06.916 --> 00:01:10.941 line:80%
+A circle has 0, and a long thin object comes close to 1.
+
+00:01:10.971 --> 00:01:14.417 line:80%
+The bolts stay near 0.1, the name plate has 0.9.

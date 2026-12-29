@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.405 line:80%
+This controller stays below 24 volts, but it climbs as steeply as we allow.
+
+00:00:07.435 --> 00:00:10.680 line:80%
+The camera on the rover would shake at every start.
+
+00:00:12.360 --> 00:00:17.619 line:80%
+Duplicate makes a copy with the same model and the same limits, and we call it calm.
+
+00:00:17.649 --> 00:00:22.140 line:80%
+We'll change one number in it, so every difference in the curve comes from there.
+
+00:00:22.670 --> 00:00:27.380 line:80%
+The controller gives every plan penalty points and takes the plan with the fewest.
+
+00:00:27.410 --> 00:00:29.519 line:80%
+A weight is the price of one mistake.
+
+00:00:29.549 --> 00:00:33.450 line:80%
+This one is for a wrong speed, this one for a change of the voltage.
+
+00:00:33.930 --> 00:00:37.099 line:80%
+I raise the price for a change from 0.1 to 0.5.
+
+00:00:37.129 --> 00:00:39.005 line:80%
+The limits stay as they are.
+
+00:00:39.035 --> 00:00:44.484 line:80%
+Apply hands the new price to calm, and limited keeps the old one.
+
+00:00:46.586 --> 00:00:49.960 line:80%
+We compare with limited, the fast one from before,
+
+00:00:49.990 --> 00:00:54.166 line:80%
+and give both two seconds this time, because the calm one will need longer.
+
+00:00:56.904 --> 00:00:59.439 line:80%
+The voltage now rises in a soft curve.
+
+00:00:59.469 --> 00:01:04.164 line:80%
+It never needs the full 3 volts per step, and it never touches the 24.
+
+00:01:04.644 --> 00:01:08.954 line:80%
+The tab Outputs shows what the calm start costs.
+
+00:01:08.984 --> 00:01:12.545 line:80%
+Limited passes 1 metre per second after half a second.
+
+00:01:12.575 --> 00:01:15.337 line:80%
+Calm needs about a third of a second more.
+
+00:01:15.367 --> 00:01:17.133 line:80%
+For pictures I'd take calm.
+
+00:01:17.950 --> 00:01:22.254 line:80%
+The new weight goes into the file with the limits.
+
+00:01:22.284 --> 00:01:25.104 line:80%
+Change one weight at a time, then you know what did it.

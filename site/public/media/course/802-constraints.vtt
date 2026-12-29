@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:03.303 --> 00:00:07.162 line:80%
+0.70 metres per second needs the least energy.
+
+00:00:07.192 --> 00:00:10.966 line:80%
+But then everybody has to wait for the rover.
+
+00:00:10.996 --> 00:00:13.333 line:80%
+Our team wants at least 0.8.
+
+00:00:13.813 --> 00:00:17.522 line:80%
+So we tick Bounds and scroll down to the new fields.
+
+00:00:17.552 --> 00:00:21.861 line:80%
+The lower bound is 0.8, and the upper bound is 1.25,
+
+00:00:21.891 --> 00:00:24.233 line:80%
+because the motor can do no more.
+
+00:00:24.713 --> 00:00:28.429 line:80%
+We run it again, and the solver has to stay inside.
+
+00:00:28.459 --> 00:00:33.716 line:80%
+Now the answer is 0.80 metres per second, and a metre costs 40.2 joules.
+
+00:00:33.746 --> 00:00:36.213 line:80%
+That's less than one percent more.
+
+00:00:36.978 --> 00:00:38.978 line:80%
+The map shows why it stops there.
+
+00:00:39.008 --> 00:00:42.238 line:80%
+To the left it still goes down, but here's the limit.
+
+00:00:42.719 --> 00:00:44.218 line:80%
+There's a second rule.
+
+00:00:44.248 --> 00:00:48.805 line:80%
+Our round is 500 metres long, and it may take ten minutes at most.
+
+00:00:48.835 --> 00:00:53.739 line:80%
+So we write the time minus 600 seconds, and that mustn't go above zero.
+
+00:00:54.219 --> 00:00:58.078 line:80%
+The second rule is stricter.
+
+00:00:58.108 --> 00:01:01.982 line:80%
+The best speed is now 0.83, for 40.4 joules a metre.
+
+00:01:02.012 --> 00:01:06.786 line:80%
+And the violation is almost zero, so the rover keeps both rules.
+
+00:01:07.266 --> 00:01:11.684 line:80%
+At the end we generate the script again, under the same name.
+
+00:01:11.714 --> 00:01:14.540 line:80%
+The old file gets replaced, and that's what we want.
+
+00:01:14.570 --> 00:01:20.100 line:80%
+Here are the two bounds for the speed, and here's the rule for the time.

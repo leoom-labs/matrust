@@ -1,0 +1,43 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:04.916 line:80%
+The mask still holds more than bolts.
+
+00:00:04.946 --> 00:00:08.478 line:80%
+There's the name plate, and there are three specks.
+
+00:00:08.508 --> 00:00:11.557 line:80%
+They would spoil every count, so they have to go.
+
+00:00:12.037 --> 00:00:15.516 line:80%
+Tick Area, and ask for at least 1000 pixels.
+
+00:00:15.546 --> 00:00:19.772 line:80%
+The specks turn grey, which means they no longer count.
+
+00:00:20.252 --> 00:00:24.554 line:80%
+Now the app reports 12 regions, and a complete plate has twelve bolts.
+
+00:00:24.584 --> 00:00:26.658 line:80%
+But one of them is the name plate.
+
+00:00:26.688 --> 00:00:29.442 line:80%
+A number can look right for the wrong reason.
+
+00:00:29.922 --> 00:00:34.160 line:80%
+So add a second filter, Eccentricity, with a maximum of 0.5.
+
+00:00:34.190 --> 00:00:39.352 line:80%
+Round objects stay far below that, and the long name plate lies above it.
+
+00:00:39.832 --> 00:00:43.716 line:80%
+That leaves 11 regions, and each of them is a bolt.
+
+00:00:45.419 --> 00:00:49.209 line:80%
+Give the mask its name, and export it to the Workspace.
+
+00:00:50.142 --> 00:00:55.223 line:80%
+Saved under the same name, it replaces the first version.
+
+00:00:55.253 --> 00:00:58.264 line:80%
+From here on the file holds bolts and nothing else.

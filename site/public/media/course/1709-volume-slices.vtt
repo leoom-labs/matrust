@@ -1,0 +1,55 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.572 line:80%
+In the scan of the gear box one tooth looks shorter than the others.
+
+00:00:06.602 --> 00:00:08.680 line:80%
+To measure it, we cut the scan open.
+
+00:00:09.160 --> 00:00:12.624 line:80%
+One voxel of this scan is half a millimetre wide.
+
+00:00:12.654 --> 00:00:15.049 line:80%
+So 0.5 goes into all three fields.
+
+00:00:15.079 --> 00:00:18.900 line:80%
+If the numbers differ, a round gear turns into an egg.
+
+00:00:21.375 --> 00:00:22.728 line:80%
+Choose Slice planes.
+
+00:00:22.758 --> 00:00:28.036 line:80%
+Three cuts go through the block, one from above and two from the sides.
+
+00:00:29.266 --> 00:00:32.352 line:80%
+On the right you see the same three cuts flat.
+
+00:00:32.382 --> 00:00:34.046 line:80%
+XY is the one from above.
+
+00:00:34.526 --> 00:00:39.100 line:80%
+At slice 20 we're below the gears and see only the shafts.
+
+00:00:39.130 --> 00:00:41.969 line:80%
+At 32 we're in the middle of the large gear.
+
+00:00:43.884 --> 00:00:47.084 line:80%
+It sits at the lower right, and its tip is missing.
+
+00:00:48.902 --> 00:00:51.421 line:80%
+The first line finds the gears in this slice,
+
+00:00:51.451 --> 00:00:54.015 line:80%
+with distance and angle from the shaft.
+
+00:00:54.045 --> 00:00:57.867 line:80%
+Then we take the farthest point of a good tooth and of the worn one.
+
+00:00:59.647 --> 00:01:04.291 line:80%
+The good tooth reaches almost 18 millimetres, the worn one not even 16.
+
+00:01:04.321 --> 00:01:07.911 line:80%
+With voxels of half a millimetre that's a clear result,
+
+00:01:07.941 --> 00:01:10.017 line:80%
+and the gear has to be replaced.

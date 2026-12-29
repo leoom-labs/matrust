@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:04.547 line:80%
+Our model fits the test drive.
+
+00:00:04.577 --> 00:00:08.394 line:80%
+But a model can also learn the noise of one drive by heart,
+
+00:00:08.424 --> 00:00:10.090 line:80%
+and then fail on the next.
+
+00:00:10.620 --> 00:00:12.464 line:80%
+So the app splits the drive.
+
+00:00:12.494 --> 00:00:14.940 line:80%
+The first 15 seconds build the model.
+
+00:00:14.970 --> 00:00:19.490 line:80%
+The last 15 are kept back for the check, which is called validation.
+
+00:00:19.970 --> 00:00:24.748 line:80%
+This fit comes from the second half, from readings the model has never seen.
+
+00:00:24.778 --> 00:00:26.520 line:80%
+It still reaches 98 percent.
+
+00:00:27.050 --> 00:00:31.178 line:80%
+Now take the measured speed and subtract what the model expected.
+
+00:00:31.208 --> 00:00:33.225 line:80%
+The rest is called the residual.
+
+00:00:33.255 --> 00:00:35.720 line:80%
+After a good model, only noise is left.
+
+00:00:36.200 --> 00:00:40.521 line:80%
+The upper plot compares the residual with itself a few readings later.
+
+00:00:40.551 --> 00:00:42.323 line:80%
+Noise stays inside this band.
+
+00:00:42.353 --> 00:00:45.990 line:80%
+The first two values stick out, so a small pattern is left.
+
+00:00:46.470 --> 00:00:49.440 line:80%
+The lower plot compares the rest with the voltage.
+
+00:00:49.470 --> 00:00:53.820 line:80%
+Everything is inside the band, so the way from voltage to speed is right.
+
+00:00:54.300 --> 00:00:57.861 line:80%
+An ARX model mixes the noise of the sensor into the motion.
+
+00:00:57.891 --> 00:01:01.330 line:80%
+That is the small pattern above, and we can live with it.
+
+00:01:01.810 --> 00:01:04.847 line:80%
+Export puts the model into the Workspace.
+
+00:01:04.877 --> 00:01:07.970 line:80%
+We keep its numbers and the fit together in one file.
+
+00:01:08.000 --> 00:01:11.270 line:80%
+A model without its score is hard to trust a year later.

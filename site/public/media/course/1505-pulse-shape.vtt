@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:05.575 line:80%
+The rover's radio must stay in its own channel.
+
+00:00:05.605 --> 00:00:08.686 line:80%
+But the pulses in waveform.mat have no shape yet.
+
+00:00:08.716 --> 00:00:14.340 line:80%
+Each symbol holds its value for 4 samples and then jumps to the next one.
+
+00:00:15.469 --> 00:00:18.849 line:80%
+That's why these side lobes reach so far to both sides.
+
+00:00:19.329 --> 00:00:22.545 line:80%
+Under the samples we pick Root raised cosine.
+
+00:00:22.575 --> 00:00:28.389 line:80%
+Rolloff says how soft the edge of the spectrum gets, and 0.25 is a common choice.
+
+00:00:28.869 --> 00:00:33.318 line:80%
+We generate it again, and now everything stays between these two edges.
+
+00:00:33.348 --> 00:00:36.049 line:80%
+The neighbours have their channels for themselves.
+
+00:00:36.529 --> 00:00:40.248 line:80%
+Eye cuts the signal into short pieces and lays them over each other.
+
+00:00:40.278 --> 00:00:44.549 line:80%
+In the middle it should reach four levels, but the lines are still spread out.
+
+00:00:45.029 --> 00:00:48.022 line:80%
+Root means only half of the filter is in the sender,
+
+00:00:48.052 --> 00:00:50.114 line:80%
+and the receiver has the other half.
+
+00:00:50.144 --> 00:00:54.009 line:80%
+Raised cosine is both halves together, so we generate that one too.
+
+00:00:54.942 --> 00:00:59.211 line:80%
+The lines meet at four levels now, and the gaps between them are wide open.
+
+00:00:59.241 --> 00:01:01.732 line:80%
+That's where the receiver reads each symbol.
+
+00:01:02.212 --> 00:01:04.014 line:80%
+The rover sends the first half,
+
+00:01:04.044 --> 00:01:07.915 line:80%
+so we go back to Root raised cosine and generate the signal again.
+
+00:01:07.945 --> 00:01:14.997 line:80%
+Export brings it to the Workspace, and now waveform.mat has the shaped signal.
+
+00:01:15.027 --> 00:01:16.416 line:80%
+It replaces the old one.

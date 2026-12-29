@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.624 --> 00:00:05.531 line:80%
+Could the base station control the speed by radio?
+
+00:00:05.561 --> 00:00:08.586 line:80%
+Every message would arrive a tenth of a second late.
+
+00:00:08.616 --> 00:00:11.934 line:80%
+That is a delay, and it can make a good controller swing.
+
+00:00:12.414 --> 00:00:16.664 line:80%
+We multiply the controller and the motor, and get the whole way round the loop.
+
+00:00:16.694 --> 00:00:18.994 line:80%
+The second one also goes through the radio.
+
+00:00:19.024 --> 00:00:21.594 line:80%
+Now the Linear System Analyzer can compare them.
+
+00:00:22.124 --> 00:00:26.073 line:80%
+The lower curve says how late the answer comes, as an angle.
+
+00:00:26.103 --> 00:00:29.588 line:80%
+At 180 degrees a correction would push the wrong way.
+
+00:00:29.618 --> 00:00:31.776 line:80%
+We are 90 degrees away from that.
+
+00:00:31.806 --> 00:00:33.434 line:80%
+This is the phase margin.
+
+00:00:33.914 --> 00:00:37.192 line:80%
+With the radio, only 29 degrees are left.
+
+00:00:37.222 --> 00:00:39.694 line:80%
+Many engineers want 45 or more.
+
+00:00:40.174 --> 00:00:44.951 line:80%
+The gain margin says how much stronger the controller may get before the loop
+
+00:00:44.981 --> 00:00:45.950 line:80%
+swings for good.
+
+00:00:45.980 --> 00:00:48.884 line:80%
+It is 3.4 decibels, about one and a half times.
+
+00:00:48.914 --> 00:00:51.444 line:80%
+Without the radio there is no such limit.
+
+00:00:51.924 --> 00:00:54.488 line:80%
+Now look at the same loop in another way.
+
+00:00:54.518 --> 00:00:56.828 line:80%
+A Nyquist plot draws it as one curve.
+
+00:00:56.858 --> 00:01:00.118 line:80%
+This point, minus one, is where the swinging starts.
+
+00:01:00.148 --> 00:01:02.901 line:80%
+The curve with the radio passes close to it.
+
+00:01:03.381 --> 00:01:07.933 line:80%
+So the speed control stays on the rover, and only the target goes over the radio.
+
+00:01:07.963 --> 00:01:10.818 line:80%
+Check the margins before you add a delay to a loop.

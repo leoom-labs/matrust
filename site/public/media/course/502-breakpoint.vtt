@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.439 line:80%
+Our function says that the rover still gets 1055 km far,
+
+00:00:06.469 --> 00:00:09.944 line:80%
+with a battery that was a quarter empty after 4 km.
+
+00:00:09.974 --> 00:00:14.480 line:80%
+There's no error message, so we have to look inside while it runs.
+
+00:00:14.960 --> 00:00:16.032 line:80%
+Open the function.
+
+00:00:16.062 --> 00:00:19.889 line:80%
+In the Editor's menu, "Dock back" puts it into the main window,
+
+00:00:19.919 --> 00:00:21.420 line:80%
+above the Command Window.
+
+00:00:21.965 --> 00:00:24.175 line:80%
+The energy comes first, in line 6.
+
+00:00:24.205 --> 00:00:25.690 line:80%
+Click next to number 7.
+
+00:00:25.720 --> 00:00:31.025 line:80%
+The red dot is a breakpoint, and the code will stop there, before this line runs.
+
+00:00:31.505 --> 00:00:34.405 line:80%
+Start it as before, with the same four columns.
+
+00:00:34.435 --> 00:00:37.021 line:80%
+The green arrow shows the line where it waits.
+
+00:00:37.501 --> 00:00:40.442 line:80%
+K>> means that we're inside the function now.
+
+00:00:40.472 --> 00:00:43.611 line:80%
+The Workspace shows its own variables, not ours.
+
+00:00:44.091 --> 00:00:46.548 line:80%
+Type a name to see its value.
+
+00:00:46.578 --> 00:00:48.263 line:80%
+The drive used 1 Wh?
+
+00:00:48.293 --> 00:00:50.406 line:80%
+Now the mean power: 30 W.
+
+00:00:50.436 --> 00:00:57.168 line:80%
+In two hours that makes 60 Wh, so the energy is 60 times too small.
+
+00:00:57.648 --> 00:00:59.579 line:80%
+So the fault sits in energy_used.
+
+00:00:59.609 --> 00:01:03.858 line:80%
+"Quit Debugging" ends the run, and another click takes the red dot away.

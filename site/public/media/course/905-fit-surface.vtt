@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.608 line:80%
+How much current does the rover draw on a hill?
+
+00:00:05.638 --> 00:00:08.368 line:80%
+That depends on its speed and on the slope.
+
+00:00:08.398 --> 00:00:11.450 line:80%
+One curve can't show both, so we need a surface.
+
+00:00:12.227 --> 00:00:16.138 line:80%
+Speed goes on the x axis, the slope goes on the y axis,
+
+00:00:16.168 --> 00:00:18.897 line:80%
+and z is the current that we want to know.
+
+00:00:18.927 --> 00:00:21.065 line:80%
+The first result is a flat plane.
+
+00:00:21.595 --> 00:00:24.726 line:80%
+It says that the current gets negative at the slow end,
+
+00:00:24.756 --> 00:00:26.393 line:80%
+and the log never shows that.
+
+00:00:26.423 --> 00:00:30.185 line:80%
+The residuals bend like a smile, so the plane has the wrong shape.
+
+00:00:30.665 --> 00:00:34.690 line:80%
+Something grows faster than a straight line, and that's the speed.
+
+00:00:34.720 --> 00:00:38.806 line:80%
+Set the degree in x to 2, and the surface can bend along the speed.
+
+00:00:38.836 --> 00:00:40.895 line:80%
+For the slope, degree 1 is enough.
+
+00:00:41.375 --> 00:00:44.600 line:80%
+Now the residuals have no shape left.
+
+00:00:44.630 --> 00:00:48.645 line:80%
+The typical error fell from 0.27 to 0.05 amps.
+
+00:00:49.125 --> 00:00:52.706 line:80%
+This coefficient belongs to speed times slope.
+
+00:00:52.736 --> 00:00:58.435 line:80%
+At 1 m/s each degree costs 0.2 amps, at half the speed only half of that.
+
+00:00:59.989 --> 00:01:04.849 line:80%
+Export puts the fit into the Workspace, under the name fittedmodel.
+
+00:01:04.879 --> 00:01:09.739 line:80%
+Ask it for 1 m/s on a slope of 10 degrees, and it answers 3.7 amps.
+
+00:01:10.269 --> 00:01:12.113 line:80%
+Save the coefficients with the project.
+
+00:01:12.143 --> 00:01:15.479 line:80%
+For the next route you can then work out the current before you drive.

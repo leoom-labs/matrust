@@ -1,0 +1,111 @@
+{
+  "format": "matrust-blocksim",
+  "version": 2,
+  "name": "drive",
+  "config": {
+    "AbsTol": "auto",
+    "AlgebraicLoopMsg": "warning",
+    "CloseFcn": "",
+    "ContinueFcn": "",
+    "ExternalInput": "[t, u]",
+    "FixedStep": "auto",
+    "InitFcn": "",
+    "InitialState": "xInitial",
+    "InitialStep": "auto",
+    "LoadExternalInput": "off",
+    "LoadInitialState": "off",
+    "MaxStep": "auto",
+    "MinStep": "auto",
+    "OutputOption": "RefineOutputTimes",
+    "OutputSaveName": "yout",
+    "OutputTimes": "[]",
+    "ParameterArgumentNames": "",
+    "PauseFcn": "",
+    "PostLoadFcn": "",
+    "PostSaveFcn": "",
+    "PreLoadFcn": "gain = 0.0522; tau = 0.197;",
+    "PreSaveFcn": "",
+    "Refine": "1",
+    "RelTol": "1e-3",
+    "ReturnWorkspaceOutputs": "on",
+    "SaveFormat": "Dataset",
+    "SaveOutput": "on",
+    "SaveState": "off",
+    "SaveTime": "on",
+    "SignalLogging": "on",
+    "SignalLoggingName": "logsout",
+    "Solver": "auto",
+    "SolverType": "Variable-step",
+    "SortedOrder": "off",
+    "StartFcn": "",
+    "StartTime": "0.0",
+    "StateSaveName": "xout",
+    "StopFcn": "",
+    "StopTime": "3",
+    "TimeSaveName": "tout",
+    "ZeroCrossControl": "UseLocalSettings"
+  },
+  "blocks": [
+    {
+      "name": "Speed wanted",
+      "type": "Step",
+      "mask": "",
+      "position": [160, 256, 224, 296],
+      "params": [["Time", "1"], ["Before", "0"], ["After", "1"], ["SampleTime", "0"], ["VectorParams1D", "on"], ["ZeroCross", "on"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    },
+    {
+      "name": "Volts to speed",
+      "type": "Gain",
+      "mask": "",
+      "position": [504, 256, 568, 296],
+      "params": [["Gain", "gain"], ["Multiplication", "Element-wise(K.*u)"], ["ParamMin", "[]"], ["ParamMax", "[]"], ["ParamDataTypeStr", "Inherit: Same as input"], ["OutMin", "[]"], ["OutMax", "[]"], ["OutDataTypeStr", "Inherit: Same as input"], ["LockScale", "off"], ["RndMeth", "Floor"], ["SaturateOnIntegerOverflow", "off"], ["SampleTime", "-1"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    },
+    {
+      "name": "Rover speed",
+      "type": "TransferFcn",
+      "mask": "",
+      "position": [624, 256, 688, 296],
+      "params": [["Numerator", "[1]"], ["Denominator", "[tau 1]"], ["ParameterTunability", "Auto"], ["AbsoluteTolerance", "auto"], ["ContinuousStateAttributes", "''"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    },
+    {
+      "name": "Scope",
+      "type": "Scope",
+      "mask": "",
+      "position": [736, 256, 800, 296],
+      "params": [["NumInputPorts", "1"], ["Floating", "off"], ["TimeRange", "auto"], ["SampleTime", "-1"], ["DataLogging", "off"], ["DataLoggingVariableName", "ScopeData"], ["DataLoggingSaveFormat", "Dataset"], ["DataLoggingLimitDataPoints", "on"], ["DataLoggingMaxPoints", "5000"], ["DataLoggingDecimateData", "off"], ["DataLoggingDecimation", "2"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    },
+    {
+      "name": "Error",
+      "type": "Sum",
+      "mask": "",
+      "position": [272, 256, 336, 296],
+      "params": [["IconShape", "round"], ["Inputs", "+-"], ["CollapseMode", "All dimensions"], ["CollapseDim", "1"], ["InputSameDT", "off"], ["AccumDataTypeStr", "Inherit: Inherit via internal rule"], ["OutMin", "[]"], ["OutMax", "[]"], ["OutDataTypeStr", "Inherit: Same as first input"], ["LockScale", "off"], ["RndMeth", "Floor"], ["SaturateOnIntegerOverflow", "off"], ["SampleTime", "-1"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    },
+    {
+      "name": "Controller",
+      "type": "SubSystem",
+      "mask": "PID 1dof",
+      "position": [392, 256, 456, 296],
+      "params": [["Controller", "PID"], ["Form", "Parallel"], ["TimeDomain", "Continuous-time"], ["SampleTime", "-1"], ["IntegratorMethod", "Forward Euler"], ["FilterMethod", "Forward Euler"], ["P", "40"], ["I", "200"], ["D", "0"], ["UseFilter", "on"], ["N", "100"], ["InitialConditionSource", "internal"], ["InitialConditionForIntegrator", "0"], ["InitialConditionForFilter", "0"], ["ExternalReset", "none"], ["IgnoreLimit", "off"], ["ZeroCross", "on"], ["LimitOutput", "off"], ["UpperSaturationLimit", "inf"], ["LowerSaturationLimit", "-inf"], ["AntiWindupMode", "none"], ["Kb", "1"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    }
+  ],
+  "lines": [
+    {"src": {"block": 1, "port": 1, "kind": "out"}, "dst": [{"block": 2, "port": 1}]},
+    {"src": {"block": 2, "port": 1, "kind": "out"}, "dst": [{"block": 3, "port": 1}, {"block": 4, "port": 2}]},
+    {"src": {"block": 0, "port": 1, "kind": "out"}, "dst": [{"block": 4, "port": 1}]},
+    {"src": {"block": 4, "port": 1, "kind": "out"}, "dst": [{"block": 5, "port": 1}]},
+    {"src": {"block": 5, "port": 1, "kind": "out"}, "dst": [{"block": 1, "port": 1}]}
+  ]
+}

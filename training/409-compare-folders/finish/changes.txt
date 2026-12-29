@@ -1,0 +1,8 @@
+Left:  /home/demo/rover/backup
+Right: /home/demo/rover/.
+
+Inserted   distance.m
+Unchanged  drive-raw.mat
+Changed    drive.mat
+Unchanged  energy.m
+Unchanged  notes.txt

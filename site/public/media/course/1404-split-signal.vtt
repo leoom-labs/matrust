@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.107 line:80%
+This is the clean log of the test drive.
+
+00:00:05.137 --> 00:00:09.512 line:80%
+The motor, the hum and a rest of the gravel are all in this one curve.
+
+00:00:09.542 --> 00:00:10.770 line:80%
+Let's take it apart.
+
+00:00:11.250 --> 00:00:16.091 line:80%
+In the Signal Multiresolution Analyzer, choose the signal, clean,
+
+00:00:16.121 --> 00:00:17.800 line:80%
+and enter its sample rate.
+
+00:00:18.920 --> 00:00:24.939 line:80%
+The app uses the levels you know from the denoiser, and draws each one as a curve.
+
+00:00:24.969 --> 00:00:28.553 line:80%
+D1 holds the fastest shaking, from 250 to 500 Hz.
+
+00:00:28.583 --> 00:00:31.208 line:80%
+Every next part covers half of that.
+
+00:00:31.238 --> 00:00:33.790 line:80%
+The last one, S4, is the slow rest.
+
+00:00:35.476 --> 00:00:38.035 line:80%
+Between 6 and 8 seconds D2 gets stronger.
+
+00:00:38.065 --> 00:00:40.435 line:80%
+That's gravel the lowpass let through.
+
+00:00:40.465 --> 00:00:42.708 line:80%
+The spikes at both ends aren't real.
+
+00:00:42.738 --> 00:00:45.866 line:80%
+This method joins the end of the log to its start.
+
+00:00:46.346 --> 00:00:50.709 line:80%
+The energy says how much of the signal is in each part.
+
+00:00:50.739 --> 00:00:52.865 line:80%
+D4 has 79 %, and S4 has 17.
+
+00:00:52.895 --> 00:00:58.216 line:80%
+The border between them is at 31 Hz, right next to the motor at 33.
+
+00:00:58.696 --> 00:01:00.903 line:80%
+Set the level to 3 instead.
+
+00:01:00.933 --> 00:01:04.427 line:80%
+Now S3 holds 97 %, and the motor is in one piece.
+
+00:01:04.457 --> 00:01:09.101 line:80%
+Choose the level so that no border runs close to a tone you need.
+
+00:01:09.581 --> 00:01:11.805 line:80%
+Nothing gets lost on the way.
+
+00:01:11.835 --> 00:01:18.331 line:80%
+If you add up all the parts, the largest error is 1.5e-12, and that's only rounding.
+
+00:01:18.811 --> 00:01:21.208 line:80%
+Because of that you can leave parts out.
+
+00:01:21.238 --> 00:01:25.941 line:80%
+Untick D1 and D2, and the signal is built again without them, ready to export.

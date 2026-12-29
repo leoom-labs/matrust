@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.623 --> 00:00:05.956 line:80%
+How long does a motor of the rover live?
+
+00:00:05.986 --> 00:00:09.150 line:80%
+The log of a life test has 80 of them.
+
+00:00:09.180 --> 00:00:14.362 line:80%
+The first one failed after 135 hours, the last one after 4434.
+
+00:00:14.392 --> 00:00:17.893 line:80%
+So the average alone doesn't tell us much.
+
+00:00:18.836 --> 00:00:21.595 line:80%
+Ctrl+K and "distribution" bring it up.
+
+00:00:21.625 --> 00:00:26.613 line:80%
+For the data we pick hours, and a first fit appears by itself.
+
+00:00:27.627 --> 00:00:30.775 line:80%
+Every bar shows how many motors failed in that time.
+
+00:00:30.805 --> 00:00:34.137 line:80%
+The line is a normal distribution, the well-known bell.
+
+00:00:34.617 --> 00:00:37.036 line:80%
+It has the same slope on both sides.
+
+00:00:37.066 --> 00:00:41.527 line:80%
+Our bars don't: they rise early and have a long tail to the right.
+
+00:00:42.007 --> 00:00:43.597 line:80%
+New fit adds a second line.
+
+00:00:43.627 --> 00:00:48.057 line:80%
+It starts as a normal distribution too, so we change it to Weibull,
+
+00:00:48.087 --> 00:00:50.397 line:80%
+the usual one for things that wear out.
+
+00:00:50.927 --> 00:00:54.077 line:80%
+It rises earlier and leans the way the bars do.
+
+00:00:55.699 --> 00:00:56.723 line:80%
+A is the scale.
+
+00:00:56.753 --> 00:01:00.515 line:80%
+After 2006 hours 63 percent of the motors have failed.
+
+00:01:00.545 --> 00:01:04.659 line:80%
+B is the shape, the number that decides how the line leans.
+
+00:01:04.689 --> 00:01:08.873 line:80%
+It's above one, and that means wear: the older a motor gets,
+
+00:01:08.903 --> 00:01:10.629 line:80%
+the more likely it fails.

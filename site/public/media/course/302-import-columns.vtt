@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.901 line:80%
+The log of the long drive is open in the Import Tool, all eight columns of it.
+
+00:00:07.931 --> 00:00:08.991 line:80%
+We want numbers.
+
+00:00:09.021 --> 00:00:12.285 line:80%
+status is only text, so take its tick away.
+
+00:00:12.315 --> 00:00:14.737 line:80%
+It turns grey and won't be imported.
+
+00:00:16.417 --> 00:00:20.373 line:80%
+Every column has a type, and this one is a date and time.
+
+00:00:20.403 --> 00:00:24.430 line:80%
+But 12.05, is that the 12th of May or the 5th of December?
+
+00:00:24.460 --> 00:00:28.487 line:80%
+Write the format down, day first, and nobody has to guess.
+
+00:00:28.998 --> 00:00:34.366 line:80%
+Right before 8:26 the logger restarted, and it wrote ERR for every sensor.
+
+00:00:34.396 --> 00:00:37.791 line:80%
+"Omit the row" throws such rows away.
+
+00:00:37.821 --> 00:00:39.834 line:80%
+A red number marks each one.
+
+00:00:40.314 --> 00:00:44.137 line:80%
+Now clear the start line again, and look at the size.
+
+00:00:44.167 --> 00:00:47.821 line:80%
+140 rows would be gone, and only five of them were restarts.
+
+00:00:47.851 --> 00:00:51.688 line:80%
+The others miss a single sensor, and we can still repair those.
+
+00:00:51.718 --> 00:00:54.144 line:80%
+So let's go back to "Fill with missing".
+
+00:00:54.674 --> 00:01:00.271 line:80%
+We import it as "drive", and it waits in the Workspace.
+
+00:01:00.301 --> 00:01:03.614 line:80%
+Then we remove only the rows without a voltage,
+
+00:01:03.644 --> 00:01:06.388 line:80%
+because that sensor never failed alone.
+
+00:01:06.418 --> 00:01:07.739 line:80%
+3595 rows are left.
+
+00:01:08.219 --> 00:01:10.223 line:80%
+For the file we want plain numbers.
+
+00:01:10.253 --> 00:01:13.129 line:80%
+So the clock time becomes seconds since the start.
+
+00:01:13.659 --> 00:01:17.095 line:80%
+As a struct, the table can be saved column by column.
+
+00:01:17.125 --> 00:01:18.861 line:80%
+That takes two short lines.
+
+00:01:18.891 --> 00:01:22.589 line:80%
+There's drive-raw.mat, with seven columns, gaps included.

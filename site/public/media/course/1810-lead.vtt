@@ -1,0 +1,46 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.239 line:80%
+The rover should stop at a point faster than before.
+
+00:00:06.269 --> 00:00:10.730 line:80%
+With a gain of 100 it is quick, but it rolls 17 percent too far.
+
+00:00:11.210 --> 00:00:13.175 line:80%
+The phase margin is 51 degrees.
+
+00:00:13.205 --> 00:00:17.680 line:80%
+The correction comes late, and the rover has already passed the point.
+
+00:00:18.160 --> 00:00:20.588 line:80%
+A lead makes the controller look ahead.
+
+00:00:20.618 --> 00:00:25.190 line:80%
+Besides the distance itself, it reacts to how fast that distance shrinks.
+
+00:00:25.720 --> 00:00:30.732 line:80%
+It has a zero, where looking ahead begins, and a pole, where it ends.
+
+00:00:30.762 --> 00:00:33.979 line:80%
+We choose 5 and 20, around the speed of our loop.
+
+00:00:34.459 --> 00:00:38.911 line:80%
+For slow movements, a lead with these numbers is four times weaker.
+
+00:00:38.941 --> 00:00:44.329 line:80%
+So we raise the gain from 100 to 400, and slow movements are as strong as before.
+
+00:00:44.809 --> 00:00:47.241 line:80%
+The phase margin is now 76 degrees.
+
+00:00:47.271 --> 00:00:51.039 line:80%
+In the lower curve, the drop starts later than before.
+
+00:00:51.519 --> 00:00:57.029 line:80%
+The rover stops after 0.56 seconds, and it doesn't roll past the point any more.
+
+00:00:57.781 --> 00:01:01.400 line:80%
+We save the gain, the zero and the pole in lead.mat.
+
+00:01:01.430 --> 00:01:05.471 line:80%
+When more gain only brings more swinging, add phase first.

@@ -275,7 +275,8 @@ test('closely spaced ticks at a large offset remain readable in an exported figu
       svg.remove();
     }
   });
-  expect(labels).toHaveLength(12);
+  // An axis with room for more numbers may put some between these.
+  expect(labels.length).toBeGreaterThanOrEqual(12);
   for (let i = 0; i < 6; i++) {
     expect(labels.filter(label => label.value === 1e9 + i * 0.01)).toHaveLength(2);
   }

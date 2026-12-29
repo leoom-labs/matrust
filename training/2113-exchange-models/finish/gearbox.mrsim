@@ -1,0 +1,101 @@
+{
+  "format": "matrust-blocksim",
+  "version": 2,
+  "name": "gearbox",
+  "config": {
+    "AbsTol": "auto",
+    "AlgebraicLoopMsg": "warning",
+    "CloseFcn": "",
+    "ContinueFcn": "",
+    "ExternalInput": "[t, u]",
+    "FixedStep": "auto",
+    "InitFcn": "",
+    "InitialState": "xInitial",
+    "InitialStep": "auto",
+    "LoadExternalInput": "off",
+    "LoadInitialState": "off",
+    "MaxStep": "auto",
+    "MinStep": "auto",
+    "OutputOption": "RefineOutputTimes",
+    "OutputSaveName": "yout",
+    "OutputTimes": "[]",
+    "ParameterArgumentNames": "",
+    "PauseFcn": "",
+    "PostLoadFcn": "",
+    "PostSaveFcn": "",
+    "PreLoadFcn": "",
+    "PreSaveFcn": "",
+    "Refine": "1",
+    "RelTol": "1e-3",
+    "ReturnWorkspaceOutputs": "on",
+    "SaveFormat": "Dataset",
+    "SaveOutput": "on",
+    "SaveState": "off",
+    "SaveTime": "on",
+    "SignalLogging": "on",
+    "SignalLoggingName": "logsout",
+    "Solver": "auto",
+    "SolverType": "Variable-step",
+    "SortedOrder": "off",
+    "StartFcn": "",
+    "StartTime": "0.0",
+    "StateSaveName": "xout",
+    "StopFcn": "",
+    "StopTime": "8",
+    "TimeSaveName": "tout",
+    "ZeroCrossControl": "UseLocalSettings"
+  },
+  "blocks": [
+    {
+      "name": "Motor angle",
+      "type": "Sin",
+      "mask": "",
+      "position": [60, 80, 100, 120],
+      "params": [["SineType", "Time based"], ["TimeSource", "Use simulation time"], ["Amplitude", "20"], ["Bias", "0"], ["Frequency", "2"], ["Phase", "0"], ["Samples", "10"], ["Offset", "0"], ["SampleTime", "0"], ["VectorParams1D", "on"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    },
+    {
+      "name": "Gear 10 to 1",
+      "type": "Gain",
+      "mask": "",
+      "position": [190, 80, 230, 120],
+      "params": [["Gain", "0.1"], ["Multiplication", "Element-wise(K.*u)"], ["ParamMin", "[]"], ["ParamMax", "[]"], ["ParamDataTypeStr", "Inherit: Same as input"], ["OutMin", "[]"], ["OutMax", "[]"], ["OutDataTypeStr", "Inherit: Same as input"], ["LockScale", "off"], ["RndMeth", "Floor"], ["SaturateOnIntegerOverflow", "off"], ["SampleTime", "-1"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    },
+    {
+      "name": "Worn teeth",
+      "type": "Backlash",
+      "mask": "",
+      "position": [320, 80, 360, 120],
+      "params": [["BacklashWidth", "0.4"], ["InitialOutput", "0"], ["ZeroCross", "on"], ["SampleTime", "-1"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    },
+    {
+      "name": "Wheel",
+      "type": "TransferFcn",
+      "mask": "",
+      "position": [450, 78, 510, 122],
+      "params": [["Numerator", "[1]"], ["Denominator", "[0.02 1]"], ["ParameterTunability", "Auto"], ["AbsoluteTolerance", "auto"], ["ContinuousStateAttributes", "''"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    },
+    {
+      "name": "Scope",
+      "type": "Scope",
+      "mask": "",
+      "position": [580, 80, 620, 120],
+      "params": [["NumInputPorts", "1"], ["Floating", "off"], ["TimeRange", "auto"], ["SampleTime", "-1"], ["DataLogging", "off"], ["DataLoggingVariableName", "ScopeData"], ["DataLoggingSaveFormat", "Dataset"], ["DataLoggingLimitDataPoints", "on"], ["DataLoggingMaxPoints", "5000"], ["DataLoggingDecimateData", "off"], ["DataLoggingDecimation", "2"]],
+      "attrs": [["Tag", ""], ["Description", ""], ["Orientation", "right"], ["ForegroundColor", "black"], ["BackgroundColor", "white"], ["ShowName", "on"], ["Priority", ""], ["VariantControl", ""]],
+      "signals": []
+    }
+  ],
+  "lines": [
+    {"src": {"block": 0, "port": 1, "kind": "out"}, "dst": [{"block": 1, "port": 1}]},
+    {"src": {"block": 1, "port": 1, "kind": "out"}, "dst": [{"block": 2, "port": 1}]},
+    {"src": {"block": 2, "port": 1, "kind": "out"}, "dst": [{"block": 3, "port": 1}]},
+    {"src": {"block": 3, "port": 1, "kind": "out"}, "dst": [{"block": 4, "port": 1}]}
+  ]
+}

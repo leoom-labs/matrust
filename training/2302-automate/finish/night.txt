@@ -1,0 +1,9 @@
+Drive    120 min, 4.46 km
+Energy   60.7 Wh, 2.42 Ah
+Per km   13.6 Wh
+Saved report.svg
+1-monday.csv     0.66 m/s
+2-tuesday.csv    0.71 m/s
+3-wednesday.csv  skipped: Unrecognized table variable name 'speed'.
+4-thursday.csv   0.81 m/s
+5-friday.csv     0.86 m/s

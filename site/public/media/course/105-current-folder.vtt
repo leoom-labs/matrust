@@ -1,0 +1,55 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.618 line:80%
+The rover's script has its own folder, and so will all the files that follow.
+
+00:00:07.648 --> 00:00:10.687 line:80%
+Files shows us that folder, with rover.m in it.
+
+00:00:10.717 --> 00:00:13.560 line:80%
+At the top right you can read its full name.
+
+00:00:14.040 --> 00:00:15.783 line:80%
+We type rover at the prompt.
+
+00:00:15.813 --> 00:00:19.703 line:80%
+There's the top speed again, so the script was found.
+
+00:00:20.183 --> 00:00:23.857 line:80%
+Up takes us to the parent folder.
+
+00:00:23.887 --> 00:00:25.566 line:80%
+This list looks different.
+
+00:00:25.596 --> 00:00:29.179 line:80%
+Our script isn't in it, but the folder called rover is.
+
+00:00:29.659 --> 00:00:31.957 line:80%
+Let's type rover once more.
+
+00:00:31.987 --> 00:00:32.617 line:80%
+Undefined.
+
+00:00:32.647 --> 00:00:35.390 line:80%
+Nothing is lost, the file is where it was.
+
+00:00:35.420 --> 00:00:39.945 line:80%
+But a script's name works in its own folder, and we've left that one.
+
+00:00:40.425 --> 00:00:42.164 line:80%
+Real folders are often long.
+
+00:00:42.194 --> 00:00:44.754 line:80%
+Press Filter and type a part of the name.
+
+00:00:44.784 --> 00:00:46.965 line:80%
+Only the names that match are left.
+
+00:00:47.445 --> 00:00:50.959 line:80%
+A double click opens the folder, and here's our script again.
+
+00:00:50.989 --> 00:00:55.948 line:80%
+Now rover works as before, with the same top speed as the first time.
+
+00:00:55.978 --> 00:01:00.073 line:80%
+So when a name is undefined, look at the folder at the top right first.

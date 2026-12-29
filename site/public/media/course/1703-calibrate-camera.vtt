@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:02.621 --> 00:00:05.304 line:80%
+The rover should tell how long a crack is.
+
+00:00:05.334 --> 00:00:10.019 line:80%
+But a photo only holds pixels, and every lens bends the picture a little.
+
+00:00:10.049 --> 00:00:14.411 line:80%
+So the camera has to be measured first, which is called calibration.
+
+00:00:14.891 --> 00:00:18.566 line:80%
+For practice we load the sample data of the app.
+
+00:00:18.596 --> 00:00:22.819 line:80%
+It shows a checkerboard, because the corners of its squares are easy to find.
+
+00:00:22.849 --> 00:00:27.016 line:80%
+There are ten pictures of it from different sides, all drawn by the program.
+
+00:00:27.496 --> 00:00:29.723 line:80%
+One square is 25 millimetres wide.
+
+00:00:29.753 --> 00:00:35.166 line:80%
+This number is the only link to real lengths, so measure your own board with care.
+
+00:00:35.646 --> 00:00:39.939 line:80%
+Calibrate looks for the corners in every picture and then works out the camera.
+
+00:00:39.969 --> 00:00:41.636 line:80%
+All ten pictures could be used.
+
+00:00:42.132 --> 00:00:46.905 line:80%
+The focal length says how strongly the lens enlarges, here about 800 pixels.
+
+00:00:46.935 --> 00:00:52.152 line:80%
+The radial numbers describe the distortion, that's how far straight lines are bent.
+
+00:00:52.632 --> 00:00:56.872 line:80%
+Now every corner goes back into the picture, where this camera would see it.
+
+00:00:56.902 --> 00:01:00.131 line:80%
+The distance to the real corner is the reprojection error.
+
+00:01:00.161 --> 00:01:04.852 line:80%
+On average it's a tenth of a pixel, and anything below half a pixel is usually fine.
+
+00:01:05.332 --> 00:01:07.295 line:80%
+One bar stands for one picture.
+
+00:01:07.325 --> 00:01:11.282 line:80%
+The first and the last board fit worst, so we look there next.
+
+00:01:11.762 --> 00:01:17.449 line:80%
+Export the result, then save the focal length, the centre and the distortion.
+
+00:01:17.479 --> 00:01:20.067 line:80%
+These few numbers describe the whole camera.

@@ -1,0 +1,52 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.836 line:80%
+Shortly after minute 100 the current jumps.
+
+00:00:05.866 --> 00:00:07.874 line:80%
+How high, and when exactly?
+
+00:00:07.904 --> 00:00:11.120 line:80%
+From the axis numbers you could only guess.
+
+00:00:11.600 --> 00:00:14.829 line:80%
+Put the mouse on the jump, hold Ctrl and turn the wheel,
+
+00:00:14.859 --> 00:00:18.041 line:80%
+until the hill is wide enough to show its shape.
+
+00:00:18.071 --> 00:00:22.929 line:80%
+The spot under the mouse stays in place, and all three panels show the same minutes.
+
+00:00:23.409 --> 00:00:26.492 line:80%
+Now hold Ctrl and click on the curve.
+
+00:00:26.522 --> 00:00:32.466 line:80%
+The answer appears above the panels: the reading closest to your click.
+
+00:00:32.496 --> 00:00:37.599 line:80%
+X is the time, minute 104.7, and Y is the current, 3.00 amps.
+
+00:00:38.079 --> 00:00:40.185 line:80%
+Nothing here is read off the picture.
+
+00:00:40.215 --> 00:00:43.129 line:80%
+It's the number from the file, with all its digits.
+
+00:00:43.159 --> 00:00:46.189 line:80%
+Copy sample puts it on the clipboard for your report.
+
+00:00:46.719 --> 00:00:49.449 line:80%
+The same click works in the lowest panel.
+
+00:00:49.479 --> 00:00:52.749 line:80%
+At this minute the battery is down to 24.7 volts.
+
+00:00:53.229 --> 00:00:56.976 line:80%
+Reset view brings all three panels back to the full two hours.
+
+00:00:57.006 --> 00:00:58.986 line:80%
+Clear sample takes the mark away.
+
+00:00:59.016 --> 00:01:01.119 line:80%
+None of this has changed your data.

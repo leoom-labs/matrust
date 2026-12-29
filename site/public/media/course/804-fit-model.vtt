@@ -1,0 +1,70 @@
+WEBVTT
+
+00:00:02.624 --> 00:00:05.049 line:80%
+Each dot is one moment of our drive.
+
+00:00:05.079 --> 00:00:09.823 line:80%
+At first the voltage falls fast, and later it follows a straight line.
+
+00:00:09.853 --> 00:00:12.414 line:80%
+So we need a formula that can do both.
+
+00:00:12.894 --> 00:00:16.639 line:80%
+The app Optimize can fit any formula to data.
+
+00:00:16.669 --> 00:00:18.581 line:80%
+So we choose curve fitting.
+
+00:00:19.741 --> 00:00:23.928 line:80%
+We begin with a straight line, and add a part that fades away.
+
+00:00:23.958 --> 00:00:26.611 line:80%
+The solver has to find the four numbers in it.
+
+00:00:27.141 --> 00:00:28.694 line:80%
+It starts from our guess.
+
+00:00:28.724 --> 00:00:31.732 line:80%
+I take 25 volts, and rough numbers for the rest.
+
+00:00:31.762 --> 00:00:35.813 line:80%
+Then come the data, first the used charge in amp hours,
+
+00:00:35.843 --> 00:00:38.091 line:80%
+and then the voltage of the battery.
+
+00:00:39.317 --> 00:00:41.928 line:80%
+We press Run and look at the numbers.
+
+00:00:41.958 --> 00:00:45.278 line:80%
+The exit flag is positive, so all seems well.
+
+00:00:45.308 --> 00:00:47.895 line:80%
+But the picture shows only a straight line.
+
+00:00:47.925 --> 00:00:50.389 line:80%
+It misses the fast part at the beginning.
+
+00:00:50.869 --> 00:00:54.565 line:80%
+The last number says how much charge the fast part takes.
+
+00:00:54.595 --> 00:00:57.113 line:80%
+That's about half an amp hour, not 100.
+
+00:00:57.143 --> 00:00:59.139 line:80%
+So we correct it and run again.
+
+00:00:59.669 --> 00:01:03.246 line:80%
+Now the curve follows the dots from the start.
+
+00:01:03.276 --> 00:01:06.539 line:80%
+The sum of squares fell from 3.15 to 1.29.
+
+00:01:06.569 --> 00:01:12.419 line:80%
+And one number is useful right away: we lose 0.24 volts with each amp hour.
+
+00:01:12.899 --> 00:01:18.436 line:80%
+We export the result, and save the four numbers in a file.
+
+00:01:18.466 --> 00:01:20.220 line:80%
+Next time we can start from here.

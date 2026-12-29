@@ -2,11 +2,11 @@
 import Logo from './Logo.astro';
 const github = 'https://github.com/leoom-labs/matrust';
 // Download is the header's primary button, not a nav link; the mobile sheet lists it.
-const links = [['Try online','/try/'],['Docs','/docs/'],['Benchmarks',`${github}/blob/main/BENCHMARKS.md`],['GitHub',github]];
+const links = [['Try online','/try/'],['Docs','/docs/'],['Course','/course/'],['Benchmarks',`${github}/blob/main/BENCHMARKS.md`],['GitHub',github]];
 const menuLinks = [links[0], ['Download','/download/'], ...links.slice(1)];
 function current(href: string) {
   if (Astro.url.pathname === href) return 'page';
-  if (href === '/docs/' && Astro.url.pathname.startsWith('/docs/')) return 'location';
+  if (['/docs/','/course/'].includes(href) && Astro.url.pathname.startsWith(href)) return 'location';
 }
 // App pages use the wide container, so header and content share their edges.
 interface Props { wide?: boolean; }

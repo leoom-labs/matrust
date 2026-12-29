@@ -1,0 +1,43 @@
+[System]
+Name='careful'
+Type='mamdani'
+Version=2.0
+NumInputs=2
+NumOutputs=1
+NumRules=5
+AndMethod='min'
+OrMethod='max'
+ImpMethod='min'
+AggMethod='max'
+DefuzzMethod='centroid'
+DisableStructuralChecks=0
+
+[Input1]
+Name='distance'
+Range=[0 3]
+NumMFs=3
+MF1='near':'trimf',[0 0 2]
+MF2='middle':'trimf',[0.5 1.5 2.5]
+MF3='far':'trimf',[1 3 3]
+
+[Input2]
+Name='speed'
+Range=[0 1.2]
+NumMFs=2
+MF1='slow':'trimf',[0 0 1.2]
+MF2='fast':'trimf',[0.2 1.2 1.2]
+
+[Output1]
+Name='brake'
+Range=[0 100]
+NumMFs=3
+MF1='none':'trimf',[0 0 20]
+MF2='soft':'trimf',[30 50 70]
+MF3='hard':'trimf',[70 100 100]
+
+[Rules]
+1 2 , 3 (1) : 1
+1 1 , 2 (1) : 1
+2 2 , 2 (1) : 1
+2 1 , 1 (1) : 1
+3 0 , 1 (1) : 1

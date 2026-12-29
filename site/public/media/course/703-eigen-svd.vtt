@@ -1,0 +1,67 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:04.985 line:80%
+Every corner of the rover can bounce.
+
+00:00:05.015 --> 00:00:08.869 line:80%
+There's a body and a wheel, with a soft spring between them,
+
+00:00:08.899 --> 00:00:11.847 line:80%
+and the tyre is a second spring, much stiffer.
+
+00:00:11.877 --> 00:00:14.760 line:80%
+So how fast will this corner shake by itself?
+
+00:00:15.240 --> 00:00:16.673 line:80%
+M holds the two masses.
+
+00:00:16.703 --> 00:00:17.945 line:80%
+S holds the springs.
+
+00:00:17.975 --> 00:00:22.780 line:80%
+The minus signs are there because the body and the wheel pull on each other.
+
+00:00:23.260 --> 00:00:27.578 line:80%
+eig looks for the movements that keep their shape while they swing.
+
+00:00:27.608 --> 00:00:32.250 line:80%
+The root of each eigenvalue, divided by two pi, is a frequency in hertz.
+
+00:00:32.730 --> 00:00:34.083 line:80%
+We run it.
+
+00:00:34.113 --> 00:00:38.906 line:80%
+The slow one, for the body, is 3.2 hertz, and the fast one is 37.
+
+00:00:38.936 --> 00:00:44.471 line:80%
+Remember that one, because the motor turns 33 times a second at full speed.
+
+00:00:44.951 --> 00:00:47.248 line:80%
+Each column of shape is one movement.
+
+00:00:47.278 --> 00:00:50.707 line:80%
+In the first, the body moves and the wheel hardly does.
+
+00:00:50.737 --> 00:00:52.531 line:80%
+In the second it's the wheel.
+
+00:00:53.011 --> 00:00:55.977 line:80%
+The singular values say how strongly S answers,
+
+00:00:56.007 --> 00:00:58.718 line:80%
+from the stiffest direction to the softest.
+
+00:00:58.748 --> 00:01:02.351 line:80%
+Both are far from zero, so every movement meets a spring.
+
+00:01:04.031 --> 00:01:08.264 line:80%
+In the air the tyre no longer pushes, so its spring drops out.
+
+00:01:08.294 --> 00:01:10.395 line:80%
+One singular value is now zero.
+
+00:01:10.425 --> 00:01:14.520 line:80%
+Body and wheel can move up together, and nothing holds them.
+
+00:01:14.550 --> 00:01:17.201 line:80%
+The rank says the same: 1 instead of 2.

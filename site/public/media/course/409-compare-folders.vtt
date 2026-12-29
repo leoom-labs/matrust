@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.840 line:80%
+Before I cleaned the data of the long drive, I made a copy of the project.
+
+00:00:06.870 --> 00:00:08.735 line:80%
+It's in the folder called backup.
+
+00:00:08.765 --> 00:00:11.320 line:80%
+Now I'd like to know what is different today.
+
+00:00:12.125 --> 00:00:15.211 line:80%
+In the Comparison Tool the backup goes on the left.
+
+00:00:15.241 --> 00:00:19.489 line:80%
+On the right a single dot is enough, it stands for the current folder.
+
+00:00:19.519 --> 00:00:20.345 line:80%
+Press Compare.
+
+00:00:20.875 --> 00:00:22.814 line:80%
+Every file gets a status.
+
+00:00:22.844 --> 00:00:26.203 line:80%
+The raw data is unchanged, as it should be.
+
+00:00:26.233 --> 00:00:30.536 line:80%
+distance.m says Inserted, so it's new since the backup.
+
+00:00:30.566 --> 00:00:32.585 line:80%
+And drive.mat has changed.
+
+00:00:33.065 --> 00:00:35.033 line:80%
+Double click it to look inside.
+
+00:00:35.063 --> 00:00:38.965 line:80%
+A MAT file isn't text, so it's compared variable by variable.
+
+00:00:39.445 --> 00:00:41.034 line:80%
+The slope has been added.
+
+00:00:41.064 --> 00:00:44.402 line:80%
+The current is marked as changed, so let's click it.
+
+00:00:44.432 --> 00:00:46.864 line:80%
+Eight values differ, by up to 42 amps.
+
+00:00:46.894 --> 00:00:50.945 line:80%
+Those are the spikes we took out, and nothing else was touched.
+
+00:00:51.425 --> 00:00:54.015 line:80%
+Back to folders brings us to the list again.
+
+00:00:54.045 --> 00:00:58.725 line:80%
+Save text report writes it to a file, for example next to the backup.
+
+00:01:00.365 --> 00:01:05.256 line:80%
+The report is plain text, so you can mail it or keep it with the project.
+
+00:01:05.286 --> 00:01:08.540 line:80%
+In a few months it still tells you which files have changed.

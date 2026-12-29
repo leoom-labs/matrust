@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.576 line:80%
+Our rover shakes while it drives, and its sensor has logged ten seconds of that.
+
+00:00:07.606 --> 00:00:08.885 line:80%
+Here's half a second.
+
+00:00:08.915 --> 00:00:12.250 line:80%
+You can see that something shakes, but not what it is.
+
+00:00:12.730 --> 00:00:16.221 line:80%
+The function fft takes a signal apart into pure tones.
+
+00:00:16.251 --> 00:00:18.634 line:80%
+Together they're called its spectrum.
+
+00:00:18.664 --> 00:00:23.264 line:80%
+The 2 in front and the n at the end turn the raw result into strengths,
+
+00:00:23.294 --> 00:00:24.960 line:80%
+in the unit of the sensor.
+
+00:00:25.440 --> 00:00:27.429 line:80%
+The result has no scale yet.
+
+00:00:27.459 --> 00:00:30.170 line:80%
+For that you need fs, the sample rate.
+
+00:00:30.200 --> 00:00:33.126 line:80%
+This sensor measures 1000 times a second.
+
+00:00:33.156 --> 00:00:38.030 line:80%
+Now every strength has its place in hertz, that's swings per second.
+
+00:00:38.510 --> 00:00:42.643 line:80%
+Now plot the strength over the frequency.
+
+00:00:42.673 --> 00:00:45.674 line:80%
+The right half is a mirror image of the left one.
+
+00:00:45.704 --> 00:00:50.686 line:80%
+You can only measure tones up to half the sample rate, so stop reading at 500 Hz.
+
+00:00:51.166 --> 00:00:53.084 line:80%
+We'll need this picture often.
+
+00:00:53.114 --> 00:00:56.720 line:80%
+So I've put the same lines into a function called tones.
+
+00:00:56.750 --> 00:01:00.876 line:80%
+It takes a signal and its sample rate, and it shows 0 to 100 Hz.
+
+00:01:01.695 --> 00:01:05.534 line:80%
+Now we run it on the log of the test drive.
+
+00:01:05.564 --> 00:01:07.506 line:80%
+The tallest line is at 33 Hz.
+
+00:01:07.536 --> 00:01:10.567 line:80%
+That's the motor, it turns 33 times a second.
+
+00:01:10.597 --> 00:01:14.309 line:80%
+The next one sits at 50, and that's hum from the mains.
+
+00:01:14.789 --> 00:01:18.559 line:80%
+There's a weak tone as well, at 66, twice the speed of the motor.
+
+00:01:18.589 --> 00:01:21.949 line:80%
+So when something shakes, start with the numbers you know.
+
+00:01:21.979 --> 00:01:23.879 line:80%
+Most lines will then have a name.

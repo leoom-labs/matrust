@@ -1,0 +1,12 @@
+09:01:45 battery 25.6 V, motor 22.6 C, plate 11 reached
+09:03:17 battery 25.5 V, motor 24.4 C, plate 12 reached
+09:04:48 battery 25.5 V, motor 26.2 C, plate 13 reached
+09:05:50 battery 25.5 V, motor 28.2 C, plate 14: 12 bolts
+09:08:04 battery 25.5 V, motor 29.7 C, plate 15 reached
+09:09:06 battery 25.4 V, motor 30.8 C, plate 16 reached
+09:11:02 battery 25.4 V, motor 32.6 C, plate 17: 11 bolts, one missing
+09:13:30 battery 25.3 V, motor 34.7 C, plate 18: 12 bolts
+09:14:43 battery 25.3 V, motor 36.9 C, plate 19 reached
+09:16:37 battery 25.3 V, motor 37.8 C, plate 20 reached
+09:19:01 battery 25.2 V, motor 40.2 C, plate 21 reached
+09:21:11 battery 25.2 V, motor 41.2 C, plate 22: 12 bolts

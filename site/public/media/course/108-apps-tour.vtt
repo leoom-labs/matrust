@@ -1,0 +1,61 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:04.865 line:80%
+The rover's numbers are loaded again.
+
+00:00:04.895 --> 00:00:06.709 line:80%
+How fast does its motor react?
+
+00:00:06.739 --> 00:00:11.320 line:80%
+I turn the gain and the time constant into a small model and call it motor.
+
+00:00:12.493 --> 00:00:16.752 line:80%
+The Apps page lists all the apps, each with a line about its job.
+
+00:00:16.782 --> 00:00:20.843 line:80%
+Linear System Analyzer shows how a model reacts, so I open it.
+
+00:00:21.357 --> 00:00:24.480 line:80%
+Inputs are on the left, and my model is already there.
+
+00:00:24.510 --> 00:00:27.866 line:80%
+In the middle is the view, and on the right is the output.
+
+00:00:27.896 --> 00:00:29.617 line:80%
+Most apps are built like this.
+
+00:00:30.097 --> 00:00:31.498 line:80%
+One plot is enough here.
+
+00:00:31.528 --> 00:00:34.418 line:80%
+It shows the speed after one volt is switched on.
+
+00:00:34.448 --> 00:00:39.607 line:80%
+I set the final time to two seconds, and the curve is drawn again right away.
+
+00:00:40.087 --> 00:00:44.244 line:80%
+The speed levels off at about 0.05 metres per second.
+
+00:00:44.274 --> 00:00:48.667 line:80%
+The rise time is 0.43 seconds, so the motor reacts fast.
+
+00:00:49.147 --> 00:00:51.699 line:80%
+Generate script writes the same work as code.
+
+00:00:51.729 --> 00:00:55.657 line:80%
+I give the file a name that tells me later what it does, and save it.
+
+00:00:56.987 --> 00:01:01.740 line:80%
+The new file is in the list on the Command page, and a double click opens it.
+
+00:01:01.770 --> 00:01:04.325 line:80%
+These few lines repeat the work without the app.
+
+00:01:05.213 --> 00:01:11.328 line:80%
+Export to workspace hands over the numbers behind the curve, 255 points in all.
+
+00:01:11.358 --> 00:01:13.996 line:80%
+The speed is now y and the time is t.
+
+00:01:14.026 --> 00:01:19.550 line:80%
+Inputs, view, output, then take the result with you: that works in most apps.

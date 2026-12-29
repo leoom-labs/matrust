@@ -1,0 +1,73 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:06.109 line:80%
+This is the spectrum of a quarter of a second of shaking.
+
+00:00:06.139 --> 00:00:08.085 line:80%
+The motor and the hum are clear.
+
+00:00:08.115 --> 00:00:12.530 line:80%
+The double of the motor should be at 66, but there are bumps everywhere.
+
+00:00:13.010 --> 00:00:15.235 line:80%
+Most of these bumps aren't in the signal.
+
+00:00:15.265 --> 00:00:19.195 line:80%
+The piece starts and stops suddenly, somewhere in the middle of a swing.
+
+00:00:19.225 --> 00:00:23.760 line:80%
+That makes every strong tone spill over to its neighbours, and it's called leakage.
+
+00:00:24.240 --> 00:00:26.659 line:80%
+A window fades the piece in and out again.
+
+00:00:26.689 --> 00:00:29.887 line:80%
+Press Ctrl+K and look for the Window Designer.
+
+00:00:29.917 --> 00:00:32.977 line:80%
+It starts with one of the best known, called Hamming.
+
+00:00:33.457 --> 00:00:35.681 line:80%
+Add another one and choose rectwin.
+
+00:00:35.711 --> 00:00:38.967 line:80%
+That's a rectangle, so nothing fades, as until now.
+
+00:00:40.317 --> 00:00:42.638 line:80%
+The hill on the left is the main lobe.
+
+00:00:42.668 --> 00:00:44.370 line:80%
+That's how wide a tone gets.
+
+00:00:44.400 --> 00:00:48.082 line:80%
+Everything beside it is a side lobe, and that's the leakage.
+
+00:00:48.112 --> 00:00:51.917 line:80%
+Hamming, the blue curve, pushes it down by almost 30 decibels,
+
+00:00:51.947 --> 00:00:53.587 line:80%
+but its main lobe is wider.
+
+00:00:54.067 --> 00:00:56.648 line:80%
+Add one more and choose Hann, now in yellow.
+
+00:00:56.678 --> 00:01:02.558 line:80%
+Its first side lobe is higher than Hamming's, but then they fall fast.
+
+00:01:02.588 --> 00:01:06.474 line:80%
+So take Hamming when the weak tone sits right beside a strong one,
+
+00:01:06.504 --> 00:01:08.373 line:80%
+and Hann when it's further away.
+
+00:01:09.181 --> 00:01:10.208 line:80%
+Back to our piece.
+
+00:01:10.238 --> 00:01:13.026 line:80%
+Multiply it by a Hann window of the same length,
+
+00:01:13.056 --> 00:01:17.526 line:80%
+and divide by the window's sum to keep the height.
+
+00:01:17.556 --> 00:01:22.354 line:80%
+The bumps are gone, and the motor's double stands alone, close to 66 Hz.

@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.622 --> 00:00:07.892 line:80%
+For the tests to come, we want one model from the voltage to the speed sensor.
+
+00:00:07.922 --> 00:00:12.172 line:80%
+The script whole.m joins the drive, the springs and the sensor.
+
+00:00:12.652 --> 00:00:15.940 line:80%
+First run it, so that the model is in the Workspace.
+
+00:00:15.970 --> 00:00:17.727 line:80%
+The result has seven states.
+
+00:00:17.757 --> 00:00:22.768 line:80%
+A state is a number the model has to remember, such as a current or a position.
+
+00:00:22.798 --> 00:00:24.682 line:80%
+More states mean slower tests.
+
+00:00:25.162 --> 00:00:27.855 line:80%
+The Model Reducer shows which of them matter.
+
+00:00:27.885 --> 00:00:30.396 line:80%
+It gives each one a Hankel singular value.
+
+00:00:30.426 --> 00:00:34.752 line:80%
+A tall bar stands for a state that does a lot between voltage and speed.
+
+00:00:35.232 --> 00:00:38.302 line:80%
+Click on the fourth bar, and the app keeps the first four.
+
+00:00:38.332 --> 00:00:41.081 line:80%
+The number of states is called the order of a model.
+
+00:00:41.111 --> 00:00:43.394 line:80%
+The last three do almost nothing,
+
+00:00:43.424 --> 00:00:46.601 line:80%
+even though this scale makes them look taller than they are.
+
+00:00:47.081 --> 00:00:48.968 line:80%
+Here is one volt on both models.
+
+00:00:48.998 --> 00:00:51.604 line:80%
+The small one runs exactly on the large one,
+
+00:00:51.634 --> 00:00:54.421 line:80%
+even in the shaking of the body on its springs.
+
+00:00:54.950 --> 00:00:59.923 line:80%
+With only two states, the shaking is gone and the curve is wrong.
+
+00:00:59.953 --> 00:01:03.127 line:80%
+So we go back to four, and that is the right size.
+
+00:01:04.266 --> 00:01:07.231 line:80%
+Export the small model to the Workspace,
+
+00:01:07.261 --> 00:01:09.985 line:80%
+and save its four matrices in small-model.mat.
+
+00:01:10.015 --> 00:01:14.116 line:80%
+Make a model as small as you can, but check it against the large one.

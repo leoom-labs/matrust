@@ -1,0 +1,64 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:05.562 line:80%
+We can put five kinds of sensors on the rover.
+
+00:00:05.592 --> 00:00:10.214 line:80%
+Each one has a value for our mission, and each one costs mass and power.
+
+00:00:10.244 --> 00:00:14.090 line:80%
+But there are only 3 kilograms and 16 watts for all of them.
+
+00:00:14.570 --> 00:00:17.960 line:80%
+All these totals are simple sums, one term for each kind.
+
+00:00:17.990 --> 00:00:21.800 line:80%
+That's called a linear program, and the app has an entry for it.
+
+00:00:22.374 --> 00:00:26.627 line:80%
+The solver looks for the smallest total, but we want the highest value.
+
+00:00:26.657 --> 00:00:29.764 line:80%
+A minus sign in front of the values turns it around.
+
+00:00:30.294 --> 00:00:34.192 line:80%
+Now we tick two kinds of limits, inequalities and bounds.
+
+00:00:34.222 --> 00:00:38.326 line:80%
+Each row of A is one sum, first the mass and then the watts.
+
+00:00:38.356 --> 00:00:40.945 line:80%
+Both must stay below our two maximums.
+
+00:00:40.975 --> 00:00:46.121 line:80%
+We can't carry more than we own, and not less than zero.
+
+00:00:48.301 --> 00:00:50.838 line:80%
+Run finds the best mix at once.
+
+00:00:50.868 --> 00:00:55.673 line:80%
+It's worth 51.4, but it wants 0.19 of a laser scanner.
+
+00:00:55.703 --> 00:00:57.495 line:80%
+Nobody can carry that.
+
+00:00:59.039 --> 00:01:02.199 line:80%
+So we switch to the mixed-integer linear program.
+
+00:01:02.229 --> 00:01:05.389 line:80%
+1 to 5 means that all five numbers must be whole.
+
+00:01:05.919 --> 00:01:06.933 line:80%
+We run it again.
+
+00:01:06.963 --> 00:01:10.838 line:80%
+The laser scanner stays at home, and the value is 48.
+
+00:01:10.868 --> 00:01:13.514 line:80%
+Export sends the result to the workspace.
+
+00:01:14.112 --> 00:01:17.745 line:80%
+Next to the names, it's a packing list.
+
+00:01:17.775 --> 00:01:21.793 line:80%
+Two cameras, one thermal camera, two microphones and a gas sensor.

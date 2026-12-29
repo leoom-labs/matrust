@@ -1,0 +1,46 @@
+WEBVTT
+
+00:00:02.620 --> 00:00:07.152 line:80%
+A colleague wants to check the top speed of our rover, but has only a browser.
+
+00:00:07.182 --> 00:00:11.130 line:80%
+For a short script that's enough: this page brings the engine along.
+
+00:00:11.610 --> 00:00:14.241 line:80%
+On the left is an editor with an example.
+
+00:00:14.271 --> 00:00:18.200 line:80%
+We replace it with rover.m, the first script of this project.
+
+00:00:18.730 --> 00:00:20.048 line:80%
+Run starts the script.
+
+00:00:20.078 --> 00:00:24.520 line:80%
+The first run takes longer, because the page has to load the engine once.
+
+00:00:25.000 --> 00:00:27.719 line:80%
+The top speed is 1.25 metres per second,
+
+00:00:27.749 --> 00:00:30.950 line:80%
+the same as in the program on our own computer.
+
+00:00:31.430 --> 00:00:33.350 line:80%
+Below the output stands the plot.
+
+00:00:33.380 --> 00:00:36.540 line:80%
+A click makes it large, and from here you can save it.
+
+00:00:38.193 --> 00:00:41.498 line:80%
+All values of the script are listed in the Workspace.
+
+00:00:41.528 --> 00:00:45.903 line:80%
+Here you can see gain: every volt adds about 5 centimetres per second.
+
+00:00:46.952 --> 00:00:50.590 line:80%
+The script runs on your device, and the page can't see your files.
+
+00:00:50.620 --> 00:00:53.646 line:80%
+So everything that reads a log still needs the program.
+
+00:00:53.676 --> 00:00:56.202 line:80%
+For a formula and a curve the browser will do.
